@@ -76,10 +76,14 @@ def marked(ids: set[str], archived: set[str]) -> Verdict:
     def verdict(source_id: str, entry: dict) -> Optional[bool]:
         if source_id in archived:
             return True
+        # A live listing resolves the current file. The ledger can still name
+        # yesterday's path, for example after Codex compressed a rollout.
+        if source_id in ids:
+            return False
         path = entry.get("path")
         if path and not Path(path).exists():
             return True
-        return False if source_id in ids else None
+        return None
     return verdict
 
 

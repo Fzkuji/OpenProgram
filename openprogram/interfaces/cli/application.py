@@ -52,6 +52,7 @@ import sys
 import json
 from pathlib import Path
 
+from openprogram.host._platform.environment import ensure_utf8_stdio as _ensure_utf8_stdio
 from openprogram.host._platform.environment import tui_child_requires_direct_stdio_inheritance
 from openprogram.interfaces.cli.parser import build_parser
 
@@ -176,28 +177,6 @@ def _is_cli_process() -> bool:
     return parent.name == "openprogram" or parent.parts[-3:] == (
         "openprogram", "interfaces", "cli",
     )
-
-
-def _ensure_utf8_stdio() -> None:
-    """Force ``sys.stdout`` / ``sys.stderr`` to UTF-8 with replacement.
-
-    On Windows the console defaults to ``cp1252`` (or ``gbk``, depending
-    on locale) — both unable to encode the chat content that flows
-    through our ``print`` -based ``_log``. Non-ASCII traffic (Chinese
-    queries, em-dashes, …) raises ``UnicodeEncodeError`` mid-handler and
-    bubbles out as a 500. ``errors='replace'`` is intentionally lossy —
-    logs are diagnostic, not data: better a "?" placeholder than a
-    crashed request.
-
-    No-op on POSIX (stdout already utf-8) and on Python builds that
-    don't expose ``reconfigure``.
-    """
-    import sys as _sys
-    for stream in (_sys.stdout, _sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-        except (AttributeError, OSError):
-            pass
 
 
 def _need_subcommand(parser) -> None:

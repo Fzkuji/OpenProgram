@@ -30,7 +30,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">位置</th><td>每条消息下方：用户气泡下靠右对齐、助手回复下靠左对齐，间距 <code translate="no">--reply-gap</code> − 3px。高度固定 24px。</td></tr>
+<tr><th scope="row">位置</th><td>每条消息下方：用户气泡下靠右对齐、助手回复下靠左对齐，间距 <code translate="no">--reply-gap</code> − 3px。高度固定 24px。同一串连发消息之间没有这块空间，操作条浮在自己的气泡正下方。</td></tr>
+<tr><th scope="row">运行中发送的消息</th><td>画在回复里，气泡、动作行和间距与其他用户消息相同，普通回复和任务块里都一样。只有悬停的那条消息显示动作行；悬停它外面的回复不会显示。</td></tr>
 <tr><th scope="row">顺序</th><td>时间戳、复制、重新生成和钉为章节（助手）、编辑（用户）、回退到这里（用户，之后的回复改过文件时）、同级版本的 ‹ N / M ›</td></tr>
 <tr><th scope="row">按钮</th><td>Ghost 圆形 <code translate="no">icon-xs</code>（24px），16px 动画线性图标，静止时弱色，悬停时主色加圆形弱填充。悬停和键盘聚焦驱动图标动画。</td></tr>
 <tr><th scope="row">标签</th><td>1.5 秒后显示 <code translate="no">HoverTip</code> + <code translate="no">TipBody</code>，绝不用原生 title；文字同 <code translate="no">aria-label</code></td></tr>

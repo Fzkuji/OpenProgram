@@ -80,6 +80,7 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: ./_publish
+          include-hidden-files: true
 
       - name: Keep the sitemap for IndexNow
         uses: actions/upload-artifact@v4

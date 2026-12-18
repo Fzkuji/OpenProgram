@@ -189,7 +189,9 @@
 /* What the agent said while it worked on the step. */
 .tb-say { margin: 4px 0; min-width: 0; }
 .tb-say .chat-text { font-size: var(--fs-chat); line-height: 1.65; color: var(--text-primary); }
-.tb-say .steering-input { margin: 4px 0; }
+/* A task block has no column gap: these 10px and the 4px above make the
+   14px a reply's parts sit apart, so the message is spaced the same here. */
+.tb-say .steering-input { margin: 10px 0; }
 /* A task that never advanced: its work lies flat under the outline, glyphs
    in the row instead of on a rail. */
 .tb .tl-sub.tb-flat { padding-left: 0; }

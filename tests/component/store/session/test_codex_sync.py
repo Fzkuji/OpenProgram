@@ -172,3 +172,71 @@ def test_a_compressed_rollout_is_read(codex, store, tmp_path) -> None:
     [result] = _sync(codex, store, tmp_path)
     assert result["status"] == "created"
     assert _texts(store, result["session_id"]) == ["asked long ago", "answered"]
+
+
+def test_compression_after_sync_preserves_the_live_session(codex, store, tmp_path, monkeypatch) -> None:
+    import os
+    import zstandard
+    from openprogram.state.store.session.external_import import app_removals, service
+    from openprogram.state.store.session.external_import.ledger import Ledger
+    from openprogram.state.store.session.external_import.live import Follower
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    monkeypatch.setattr(app_removals, "in_trash", lambda: set())
+    codex.thread("old", [_turn("t1", "asked long ago", "answered", 1)])
+    [result] = _sync(codex, store, tmp_path)
+    sid = result["session_id"]
+    root = tmp_path / "ledger"
+    follower = Follower(claude_homes=[], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+                        codex_home=codex.home, antigravity_homes=[], cursor_homes=[], hermes_homes=[],
+                        store=store, ledger_root=root)
+    rollout = codex.home / "sessions" / "rollout-old.jsonl"
+    packed = rollout.with_name(rollout.name + ".zst")
+    packed.write_bytes(zstandard.ZstdCompressor().compress(rollout.read_bytes()))
+    os.utime(packed, (1000, 1000))
+    rollout.unlink()
+    follower.wake(everything=True)
+    assert not store.get_session(sid).get("archived")
+    assert Ledger(root).load().get("codex", "old")["path"] == str(packed)
+    assert _texts(store, sid) == ["asked long ago", "answered"]
+
+    # An older build followed the stale path and archived it. Only undo automatic archives.
+    meta = store.get_session(sid)["imported_from"]
+    store.update_session(sid, archived=True, imported_from={**meta, app_removals.FLAG: True})
+    follower.wake(everything=True)
+    assert not store.get_session(sid)["archived"]
+    assert app_removals.FLAG not in store.get_session(sid)["imported_from"]
+    store.update_session(sid, archived=True)
+    follower.wake(everything=True)
+    assert store.get_session(sid)["archived"]
+
+
+def test_rollback_then_partial_prompt_keeps_history_and_link(codex, store, tmp_path):
+    old = _turn("a", "first", "old", 1)
+    codex.thread("app", [old])
+    sid = _sync(codex, store, tmp_path)[0]["session_id"]
+    previous = store.get_session(sid)["head_id"]
+    rollback = [{"type": "event_msg", "timestamp": "2026-10-02T09:02:00Z",
+                 "payload": {"type": "thread_rolled_back", "num_turns": 1}}]
+    new = _turn("b", "second", "new", 3)
+    for part in (new[:-1], new):
+        codex.thread("app", [old, rollback, part])
+        _sync(codex, store, tmp_path)
+    assert _texts(store, sid) == ["second", "new"]
+    assert [m["content"] for m in store.get_branch(sid, previous)] == ["first", "old"]
+    assert store.get_branch_ids(sid) == [m["id"] for m in store.get_branch(sid)]
+    assert _sync(codex, store, tmp_path) == []
+
+
+def test_source_replaced_at_same_timestamp(codex, store, tmp_path):
+    import os
+    codex.thread("app", [_turn("a", "ask", "old", 1)])
+    sid = _sync(codex, store, tmp_path)[0]["session_id"]
+    path = codex.home / "sessions" / "rollout-app.jsonl"
+    stamp = path.stat().st_mtime_ns
+    replacement = path.with_suffix(".new")
+    replacement.write_bytes(path.read_bytes().replace(b'"old"', b'"new"'))
+    os.utime(replacement, ns=(stamp, stamp))
+    os.replace(replacement, path)
+    _sync(codex, store, tmp_path)
+    assert _texts(store, sid) == ["ask", "new"]

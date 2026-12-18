@@ -4,7 +4,7 @@
 * ``PATCH /api/auth/devices/{id}`` — rename one
 * ``DELETE /api/auth/devices/{id}`` — revoke one; its sockets close
 * ``POST /api/auth/pairings`` — a single-use code, the addresses another
-  device can reach (this network's first) and the link for each: the first
+  device can reach (active HTTPS Anywhere first) and the link for each: the first
   address with ``#pair=<code>`` and every other address as ``&via=``
   (``openprogram.host.machines.peer``)
 

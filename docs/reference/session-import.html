@@ -58,12 +58,13 @@
 <h2>Conversations in other apps</h2>
 <p>Conversations in the Codex app and the Codex CLI, the Claude app's Code tab, DeepSeek Harness, Antigravity (the app and <code translate="no">agy</code>), Cursor (the editor's agent chats and <code translate="no">cursor-agent</code>) and Hermes Agent need no import.</p>
 <p>They show up in the sidebar and on the History page by themselves (the Source filter picks one app). A Codex conversation carries the Codex logo at the row's end.</p>
-<p>What you say in the app arrives as it is written: each reply block within a second. While the app answers, the row shows running and the reply shows Thinking… or the tool at work.</p>
+<p>With Sync conversations from other apps enabled, OpenProgram watches local files, checks recently active files every second and reconciles the list every minute. Writes, busy apps and rescans can delay updates.</p>
+<p>Archiving or deleting a conversation in its app archives it here. Codex compressing its transcript does not. Sync archive state to external harnesses separately controls changes in the other direction for Codex, Claude Desktop’s Code tab, the Antigravity app and DeepSeek Harness desktop. Turning off incoming sync leaves that setting unchanged.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">You want to</th><th scope="col">Do</th></tr></thead>
 <tbody>
 <tr><th scope="row">Keep talking in Codex</th><td>Just send: the same Codex thread continues, and the app shows the new turns</td></tr>
-<tr><th scope="row">Go on with a Claude or DeepSeek Harness conversation</th><td>Just send: it continues in OpenProgram; the app keeps its own copy</td></tr>
+<tr><th scope="row">Continue in the original harness</th><td>Claude Code, DeepSeek Harness, Antigravity, Cursor CLI and Hermes can continue through their engines. OpenProgram handles Cursor editor chats itself. Gemini CLI is available as an engine without automatic history import.</td></tr>
 <tr><th scope="row">Move it to OpenProgram</th><td>Switch its Harness chip to OpenProgram; the mark goes away. What you later say in the app still arrives</td></tr>
 </tbody>
 </table>

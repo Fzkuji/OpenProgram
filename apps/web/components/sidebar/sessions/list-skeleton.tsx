@@ -8,9 +8,9 @@ const WIDTHS = ["74%", "58%", "82%", "64%", "48%", "70%"];
  *  list still loading does not read "No conversations yet". */
 export function ListSkeleton() {
   return (
-    <div className={styles.listSkeleton} aria-hidden="true">
+    <div className="flex flex-col gap-px" aria-hidden="true">
       {WIDTHS.map((width) => (
-        <div key={width} className={styles.skeletonRow}>
+        <div key={width} className="flex items-center h-(--ui-list-h) px-2 py-1.5">
           <span className={styles.skeletonBar} style={{ width }} />
         </div>
       ))}

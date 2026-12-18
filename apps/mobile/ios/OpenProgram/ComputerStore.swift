@@ -3,7 +3,7 @@ import Network
 import Security
 
 /// A computer this phone is paired with. The credential is not here: it lives in the Keychain.
-struct Computer: Codable, Identifiable, Equatable {
+struct Computer: Codable, Identifiable, Equatable, Sendable {
     static let demoID = "demo"
 
     /// The device id the computer gave this phone when it paired.
@@ -199,18 +199,30 @@ final class ComputerStore: ObservableObject {
     }
 
     nonisolated static func parse(link: String) throws -> (addresses: [String], code: String) {
-        guard let url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let first = origin(of: url),
-              let fragment = url.fragment else { throw PairingError.notALink }
-        var items = URLComponents()
-        items.percentEncodedQuery = fragment
-        let query = items.queryItems ?? []
-        guard let code = query.first(where: { $0.name == "pair" })?.value, !code.isEmpty else {
+        guard var url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw PairingError.notALink
+        }
+        // Unwrap exactly once. Never use the download site as a redemption endpoint.
+        if url.host?.lowercased() == "openprogram.io", url.path == "/pair.html" {
+            guard url.scheme == "https", url.port == nil, url.user == nil, url.password == nil,
+                  let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment,
+                  fragment.hasPrefix("link="),
+                  let raw = String(fragment.dropFirst(5)).removingPercentEncoding,
+                  let direct = URL(string: raw) else { throw PairingError.notALink }
+            url = direct
+        }
+        guard let first = origin(of: url),
+              let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment
+        else { throw PairingError.notALink }
+        let fields = fragment.split(separator: "&")
+        guard let pair = fields.first(where: { $0.hasPrefix("pair=") }),
+              let code = String(pair.dropFirst(5)).removingPercentEncoding, !code.isEmpty else {
             throw PairingError.notALink
         }
         var addresses = [first]
-        for via in query where via.name == "via" {
-            if let value = via.value, let url = URL(string: value), let extra = origin(of: url), !addresses.contains(extra) {
+        for via in fields where via.hasPrefix("via=") {
+            if let value = String(via.dropFirst(4)).removingPercentEncoding,
+               let url = URL(string: value), let extra = origin(of: url), !addresses.contains(extra) {
                 addresses.append(extra)
             }
         }
@@ -219,7 +231,8 @@ final class ComputerStore: ObservableObject {
 
     nonisolated private static func origin(of url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host, !host.isEmpty else { return nil }
+              url.user == nil, url.password == nil,
+              let host = url.host, !host.isEmpty, host.lowercased() != "openprogram.io" else { return nil }
         let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
         return url.port.map { "\(scheme)://\(formattedHost):\($0)" } ?? "\(scheme)://\(formattedHost)"
     }
@@ -295,6 +308,32 @@ final class ComputerStore: ObservableObject {
         defaults.set(currentID, forKey: "current.v1")
     }
 
+    func conversationTargets() -> AsyncStream<ComputerConnection.Target> {
+        let candidates = computers.compactMap { computer -> (Computer, String)? in
+            guard computer.id != Computer.demoID, let token = credential(for: computer.id) else { return nil }
+            return (computer, token)
+        }
+        return AsyncStream { continuation in
+            let task = Task {
+                await withTaskGroup(of: ComputerConnection.Target?.self) { group in
+                    for (computer, token) in candidates {
+                        group.addTask {
+                            guard case let .answered(origin) = await Self.firstAnswering(computer.addresses, token: token) else {
+                                return nil
+                            }
+                            return ComputerConnection.Target(computer: computer, origin: origin, token: token)
+                        }
+                    }
+                    for await target in group {
+                        if let target { continuation.yield(target) }
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     // MARK: Addresses
 
     /// Find the address the current computer answers on, local network first.
@@ -304,7 +343,9 @@ final class ComputerStore: ObservableObject {
         guard let computer = current, computer.id != Computer.demoID, let token = credential(for: computer.id) else { return }
         probing = Task { [weak self] in
             while !Task.isCancelled {
-                switch await Self.firstAnswering(computer.addresses, token: token) {
+                let result = await Self.firstAnswering(computer.addresses, token: token)
+                guard !Task.isCancelled, self?.currentID == computer.id else { return }
+                switch result {
                 case .answered(let origin):
                     if self?.address != origin { self?.address = origin }
                     // The next start begins here instead of trying each address again.
@@ -326,7 +367,7 @@ final class ComputerStore: ObservableObject {
     /// address that does not answer (home Wi-Fi while out) costs nothing.
     /// A local answer arriving within a moment of a remote one still wins:
     /// it is the faster path for every request after.
-    private static func firstAnswering(_ addresses: [String], token: String) async -> Probe {
+    nonisolated private static func firstAnswering(_ addresses: [String], token: String) async -> Probe {
         await withTaskGroup(of: (String, Probe).self) { group in
             for origin in ordered(addresses) {
                 group.addTask {

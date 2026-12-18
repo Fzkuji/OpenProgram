@@ -4,7 +4,7 @@ The site is built by ``scripts.docs_site.build`` into ``docs/_site/``. We mount 
 as static files so every page, asset, and the search index are served from the
 same single port as the rest of the web UI.
 
-Auto-rebuild: when the worker registers the route, compare the newest mtime
+Auto-rebuild: after the Worker serves its first page, compare the newest mtime
 under ``docs/`` (sources) against ``docs/_site/`` (output) and start one
 background rebuild when needed. HTTP reads never scan or rebuild the tree.
 """
@@ -132,7 +132,7 @@ def _maybe_rebuild() -> None:
     threading.Thread(target=check_and_rebuild, name="docs-mtime-check", daemon=True).start()
 
 
-def register(app) -> None:
+def register(app, *, defer_rebuild: bool = False) -> None:
     from fastapi.staticfiles import StaticFiles
 
     repo_root = _repo_root()
@@ -143,7 +143,8 @@ def register(app) -> None:
     import sys
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    _maybe_rebuild()
+    if not defer_rebuild:
+        _maybe_rebuild()
 
     # Bare /docs never reaches the mount: Mount's path regex needs the
     # trailing slash, and the SPA catch-all (registered last) fully matches

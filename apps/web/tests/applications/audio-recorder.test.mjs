@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import test, { after, afterEach } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -71,11 +71,17 @@ globalThis.fetch = async (url, init = {}) => {
 };
 
 const { useAudioRecorder, createChunkClock } = await import(pathToFileURL(join(dir, "probe.mjs")));
+// An assertion before stop must not leave a rotation timer running or affect the next case.
+afterEach(async () => {
+  const recorder = useAudioRecorder.getState();
+  if (recorder.microphones.i1?.phase === "recording") await recorder.stop("i1");
+});
 const settle = () => new Promise(resolve => setTimeout(resolve, 150)); // long enough for a chunk to hold sound
 
 test("start asks only for the microphone and keeps the worker's word on the computer's sound", async () => {
   const before = performance.now();
   const started = await useAudioRecorder.getState().start("i1", { key: "m1", tracks: ["mic", "system"], max_seconds: 600 });
+  const afterStart = performance.now();
   assert.equal(started.ok, true);
   assert.equal(asked.display, 0);
   assert.equal(asked.user.length, 1);
@@ -85,7 +91,11 @@ test("start asks only for the microphone and keeps the worker's word on the comp
   assert.equal(started.status.recording.system_audio_reason, "permission");
   const microphone = useAudioRecorder.getState().microphones.i1;
   assert.equal(microphone.phase, "recording");
-  assert.ok(microphone.startedAt <= performance.timeOrigin + before - 1200 + 50, "the page counts from the worker's start");
+  // The worker's elapsed time is applied when its response arrives. The
+  // request itself may take more than a scheduling slice on a busy runner.
+  assert.ok(microphone.startedAt >= performance.timeOrigin + (before - 1200));
+  assert.ok(microphone.startedAt <= performance.timeOrigin + (afterStart - 1200),
+    "the page counts from the worker's start");
 
   await settle();
   await useAudioRecorder.getState().stop("i1");

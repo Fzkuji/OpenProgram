@@ -102,6 +102,9 @@ _STRIPPED_RESPONSE_HEADERS = frozenset(
 )
 
 
+_AMBIGUOUS_SESSION = ""
+
+
 def resolve_remote_http_target(
     path: str,
     query_items: list[tuple[str, str]],
@@ -115,13 +118,24 @@ def resolve_remote_http_target(
     if path in _LOCAL_ONLY_PATHS or path.startswith(_LOCAL_ONLY_PREFIXES):
         return None
 
+    session_match = _SESSION_PATH_RE.match(path)
+    refs = [unquote(session_match.group(1))] if session_match else []
+    refs.extend(value for key, value in query_items if key in ("session_id", "conversation_session_id"))
+    if isinstance(body_json, dict):
+        refs.extend(body_json.get(key) for key in ("session_id", "conversation_session_id"))
+    refs.append(session_header.strip() if isinstance(session_header, str) else None)
+    from .forward import _is_local
+
+    if any(isinstance(sid, str) and links.ambiguous(sid) and not _is_local(sid) for sid in refs):
+        return _AMBIGUOUS_SESSION, path, query_items, body_json
+
     machine_id: str | None = None
     rewritten_path = path
 
     def _session_owner(sid: str) -> str | None:
-        return links.owner_of(sid) or mesh_bridge.mesh_owner_of(sid)
+        owner = links.owner_of(sid) or mesh_bridge.mesh_owner_of(sid)
+        return None if owner is not None and _is_local(sid) else owner
 
-    session_match = _SESSION_PATH_RE.match(path)
     if session_match is not None:
         raw_sid = unquote(session_match.group(1))
         if raw_sid not in _IGNORED_SESSION_SEGMENTS:
@@ -227,6 +241,9 @@ async def forward_http_request(
     body: bytes,
 ) -> Response:
     """Forward an authenticated HTTP request to a paired remote machine's Worker."""
+    if machine_id == _AMBIGUOUS_SESSION:
+        return JSONResponse({"detail": "Session ID is shared by multiple computers."}, status_code=409)
+
     from openprogram.host.machines import get_machine
     from openprogram.host.machines.peer import _trust_env, credential, is_paired
 

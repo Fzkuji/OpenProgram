@@ -1243,6 +1243,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
         async def _deferred_warm():
             if not await _after_first_page(first_page.FALLBACK_SECONDS, first_page.WARM_SETTLE_SECONDS):
                 return
+            # A stale source checkout would otherwise start its docs build
+            # (including Pygments) before the server even binds its port.
+            await asyncio.to_thread(_routes_docs._maybe_rebuild)
             await _start_plugin_autoupdate()
             await _start_release_check()
             try:
@@ -1307,7 +1310,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.frontend import watch_frontend
             from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
             from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
-            from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_changed
+            from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_external_changes
             from openprogram.runtime.conversation.process_notices import run_exit_notices
             from openprogram.runtime.harnesses import archive_sync
             from openprogram.runtime.jobs.notices import run_job_notices
@@ -1335,7 +1338,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     checkpoint_stop,
                     lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}}))),
                 lambda: follow_app_conversations(
-                    checkpoint_stop, broadcast_sessions_changed, publish_app_activity,
+                    checkpoint_stop, broadcast_external_changes, publish_app_activity,
                     on_projects_changed=projects_changed),
                 lambda: run_auto_archive_loop(checkpoint_stop),
                 lambda: run_search_index_backfill_loop(checkpoint_stop),
@@ -1821,7 +1824,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     # /docs — static design-documentation site (built into docs/_site/)
     from openprogram.interfaces.server.routes import docs as _routes_docs
-    _routes_docs.register(app)
+    _routes_docs.register(app, defer_rebuild=True)
 
     from openprogram.state.backend_adapter import distributed_coordination_enabled
 

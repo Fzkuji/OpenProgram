@@ -221,8 +221,12 @@ def summarize(path: Path, titles: Optional[dict[str, str]] = None) -> Optional[C
     )
 
 
-def parse(path: Path, titles: Optional[dict[str, str]] = None) -> ExternalSession:
-    session = ExternalSession(agent=CODEX, source_id=path.stem, path=path)
+class CodexSession(ExternalSession):
+    rolled_back = False
+
+
+def parse(path: Path, titles: Optional[dict[str, str]] = None) -> CodexSession:
+    session = CodexSession(agent=CODEX, source_id=path.stem, path=path)
     turn: Optional[Turn] = None
     pending: dict[str, ToolBlock] = {}
     model = ""
@@ -234,6 +238,15 @@ def parse(path: Path, titles: Optional[dict[str, str]] = None) -> ExternalSessio
         if kind == "session_meta":
             session.source_id = str(payload.get("id") or session.source_id)
             session.cwd = payload.get("cwd") or session.cwd
+            continue
+        if kind == "event_msg" and payload.get("type") == "thread_rolled_back":
+            count = payload.get("num_turns")
+            if type(count) is int and count > 0:
+                session.rolled_back = True
+                del session.turns[-count:]
+                turn = None
+                turn_id = None
+                pending.clear()
             continue
         if kind == "turn_context":
             model = payload.get("model") or model

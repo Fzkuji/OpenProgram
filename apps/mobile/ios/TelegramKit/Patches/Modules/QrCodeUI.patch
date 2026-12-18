@@ -14,7 +14,7 @@ else differs from Telegram's file.
 +    guard let url = URL(string: code), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", let fragment = url.fragment else {
 +        return false
 +    }
-+    return fragment.hasPrefix("pair=") || fragment.contains("&pair=")
++    return (url.host == "openprogram.io" && url.path == "/pair.html" && fragment.hasPrefix("link=")) || fragment.hasPrefix("pair=") || fragment.contains("&pair=")
 +}
 +
  private func parseAuthTransferUrl(_ url: URL) -> Data? {

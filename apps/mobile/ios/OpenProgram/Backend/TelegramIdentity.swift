@@ -104,8 +104,8 @@ final class TelegramIdentity {
         try? FileManager.default.removeItem(atPath: rootPath)
     }
 
-    init() {
-        self.url = TelegramIdentity.file
+    init(persistent: Bool = true) {
+        self.url = persistent ? TelegramIdentity.file : nil
         if let folder = self.url?.deletingLastPathComponent() {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }

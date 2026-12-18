@@ -39,7 +39,7 @@
 </tbody>
 </table>
 <p class="note">The worker runner imports channels and speech before its job dispatcher starts, the Server when it loads, a CLI turn before running tools in process.</p>
-<p>Only composition roots import an interface: <code translate="no">openprogram/__main__.py</code> runs the CLI; <code translate="no">openprogram/operations/worker/runner.py</code> starts the Server, its runtime and frontend. The <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_core_interface_imports.py">core interface import contract</a> scans every module, function-local and string imports included.</p>
+<p>Only composition roots import an interface: <code translate="no">openprogram/__main__.py</code> runs the CLI or starts the desktop Worker directly; <code translate="no">openprogram/operations/worker/runner.py</code> starts the Server, its runtime and frontend. The <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_core_interface_imports.py">core interface import contract</a> scans every module, function-local and string imports included.</p>
 
 <details>
 <summary>Logic that lives in the core and the Server imports</summary>

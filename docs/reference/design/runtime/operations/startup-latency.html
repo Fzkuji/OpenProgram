@@ -11,12 +11,14 @@
 </ol>
 <p class="note">Code: <code translate="no">interfaces/server/prewarm.py</code>; <code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>; <code translate="no">operations/worker/handover.py</code>; <code translate="no">interfaces/cli/commands/providers/parser.py</code>; <code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>; <code translate="no">models/auth/store.py</code> <code translate="no">list_pools</code>; <code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>. Tests: <code translate="no">tests/component/core/test_startup_latency.py</code>, <code translate="no">tests/component/worker/test_worker_handover.py</code>.</p>
 
+<p>The desktop launcher starts the Worker directly with <code translate="no">python -m openprogram worker run</code>, preserving runtime selection, environment and UTF-8 initialization. Commands with options still use the CLI parser.</p>
+
 <h2 id="measured">What was measured</h2>
 <p>A fresh trial Worker per round (<code translate="no">OPENPROGRAM_TRIAL=1</code>, own data directory, port and fake model), the code before and after the change in alternating rounds. Load average was 50 to 115, so single runs vary twofold; figures are medians of 12 TUI starts and 5 Worker starts per tree.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Path</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Cause</th></tr></thead>
 <tbody>
-<tr><th scope="row">Building the CLI parser</th><td>0.2–0.27 s with a cached catalogue; 2.6 s without one</td><td>0.09 s</td><td><code translate="no">providers/parser.py</code> imported <code translate="no">providers/keys.py</code> for its arguments, which imported <code translate="no">models.listing</code> and read the models.dev catalogue, fetching it when no cache existed. Every command builds the whole parser</td></tr>
+<tr><th scope="row">Building the CLI parser</th><td>0.2–0.27 s with a cached catalogue; 2.6 s without one</td><td>0.09 s</td><td><code translate="no">providers/parser.py</code> imported <code translate="no">providers/keys.py</code> for its arguments, which imported <code translate="no">models.listing</code> and read the models.dev catalogue, fetching it when no cache existed. Regular CLI commands build the whole parser</td></tr>
 <tr><th scope="row">First-run check</th><td>Read the catalogue for every known provider</td><td>Checks the profile’s credential pools</td><td><code translate="no">store.list_pools()</code> includes imported and shared company keys when deciding whether to show setup. Initial credential capture uses the <a href="../../providers/auth/api-key-resolution-unification.html">local catalogue</a>.</td></tr>
 <tr><th scope="row">TUI: CLI to Node spawn, Worker running</th><td>2.2 s</td><td>1.2 s</td><td>The two items above</td></tr>
 <tr><th scope="row">TUI first frame, Worker running</th><td>3.2 s</td><td>2.0 s</td><td>Node and Ink rendering after the spawn is unchanged</td></tr>

@@ -610,3 +610,21 @@ def test_deleting_a_task_is_logged_and_the_list_before_it_is_kept(scheduler_env,
     assert service.list_tasks() == []
     kept = task_store._load(str(schedule) + task_store.PREVIOUS_SUFFIX)
     assert [row["id"] for row in kept] == [task["id"]]
+
+
+def test_a_fired_one_time_task_reports_what_became_of_it(scheduler_env):
+    from openprogram.runtime.scheduler import service, task_runs, worker
+
+    run_at = "2026-11-07T15:30:00+08:00"
+    due = datetime.fromisoformat(run_at).timestamp()
+    task = {"id": "once0001", "type": "once", "run_at": run_at, "enabled": True}
+    assert service.once_result(task) is None, "it has not fired"
+    assert service.once_result({**task, "type": "recurring"}) is None
+
+    worker._save_state({"once0001": {"last_fired_minute": "2026-11-07T15:30"}})
+    assert service.once_result(task) == {"status": None}, "a reminder records no run"
+
+    task_runs.record("once0001", task_runs.FAILED, "earlier time", now=due - 60)
+    assert service.once_result(task) == {"status": None}, "a run of an earlier time is not this one's"
+    task_runs.record("once0001", task_runs.FAILED, "broke", now=due + 5)
+    assert service.once_result(task) == {"status": "failed"}

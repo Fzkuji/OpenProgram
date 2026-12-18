@@ -115,6 +115,16 @@ test("the frame that opens a passage after a tool call puts a blank line in the 
   assert.deepEqual(more.rows.r.blocks.map((block) => block.text), ["before", undefined, "after"]);
 });
 
+test("text that takes the place of a waiting steer starts a block of its own, and the steer is drawn once", () => {
+  const tool = { type: "tool", id: "c1", tool_call_id: "c1" };
+  const steer = (index) => ({ type: "steering", id: "steering:s", index, message_id: "s", text: "change course" });
+  const start = view(row("r", { content: "", status: "streaming", blocks: [tool, steer(1)] }));
+  const typed = applyTextFrame(start, textFrame(0, "found", { itemId: "text:1", itemIndex: 1 }));
+  assert.deepEqual(typed.rows.r.blocks[1], { type: "text", id: "text:1", text: "found" });
+  const moved = applyTranscriptChanges(typed, [{ kind: "item_upsert", turnId: "t", rowId: "r", list: "blocks", item: steer(2), index: 2 }], context(["t"]));
+  assert.deepEqual(moved.rows.r.blocks.map((block) => block.type), ["tool", "text", "steering"]);
+});
+
 test("a frame past the block's end asks for a read and writes nothing", () => {
   const start = view(row("r", { content: "", blocks: [], status: "streaming" }));
   const result = applyTextFrame(start, textFrame(5, "late"));

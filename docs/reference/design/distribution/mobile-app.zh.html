@@ -132,7 +132,10 @@
 <p class="note">编号存在一个文件里（<code translate="no">TelegramIdentity</code>）：项目的论坛编号、对话的话题编号、消息的编号跨启动不变，Telegram 的数据库因此一直有效。按另一种编号方式写下的文件会和 Telegram 的数据库一起丢掉，手机重新从电脑读取。</p>
 
 <h2 id="pairing">配对和地址</h2>
-<p>唯一不是 Telegram 的界面是配对，Telegram 没有对应的东西。没有配对电脑时，它盖在 Telegram 的窗口上。</p>
+<p>没有配对电脑时，App 显示配对界面。在电脑上选择“添加手机或平板”。iOS 系统相机和应用内扫描器读取同一个二维码。系统相机通过通用链接打开 App，确认目标地址后配对。</p>
+<p>若系统打开安装页，请按 TestFlight 邀请说明安装，再扫描最新的二维码。安装页不登录电脑。</p>
+<p>配对码和所有候选地址放在 <code translate="no">https://openprogram.io/pair.html</code> 的 URL 片段内。网站请求不包含片段。发布时需要同时提供 <code translate="no">/.well-known/apple-app-site-association</code> 和签名中启用了关联域名的 iOS 应用。</p>
+<p>“全部会话”按更新时间显示已配对电脑的对话，并标注来源设备。查看历史、发文字和停止生成都使用来源连接。附件和审批仍在原聊天界面处理。来源电脑需要保持在线。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时刻</th><th scope="col">App 做什么</th></tr></thead>
 <tbody>
@@ -140,7 +143,7 @@
 <tr><th scope="row">兑换</th><td>不带 <code translate="no">Origin</code> 的 <code translate="no">POST /api/auth/pair</code> 返回 <code translate="no">{"device_id","token"}</code>，不是 cookie</td></tr>
 <tr><th scope="row">凭证</th><td>就是<a href="../ui/remote-web-access.zh.html#paired-devices">配对设备</a>的设备凭证：兑换一次，在 设置 → 设备 里吊销，闲置 30 天后失效。存在钥匙串里，首次解锁后才可读</td></tr>
 <tr><th scope="row">选地址</th><td>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方）。App 同时向每个地址请求 <code translate="no">/api/auth/session</code>，用第一个应答的；本地地址只要比远程晚不超过 300ms 仍然优先。不需要人来选地址</td></tr>
-<tr><th scope="row">WebSocket</th><td>一条连到 <code translate="no">/ws</code> 的 socket 承载全部内容。凭证放在握手的子协议里：<code translate="no">APP_BEARER_PREFIX</code> 加凭证，和 <code translate="no">APP_SUBPROTOCOL</code> 并列（都在 <code translate="no">openprogram/interfaces/server/owner_auth.py</code>）</td></tr>
+<tr><th scope="row">WebSocket</th><td>每个直连来源独立连接到 <code translate="no">/ws</code>。凭证放在握手的子协议里：<code translate="no">APP_BEARER_PREFIX</code> 加凭证，和 <code translate="no">APP_SUBPROTOCOL</code> 并列（都在 <code translate="no">openprogram/interfaces/server/owner_auth.py</code>）</td></tr>
 <tr><th scope="row">网络变化或回到 App</th><td>先用上次应答的地址，重新探测；失败就换下一个地址重试，绝不显示成登录问题</td></tr>
 <tr><th scope="row">启动</th><td>Telegram 立刻显示它数据库里的内容，再显示变化</td></tr>
 </tbody>

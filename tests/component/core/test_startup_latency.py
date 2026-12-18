@@ -87,3 +87,40 @@ def test_registering_the_providers_loads_no_adapter_module():
 
     assert not {entry.module for entry in STREAMS.values()} & loaded
     assert not {"httpx", "openai", "anthropic", "google.genai", "boto3"} & loaded
+
+
+def test_packaged_worker_skips_the_cli_but_preserves_startup():
+    from pathlib import Path
+
+    # Replace the actual worker in a clean interpreter. No profile or server is started.
+    code = """
+import runpy, sys
+from openprogram.host._platform import runtime_layout
+from openprogram.operations import worker
+from openprogram.operations.worker import lifecycle
+calls = []
+runtime_layout.apply_base_environment = lambda: calls.append('base')
+lifecycle.use_named_runtime_for_cli = lambda: calls.append('identity')
+worker.run_foreground = lambda: calls.append('run') or 17
+sys.argv = ['openprogram', 'worker', 'run']
+try:
+    runpy.run_module('openprogram', run_name='__main__')
+except SystemExit as exc:
+    assert exc.code == 17
+else:
+    raise AssertionError('missing exit status')
+assert calls == ['base', 'identity', 'run']
+assert 'openprogram.interfaces.cli.application' not in sys.modules
+assert 'httpx._main' in sys.modules and sys.modules['httpx._main'] is None
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[3], check=True)
+
+
+def test_worker_defers_source_docs_check_until_after_startup(monkeypatch):
+    from openprogram.interfaces.server.routes import docs
+    from openprogram.interfaces.server.server import create_app
+
+    checks = []
+    monkeypatch.setattr(docs, "_maybe_rebuild", lambda: checks.append("docs"))
+    create_app(port=1)
+    assert checks == []

@@ -138,6 +138,29 @@ test("row actions carry the task's name and a pause PATCHes enabled", async () =
   await view.unmount();
 });
 
+test("a one-time task that has fired shows how it ended, is not counted as active and cannot be paused", async () => {
+  const once = { type: "once", enabled: true, run_at: "2026-11-07T15:30:00+08:00", memory_refs: [] };
+  stubFetch([
+    ["/api/scheduler/tasks", () => json(200, [
+      { ...once, id: "1", title: "Broken", prompt: "p", once_result: { status: "failed" } },
+      { ...once, id: "2", title: "Reminded", reminder: "r", once_result: { status: null } },
+      { ...once, id: "3", title: "Waiting", prompt: "p", run_at: "2099-01-01T00:00:00Z" },
+    ])],
+    ["/api/memory/refs", () => json(200, [])],
+  ]);
+  const view = await render(h(SchedulerPage));
+  await view.act(settle);
+  const row = (title) => [...view.container.querySelectorAll("button")].find((el) => el.textContent.includes(title)).textContent;
+  assert.match(row("Broken"), /Failed/);
+  assert.match(row("Reminded"), /Ran/);
+  assert.match(row("Waiting"), /Active/);
+  assert.match(view.container.textContent, /1 of 3 active/);
+  assert.equal(button(view.container, "Pause Broken"), undefined);
+  assert.equal(button(view.container, "Pause Reminded"), undefined);
+  assert.ok(button(view.container, "Pause Waiting"));
+  await view.unmount();
+});
+
 test("the List and Calendar switch sits at the end of the type row, and the tab count follows the list", async () => {
   stubFetch([
     ["/api/scheduler/tasks", () => json(200, [])],

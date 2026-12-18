@@ -164,3 +164,35 @@ def test_frames_from_there_reach_the_page_but_not_the_other_workers_own(quiet, m
 def test_this_worker_says_it_can_be_listed_from_elsewhere():
     from openprogram.interfaces.server.handshake import REMOTE_CAPABILITY, server_identity
     assert REMOTE_CAPABILITY in server_identity()["capabilities"]
+
+
+def test_pairing_retries_only_a_final_connection_timeout(monkeypatch):
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            raise httpx.ConnectTimeout("not yet connected")
+        return httpx.Response(200, json={"device_id": "device", "token": "token"})
+
+    monkeypatch.setattr(peer.here, "is_this_computer", lambda host: False)
+    monkeypatch.setattr(httpx, "post", post)
+    assert peer.redeem("https://studio.tail1.ts.net/#pair=c0de")["device_id"] == "device"
+    assert len(calls) == 2
+
+
+def test_pairing_reports_each_route_without_the_link_or_retrying_a_read(monkeypatch):
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        raise httpx.ReadTimeout("do not echo c0de")
+
+    monkeypatch.setattr(peer.here, "is_this_computer", lambda host: False)
+    monkeypatch.setattr(httpx, "post", post)
+    routes = ["http://192.168.1.20:18100", "https://studio.tail1.ts.net"]
+    with pytest.raises(peer.PairingError) as caught:
+        peer.redeem(peer.build_link(routes, "c0de"))
+    assert len(calls) == 2
+    assert all(route in str(caught.value) for route in routes)
+    assert "c0de" not in str(caught.value)

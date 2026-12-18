@@ -71,7 +71,10 @@ assert.match(chatCss.slice(chatCss.indexOf(".message-content code {"), chatCss.i
 // ── Timestamps and actions appear together on hover or keyboard focus,
 // always on touch; the footer sits one reply gap below the body.
 assert.match(chatCss, /\.message-actions\s*\{[^}]*opacity:\s*0/s);
-assert.match(chatCss, /\.message:hover \.message-actions,\s*\.attach-card:hover \.message-actions,\s*\.message-actions:focus-within(?:,\s*[^,{]+)*\s*\{[^}]*opacity:\s*1/s);
+// A message sent during a run is drawn inside the reply: a hover shows the
+// hovered message's own row, never every row under it.
+assert.doesNotMatch(chatCss, /\.message:hover \.message-actions/);
+assert.match(chatCss, /\.message:hover > \.message-actions-footer \.message-actions,\s*\.attach-card:hover \.message-actions,\s*\.message-actions:focus-within(?:,\s*[^,{]+)*\s*\{[^}]*opacity:\s*1/s);
 assert.doesNotMatch(chatCss, /\.message \.message-actions-footer \.message-actions\s*\{[^}]*opacity:\s*1/s);
 assert.match(chatCss, /@media\s*\(hover:\s*none\)[\s\S]*\.message \.message-actions,[\s\S]*\.attach-card \.message-actions[\s\S]*opacity:\s*1/);
 assert.match(executionCss, /@media\s*\(hover:\s*none\)[\s\S]*\.runtime-card-host \.message-actions,[\s\S]*\.tl-step-act[\s\S]*opacity:\s*1/);

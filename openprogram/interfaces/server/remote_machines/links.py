@@ -32,10 +32,9 @@ _log = logging.getLogger(__name__)
 
 #: Seconds between attempts while a machine cannot be reached.
 RETRY_SECONDS = 5.0
-#: Graceful stale-while-reconnecting window before clearing cached peer catalogs.
-FORGET_GRACE_SECONDS = 25.0
 #: Seconds a burst of change notices waits before the lists are asked for again.
 REFRESH_DELAY_SECONDS = 0.4
+RECONCILE_SECONDS = 60.0
 #: Frames from the other computer that mean its lists changed and need a re-ask.
 CHANGE_FRAMES = frozenset({
     "sessions_list", "projects_changed", "session_alias_changed",
@@ -49,6 +48,9 @@ _sessions: dict[str, list[dict]] = {}
 _projects: dict[str, list[dict]] = {}
 # conversation id -> machine id, for conversations listed or created there
 _owner: dict[str, str] = {}
+# Bare IDs can refer to independent records imported on multiple computers.
+_seen_owner: dict[str, str] = {}
+_ambiguous_ids: set[str] = set()
 # execution id / command id -> machine id, for remote execution & steer routing
 _execution_owner: dict[str, str] = {}
 _command_owner: dict[str, str] = {}
@@ -78,10 +80,22 @@ def owner_of(session_id: Any) -> str | None:
         return _owner.get(str(session_id or ""))
 
 
+def ambiguous(session_id: str) -> bool:
+    """Remember conflicts even after one peer goes away, for tabs already open."""
+    with _lock:
+        return session_id in _ambiguous_ids
+
+
+def _note_owner(session_id: str, machine_id: str) -> None:
+    if _seen_owner.setdefault(session_id, machine_id) != machine_id:
+        _ambiguous_ids.add(session_id)
+
+
 def claim(session_id: str, machine_id: str) -> None:
     """A conversation created on ``machine_id`` from here lives there from its first frame."""
     if session_id:
         with _lock:
+            _note_owner(session_id, machine_id)
             _owner.setdefault(session_id, machine_id)
 
 
@@ -124,10 +138,11 @@ def remote_session_rows(local_ids: set[str]) -> list[dict]:
     """Every connected machine's conversation rows, marked with the machine; a local id wins."""
     with _lock:
         snapshot = {machine_id: list(rows) for machine_id, rows in _sessions.items()}
+        blocked = _ambiguous_ids.copy()
     rows: list[dict] = []
     for machine_id, items in snapshot.items():
         for row in items:
-            if isinstance(row, dict) and row.get("id") and row["id"] not in local_ids:
+            if isinstance(row, dict) and row.get("id") and row["id"] not in local_ids and row["id"] not in blocked:
                 rows.append({**row, "machine_id": machine_id})
     return rows
 
@@ -136,12 +151,13 @@ def remote_projects(local_session_ids: set[str]) -> list[dict]:
     """Every connected machine's projects, under ids of their own and marked with the machine."""
     with _lock:
         snapshot = {machine_id: list(items) for machine_id, items in _projects.items()}
+        blocked = _ambiguous_ids.copy()
     projects: list[dict] = []
     for machine_id, items in snapshot.items():
         for project in items:
             if not isinstance(project, dict) or not project.get("id"):
                 continue
-            ids = [sid for sid in project.get("session_ids") or [] if sid not in local_session_ids]
+            ids = [sid for sid in project.get("session_ids") or [] if sid not in local_session_ids and sid not in blocked]
             projects.append({
                 **project,
                 "id": project_key(machine_id, str(project["id"])),
@@ -203,6 +219,8 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
     with _lock:
         if kind == "sessions":
             clean = [row for row in items if isinstance(row, dict) and row.get("id") and not row.get("machine_id")]
+            if _sessions.get(machine_id) == clean:
+                return
             prev_ids = {
                 str(r["id"]) for r in (_sessions.get(machine_id) or ())
                 if isinstance(r, dict) and r.get("id")
@@ -213,8 +231,12 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
                 if _owner.get(sid) == machine_id:
                     _owner.pop(sid, None)
             for row in clean:
-                _owner[str(row["id"])] = machine_id
+                sid = str(row["id"])
+                _note_owner(sid, machine_id)
+                _owner.setdefault(sid, machine_id)
         else:
+            if _projects.get(machine_id) == items:
+                return
             _projects[machine_id] = items
     try:
         from openprogram.state.mesh_state import get_mesh_state_store
@@ -235,7 +257,8 @@ def _apply_remote_session_updated(machine_id: str, data: dict) -> None:
         return
     patched = {**data, "machine_id": machine_id}
     with _lock:
-        _owner[sid] = machine_id
+        _note_owner(sid, machine_id)
+        _owner.setdefault(sid, machine_id)
         rows = _sessions.setdefault(machine_id, [])
         for idx, row in enumerate(rows):
             if isinstance(row, dict) and row.get("id") == sid:
@@ -243,9 +266,13 @@ def _apply_remote_session_updated(machine_id: str, data: dict) -> None:
                 break
         else:
             rows.append(patched)
+        blocked = sid in _ambiguous_ids
+    if blocked:
+        _lists_changed()
+        return
     try:
         from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "session_updated", "data": patched}, default=str))
+        _s._broadcast(json.dumps({"type": "session_updated", "data": patched, "machine_id": machine_id}, default=str))
     except Exception:
         _log.debug("remote session_updated broadcast failed", exc_info=True)
 
@@ -261,7 +288,7 @@ def _apply_remote_session_deleted(machine_id: str, session_id: str) -> None:
             _owner.pop(session_id, None)
     try:
         from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}, default=str))
+        _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id, "machine_id": machine_id}, default=str))
     except Exception:
         _log.debug("remote session_deleted broadcast failed", exc_info=True)
 
@@ -287,7 +314,8 @@ def _apply_remote_batch_updated(machine_id: str, data: dict) -> None:
                     rows[idx] = {**row, **patch}
     try:
         from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "sessions_batch_updated", "data": {"ids": ids, "patch": patch}}, default=str))
+        _s._broadcast(json.dumps({"type": "sessions_batch_updated", "data": {"ids": ids, "patch": patch},
+                                 "machine_id": machine_id}, default=str))
     except Exception:
         _log.debug("remote sessions_batch_updated broadcast failed", exc_info=True)
 
@@ -306,7 +334,8 @@ def _apply_remote_batch_deleted(machine_id: str, data: dict) -> None:
                 _owner.pop(sid, None)
     try:
         from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "sessions_batch_deleted", "data": {"session_ids": ids}}, default=str))
+        _s._broadcast(json.dumps({"type": "sessions_batch_deleted", "data": {"session_ids": ids},
+                                 "machine_id": machine_id}, default=str))
     except Exception:
         _log.debug("remote sessions_batch_deleted broadcast failed", exc_info=True)
 
@@ -469,13 +498,17 @@ def _note(machine, ok: bool, message: str = "") -> None:
 async def _session(machine_id: str, socket) -> None:
     """Read one connection until it closes: lists in, change notices answered with a new ask."""
     from openprogram.interfaces.server.handshake import REMOTE_CAPABILITY
+    from .forward import _is_local
 
     pending: asyncio.TimerHandle | None = None
     loop = asyncio.get_running_loop()
     ready = False
+    reconcile: asyncio.Task | None = None
 
     async def ask() -> None:
-        await socket.send(json.dumps({"action": "list_sessions", "local_only": True}))
+        # Omit the cursor and limit to request the complete catalog (the
+        # paginated sidebar broadcasts are only invalidation notices).
+        await socket.send(json.dumps({"action": "list_sessions", "local_only": True, "include_archived": True}))
         await socket.send(json.dumps({"action": "list_projects", "local_only": True}))
 
     def ask_later() -> None:
@@ -486,6 +519,15 @@ async def _session(machine_id: str, socket) -> None:
                 pending = None
                 run_in_background(ask(), what="asking a remote machine for its lists")
             pending = loop.call_later(REFRESH_DELAY_SECONDS, fire)
+
+    async def reconcile_lists() -> None:
+        try:
+            while True:
+                await asyncio.sleep(RECONCILE_SECONDS)
+                await ask()
+        except Exception:
+            # Let the reader exit and the normal reconnect path take over.
+            await _close_quietly(socket)
 
     async def _iter_frames():
         try:
@@ -524,14 +566,21 @@ async def _session(machine_id: str, socket) -> None:
                     if machine is not None:
                         _note(machine, False, NEEDS_UPDATE)
                     return
+                if ready:
+                    continue
                 ready = True
+                reconcile = asyncio.create_task(reconcile_lists())
                 if machine is not None:
                     _note(machine, True, route_of(machine_id))
                 await ask()
             elif not ready:
                 continue
+            elif frame.get("machine_id"):
+                # A paired Worker may itself be showing this event from a peer.
+                continue
             elif kind == "sessions_list" and isinstance(frame.get("data"), list):
-                if frame.get("broadcast") or frame.get("has_more") or frame.get("include_archived") is False:
+                if (frame.get("broadcast") or frame.get("append") or frame.get("has_more")
+                        or frame.get("include_archived") is False or frame.get("local_only") is False):
                     ask_later()
                 else:
                     _store(machine_id, "sessions", [row for row in frame["data"] if isinstance(row, dict)])
@@ -539,28 +588,66 @@ async def _session(machine_id: str, socket) -> None:
                 projects = (frame.get("data") or {}).get("projects")
                 if isinstance(projects, list):
                     _store(machine_id, "projects", [p for p in projects if isinstance(p, dict)])
+            elif kind == "external_transcript_changed" and isinstance(frame.get("data"), dict):
+                from openprogram.interfaces.server import server as _s
+
+                data = frame["data"]
+                advertised = data.get("session_ids")
+                if not isinstance(advertised, list):
+                    advertised = [data.get("session_id")]
+                with _lock:
+                    owned = {row["id"] for row in _sessions.get(machine_id, [])}
+                ids = [sid for sid in advertised if isinstance(sid, str) and sid in owned
+                       and not ambiguous(sid) and owner_of(sid) == machine_id]
+                if ids:
+                    ids = await asyncio.to_thread(lambda candidates: [sid for sid in candidates if not _is_local(sid)], ids)
+                    if ids:
+                        for sid in dict.fromkeys(ids):
+                            _s._broadcast(json.dumps({"type": kind, "machine_id": machine_id,
+                                                      "data": {"session_id": sid, "session_ids": [sid]}}))
             elif kind == "session_updated" and isinstance(frame.get("data"), dict):
-                _apply_remote_session_updated(machine_id, frame["data"])
+                data = frame["data"]
+                sid = data.get("id")
+                if isinstance(sid, str) and not data.get("machine_id") and not await asyncio.to_thread(_is_local, sid):
+                    _apply_remote_session_updated(machine_id, data)
             elif kind == "session_deleted":
-                _apply_remote_session_deleted(machine_id, str(frame.get("session_id") or ""))
-            elif kind == "sessions_batch_updated" and isinstance(frame.get("data"), dict):
-                _apply_remote_batch_updated(machine_id, frame["data"])
-            elif kind == "sessions_batch_deleted" and isinstance(frame.get("data"), dict):
-                _apply_remote_batch_deleted(machine_id, frame["data"])
+                sid = frame.get("session_id")
+                if isinstance(sid, str) and not ambiguous(sid) and not await asyncio.to_thread(_is_local, sid):
+                    _apply_remote_session_deleted(machine_id, sid)
+            elif kind in {"sessions_batch_updated", "sessions_batch_deleted"} and isinstance(frame.get("data"), dict):
+                data = dict(frame["data"])
+
+                def remote_id(sid: Any) -> bool:
+                    return isinstance(sid, str) and not ambiguous(sid) and not _is_local(sid)
+
+                def remove_local_ids(data: dict) -> None:
+                    for key in ("ids", "session_ids"):
+                        if isinstance(data.get(key), list):
+                            data[key] = [sid for sid in data[key] if remote_id(sid)]
+                    if isinstance(data.get("items"), list):
+                        data["items"] = [item for item in data["items"]
+                                         if isinstance(item, dict) and remote_id(item.get("id"))]
+
+                await asyncio.to_thread(remove_local_ids, data)
+                if kind == "sessions_batch_updated":
+                    _apply_remote_batch_updated(machine_id, data)
+                else:
+                    _apply_remote_batch_deleted(machine_id, data)
             elif kind in CHANGE_FRAMES:
                 ask_later()
     finally:
         if pending is not None:
             pending.cancel()
+        if reconcile is not None:
+            reconcile.cancel()
+            await asyncio.gather(reconcile, return_exceptions=True)
 
 
 async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> None:
     import random
-    import time as _time
     from openprogram.host.machines.peer import credential
 
     retry_attempt = 0
-    disconnected_since: float | None = None
     while not stop.is_set():
         machine = _machine(machine_id)
         if machine is None:
@@ -574,15 +661,12 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
                 with _lock:
                     _route[machine_id] = route
                 retry_attempt = 0
-                disconnected_since = None
                 try:
                     async with socket:
                         await _session(machine_id, socket)
                     reason = "the connection closed"
                 except Exception as exc:
                     reason = f"{route}: {exc.__class__.__name__}"
-                if disconnected_since is None:
-                    disconnected_since = _time.monotonic()
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if status in (401, 403):
@@ -590,8 +674,6 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
                     reason = "the other computer revoked this one; pair again"
                 else:
                     reason = f"{exc.__class__.__name__}: {exc}"
-                if disconnected_since is None:
-                    disconnected_since = _time.monotonic()
         else:
             revoked = True
 
@@ -599,7 +681,7 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
         if machine is None:
             _forget(machine_id)
             return
-        if revoked or (disconnected_since is not None and (_time.monotonic() - disconnected_since) >= FORGET_GRACE_SECONDS):
+        if revoked:
             _forget(machine_id)
         _note(machine, False, reason)
         wake.clear()
@@ -672,7 +754,6 @@ async def run_remote_machines(stop: asyncio.Event) -> None:
 
 
 __all__ = [
-    "FORGET_GRACE_SECONDS",
     "claim",
     "claim_command",
     "claim_execution",

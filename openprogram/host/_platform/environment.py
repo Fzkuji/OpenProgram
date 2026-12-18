@@ -8,6 +8,27 @@ import sys as _sys
 from openprogram.host._platform import processes
 
 
+def ensure_utf8_stdio() -> None:
+    """Force ``sys.stdout`` / ``sys.stderr`` to UTF-8 with replacement.
+
+    On Windows the console defaults to ``cp1252`` (or ``gbk``, depending
+    on locale) — both unable to encode the chat content that flows
+    through our ``print`` -based ``_log``. Non-ASCII traffic (Chinese
+    queries, em-dashes, …) raises ``UnicodeEncodeError`` mid-handler and
+    bubbles out as a 500. ``errors='replace'`` is intentionally lossy —
+    logs are diagnostic, not data: better a "?" placeholder than a
+    crashed request.
+
+    No-op on POSIX (stdout already utf-8) and on Python builds that
+    don't expose ``reconfigure``.
+    """
+    for stream in (_sys.stdout, _sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, OSError):
+            pass
+
+
 def can_open_browser() -> bool:
     """Whether an automatic browser launch is meaningful on this host.
 

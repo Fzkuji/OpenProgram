@@ -10,11 +10,6 @@
 
 /* A consumed input interrupts this reply's content column. The independent
    user node keeps its usual right alignment and action controls, lined up
-   with every other user bubble. */
-.steering-input { margin: 12px 0; }
-.steering-input .message.user > .message-actions-footer {
-  padding-left: 0;
-  justify-content: flex-end;
-  margin-top: 8px;
-  flex-wrap: wrap;
-}
+   with every other user bubble. The column's own gap and the message's
+   padding space it as any user message between two replies; it adds none. */
+.steering-input { margin: 0; }

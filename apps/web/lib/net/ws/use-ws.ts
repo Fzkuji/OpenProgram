@@ -144,6 +144,25 @@ export function useWS(): void {
     let wakeCheck: ReturnType<typeof setTimeout> | undefined;
     let historyDeadline: ReturnType<typeof setTimeout> | undefined;
     let recovery: ReturnType<typeof createExecutionRecovery> | undefined;
+    let externalRefresh: ReturnType<typeof setTimeout> | undefined;
+    let externalRefreshId: string | undefined;
+
+    function refreshExternalTranscript(id: string, connection: WebSocket) {
+      if (externalRefresh !== undefined && externalRefreshId === id) return;
+      clearTimeout(externalRefresh);
+      externalRefreshId = id;
+      function refresh() {
+        externalRefresh = undefined;
+        if (stopped || socket !== connection || connection.readyState !== WebSocket.OPEN
+          || runtimeState.currentSessionId !== id) return;
+        if (useSessionStore.getState().runningTasks[id]) {
+          externalRefresh = setTimeout(refresh, 500);
+          return;
+        }
+        requestSessionLoad({ action: "load_session", session_id: id, external_refresh: true }, true);
+      }
+      externalRefresh = setTimeout(refresh, 100);
+    }
 
     /** React-side dispatch for all WS message types. Known types have
      *  explicit handlers; unknown types are surfaced as `op:ws-message`
@@ -900,6 +919,14 @@ export function useWS(): void {
           }
           return true;
         }
+        case "external_transcript_changed": {
+          const id = runtimeState.currentSessionId;
+          if (id && socket && (d?.session_id === id ||
+            (Array.isArray(d?.session_ids) && d.session_ids.includes(id)))) {
+            refreshExternalTranscript(id, socket);
+          }
+          return true;
+        }
         case "app_activity":
           handleAppActivity(d);
           return true;
@@ -1284,6 +1311,8 @@ export function useWS(): void {
         disposeSessionLoads(connection);
         historyFragments.clear();
         if (socket !== connection || stopped) return;
+        clearTimeout(externalRefresh);
+        externalRefresh = undefined;
         socketClosed();
         flushTextFrames();
         clearSessionByMsgId();
@@ -1376,6 +1405,7 @@ export function useWS(): void {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       clearInterval(keepalive);
       clearTimeout(wakeCheck);
+      clearTimeout(externalRefresh);
       document.removeEventListener?.("visibilitychange", wake);
       window.removeEventListener?.("online", wake);
       window.removeEventListener?.("openprogram-mobile-address", wake);

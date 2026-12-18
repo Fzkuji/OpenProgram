@@ -14,7 +14,7 @@ from .legacy import (
     read_speaker,
     receipt_address,
 )
-from .status import stored_row_status
+from .status import is_open_status, stored_row_status
 
 _SYSTEM_EVENT_KINDS = {"compaction", "snip", "event"}
 _GOAL_SPAWN_LABELS = {"goal 判定", "goal 完善"}
@@ -244,9 +244,19 @@ def _stamp_steering(out: list[dict], raw_by_id: dict[str, dict]) -> None:
                                            "timestamp": user.get("timestamp")}))
             predecessor = user.get("calledBy")
         if legacy:
+            held = reply.get("blocks") or ([{"index": 0, "type": "text", "text": reply["content"]}] if reply["content"] else [])
+            if is_open_status(reply.get("status")):
+                # A running reply writes its own block for the steer a moment
+                # after the steer is stored. Until then it stands at the end,
+                # where that block will be: in front it would move every block
+                # the page already holds by position.
+                after = held[-1]["index"] + 1 if held else 0
+                for at, block in enumerate(legacy):
+                    block["index"] = after + at
+                reply["blocks"] = [*held, *legacy]
+                continue
             for at, block in enumerate(legacy):
                 block["index"] = at - len(legacy)
-            held = reply.get("blocks") or ([{"index": 0, "type": "text", "text": reply["content"]}] if reply["content"] else [])
             reply["blocks"] = [*legacy, *held]
 
 

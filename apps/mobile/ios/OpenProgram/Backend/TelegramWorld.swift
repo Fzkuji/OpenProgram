@@ -106,6 +106,7 @@ final class TelegramWorld {
 
     final class Chat {
         var id: String
+        var machineID: String?
         /// Begun on the phone and not sent to yet: the computer does not have it.
         var local = false
         /// Waiting for `set_session_project` + `projects_list` to confirm its project binding.
@@ -132,7 +133,10 @@ final class TelegramWorld {
         /// The title is the first words of its first message, until the computer names it.
         var untitled = false
         /// Turns by their place in the chat, as far as they have been read.
-        var turns: [Int: [Row]] = [:]
+        var transcriptRevision: UInt64 = 0
+        var turns: [Int: [Row]] = [:] {
+            didSet { transcriptRevision &+= 1 }
+        }
         var turnIds: [Int: String] = [:]
         /// How many turns the chat has; nil until its newest turns are read.
         var total: Int?
@@ -201,7 +205,11 @@ final class TelegramWorld {
         }
     }
 
-    let identity = TelegramIdentity()
+    let identity: TelegramIdentity
+
+    init(persistentIdentity: Bool = true) {
+        self.identity = TelegramIdentity(persistent: persistentIdentity)
+    }
     let files = TelegramFiles()
     let thinkingTranslations = TelegramThinkingTranslationStore()
     /// Updates for Telegram, as the computer's frames make them.
@@ -228,11 +236,16 @@ final class TelegramWorld {
 
     private(set) var connection: ComputerConnection!
     var computer: Computer?
+    var isConnected: Bool { connected }
+    var catalogueChanged: (() -> Void)?
+    var catalogueMachines: [String: (name: String, origins: Set<String>)] = [:]
+    private var isCatalogue = false
+    private var onlyLocalSessions = false
     var projects: [Project] = []
     var chats: [String: Chat] = [:]
     var agents: [Agent] = [] {
         didSet {
-            Self.updateAgentSnapshotCache(self.agents)
+            if !self.isCatalogue { Self.updateAgentSnapshotCache(self.agents) }
         }
     }
     private var rawProjects: [[String: Any]]?
@@ -310,7 +323,7 @@ final class TelegramWorld {
     /// has not would be given a second time, and Telegram skips what comes
     /// at a point it has passed.
     private func keepPts() {
-        guard let url = TelegramWorld.ptsFile else {
+        guard !self.isCatalogue, let url = TelegramWorld.ptsFile else {
             return
         }
         var kept: [String: Int32] = [:]
@@ -324,17 +337,19 @@ final class TelegramWorld {
     }
     private var log: [Int64: [(pts: Int32, update: Api.Update)]] = [:]
 
-    func start(queue: DispatchQueue) {
+    func start(queue: DispatchQueue, target: ComputerConnection.Target? = nil, localOnly: Bool = false) {
+        self.isCatalogue = target != nil
+        self.onlyLocalSessions = localOnly
         self.queue = queue
         let connection = ComputerConnection(queue: queue)
         self.connection = connection
         connection.connected = { [weak self] open in
             self?.connectionChanged(open)
         }
-        connection.received = { [weak self] type, data in
-            self?.received(type, data)
+        connection.received = { [weak self] type, data, envelope in
+            self?.received(type, data, envelope: envelope)
         }
-        connection.start()
+        if let target { connection.start(target: target) } else { connection.start() }
     }
 
     /// Runs once the computer's lists are here; at once when no computer is paired.
@@ -499,6 +514,7 @@ final class TelegramWorld {
 
     private func connectionChanged(_ open: Bool) {
         self.connected = open
+        defer { self.catalogueChanged?() }
         // With no computer paired there is nothing to wait for.
         self.reachable?(open || self.connection.target == nil)
         if !open {
@@ -553,8 +569,16 @@ final class TelegramWorld {
             self.rawSessions = nil
             self.agentsRead = false
         }
-        self.connection.send(["action": "list_projects", "session_id": ""])
-        self.connection.send(["action": "list_sessions", "history_version": 3])
+        self.connection.send(["action": "list_projects", "session_id": "", "local_only": self.onlyLocalSessions])
+        self.connection.send(["action": "list_sessions", "history_version": 3, "local_only": self.onlyLocalSessions])
+        if self.isCatalogue && !self.onlyLocalSessions {
+            self.connection.send(["action": "list_machines"])
+        }
+        if self.isCatalogue {
+            self.agentsRead = true
+            self.rebuild()
+            return
+        }
         self.connection.http("/api/agents") { [weak self] value in
             guard let self, let computer = self.computer, computer.id == target.computer.id else {
                 return
@@ -593,7 +617,7 @@ final class TelegramWorld {
         }
     }
 
-    private func received(_ type: String, _ data: Any) {
+    private func received(_ type: String, _ data: Any, envelope: [String: Any]) {
         if let data = data as? [String: Any], type != "chat_response" || (data["type"] as? String) != "stream_event" {
             TelegramServerLog.write("got \(type) \((data["type"] as? String) ?? "") \((data["session_id"] as? String) ?? "")")
         }
@@ -607,6 +631,19 @@ final class TelegramWorld {
             }
         }
         switch type {
+        case "machines":
+            if self.isCatalogue, let items = (data as? [String: Any])?["items"] as? [[String: Any]] {
+                var machines: [String: (name: String, origins: Set<String>)] = [:]
+                for item in items {
+                    guard let id = item["id"] as? String, let name = item["name"] as? String else { continue }
+                    let connection = item["connection"] as? [String: Any]
+                    var origins = Set(connection?["routes"] as? [String] ?? [])
+                    if let url = connection?["url"] as? String { origins.insert(url) }
+                    machines[id] = (name, origins)
+                }
+                self.catalogueMachines = machines
+                self.catalogueChanged?()
+            }
         case "projects_list":
             if let list = (data as? [String: Any])?["projects"] as? [[String: Any]] {
                 self.rawProjects = list
@@ -614,13 +651,40 @@ final class TelegramWorld {
             }
         case "sessions_list":
             if let list = data as? [[String: Any]] {
-                self.rawSessions = list
+                let rows = self.onlyLocalSessions ? list.filter { ($0["machine_id"] as? String)?.isEmpty != false } : list
+                let partial = envelope["has_more"] as? Bool == true || envelope["append"] as? Bool == true
+                if partial {
+                    // Live page-one broadcasts only describe their own rows.
+                    // Keep everything else from the last complete response.
+                    self.mergeSessionRows(rows)
+                    if envelope["broadcast"] as? Bool != true { self.relist() }
+                } else if !self.onlyLocalSessions || envelope["local_only"] as? Bool == true {
+                    self.rawSessions = rows
+                } else {
+                    // A federated broadcast can omit rows shadowed by a linked
+                    // machine. It is not proof a local-only session disappeared.
+                    self.mergeSessionRows(rows)
+                }
                 self.rebuild()
             }
         case "projects_changed":
-            self.connection.send(["action": "list_projects", "session_id": ""])
+            self.connection.send(["action": "list_projects", "session_id": "", "local_only": self.onlyLocalSessions])
+        case "external_transcript_changed":
+            let notice = data as? [String: Any] ?? [:]
+            var ids = Set(notice["session_ids"] as? [String] ?? [])
+            if let id = notice["session_id"] as? String { ids.insert(id) }
+            for id in ids {
+                if let chat = self.chats[id] {
+                    if chat.total != nil { self.refresh(chat) }
+                    else if !chat.reading.isEmpty { chat.refreshAgain = true }
+                }
+            }
+            // The matching session_updated frame inserts newly imported chats.
         case "session_updated":
-            self.patch(data as? [String: Any] ?? [:])
+            let row = data as? [String: Any] ?? [:]
+            if !self.onlyLocalSessions || (row["machine_id"] as? String)?.isEmpty != false {
+                self.patch(row)
+            }
         case "session_deleted":
             self.relist()
         case "session_rename_result":
@@ -820,7 +884,8 @@ final class TelegramWorld {
             let created = Int32((item["created_at"] as? Double) ?? 0)
             let updated = Int32((item["updated_at"] as? Double) ?? Double(created))
             var chat = self.chats[id] ?? Chat(id: id, title: title, preview: preview, updated: updated, created: created, pinned: false, unread: false, agent: "", project: project)
-            if chat.channel != 0 && chat.channel != channel {
+            let owner = (item["machine_id"] as? String).flatMap { $0.isEmpty || $0 == "local" ? nil : $0 }
+            if chat.channel != 0 && (chat.channel != channel || chat.machineID != owner) {
                 // Moved to another project: there it is a chat Telegram has not seen.
                 TelegramServerLog.write("moved \(id)")
                 self.removed?(chat)
@@ -851,11 +916,11 @@ final class TelegramWorld {
                 chat.settings.harness = harness
             }
             chat.project = project
+            chat.machineID = owner
             chat.channel = channel
-            // A chat the computer gives no beginning for is numbered by when it was last written to.
-            let begun = created != 0 ? created : updated
-            chat.topic = self.identity.topic(in: channel, of: id, begun: begun)
-            chat.direct = self.identity.topic(in: TelegramIdentity.account, of: computer.id + "/" + id, begun: begun)
+            if !self.isCatalogue {
+                self.assignTopicIDs(chat)
+            }
             if grew && chat.total != nil && chat.live == nil {
                 toRefresh.append(chat)
             }
@@ -898,13 +963,14 @@ final class TelegramWorld {
             // What the lists say as the app opens is what Telegram is given
             // when it asks: none of it is news.
             self.built = true
-            for chat in chats.values {
+            for chat in chats.values where !self.isCatalogue {
                 _ = self.last(of: chat)
                 if self.place(chat, .agent) != nil {
                     _ = self.last(of: chat, .agent)
                 }
             }
         }
+        self.catalogueChanged?()
         self.becomeReady()
         if self.connected {
             self.drainAllQueuedSends()
@@ -912,7 +978,7 @@ final class TelegramWorld {
     }
 
     func becomeReady() {
-        if self.computer != nil && !self.formatterAsked {
+        if !self.isCatalogue && self.computer != nil && !self.formatterAsked {
             // The first answers wait for Telegram's Markdown converter, so a
             // reply is never sent once plain and once formatted.
             self.formatterAsked = true
@@ -988,9 +1054,17 @@ final class TelegramWorld {
         self.pendingLoads.removeAll()
     }
 
+    private func assignTopicIDs(_ chat: Chat) {
+        guard let computer = self.computer else { return }
+        let begun = chat.created != 0 ? chat.created : chat.updated
+        chat.topic = self.identity.topic(in: chat.channel, of: chat.id, begun: begun)
+        chat.direct = self.identity.topic(in: TelegramIdentity.account, of: computer.id + "/" + chat.id, begun: begun)
+    }
+
     /// Reads a chat's newest turns from the computer, once. `side` is where
     /// Telegram asks for them.
     func read(_ chat: Chat, _ side: Side = .forum, completion: @escaping (Bool) -> Void) {
+        if chat.topic == 0 { self.assignTopicIDs(chat) }
         let asked = chat.shown.insert(side).inserted
         if chat.total != nil {
             if asked {
@@ -1039,11 +1113,14 @@ final class TelegramWorld {
             return
         }
         if let request {
-            self.pendingLoads.removeValue(forKey: request)
+            // Late replies to a timed-out or superseded page cannot bind
+            // to the new branch.
+            guard self.pendingLoads.removeValue(forKey: request) == id else { return }
             if let asked = self.asked.removeValue(forKey: request) {
                 TelegramServerLog.write("read \(id) in \(Int(Date().timeIntervalSince(asked) * 1000)) ms")
             }
         }
+        let previousBranch = chat.branch
         if (data["action"] as? String) == "load_session" {
             chat.branch = data["active_branch_id"] as? String
             self.applySettings(data["settings"] as? [String: Any], to: chat)
@@ -1068,7 +1145,7 @@ final class TelegramWorld {
                     chat.execution = nil
                 }
             }
-            if !self.isDemo {
+            if !self.isDemo && !self.isCatalogue {
                 self.connection.http("/api/questions?session_id=\(chat.id)") { [weak self, weak chat] value in
                     guard let self, chat != nil, let list = (value as? [String: Any])?["questions"] as? [[String: Any]] else {
                         return
@@ -1083,6 +1160,18 @@ final class TelegramWorld {
         let turns = (data["turns"] as? [[String: Any]]) ?? []
         let refresh = request.map { self.refreshes.remove($0) != nil } ?? false
         let start = (window?["start"] as? Int) ?? 0
+        if refresh && chat.live == nil {
+            let replaced = turns.enumerated().contains { offset, turn in
+                guard let previous = chat.turnIds[start + offset], let next = turn["id"] as? String else { return false }
+                return previous != next
+            }
+            if replaced || previousBranch != chat.branch || start > (chat.total ?? 0) {
+                chat.turns.removeAll()
+                chat.turnIds.removeAll()
+                let stale = self.pendingLoads.filter { $0.value == id && self.pages[$0.key] != nil }
+                for key in stale.keys { self.failLoad(request: key) }
+            }
+        }
         if let total = window?["total"] as? Int {
             if refresh && chat.live == nil {
                 // The computer's turns as they are now: a turn held past them was never kept.
@@ -1151,7 +1240,16 @@ final class TelegramWorld {
                 page(true)
             } else {
                 self.finishReading(chat.id, found: true)
+                if chat.refreshAgain {
+                    chat.refreshAgain = false
+                    self.refresh(chat)
+                }
             }
+        }
+        // The combined list only renders text. It needs no attachment probes.
+        if self.isCatalogue {
+            finishLoaded()
+            return
         }
         // A message is given with its files, so what Telegram is told of
         // them is learned before the turns are; bound the wait so slow
@@ -1205,6 +1303,26 @@ final class TelegramWorld {
 
     /// Takes one chat's changed fields into the list held; a chat it does not know and the
     /// frame tells only in part is listed again.
+    private func mergeSessionRows(_ rows: [[String: Any]]) {
+        guard var list = self.rawSessions else { return }
+        var indexByID: [String: Int] = [:]
+        for (index, row) in list.enumerated() {
+            if let id = row["id"] as? String { indexByID[id] = index }
+        }
+        for row in rows {
+            guard let id = row["id"] as? String else { continue }
+            if let index = indexByID[id] {
+                list[index].merge(row) { _, next in next }
+            } else {
+                indexByID[id] = list.count
+                list.append(row)
+            }
+        }
+        self.rawSessions = list
+    }
+
+    private var rebuildScheduled = false
+
     private func patch(_ row: [String: Any]) {
         guard let id = row["id"] as? String, var list = self.rawSessions else {
             self.relist()
@@ -1219,11 +1337,19 @@ final class TelegramWorld {
             return
         }
         self.rawSessions = list
-        self.rebuild()
+        // A background import announces a batch one row at a time.
+        // Group the catalogue rebuilds rather than sorting every list per row.
+        guard self.isCatalogue else { self.rebuild(); return }
+        guard !self.rebuildScheduled else { return }
+        self.rebuildScheduled = true
+        self.queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.rebuildScheduled = false
+            self?.rebuild()
+        }
     }
 
     /// Reads the lists again, a moment after the frame that says they changed.
-    private func relist() {
+    func relist() {
         if self.relisting {
             return
         }
@@ -1233,12 +1359,12 @@ final class TelegramWorld {
                 return
             }
             self.relisting = false
-            self.connection.send(["action": "list_sessions", "history_version": 3])
+            self.connection.send(["action": "list_sessions", "history_version": 3, "local_only": self.onlyLocalSessions])
         }
     }
 
     /// Reads a chat's newest turns again and tells Telegram what changed.
-    func refresh(_ chat: Chat) {
+    func refresh(_ chat: Chat, checkSource: Bool = false) {
         if self.isDemo {
             return
         }
@@ -1254,7 +1380,7 @@ final class TelegramWorld {
         self.pendingLoads[request] = chat.id
         self.refreshes.insert(request)
         self.scheduleLoadTimeout(request, session: chat.id)
-        self.connection.send(["action": "load_session", "session_id": chat.id, "request_id": request, "history_version": 3])
+        self.connection.send(["action": "load_session", "session_id": chat.id, "request_id": request, "history_version": 3, "external_refresh": !checkSource])
     }
 
     /// A turn begins with what the person wrote.
@@ -1526,7 +1652,7 @@ final class TelegramWorld {
             self.chats[session] = chat
         }
         self.connection.send(["action": "set_session_project", "session_id": session, "project_id": chat.project])
-        self.connection.send(["action": "list_projects", "session_id": ""])
+        self.connection.send(["action": "list_projects", "session_id": "", "local_only": self.onlyLocalSessions])
         if !chat.title.isEmpty && !chat.untitled {
             chat.naming = chat.title
             self.connection.send(["action": "rename_session", "session_id": session, "title": chat.title])

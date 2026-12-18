@@ -81,7 +81,7 @@ function WayRow({ label, on, note, action }: { label: string; on: boolean; note?
  * code shows, with a line per way under it so the other can be opened in
  * place. Anywhere's sign-in happens here too, not behind the dialog.
  */
-function WaysIn({ ways, change, hint }: { ways: Ways | null; change: Change; hint: string }) {
+function WaysIn({ ways, change, hint, phone = false }: { phone?: boolean; ways: Ways | null; change: Change; hint: string }) {
   const { text } = useTranslation();
   const [problem, setProblem] = useState("");
   const flip = (body: Partial<Record<"lan" | "anywhere", boolean>>) => void change(body).then(setProblem);
@@ -157,7 +157,7 @@ function WaysIn({ ways, change, hint }: { ways: Ways | null; change: Change; hin
   return (
     <div className="flex flex-col gap-4">
       {/* A new code when the ways change, so its link carries every open address. */}
-      {open ? <PairingCode key={`${!!lan?.on}-${anywhereRunning}`} hint={hint} /> : null}
+      {open ? <PairingCode phone={phone} key={`${!!lan?.on}-${anywhereRunning}`} hint={hint} /> : null}
       <div className={`flex flex-col gap-1 text-fs-sm ${open ? "border-t pt-3" : ""}`}>
         <WayRow
           label={text("Same Wi-Fi", "同一 Wi-Fi")}
@@ -239,11 +239,12 @@ export function AddDeviceDialog({
         ) : null}
         {step === "phone" ? (
           <WaysIn
+            phone
             ways={ways}
             change={change}
             hint={text(
-              "Scan with the phone's camera. It opens OpenProgram in the phone's browser, already signed in.",
-              "用手机相机扫码，会在手机浏览器里打开 OpenProgram，并且已经登录。",
+              "Scan with OpenProgram or the iPhone camera. If the app is missing, follow the TestFlight instructions.",
+              "用 OpenProgram 或 iPhone 系统相机扫码。未安装应用时，按 TestFlight 提示安装。",
             )}
           />
         ) : null}

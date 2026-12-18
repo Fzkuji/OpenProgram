@@ -835,6 +835,14 @@ async def _handle_load_session(ws, cmd: dict, end_parking) -> None:
     if not conv:
         await _send_session_not_found(ws, cmd, session_id)
         return
+    if not is_history_page and not cmd.get("external_refresh"):
+        # The follower starts after the first page. Never import all adapters
+        # on the loading path or wait for a filesystem scan before replying.
+        import sys
+
+        follower = sys.modules.get("openprogram.state.store.session.external_import.live")
+        if refresh := getattr(follower, "request_refresh", None):
+            refresh(session_id)
     # A chat turn can advance this mirror while the bounded hydration
     # reads run in worker threads. Keep the load payload tied to the
     # captured request, but never let an older load overwrite a newer

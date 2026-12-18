@@ -39,7 +39,7 @@ const main = mainFiles.map((path) => readFileSync(path, "utf8")).join("\n");
 
 /* ---- main side ------------------------------------------------------- */
 const handled = new Set([
-  ...collect(main, new RegExp(`ipcMain\\.(?:handle|handleOnce|on|once)\\(${QUOTED}`, "g")),
+  ...collect(main, new RegExp(`ipcMain\\??\\.(?:handle|handleOnce|on|once)(?:\\?\\.)?\\(${QUOTED}`, "g")),
   // A web tab's own preload talks to its webContents' scoped `ipc`.
   ...collect(main, new RegExp(`\\.ipc\\??\\.(?:handle|handleOnce|on|once)\\(${QUOTED}`, "g")),
   ...loopChannels(main),

@@ -11,6 +11,8 @@
 </ol>
 <p class="note">代码：<code translate="no">interfaces/server/prewarm.py</code>；<code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>；<code translate="no">operations/worker/handover.py</code>；<code translate="no">interfaces/cli/commands/providers/parser.py</code>；<code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>；<code translate="no">models/auth/store.py</code> <code translate="no">list_pools</code>；<code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>。测试：<code translate="no">tests/component/core/test_startup_latency.py</code>、<code translate="no">tests/component/worker/test_worker_handover.py</code>。</p>
 
+<p>桌面应用用 <code translate="no">python -m openprogram worker run</code> 直接启动 Worker，保留运行环境、解释器和 UTF-8 初始化。带选项的命令仍由 CLI 解析。</p>
+
 <h2 id="measured">测了什么</h2>
 <p>隔离的试运行 Worker（<code translate="no">OPENPROGRAM_TRIAL=1</code>，独立数据目录和端口，试运行假模型），每轮重新启动，改动前后的代码树交替运行。测量期间机器负载一直在 50 到 115，单次结果相差可达一倍，表中是每个代码树 12 次 TUI 启动和 5 次 Worker 启动的中位数。</p>
 <table class="stack fixed">

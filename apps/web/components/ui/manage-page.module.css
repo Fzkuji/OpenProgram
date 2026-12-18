@@ -496,6 +496,7 @@
   .topbarWithToggle { padding-left: 8px; }
   .toolbar {
     order: 3;
+    flex-wrap: wrap;
     width: 100%;
     margin-left: 0;
     gap: 6px;

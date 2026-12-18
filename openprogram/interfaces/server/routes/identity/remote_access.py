@@ -58,7 +58,7 @@ async def _lan_state(request: Request) -> dict:
 
 
 def routes_for_pairing(request: Request) -> list[str]:
-    """The addresses another device can reach now: this network's, then anywhere's."""
+    """Put the active HTTPS Anywhere origin first for browser QR scans."""
     auth = _auth(request)
     found: list[str] = []
     from openprogram.interfaces.server import lan_listener
@@ -68,7 +68,12 @@ def routes_for_pairing(request: Request) -> list[str]:
     anywhere = ways.anywhere.address()
     anywhere = _canonical(anywhere) if anywhere else ""
     if anywhere and anywhere in auth.effective_origins and anywhere not in found:
-        found.append(anywhere)
+        # A system camera opens only the first URL. Its browser cannot read
+        # the fragment's alternate routes until that page has loaded.
+        if anywhere.startswith("https://"):
+            found.insert(0, anywhere)
+        else:
+            found.append(anywhere)
     for origin in sorted(auth.effective_origins):
         host = urlsplit(origin).hostname or ""
         if origin not in found and host != "localhost" and not is_loopback_host(host):

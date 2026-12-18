@@ -27,7 +27,7 @@ function fullLink(pairing: Pairing): string {
   return pairing.origins.length ? pairing.links[pairing.origins[0]] ?? "" : "";
 }
 
-export function PairingCode({ onNoRoute, hint }: { onNoRoute?: () => void; hint?: string }) {
+export function PairingCode({ onNoRoute, hint, phone = false }: { phone?: boolean; onNoRoute?: () => void; hint?: string }) {
   const { text } = useTranslation();
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -54,7 +54,9 @@ export function PairingCode({ onNoRoute, hint }: { onNoRoute?: () => void; hint?
     if (expired) mint();
   }, [expired, mint]);
 
-  const link = pairing ? fullLink(pairing) : "";
+  // Keep both the one-time code and private routes out of the website request.
+  const direct = pairing ? fullLink(pairing) : "";
+  const link = phone && direct ? `https://openprogram.io/pair.html#link=${encodeURIComponent(direct)}` : direct;
   const clock = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
 
   if (!pairing || !link) return <div className="h-[200px]" aria-hidden="true" />;

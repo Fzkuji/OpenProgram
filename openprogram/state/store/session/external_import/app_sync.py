@@ -181,7 +181,7 @@ def _mtime(path: Path) -> float:
 
 
 def _file_stamp(item: Item, running: bool = False) -> Optional[list]:
-    """Current ``(path, mtime_ns, size)`` snapshots of an item's live log files; None for one
+    """Current file identity, change time, modification time and size snapshots of an item's live log files; None for one
     in a database it shares (``shared_log``), unless it is ``running``."""
     if item.shared_log and not running:
         return None
@@ -193,9 +193,9 @@ def _file_stamp(item: Item, running: bool = False) -> Optional[list]:
         try:
             st = path.stat()
         except OSError:
-            stamp.append([str(path), None, None])
+            stamp.append([str(path), None, None, None, None])
         else:
-            stamp.append([str(path), st.st_mtime_ns, st.st_size])
+            stamp.append([str(path), st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino])
     return stamp
 
 
@@ -603,10 +603,11 @@ def _read(item: Item, entry: dict, alive: bool) -> ExternalSession:
 
 def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[str] = None,
          found: Optional[list[Item]] = None, settle: float = 0.0,
-         live: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+         live: Optional[dict[str | tuple[str, str], Any]] = None,
+         refresh: Optional[set[tuple[str, str]]] = None) -> list[dict[str, Any]]:
     """Bring every changed conversation in; one row per conversation that changed.
 
-    ``live`` names the conversations being answered in their app now (by source id):
+    ``live`` names the conversations being answered in their app now (by agent and source id, or by source id for legacy callers):
     the last turn of each is written running, and written again once it ends."""
     from .service import _default_agent_id, _default_store
     store = store or _default_store()
@@ -673,11 +674,12 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                     _link_existing(store, session_id, item, row, entry)  # synced before its engine existed
                 except Exception:  # noqa: BLE001 - tried again next time
                     _log.warning("%s conversation %s not put on its engine", item.agent, item.id, exc_info=True)
-            open_now = bool(live and item.id in live)
+            open_now = bool(live and ((item.agent, item.id) in live or item.id in live))
             stamp = _file_stamp(item, open_now)
             stored_stamp = entry.get("file_stamp")
             file_moved = bool(stamp is not None and stored_stamp is not None and stored_stamp != stamp)
-            if ((alive or entry.get("empty")) and item.updated_at <= seen_at
+            if ((not refresh or (item.agent, item.id) not in refresh)
+                    and (alive or entry.get("empty")) and item.updated_at <= seen_at
                     and not file_moved
                     and bool(entry.get("open")) == open_now):
                 if stamp is not None and stored_stamp is None and entry:
@@ -716,6 +718,10 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                         session.turns.pop()
                         waiting = True
                 if not any(t.blocks for t in session.turns):
+                    if alive:
+                        # Keep the mapping while the source is being rewritten.
+                        results.append({"agent": item.agent, "source_id": item.id, "status": "deferred"})
+                        continue
                     ledger.put(item.agent, item.id, {
                         **engine, "empty": True, "path": str(session.path),
                         "last_message_at": item.updated_at - 1 if waiting else item.updated_at,

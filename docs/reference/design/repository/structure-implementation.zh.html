@@ -39,7 +39,7 @@
 </tbody>
 </table>
 <p class="note">Worker runner 在作业调度器启动前导入频道和语音包，Server 在加载时导入，CLI 轮次在进程内运行工具前导入。</p>
-<p>只有组合根导入接口层：<code translate="no">openprogram/__main__.py</code> 运行 CLI；<code translate="no">openprogram/operations/worker/runner.py</code> 启动 Server、其运行时和前端。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_core_interface_imports.py">核心接口导入契约</a>扫描每个模块，包括函数内导入和字符串导入。</p>
+<p>只有组合根导入接口层：<code translate="no">openprogram/__main__.py</code> 运行 CLI 或直接启动桌面应用的 Worker；<code translate="no">openprogram/operations/worker/runner.py</code> 启动 Server、其运行时和前端。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_core_interface_imports.py">核心接口导入契约</a>扫描每个模块，包括函数内导入和字符串导入。</p>
 
 <details>
 <summary>放在核心、由 Server 导入的逻辑</summary>

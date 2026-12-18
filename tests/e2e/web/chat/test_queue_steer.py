@@ -44,7 +44,7 @@ window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withTo
             page.route('http://steer.test/**',lambda r:r.fulfill(body='<!doctype html><div id="root"></div>',content_type='text/html; charset=utf-8'))
             page.goto('http://steer.test/')
             if bundle.with_suffix('.css').exists():page.add_style_tag(path=str(bundle.with_suffix('.css')))
-            for sheet in ['base/document.css','base/focus.css','base/list-row.css','base/layout.css','base/scrollbar.css','base/sidebar.css','base/desktop-chrome.css','base/motion.css','base/canvas-drag.css','chat/messages/bubbles.css','chat/messages/stream-blocks.css','chat/messages/message-actions.css']:
+            for sheet in ['design/controls.css','design/motion.css','design/type.css','base/document.css','base/focus.css','base/list-row.css','base/layout.css','base/scrollbar.css','base/sidebar.css','base/desktop-chrome.css','base/motion.css','base/canvas-drag.css','chat/messages/bubbles.css','chat/messages/stream-blocks.css','chat/messages/message-actions.css']:
                 page.add_style_tag(path=str(WEB/'app/styles'/sheet))
             page.add_script_tag(path=str(bundle))
             # Text streams by offset; each steer is published as its own row and a block of the reply.
@@ -73,6 +73,22 @@ window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withTo
                 {'id':'steer-1','role':'user','content':'FIRST INPUT','steering':True,'predecessor':'turn','origin':'person'},
                 {'id':'steer-2','role':'user','content':'SECOND INPUT','steering':True,'predecessor':'steer-1','origin':'person'},
             ]));order()
+            # Each message shows its own action row, below its bubble: hovering the
+            # reply around it or another message in that reply shows none of it.
+            shown="""async()=>{await Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})));
+                return [...document.querySelectorAll('.message.user')].filter(m=>getComputedStyle(m.querySelector('.user-msg-actions')).opacity==='1').map(m=>m.dataset.msgId)}"""
+            page.get_by_text('AFTER FIRST').hover()
+            assert page.evaluate(shown)==[]
+            for steer in ('steer-1','steer-2'):
+                page.locator(f'[data-msg-id="{steer}"] .message-content').hover()
+                page.wait_for_function("id=>getComputedStyle(document.querySelector(`[data-msg-id=\"${id}\"] .user-msg-actions`)).opacity==='1'",arg=steer)
+                assert page.evaluate(shown)==[steer]
+                bubble=page.locator(f'[data-msg-id="{steer}"] .message-content').bounding_box()
+                row=page.locator(f'[data-msg-id="{steer}"] .user-msg-actions').bounding_box()
+                assert row['y']>=bubble['y']+bubble['height'],(bubble,row)
+                below=page.get_by_text('AFTER FIRST' if steer=='steer-1' else 'AFTER SECOND').bounding_box()
+                assert row['y']+row['height']<=below['y']+1,(row,below)
+            page.mouse.move(0,0)
             page.set_viewport_size({'width':390,'height':700})
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             page.screenshot(path=str(tmp_path/'steer.png'))

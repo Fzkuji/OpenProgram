@@ -124,6 +124,7 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
   if (row.widget === "toggle") {
     return (
       <Switch
+        aria-label={text(row.label, row.label_zh || row.label)}
         checked={!!row.value}
         onCheckedChange={(v) => onSave(row.key, v)}
       />
@@ -156,6 +157,7 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
   return (
     <Input
       type="text"
+      aria-label={text(row.label, row.label_zh || row.label)}
       inputMode={isNumber ? "numeric" : undefined}
       spellCheck={false}
       data-kind={isNumber ? "number" : "text"}

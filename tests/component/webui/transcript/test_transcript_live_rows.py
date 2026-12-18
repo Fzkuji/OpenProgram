@@ -194,6 +194,33 @@ def test_a_steer_and_its_reparent_in_one_drain_go_out_placed_and_once(chat):
     assert len(sent) == 1 and sent[0]["row"]["steeringReplyId"] == reply
 
 
+def test_a_steer_waiting_for_its_block_moves_no_block_already_sent(chat):
+    """The steer is stored and its reply reparented a moment before the reply's
+    own block for it is written. Live updates place blocks by position, so a
+    stand-in in front would shift every block the page already draws."""
+    user, reply = _open_reply(chat)
+    db = chat.sessions
+    tool = {"type": "tool", "tool": "bash", "tool_call_id": "c1", "input": "ls", "result": "ok", "is_error": False}
+    blocks = [{"type": "thinking", "text": "look"}, tool, {"type": "text", "text": "found"}]
+    db.update_node(chat.session_id, reply, extra={"blocks": blocks, "stream_seq": 1})
+    chat.wait_published()
+    chat.timeline.clear()
+
+    def steers_in():
+        chat.rows.add("steer", "user", "change course", chain=False, predecessor=user, steering=True)
+        db.update_node(chat.session_id, reply, predecessor="steer")
+
+    def sent():
+        return [(c["index"], c["item"]["id"]) for c in _changes(chat) if c["kind"] == "item_upsert" and c["list"] == "blocks"]
+
+    steers_in()
+    assert sent() == [(3, "steering:steer")]
+    chat.timeline.clear()
+    steering = {"type": "steering", "message_id": "steer", "text": "change course", "timestamp": 1.0}
+    db.update_node(chat.session_id, reply, extra={"blocks": [*blocks, steering], "stream_seq": 2})
+    assert {at for at, _ in sent()} <= {3}
+
+
 def test_a_steer_that_never_gets_its_reparent_is_sent_once(chat):
     user, _reply = _open_reply(chat)
     chat.rows.add("steer", "user", "change course", chain=False, predecessor=user, steering=True)

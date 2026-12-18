@@ -86,7 +86,7 @@
 <tr><th scope="row">Cursor 和 Hermes 同步</th><td><code translate="no">cursor.py</code> 从编辑器的 <code translate="no">globalStorage/state.vscdb</code> 读智能体对话（<code translate="no">composerData:</code> 和 <code translate="no">bubbleId:</code> 两类行，只读、按键查，这个库有几个 GB），从 <code translate="no">~/.cursor/chats/*/*/store.db</code> 读 <code translate="no">cursor-agent</code> 的；<code translate="no">hermes.py</code> 读 Hermes Agent 的 <code translate="no">state.db</code> 和各 profile 的，压缩后接续的会话算同一个对话。两者都照 magpie，子智能体的对话和隐藏的行不进来。<code translate="no">cursor-agent</code> 的对话和 Hermes 的对话在它们的智能体里接着聊（<a href="../../integrations/harness-engines.zh.html#cursor">Harness 引擎</a>）；编辑器里的对话 <code translate="no">cursor-agent</code> 接不上，在这里接着聊就用 OpenProgram 自己的引擎。</td></tr>
 <tr><th scope="row">Cursor 一直在写的库</th><td>Cursor 运行时一直在写这个库，所以列表只读每个对话的大小和 <code translate="no">lastUpdatedAt</code>，变了的才整段读。</td></tr>
 <tr><th scope="row">调用换成 OpenProgram 的工具</th><td>有对应工具的调用按那个工具写，参数也换成它的写法（<code translate="no">run_command</code>、<code translate="no">run_terminal_command_v2</code>、<code translate="no">terminal</code> 写成 <code translate="no">bash</code>；改动写成带前后文本的 <code translate="no">edit</code>），卡片就显示命令、对比或清单。Cursor 的 <code translate="no">edit_file_v2</code> 只记了文件前后内容的编号，两份内容都从它的库里读。启动子智能体的调用保留原名。之前同步进来的对话重写一次。</td></tr>
-<tr><th scope="row">App 里归档或删除</th><td>每次全量检查时，App 归档了或已经没有的对话在这里归档，App 里又出现的就恢复；在这里手动取消归档的不再归档。DeepSeek Harness、Cursor、Hermes：App 不再列出就算没了（Cursor 编辑器读取 <code translate="no">isArchived</code>；列表为空不算）。Claude Code、Codex 和 Antigravity：认 App 里的归档标记（<code translate="no">isArchived</code>、<code translate="no">threads.archived</code>、<code translate="no">conversations_fts.archived</code>）或记录文件被删。待同步的出站状态会阻止 <code translate="no">app_removals</code> 回弹</td></tr>
+<tr><th scope="row">App 里归档或删除</th><td>每次全量检查时，App 归档了或已经没有的对话在这里归档，App 里又出现的就恢复；在这里手动取消归档的不再归档。DeepSeek Harness、Cursor、Hermes：App 不再列出就算没了（Cursor 编辑器读取 <code translate="no">isArchived</code>；列表为空不算）。Claude Code、Codex 和 Antigravity：认 App 里的归档标记（<code translate="no">isArchived</code>、<code translate="no">threads.archived</code>、<code translate="no">conversations_fts.archived</code>）或应用不再列出且记录文件被删。仍在列表中的线程不会因记录压缩或移动而归档。待同步的出站状态会阻止 <code translate="no">app_removals</code> 回弹</td></tr>
 <tr><th scope="row">一个对话里有多个线程</th><td>同一个 App 的线程全部都没了才归档；还有一个在，就保留或恢复</td></tr>
 <tr><th scope="row">关闭同步</th><td>关掉 <code translate="no">harnesses.sync_sessions</code>（设置，Harnesses）后，循环不再读取，也不再跟随归档，直到重新打开。已同步的保留，手动导入仍可用</td></tr>
 <tr><th scope="row">原生对话在别的引擎上跑过</th><td>在这里开始的对话，某一轮在外部应用的线程里跑过，那个线程从应用列表里消失时不会归档这个对话</td></tr>
@@ -99,6 +99,8 @@
 </table>
 
 <h2 id="live">跟着 App 的写入实时同步</h2>
+<p>打开会话时请求核对来源，无需等扫描完成才显示已有记录。后台每批最多处理 12 个来源，优先处理当前选中和活跃的会话。记录变化后按会话发送 <code translate="no">external_transcript_changed</code> 通知。</p>
+<p>Codex 回滚或改写已导入的历史时，导入器用新的节点 ID 保存新记录。只有跟随导入分支末尾的选择才切换。包含本地执行轮次的分支沿用原有同步规则。</p>
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 236" role="img" aria-label="三样东西唤醒循环：文件变动通知、每秒看一次正在写的文件、每分钟一次全量对账。每次唤醒只看文件有变动的对话，只读新增的行，接到对话上，写进这里，App 还在回答时写成运行中，并告诉各个客户端每个对话在做什么。">
   <defs><marker id="ei-l" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>

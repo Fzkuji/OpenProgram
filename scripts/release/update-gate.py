@@ -36,8 +36,8 @@ def _with_faults(*names: str) -> tuple[str, ...]:
 # Each is one drill with its own folder. {release} is the newest release, {before} the one before it:
 # people skip versions. The faults are split so that they take less time; every one is in a part.
 DRILLS: dict[str, tuple[str, ...]] = {
-    "the newest release": ("--from", "{release}", "--fault", "none", "--fault", "updater"),
-    "the release before it": ("--from", "{before}", "--fault", "none"),
+    "the newest release": ("--from", "{release}", "--fault", "none", "--fault", "held-queue", "--fault", "updater"),
+    "the release before it": ("--from", "{before}", "--fault", "none", "--fault", "held-queue"),
     "new pages": ("--from", "HEAD", "--change", "pages", "--fault", "none"),
     "changed outer code": ("--from", "HEAD", "--change", "outer", "--fault", "none"),
     "what is installed is broken": _with_faults("updater", "version", "python", "repository"),

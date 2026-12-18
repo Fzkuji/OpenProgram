@@ -148,3 +148,11 @@ def test_what_each_file_in_the_apps_folders_is(tmp_path) -> None:
     # A change is told by its real path; it is known by the path of the app's folder.
     rollout = ("sessions", "2026", "10", "01", "rollout-1.jsonl")
     assert files.of(str(real.resolve().joinpath(*rollout))) == ("codex", Kind.FILE, str(codex.joinpath(*rollout)))
+
+
+def test_current_listing_beats_obsolete_path_but_not_explicit_archive(tmp_path) -> None:
+    entry = {"path": str(tmp_path / "moved.jsonl")}
+    assert app_removals.marked({"id"}, set())("id", entry) is False
+    assert app_removals.marked({"id"}, {"id"})("id", entry) is True
+    assert app_removals.marked(set(), set())("id", entry) is True
+    assert app_removals.marked(set(), set())("id", {"path": str(tmp_path)}) is None

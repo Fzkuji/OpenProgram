@@ -217,6 +217,9 @@ class Drill:
         self.layout.root.mkdir(parents=True)
         identity = build._base_id(source, self.new)
         git(source, "checkout", "--quiet", "--force", self.old)
+        # The fallback belongs to the installed App, including when its Python updater fails.
+        self.installed_shell = self.root / "installed-shell"
+        shutil.copytree(source / "apps/desktop/shell", self.installed_shell)
         for name in {identity, build._base_id(source, self.old)}:
             clone_tree(self.base, self.layout.base(name))
         git(self.root, "init", "--quiet", "--bare", "--initial-branch=local", str(self.layout.repo))
@@ -346,7 +349,7 @@ class Drill:
         data = self.root / "app-data"
         data.mkdir(exist_ok=True)
         settings.write_text(json.dumps({
-            "shell": str(REPOSITORY / "apps/desktop/shell"), "root": str(self.layout.root), "appData": str(data),
+            "shell": str(self.installed_shell), "root": str(self.layout.root), "appData": str(data),
             "shellVersion": "99.0.0", "keys": [self.public], "url": self.url}), encoding="utf-8")
         return self._json([self.node, str(Path(__file__).with_name("update_drill_shell.js")), str(settings), action],
                           self.environment, before_end)
@@ -426,6 +429,24 @@ class Drill:
         raise DrillFailed(f"ended on {present.version} ({commit[:12]}), update {phase or 'unknown'}, "
                           f"{'answering' if self.answers() else 'silent'}: {self._reason(present.version)}")
 
+    def check_next_update(self) -> None:
+        """A healthy Worker can still have a broken updater. Ask the installed version."""
+        root = self.state / "self-updates"
+        if not (root / "held/running").is_dir() or (root / "other-component/data").read_bytes() != b"keep":
+            raise DrillFailed("an update changed unrelated state")
+        python = paths.venv_python(self.layout.version(pointer.read(self.layout).version) / "venv")
+        probe = (
+            "from pathlib import Path\n"
+            "import sys\n"
+            "from openprogram.operations.self_update.store import SelfUpdateStore\n"
+            "if SelfUpdateStore(Path(sys.argv[1])).load_active() is not None:\n"
+            "    sys.exit('the update slot is occupied')"
+        )
+        result = subprocess.run([str(python), "-I", "-B", "-c", probe, str(root)], cwd=self.home,
+                                env=self.environment, capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise DrillFailed(f"the installed updater cannot check for another update: {result.stderr[-600:]}")
+
     def _records(self) -> list[dict]:
         found = []
         for path in (self.state / "self-updates").glob("su_*/state.json"):
@@ -471,6 +492,8 @@ class Drill:
                     raise DrillFailed("new pages stopped the worker")
                 if silent > PAGES_OUTAGE_SECONDS:
                     raise DrillFailed("the worker did not answer while new pages came in")
+            if fault == "held-queue":
+                self.check_next_update()
             return route, time.monotonic() - started
         finally:
             server.shutdown()
@@ -547,6 +570,15 @@ def repository(drill: Drill) -> None:
     for path in (drill.layout.repo / "objects").rglob("*"):
         if path.is_file():
             _overwrite(path, b"")
+
+
+def held_queue(drill: Drill) -> None:
+    """A previous switch drained its held turns. Other components also own state here."""
+    root = drill.state / "self-updates"
+    (root / "held/running").mkdir(parents=True, exist_ok=True)
+    (root / "other-component").mkdir()
+    (root / "other-component/data").write_bytes(b"keep")
+    drill._healthy_start()
 
 
 def records(drill: Drill) -> None:
@@ -633,7 +665,7 @@ def _wait_for(drill: Drill, process, what: str) -> None:
 
 FAULTS = {
     "updater": updater_broken, "version": version_dead, "python": python_broken, "repository": repository,
-    "records": records, "objects": objects_damaged, "download": download_cut, "prepare-killed": prepare_killed,
+    "held-queue": held_queue, "records": records, "objects": objects_damaged, "download": download_cut, "prepare-killed": prepare_killed,
     "switch-killed": switch_killed, "pointer": pointer_lost,
 }
 # With these the update can only come in by the App's route.

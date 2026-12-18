@@ -1923,7 +1923,7 @@ wheels = [
 
 [[package]]
 name = "openprogram"
-version = "1.15.8"
+version = "1.15.9"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

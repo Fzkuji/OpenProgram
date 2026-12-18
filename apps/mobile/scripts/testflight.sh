@@ -61,6 +61,10 @@ if ! /usr/libexec/PlistBuddy -c 'Print :OpenProgram.ipa:0:entitlements:com.apple
   echo "the signed app has no app group; Telegram cannot open its data without it" >&2
   exit 1
 fi
+if ! /usr/libexec/PlistBuddy -c 'Print :OpenProgram.ipa:0:entitlements:com.apple.developer.associated-domains' "$out/export/DistributionSummary.plist" | grep -Fq 'applinks:openprogram.io'; then
+  echo "the signed app lacks the openprogram.io pairing domain" >&2
+  exit 1
+fi
 if [[ "$destination" == upload ]]; then
   pass upload
   echo "uploaded; the build shows in TestFlight once App Store Connect has processed it"

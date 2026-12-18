@@ -132,7 +132,10 @@
 <p class="note">Ids are kept in a file (<code translate="no">TelegramIdentity</code>): a project keeps its forum id, a chat its topic id and a message its number across launches, so Telegram's database stays valid. A file written with another way of numbering is dropped together with Telegram's database, and the phone reads the computer again.</p>
 
 <h2 id="pairing">Pairing and addresses</h2>
-<p>The one screen that is not Telegram's is pairing, which Telegram has no counterpart for. It covers Telegram's window while no computer is paired.</p>
+<p>When no computer is paired, the app shows pairing. Choose Add a phone or tablet on the computer. The iOS camera and the in-app scanner read the same QR code. The camera opens a universal link in the app, where you confirm the computer’s addresses. </p>
+<p>If the installation page opens, follow the TestFlight invitation instructions and scan a current code after installing. The page never signs in to the computer.</p>
+<p>The code and candidate addresses stay in the URL fragment of <code translate="no">https://openprogram.io/pair.html</code>. The website request omits the fragment. Deployment requires both <code translate="no">/.well-known/apple-app-site-association</code> and a signed iOS app with the associated domain entitlement.</p>
+<p>All conversations lists chats by update time and labels their source computer. Reading history, sending text and stopping a reply use the source connection. Attachments and approvals remain in the original Chats interface. The source computer must be online.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Moment</th><th scope="col">What the app does</th></tr></thead>
 <tbody>
@@ -140,7 +143,7 @@
 <tr><th scope="row">Redeem</th><td><code translate="no">POST /api/auth/pair</code> with no <code translate="no">Origin</code> returns <code translate="no">{"device_id","token"}</code> instead of a cookie</td></tr>
 <tr><th scope="row">Credential</th><td>The device credential of <a href="../ui/remote-web-access.html#paired-devices">paired devices</a>: redeemed once, revoked from Settings → Devices, forgotten after 30 idle days. Kept in the Keychain, readable only after the first unlock</td></tr>
 <tr><th scope="row">Choose an address</th><td>The link names every open address of the computer (Same Wi-Fi, Anywhere). The app asks every one <code translate="no">/api/auth/session</code> at once and uses the first that answers; a local answer within 300ms of a remote one still wins. Nobody picks an address</td></tr>
-<tr><th scope="row">WebSocket</th><td>One socket to <code translate="no">/ws</code> carries everything. The credential goes in the handshake as a subprotocol, <code translate="no">APP_BEARER_PREFIX</code> followed by the credential, next to <code translate="no">APP_SUBPROTOCOL</code> (both in <code translate="no">openprogram/interfaces/server/owner_auth.py</code>)</td></tr>
+<tr><th scope="row">WebSocket</th><td>Each direct connection has its own <code translate="no">/ws</code> socket. The credential goes in the handshake as a subprotocol, <code translate="no">APP_BEARER_PREFIX</code> followed by the credential, next to <code translate="no">APP_SUBPROTOCOL</code> (both in <code translate="no">openprogram/interfaces/server/owner_auth.py</code>)</td></tr>
 <tr><th scope="row">Network change or return</th><td>Starts from the address that answered last time and asks again; a failure is retried on the next address and never shown as a sign-in problem</td></tr>
 <tr><th scope="row">Start</th><td>Telegram shows what its database holds at once, then what changed</td></tr>
 </tbody>

@@ -84,3 +84,9 @@ def _module(path: Path):
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
     return module
+
+
+def test_both_installed_releases_keep_the_next_update_possible() -> None:
+    gate = _module(ROOT / "scripts/release/update-gate.py")
+    for source in ("{release}", "{before}"):
+        assert any(source in args and "held-queue" in args for args in gate.DRILLS.values())

@@ -31,12 +31,17 @@ ANSWERED_HERE = frozenset({"list_sessions", "list_projects", "list_machines"})
 WORKER_FRAMES = frozenset({
     "functions_list", "provider_info", "frontend_build", "worker_capabilities", "pong",
     "sessions_list", "projects_list", "projects_changed", "machines", "provider_changed",
-    "agent_settings_changed", "always_on_update",
+    "agent_settings_changed", "always_on_update", "external_transcript_changed",
+    # The machine link applies ownership filters to these catalogue changes.
+    "session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted",
 })
 
 
 def _frame_session(frame: dict) -> str:
     data = frame.get("data")
+    if frame.get("type") in ("session_loaded", "session_history_page") and isinstance(data, dict):
+        if isinstance(data.get("id"), str) and data["id"]:
+            return data["id"]
     for source in (data if isinstance(data, dict) else {}, frame):
         value = source.get("session_id")
         if isinstance(value, str) and value:
@@ -144,14 +149,16 @@ class Upstream:
             return
         if not isinstance(frame, dict):
             return
-        if frame.get("type") in WORKER_FRAMES:
+        data = frame.get("data")
+        if (frame.get("type") in WORKER_FRAMES or frame.get("machine_id")
+                or (isinstance(data, dict) and data.get("machine_id"))):
             return
         session_id = _frame_session(frame)
         if session_id:
+            if links.ambiguous(session_id) or await asyncio.to_thread(_is_local, session_id):
+                return
             owner = links.owner_of(session_id)
             if owner is None:
-                if await asyncio.to_thread(_is_local, session_id):
-                    return
                 links.claim(session_id, self.machine_id)
             elif owner != self.machine_id:
                 return
@@ -177,7 +184,7 @@ class Upstream:
 def _is_local(session_id: str) -> bool:
     try:
         from openprogram.runtime.context.session_database import default_db
-        return default_db().get_session(session_id) is not None
+        return default_db().get_session_meta(session_id) is not None
     except Exception:
         return False
 
@@ -195,10 +202,26 @@ def _upstreams(page: Any) -> dict[str, Upstream]:
 
 async def forward(page: Any, cmd: dict) -> bool:
     """Send ``cmd`` to the machine it acts on; True when it went there (or nowhere: that machine is out of reach)."""
+    session_id = cmd.get("session_id")
+    ids = [session_id] if isinstance(session_id, str) and session_id else []
+    if isinstance(cmd.get("session_ids"), list):
+        ids.extend(sid for sid in cmd["session_ids"] if isinstance(sid, str) and sid)
+    ambiguous_ids = [sid for sid in ids if links.ambiguous(sid)]
+    if (cmd.get("action") not in ANSWERED_HERE and ambiguous_ids
+            and not await asyncio.to_thread(lambda: all(_is_local(sid) for sid in ambiguous_ids))):
+        from openprogram.interfaces.server import server as _s
+
+        await _s._send_operation_error(page, cmd, code="machine_unreachable", scope="system")
+        return True
+
     found = target(cmd)
     if found is None:
         return False
     machine_id, sent = found
+    if links.split_project_key(cmd.get("project_id")) is None:
+        # Legacy callers pass bare IDs. Match the list's local-first policy.
+        if ids and await asyncio.to_thread(lambda: any(_is_local(sid) for sid in ids)):
+            return False
     from openprogram.host.machines import get_machine
     from openprogram.host.machines.peer import is_paired
 

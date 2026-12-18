@@ -423,7 +423,8 @@ export function ManageRow({
       {handle !== undefined && <span className="-mx-1.5 inline-flex shrink-0">{handle}</span>}
       {icon !== undefined && <span className={styles.rowIcon} aria-hidden>{icon}</span>}
       <div className={styles.rowMain}>
-        <div className={styles.rowName}>
+        {/* On a phone, badges that do not fit beside the name go below it. */}
+        <div className={`${styles.rowName} max-[760px]:flex-wrap`}>
           <span className={styles.rowLabel}>{name}</span>
           {meta}
         </div>

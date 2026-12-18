@@ -233,3 +233,23 @@ async def test_search_messages_includes_remote_titles_and_mixed_batch_partitions
     assert forwarded_cmds[0]["session_ids"] == ["s-remote"]
     assert "request_id" not in forwarded_cmds[0]
     assert set(ws2.sent[-1]["data"]["session_ids"]) == {"s-local", "s-remote"}
+
+
+@pytest.mark.anyio
+async def test_upstream_does_not_relay_peer_catalog_or_colliding_transcripts(clean_remote_state, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    page = AsyncMock()
+    upstream = forward.Upstream(page, "other-computer")
+    monkeypatch.setattr(forward, "_is_local", lambda sid: sid == "localcopy")
+    for kind, data in (
+        ("session_updated", {"id": "localcopy", "title": "peer"}),
+        ("sessions_batch_deleted", {"session_ids": ["localcopy"]}),
+        ("session_loaded", {"id": "localcopy"}),
+        ("session_history_page", {"id": "localcopy"}),
+    ):
+        await upstream._relay(json.dumps({"type": kind, "data": data}))
+    page.send_text.assert_not_called()
+    remote = json.dumps({"type": "session_loaded", "data": {"id": "remote-only"}})
+    await upstream._relay(remote)
+    page.send_text.assert_awaited_once_with(remote)

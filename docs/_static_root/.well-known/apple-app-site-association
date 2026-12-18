@@ -1,0 +1,8 @@
+{
+  "applinks": {
+    "details": [{
+      "appIDs": ["P7U5M4PX5L.ai.openprogram.mobile"],
+      "components": [{ "/": "/pair.html" }]
+    }]
+  }
+}

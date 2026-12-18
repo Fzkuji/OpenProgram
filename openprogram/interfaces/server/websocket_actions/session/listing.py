@@ -148,6 +148,21 @@ def broadcast_session_upsert(session_id: str) -> None:
 _ROWS_AT_ONCE = 20
 
 
+def broadcast_external_changes(session_ids: Iterable[str]) -> None:
+    """A sidebar upsert alone does not invalidate an open transcript."""
+    from openprogram.interfaces.server import server as _s
+
+    changed = {sid for sid in session_ids if sid}
+    # Emit one scoped frame per conversation so workspace and replay filters
+    # apply even when a single import batch spans multiple projects.
+    for sid in changed:
+        _s._broadcast(json.dumps({
+            "type": "external_transcript_changed",
+            "data": {"session_id": sid, "session_ids": [sid]},
+        }))
+    broadcast_sessions_changed(changed)
+
+
 def broadcast_sessions_changed(session_ids: Iterable[str]) -> None:
     """Tell every client how each of these conversations now stands in the list: a frame
     each, or the whole list once when they are many."""

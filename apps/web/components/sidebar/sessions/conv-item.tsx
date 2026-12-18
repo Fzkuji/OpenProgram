@@ -4,6 +4,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
+import { isRemoteOpenProgram, LOCAL_ID, useMachines } from "@/lib/machines/store";
 import { useTranslation } from "@/lib/i18n";
 import { activateOnKey } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -93,7 +94,15 @@ function ConvItem({
   const { t, text, locale } = useTranslation();
   // What a screen reader hears for the row: the logo is decorative, so a
   // channel chat names its app in words ("WeChat: title").
-  const spoken = conv.channel ? `${channelBrand(conv.channel)}: ${label}` : label;
+  const origin = useMachines(({ items }) => {
+    if (conv.machine_id && conv.machine_id !== LOCAL_ID) {
+      return items.find(machine => machine.id === conv.machine_id)?.name || conv.machine_id;
+    }
+    return items.some(machine => machine.enabled && isRemoteOpenProgram(machine))
+      ? text("This computer", "本机") : "";
+  });
+  const caption = conv.channel ? `${channelBrand(conv.channel)}: ${label}` : label;
+  const spoken = origin ? `${origin} · ${caption}` : caption;
   const menu = useSidebarMenu();
   const menuOpen = menu.open;
   const [renaming, setRenaming] = useState(false);
@@ -367,6 +376,11 @@ function ConvItem({
             </span>
           </span>)
         )}
+        {origin && !renaming ? (
+          <span className="max-w-1/3 truncate text-fs-xs text-text-muted">
+            {origin}
+          </span>
+        ) : null}
         {agent && !activity ? (
           // The agent the chat runs in, by its own logo at the row's end
           // (T3 Code's provider mark); it steps aside for the ⋯ button on hover.
@@ -526,7 +540,7 @@ type ConvItemProps = React.ComponentProps<typeof ConvItem>;
 
 /** The conversation fields a row and its menu draw. */
 const DRAWN_FIELDS = ["id", "title", "pinned", "archived", "group", "status", "unread", "channel",
-  "harness", "model"] as const;
+  "harness", "model", "machine_id"] as const;
 /** What only the hover card of a chat run by an outside agent draws. */
 const CARD_FIELDS = ["project", "updated_at"] as const;
 

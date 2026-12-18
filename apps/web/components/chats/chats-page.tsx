@@ -354,6 +354,10 @@ export function ChatsPage({
     });
   }, [searched, filter, nowTs]);
 
+  // The project's Chats tab counts unarchived chats only; the list's own
+  // count says how many of its rows are archived.
+  const archivedCount = useMemo(() => items.filter((c) => c.archived).length, [items]);
+
   // Group items by recency bucket when showing "All" so the user gets
   // visual date headers — same shape as Functions' category sections.
   const grouped = useMemo(() => {
@@ -563,7 +567,10 @@ export function ChatsPage({
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="mr-auto flex min-w-0 items-baseline gap-2 text-fs-md font-medium text-text-primary">
                   {navGroups.flatMap((group) => group.items).find((it) => it.id === filter)?.name}
-                  <span className="text-fs-base font-normal text-text-muted">{items.length}</span>
+                  <span className="text-fs-base font-normal text-text-muted">
+                    {items.length}
+                    {statusFilter === "all" && archivedCount > 0 && text(` (${archivedCount} archived)`, `（${archivedCount} 个已归档）`)}
+                  </span>
                 </h3>
                 {visibleGroups.length > 1 && !searching && (
                   <ManageIconButton

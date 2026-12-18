@@ -156,10 +156,11 @@ thread flow and UI. Nothing else differs from Telegram's files.
                      return interfaceInteraction?.chatController()
 --- a/Sources/TelegramRootController.swift
 +++ b/Sources/TelegramRootController.swift
-@@ -81,6 +81,7 @@
+@@ -81,6 +81,8 @@
      
      public var contactsController: ContactsController?
      private weak var pushedContactsController: ContactsController?
++    private var allConversationsController: ViewController?
 +    public var agentsChatListController: ChatListController?
      public var callListController: CallListController?
      public var chatListController: ChatListController?
@@ -185,8 +186,14 @@ thread flow and UI. Nothing else differs from Telegram's files.
          }
          
          if showCallsTab {
-@@ -273,19 +278,20 @@
-         tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : chatsIndex)
+@@ -273,19 +278,28 @@
+-        tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : chatsIndex)
++        let allConversations = OpenProgramPeerHooks.makeAllConversationsController?()
++        if let allConversations {
++            controllers.insert(allConversations, at: 0)
++        }
++        self.allConversationsController = allConversations
++        tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : (allConversations == nil ? chatsIndex : 0))
          
          self.contactsController = contactsController
 +        self.agentsChatListController = agentsChatListController
@@ -203,6 +210,9 @@ thread flow and UI. Nothing else differs from Telegram's files.
              return
          }
          var controllers: [ViewController] = []
++        if let allConversationsController = self.allConversationsController {
++            controllers.append(allConversationsController)
++        }
          if !showNewsTab {
 -            controllers.append(self.contactsController!)
 +            controllers.append(self.agentsChatListController ?? self.contactsController!)
@@ -261,3 +271,17 @@ thread flow and UI. Nothing else differs from Telegram's files.
          if let host = parsedUrl.host, telegramMeHosts.contains(host) {
              handleInternalUrl(parsedUrl.absoluteString)
          } else {
+
+--- a/Sources/AppDelegate.swift
++++ b/Sources/AppDelegate.swift
+@@ -2885,4 +2885,10 @@
+     @discardableResult func handleUserActivity(_ userActivity: NSUserActivity) -> Bool {
++        if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
++           let url = userActivity.webpageURL, url.scheme == "https",
++           url.host == "openprogram.io", url.path == "/pair.html" {
++            NotificationCenter.default.post(name: Notification.Name("OpenProgramPairingURL"), object: url)
++            return true
++        }
+         if #available(iOS 10.0, *) {
+             var startCallContacts: [INPerson]?
+             var isVideo = false

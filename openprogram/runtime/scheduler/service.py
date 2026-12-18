@@ -188,6 +188,29 @@ def list_tasks() -> list[dict[str, Any]]:
     return store._load(store._resolve_path())
 
 
+def once_result(task: dict[str, Any]) -> dict[str, Any] | None:
+    """What came of a one-time task that has fired, or ``None`` before it does.
+
+    ``status`` is the recorded end of that run (``task_runs``). It is ``None``
+    while the run is going, and for a reminder, which records no run.
+    """
+    from openprogram.runtime.scheduler import task_runs, worker
+
+    if task.get("type") != "once":
+        return None
+    task_id = str(task.get("id") or "")
+    state = worker._load_state()
+    if worker._last_stamp(state, task_id) is None or worker._start_abandoned(state.get(task_id)):
+        return None
+    try:
+        due = datetime.fromisoformat(str(task.get("run_at") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return {"status": None}
+    # A task moved to a later time keeps the runs of its earlier one.
+    run = next((run for run in task_runs.recent(task_id) if float(run.get("at") or 0) >= due), None)
+    return {"status": run.get("status") if run else None}
+
+
 def get_task(task_id: str) -> dict[str, Any] | None:
     return next((row for row in list_tasks() if row.get("id") == task_id), None)
 

@@ -333,7 +333,9 @@ def test_the_http_contract(sidecar):
     assert routes.routes_for_pairing(type("R", (), {"app": client.app})()) == []
 
 
-def test_pairing_names_this_network_before_anywhere(monkeypatch, sidecar):
+def test_pairing_opens_anywhere_first_in_a_browser_and_keeps_lan(monkeypatch, sidecar):
+    from openprogram.host.machines.peer import parse_link
+    from openprogram.interfaces.server.routes.identity.devices import router as devices
     manager, spawned = sidecar
     lan = "http://192.168.1.20:18100"
     from openprogram.interfaces.server import lan_listener
@@ -343,5 +345,14 @@ def test_pairing_names_this_network_before_anywhere(monkeypatch, sidecar):
     spawned[0].say(state="running", url=PUBLIC)
     _until(lambda: PUBLIC in auth.effective_origins)
     request = type("R", (), {"app": type("A", (), {"state": type("S", (), {"owner_auth": auth})()})()})()
-    assert routes.routes_for_pairing(request) == [lan, PUBLIC]
+    assert routes.routes_for_pairing(request) == [PUBLIC, lan]
+    monkeypatch.setattr(lan_listener, "configured", lambda: False)
+    monkeypatch.setattr(ways, "lan_firewall_warning", lambda port: None)
+    client = _client(auth)
+    client.app.include_router(devices)
+    result = client.post("/api/auth/pairings", json={}).json()
+    link = result["links"][result["origins"][0]]
+    assert link.startswith(PUBLIC + "/#pair=")
+    assert parse_link(link).routes == (PUBLIC, lan)
+    assert parse_link(result["links"][lan]).routes == (lan, PUBLIC)
     manager.stop()

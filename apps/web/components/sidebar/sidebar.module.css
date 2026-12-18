@@ -137,17 +137,6 @@
 /* The conversation list before the server's list has come (list-skeleton.tsx):
    rows of a real row's height, a faint pulsing bar where the title goes.
    Six small bars, so the pulse costs nothing worth counting. */
-.listSkeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.skeletonRow {
-  display: flex;
-  align-items: center;
-  height: var(--ui-list-h);
-  padding: 6px 8px;
-}
 .skeletonBar {
   height: 10px;
   border-radius: var(--radius-sm);

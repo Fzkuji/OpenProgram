@@ -83,15 +83,26 @@ def test_core_package_has_no_server_or_cli_compatibility_namespace() -> None:
         assert not (ROOT / "openprogram" / directory / "__init__.py").exists()
 
 
-def test_every_python_cli_entry_runs_the_application_main() -> None:
+def test_every_python_cli_entry_runs_the_application_main(monkeypatch) -> None:
+    import runpy
+
     import openprogram.interfaces.cli
     from openprogram.interfaces.cli import application
 
     assert openprogram.interfaces.cli.main is application.main
     assert openprogram.interfaces.cli.build_parser is application.build_parser
-    for entry in ("openprogram/__main__.py", "openprogram/interfaces/cli/__main__.py"):
-        source = (ROOT / entry).read_text(encoding="utf-8")
-        assert re.search(r"^from openprogram.interfaces.cli(\.application)? import main$", source, re.M)
+    calls = []
+    def record_main():
+        calls.append(sys.argv[1:])
+
+    monkeypatch.setattr(application, "main", record_main)
+    monkeypatch.setattr(openprogram.interfaces.cli, "main", record_main)
+    for entry in ("openprogram", "openprogram.interfaces.cli"):
+        for args in ([], ["--help"], ["--profile", "dev", "worker", "run"], ["worker", "run", "--help"]):
+            calls.clear()
+            monkeypatch.setattr(sys, "argv", [entry, *args])
+            runpy.run_module(entry, run_name="__main__")
+            assert calls == [args]
 
 
 def test_python_cli_process_detection_includes_every_module_entry(monkeypatch) -> None:

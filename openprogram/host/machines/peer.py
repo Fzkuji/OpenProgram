@@ -126,23 +126,33 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
     for route in parsed.routes:
         if _is_self(route, own_port):
             raise PairingError("That link is this computer's own; open it on another computer.")
-    last = ""
+    failures = []
     for route in parsed.routes:
         try:
-            response = httpx.post(f"{route}/api/auth/pair", json={"code": parsed.code, "label": device_label()},
-                                  timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+            url = f"{route}/api/auth/pair"
+            payload = {"code": parsed.code, "label": device_label()}
+            # A connect timeout occurs before the single-use code is sent.
+            # Try the next address first, then retry only the final one once.
+            attempts = 2 if route == parsed.routes[-1] else 1
+            for attempt in range(attempts):
+                try:
+                    response = httpx.post(url, json=payload, timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+                    break
+                except httpx.ConnectTimeout:
+                    if attempt + 1 == attempts:
+                        raise
         except httpx.HTTPError as exc:
-            last = f"{route} did not answer ({exc.__class__.__name__})"
+            failures.append(f"{route} did not answer ({exc.__class__.__name__})")
             continue
         if response.status_code == 401:
             raise PairingError("The code was used or has expired. Make a new one on the other computer.")
         if response.status_code != 200:
-            last = f"{route} answered {response.status_code}"
+            failures.append(f"{route} answered {response.status_code}")
             continue
         body = response.json()
         rest = [item for item in parsed.routes if item != route]
         return {"url": route, "routes": rest, "token": str(body["token"]), "device_id": str(body["device_id"])}
-    raise PairingError(f"No address of the other computer answered: {last}.")
+    raise PairingError("Could not pair with the other computer. " + ". ".join(failures) + ".")
 
 
 def is_paired(machine) -> bool:

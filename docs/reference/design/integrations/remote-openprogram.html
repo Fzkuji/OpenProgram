@@ -95,9 +95,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row">Settings → Devices, on A</th><td>One list of computers and paired phones; a phone shows its last use and can be renamed or revoked. <strong>Add device</strong> asks what the device is first (Codex's and Claude's flows): <em>Phone or tablet</em> or <em>Another computer → Let it use this one</em> shows a QR code and the link carrying every address that is on, valid ten minutes and replaced when it runs out. Below the list, <em>Open this computer from</em>: Same Wi-Fi and Anywhere (below)</td></tr>
+<tr><th scope="row">Settings → Devices, on A</th><td>Under <strong>Add device</strong> choose <em>Phone or tablet</em> or <em>Another computer → Let it use this one</em>. Phone cameras open only the first URL. An active, permitted Anywhere HTTPS address comes first, with Same Wi-Fi retained in the link. The single-use code refreshes after ten minutes. Rename or revoke paired phones in the device list.</td></tr>
 <tr><th scope="row">Settings → Devices → This computer, on A</th><td><strong>Let paired devices operate this computer</strong>: off by default; on, a paired computer's conversations may operate A with <code translate="no">computer_use</code></td></tr>
-<tr><th scope="row">Settings → Devices, on B</th><td><strong>Add device → Another computer → Show its conversations here</strong>: paste A's link. B redeems it at the first of its addresses that answers and the machine appears with its dot. Its menu has no Edit: it is added by pairing only</td></tr>
+<tr><th scope="row">Settings → Devices, on B</th><td><strong>Add device → Another computer → Show its conversations here</strong>: paste A's link. B redeems it at the first of its addresses that answers and the machine appears with its dot. A connection timeout on the final address gets one retry. If no address works, the error lists each attempt by address without the pairing code.</td></tr>
 <tr><th scope="row">Phone or browser</th><td>Scans A's QR code and is signed in to A; nothing to install</td></tr>
 <tr><th scope="row">Settings → Channels → Add bot → WeChat</th><td>The WeChat QR code drawn in the dialog, with its waiting, scanned, confirmed and expired states, from the existing <code translate="no">start_channel_login</code> action. The terminal command is no longer the only way</td></tr>
 </tbody>
@@ -120,7 +120,7 @@
 </ul>
 <p>A pairing link names every address: the first with <code translate="no">#pair=&lt;code&gt;</code>, each other as <code translate="no">&amp;via=&lt;origin&gt;</code>. A browser ignores the rest; another OpenProgram keeps them all and tries them in order on every connection, as T3 Code tries each of a machine's routes.</p>
 <p>Nothing is installed for it. The owner switches it on and signs in to Tailscale once in a browser (a free personal tailnet is enough), and turns on HTTPS and Funnel once if the tailnet has not.</p>
-<p>A phone needs no app: it opens the address in its browser. Reaching the address is not signing in; a device still pairs with a one-time code, as on Same Wi-Fi.</p>
+<p>Add a phone or tablet displays a <a href="../distribution/mobile-app.html#pairing">universal link</a> for both the system camera and the app scanner. The fallback page explains TestFlight installation and invitations. Adding another computer keeps the direct pairing link.</p>
 <p>Peers: Claude Code Remote Control and Codex remote control relay through their own servers, so a phone reaches the computer through the vendor. OpenProgram has no server to relay through, so it embeds <code translate="no">tsnet</code> instead.</p>
 <p>OpenClaw and T3 Code also reach a computer from elsewhere through Tailscale, but ask the owner to install it.</p>
 

@@ -56,6 +56,13 @@ function firstLine(s: string | undefined): string | undefined {
   return line?.trim();
 }
 
+/** The first line that says something: one that only opens a list ("Done:")
+ *  takes the line after it along. */
+function tellingLine(s: string): string {
+  const lines = s.split("\n").map((line) => line.trim()).filter(Boolean);
+  return /[:：]$/.test(lines[0] ?? "") && lines[1] ? `${lines[0]} ${lines[1]}` : lines[0] ?? "";
+}
+
 /** Shorten an absolute path to its last segments so the chip stays readable. */
 function shortPath(p: string | undefined): string | undefined {
   if (!p) return p;
@@ -365,7 +372,7 @@ export function presentTool(
 export function summarizeResult(raw: string, text: Text): string {
   // The guides and the target header in front of a result are not the result.
   const trimmed = resultBody(raw);
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return firstLine(trimmed) ?? "";
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return tellingLine(trimmed);
   let value: unknown;
   try {
     value = JSON.parse(trimmed);
@@ -378,7 +385,8 @@ export function summarizeResult(raw: string, text: Text): string {
       if (m?.[1]) found.push(m[1]);
       if (found.length >= 2) break;
     }
-    return found.length ? found.join(" · ") : text("structured output", "结构化输出");
+    // Nothing readable in it: the row's title and target already say what ran.
+    return found.join(" · ");
   }
   if (Array.isArray(value)) {
     return value.length === 1 ? text("1 item", "1 项") : text(`${value.length} items`, `${value.length} 项`);

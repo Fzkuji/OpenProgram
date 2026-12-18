@@ -30,7 +30,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Place</th><td>Under every message: right-aligned under a user bubble, left-aligned under an assistant reply at <code translate="no">--reply-gap</code> − 3px. Height stays 24px.</td></tr>
+<tr><th scope="row">Place</th><td>Under every message: right-aligned under a user bubble, left-aligned under an assistant reply at <code translate="no">--reply-gap</code> − 3px. Height stays 24px. Between messages of one burst there is no room for it, so it floats just under its bubble.</td></tr>
+<tr><th scope="row">Message sent during a run</th><td>Drawn inside the reply with the same bubble, action row and spacing as any user message, in plain replies and task blocks alike. Only the hovered message shows its row; hovering the reply around it does not.</td></tr>
 <tr><th scope="row">Order</th><td>Timestamp, Copy, Regenerate and Pin as chapter (assistant), Edit (user), Rewind to here (user, when later replies changed files), ‹ N / M › for sibling versions</td></tr>
 <tr><th scope="row">Buttons</th><td>Ghost round <code translate="no">icon-xs</code> (24px), 16px animated line icon, muted ink at rest, primary ink and round muted fill on hover. Hover and keyboard focus drive the icon.</td></tr>
 <tr><th scope="row">Labels</th><td><code translate="no">HoverTip</code> + <code translate="no">TipBody</code> after 1.5s, never a native title; same text as <code translate="no">aria-label</code></td></tr>

@@ -19,6 +19,7 @@ public enum OpenProgramPeerHooks {
         }
     }
 
+    public static var makeAllConversationsController: (() -> ViewController)?
     public static var openServerSettings: ((AccountContext, NavigationController) -> Void)?
     public static var openChatTurnSettings: ((AccountContext, NavigationController, EnginePeer.Id, Int64?) -> Void)?
     public static var openChatChanges: ((AccountContext, NavigationController, EnginePeer.Id, Int64?) -> Void)?

@@ -81,3 +81,13 @@ test("today's group starts open, an older group starts closed, and toggling it r
   assert.deepEqual(globalThis.chatsPushed, ["/s/old-0"]);
   await view.unmount();
 });
+
+test("the list's count says how many of its chats are archived", async () => {
+  globalThis.chatsStore = { conversations: {
+    open: { id: "open", title: "Open chat", created_at: now, updated_at: now },
+    put: { id: "put", title: "Archived chat", created_at: now, updated_at: now, archived: true },
+  } };
+  const view = await render(h(ChatsPage, { embedded: true, rail: false }));
+  assert.match(view.container.querySelector("h3").textContent, /All chats\s*2 \(1 archived\)/);
+  await view.unmount();
+});

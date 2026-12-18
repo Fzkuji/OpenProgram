@@ -105,7 +105,7 @@ def _write_records(store, session_id: str, thread_id: str, old_tip: Optional[str
     store.update_session_dict(session_id, THREADS_FIELD, update)
 
 
-def _parse(thread: codex_threads.Thread) -> ExternalSession:
+def _parse(thread: codex_threads.Thread) -> codex.CodexSession:
     session = codex.parse(thread.path, {thread.id: thread.title} if thread.title else None)
     session.cwd = session.cwd or thread.cwd
     return remove_secrets(session)
@@ -477,6 +477,15 @@ def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent
     return session_id
 
 
+def _prefix_digest(session: ExternalSession, count: int) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    for turn in session.turns[:count]:
+        digest.update(f"{turn.fingerprint()}:{turn.turn_id or ''}:{turn.digest()}\n".encode())
+    return digest.hexdigest()
+
+
 def _append(store, session_id: str, thread: codex_threads.Thread, session: ExternalSession,
             entry: dict, since: int = 0, open_turn: bool = False,
             refreshed: Optional[list[bool]] = None) -> int:
@@ -488,6 +497,36 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
     done = int(entry.get("turns") or 0)
     tip = _tip(records, entry.get("last_node_id"))
     prefix = node_prefix(CODEX, thread.id)
+    offset = int(entry.get("node_offset") or 0)
+    # A rollback or rewritten prefix must not overwrite nodes still used by
+    # another local branch. Write the new source branch under fresh node IDs.
+    # Engine-owned turns carry local context, so leave those branches intact.
+    same_prefix = done <= len(session.turns) and (
+        not done or not entry.get("last_fingerprint")
+        or session.turns[done - 1].fingerprint() == entry["last_fingerprint"])
+    if same_prefix and done and entry.get("last_turn_id"):
+        same_prefix = session.turns[done - 1].turn_id == entry["last_turn_id"]
+    saved_digests = entry.get("prefix_digest")
+    if same_prefix and saved_digests is not None:
+        same_prefix = saved_digests == _prefix_digest(session, max(0, done - 1))
+    if (not same_prefix and not own and done > 0
+            and tip == reply_id(prefix, offset + done - 1)
+            and (row.get("imported_from") or {}).get("source_id") == thread.id):
+        from .engine_turns import Busy, unchanged
+        with unchanged((HARNESS_PROVIDER, thread.id), since) as still:
+            if not still:
+                raise Busy()
+            new_offset = offset + done
+            last = write_turns(store, session_id, session, offset=new_offset,
+                               open_turn=len(session.turns) - 1 if open_turn else None) or "ROOT"
+            if row.get("head_id") == tip:
+                store.set_head(session_id, last)
+            _write_records(store, session_id, thread.id, tip, last)
+            store.update_session(session_id, updated_at=thread.updated_at or time.time())
+            entry["node_offset"] = new_offset
+            if refreshed is not None:
+                refreshed.append(True)
+        return len(session.turns)
     indices = [i for i in range(done, len(session.turns)) if session.turns[i].turn_id not in own]
     # After what the conversation shows now: when it moved to OpenProgram
     # and went on there, the app's new turns follow those.
@@ -499,7 +538,7 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
     settled = (not open_turn and not entry.get("open") and 0 < done <= len(session.turns)
                and entry.get("last_digest") is not None
                and session.turns[done - 1].digest() == entry.get("last_digest"))
-    if (0 < done <= len(session.turns) and tip == reply_id(prefix, done - 1) and not settled
+    if (0 < done <= len(session.turns) and tip == reply_id(prefix, offset + done - 1) and not settled
             and (row.get("head_id") in (tip, None) or not shown)):
         indices.insert(0, done - 1)
     if not indices:
@@ -509,7 +548,7 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
     with unchanged((HARNESS_PROVIDER, thread.id), since) as still:
         if not still:
             raise Busy()
-        last = write_turns(store, session_id, session, indices=indices, predecessor=after,
+        last = write_turns(store, session_id, session, indices=indices, predecessor=after, offset=offset,
                            open_turn=len(session.turns) - 1 if open_turn else None)
         if not last:
             return 0
@@ -533,6 +572,15 @@ def _sessions_by_thread(store) -> dict[str, str]:
             if isinstance(record, dict) and record.get("thread_id"):
                 found.setdefault(record["thread_id"], row["id"])
     return found
+
+
+def file_signature(thread: codex_threads.Thread) -> Optional[list]:
+    """Detect rewrites and replacements even when the mtime has been preserved."""
+    try:
+        stat = thread.path.stat()
+    except OSError:
+        return None
+    return [str(thread.path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
 def _written(thread: codex_threads.Thread) -> float:
@@ -575,6 +623,8 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
             open_now = bool(live and thread.id in live)
             entry = ledger.get(CODEX, thread.id) or {}
             seen_at = float(entry.get("last_message_at") or 0)
+            signature = file_signature(thread)
+            unchanged_file = signature is None or entry.get("file_signature") == signature
             session_id = entry.get("session_id")
             row = _session_meta(store, session_id) if session_id else None
             alive = row is not None
@@ -583,6 +633,11 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
             if not alive and _deleted_here(store, session_id):
                 ledger.put(CODEX, thread.id, {**entry, "deleted": True})
                 continue
+            # Compression or relocation can preserve both timestamps. Remember
+            # the new path even if this pass has no messages to append.
+            if entry and entry.get("path") != str(thread.path):
+                entry = {**entry, "path": str(thread.path)}
+                ledger.put(CODEX, thread.id, entry)
             placed = False
             if alive:
                 placed = _place_once(store, session_id, row, thread.cwd)
@@ -590,13 +645,13 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     _unwrap_once(store, session_id, unwraps)
                     _picture_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), pictures)
                     _name_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), names)
-            if (entry.get("linked") and alive and thread.updated_at <= seen_at
+            if (entry.get("linked") and alive and thread.updated_at <= seen_at and unchanged_file
                     and bool(entry.get("open")) == open_now):
                 if placed:
                     results.append({"thread_id": thread.id, "session_id": session_id, "status": "unchanged",
                                     "turns_added": 0, "placed": True})
                 continue
-            if entry.get("empty") and thread.updated_at <= seen_at:
+            if entry.get("empty") and thread.updated_at <= seen_at and unchanged_file:
                 continue
             from .engine_turns import Busy, is_running, started
             since = started((HARNESS_PROVIDER, thread.id))
@@ -606,10 +661,27 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                 continue
             try:
                 session = _parse(thread)
-                if not any(t.blocks for t in session.turns):
-                    ledger.put(CODEX, thread.id, {"empty": True, "path": str(thread.path),
-                                                  "last_message_at": thread.updated_at})
+                after_read = file_signature(thread)
+                if signature != after_read and not (
+                    signature and after_read and signature[:2] == after_read[:2] and after_read[2] > signature[2]
+                ):
+                    # A live append is safe to import on the next wake. A
+                    # replacement during this read must not move the head.
                     continue
+                if not any(t.blocks for t in session.turns) and not (
+                    alive and getattr(session, "rolled_back", False)
+                ):
+                    # A partial read must never discard an existing link or
+                    # reset its revision offset before the next response.
+                    if alive:
+                        continue
+                    ledger.put(CODEX, thread.id, {"empty": True, "path": str(thread.path),
+                                                  "last_message_at": thread.updated_at, "file_signature": signature})
+                    continue
+                # The writer normalizes tool results in place. Compare and
+                # persist digests of the same, unmodified source representation.
+                source_prefix = _prefix_digest(session, max(0, len(session.turns) - 1))
+                source_last = session.turns[-1].digest() if session.turns else None
                 status, added = "appended", 0
                 did_refresh: list[bool] = []
                 if not alive and (thread.originator or codex_threads.originator(thread.path)) == codex_threads.OPENPROGRAM_ORIGINATOR:
@@ -619,7 +691,7 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     session_id = started_here.get(thread.id)
                     if session_id is None:
                         ledger.put(CODEX, thread.id, {"empty": True, "path": str(thread.path),
-                                                      "last_message_at": thread.updated_at})
+                                                      "last_message_at": thread.updated_at, "file_signature": signature})
                         continue
                     entry = {"turns": len(session.turns)}
                     status = "unchanged"
@@ -650,8 +722,12 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                 ledger.put(CODEX, thread.id, {
                     "session_id": session_id, "linked": True, "path": str(thread.path),
                     "turns": len(session.turns), "last_node_id": head,
-                    "last_fingerprint": session.turns[-1].fingerprint(),
-                    "last_digest": session.turns[-1].digest(),
+                    "node_offset": int(entry.get("node_offset") or 0),
+                    "prefix_digest": source_prefix,
+                    "file_signature": signature,
+                    "last_fingerprint": session.turns[-1].fingerprint() if session.turns else None,
+                    "last_turn_id": session.turns[-1].turn_id if session.turns else None,
+                    "last_digest": source_last,
                     "last_message_at": thread.updated_at, "imported_at": time.time(),
                     **({"open": True} if open_now else {}),
                 })

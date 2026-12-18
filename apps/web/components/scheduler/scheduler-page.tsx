@@ -32,6 +32,7 @@ import {
   taskCounts,
   formFromTask,
   taskPayload,
+  taskState,
 } from "./scheduler-view-model.mjs";
 import { Input } from "@/components/ui/input";
 
@@ -80,6 +81,9 @@ interface Task {
   wake?: boolean;
   cron?: string;
   run_at?: string;
+  /** A one-time task that has fired: how that run ended, or null when the
+   *  run left no record (a reminder, or a run still going). */
+  once_result?: { status: string | null };
   memory_refs: Array<Pick<MemoryRef, "workspace_id" | "memory_id">>;
 }
 
@@ -264,7 +268,7 @@ export function ScheduledTasks({ header, onCountChange }: {
     if (ok) setDeleteOpen(false);
   }
 
-  const activeCount = tasks.filter((task) => task.enabled).length;
+  const activeCount = tasks.filter((task) => taskState(task) === "active").length;
   const filterTabs = filters.map((item) => ({ id: item.id, label: item.label, count: loadedOnce ? counts[item.id] : undefined }));
   // A reload replaces the whole list, so hold row mutations until it lands
   // instead of letting an older snapshot overwrite a newer change.
@@ -384,8 +388,8 @@ export function ScheduledTasks({ header, onCountChange }: {
                               {task.wake ? text("Reminder · wakes agent", "提醒 · 唤醒 Agent") : text("Reminder", "提醒")}
                             </span>
                           )}
-                          <span className={`${shared.badge} ${task.enabled ? shared.badgeGreen : ""}`}>
-                            {task.enabled ? text("Active", "已启用") : text("Paused", "已暂停")}
+                          <span className={`${shared.badge} ${stateBadge(taskState(task))}`}>
+                            {stateLabel(taskState(task), text)}
                           </span>
                           {!!task.memory_refs?.length && (
                             <span className={styles.memory}><Link2 aria-hidden />{text(`${task.memory_refs.length} memory ${task.memory_refs.length === 1 ? "reference" : "references"}`, `${task.memory_refs.length} 条记忆引用`)}</span>
@@ -394,14 +398,16 @@ export function ScheduledTasks({ header, onCountChange }: {
                       )}
                       actions={(
                         <>
-                          <ManageIconButton
-                            disabled={rowsBusy}
-                            onClick={() => void toggle(task)}
-                            label={actionAccessibleName(task.enabled ? text("Pause", "暂停") : text("Resume", "恢复"), task.title)}
-                            tooltip={task.enabled ? text("Pause", "暂停") : text("Resume", "恢复")}
-                          >
-                            {task.enabled ? <Pause /> : <Play />}
-                          </ManageIconButton>
+                          {!task.once_result && (
+                            <ManageIconButton
+                              disabled={rowsBusy}
+                              onClick={() => void toggle(task)}
+                              label={actionAccessibleName(task.enabled ? text("Pause", "暂停") : text("Resume", "恢复"), task.title)}
+                              tooltip={task.enabled ? text("Pause", "暂停") : text("Resume", "恢复")}
+                            >
+                              {task.enabled ? <Pause /> : <Play />}
+                            </ManageIconButton>
+                          )}
                           <ManageIconButton
                             danger
                             disabled={rowsBusy}
@@ -439,7 +445,7 @@ export function ScheduledTasks({ header, onCountChange }: {
               <DialogHeader>
                 <DialogTitle>{detailTask.title}</DialogTitle>
                 <DialogDescription>
-                  {typeLabel(detailTask.type, text)} · {detailTask.enabled ? text("Active", "已启用") : text("Paused", "已暂停")}
+                  {typeLabel(detailTask.type, text)} · {stateLabel(taskState(detailTask), text)}
                 </DialogDescription>
               </DialogHeader>
               <dl className={`${styles.detail} grid grid-cols-[max-content_minmax(0,_1fr)] gap-[8px_16px]`}>
@@ -469,10 +475,12 @@ export function ScheduledTasks({ header, onCountChange }: {
                 <Button variant="elevated" disabled={rowsBusy} onClick={() => beginEdit(detailTask)}>
                   <Pencil aria-hidden />{text("Edit", "编辑")}
                 </Button>
-                <Button variant="elevated" disabled={rowsBusy} onClick={() => void toggle(detailTask)}>
-                  {detailTask.enabled ? <Pause aria-hidden /> : <Play aria-hidden />}
-                  {detailTask.enabled ? text("Pause", "暂停") : text("Resume", "恢复")}
-                </Button>
+                {!detailTask.once_result && (
+                  <Button variant="elevated" disabled={rowsBusy} onClick={() => void toggle(detailTask)}>
+                    {detailTask.enabled ? <Pause aria-hidden /> : <Play aria-hidden />}
+                    {detailTask.enabled ? text("Pause", "暂停") : text("Resume", "恢复")}
+                  </Button>
+                )}
                 <Button onClick={() => setDetailOpen(false)}>{text("Done", "完成")}</Button>
               </DialogFooter>
             </>
@@ -536,6 +544,21 @@ export function ScheduledTasks({ header, onCountChange }: {
       </Dialog>
     </ManagePage>
   );
+}
+
+function stateLabel(state: string, text: (en: string, zh: string) => string) {
+  if (state === "active") return text("Active", "已启用");
+  if (state === "failed") return text("Failed", "失败");
+  if (state === "missed") return text("Missed", "已错过");
+  if (state === "ran") return text("Ran", "已运行");
+  return text("Paused", "已暂停");
+}
+
+function stateBadge(state: string) {
+  if (state === "active") return shared.badgeGreen;
+  if (state === "failed") return shared.badgeRed;
+  if (state === "missed") return shared.badgeYellow;
+  return "";
 }
 
 function typeLabel(type: TaskType, text: (en: string, zh: string) => string) {

@@ -22,6 +22,16 @@ export function taskCounts(tasks) {
   };
 }
 
+/** "active", "paused", or what became of a one-time task that has fired:
+ *  "failed", "missed" or "ran". A fired one-time task never runs again. */
+export function taskState(task) {
+  if (task.type === "once" && task.once_result) {
+    const { status } = task.once_result;
+    return status === "failed" || status === "missed" ? status : "ran";
+  }
+  return task.enabled ? "active" : "paused";
+}
+
 export function numberedTasks(tasks) {
   return tasks.map((task, index) => ({ task, number: index + 1 }));
 }

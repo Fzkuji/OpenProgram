@@ -9,8 +9,15 @@ from fastapi.responses import JSONResponse
 
 
 def _public(task: dict[str, Any]) -> dict[str, Any]:
-    """Keep frozen signatures and sandbox details out of the browser model."""
-    return {key: value for key, value in task.items() if key != "execution"}
+    """Keep frozen signatures and sandbox details out of the browser model.
+
+    A one-time task that has fired carries ``once_result``.
+    """
+    from openprogram.runtime.scheduler import service
+
+    public = {key: value for key, value in task.items() if key != "execution"}
+    result = service.once_result(task)
+    return public if result is None else {**public, "once_result": result}
 
 
 def _error(message: str, status: int = 400) -> JSONResponse:

@@ -10,7 +10,7 @@
 <li>A sub-agent, including a synchronous one, appears when it starts, shows running, opens into a live view and settles.</li>
 <li>Phantom empty rows, permanent Running steps and a user row marked running no longer appear.</li>
 <li>The user's own <code translate="no">/spawn</code> and <code translate="no">/merge</code> line stays visible.</li>
-<li>A steer or restart continuation draws once, at its position, across page boundaries.</li>
+<li>A steer or restart continuation draws once, at its position, across page boundaries. Until a running reply has stored its own block for a steer, the steer stands after the reply's last block, so no block already drawn moves.</li>
 <li>In the bot view, a steer sits before the reply it redirected instead of after it.</li>
 <li>A reader scrolled up stays put during background activity, and older pages stop landing after the newest rows.</li>
 <li>Tool steps keep their nested call trees across a reload.</li>

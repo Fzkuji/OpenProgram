@@ -17,6 +17,9 @@ enum OpenProgramHooksSetup {
     }
 
     static func install() {
+        OpenProgramPeerHooks.makeAllConversationsController = {
+            return MainActor.assumeIsolated { AllConversationsController() }
+        }
         OpenProgramPeerHooks.isChinese = {
             return Self.isChinese
         }

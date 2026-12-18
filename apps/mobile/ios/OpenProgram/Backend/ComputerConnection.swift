@@ -7,14 +7,14 @@ import Foundation
 /// computer or another address and it connects there; a dropped socket is
 /// opened again.
 final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
-    struct Target: Equatable {
+    struct Target: Equatable, Sendable {
         let computer: Computer
         let origin: String
         let token: String
     }
 
     /// A frame the computer sent: its `type` and `data`.
-    var received: ((String, Any) -> Void)?
+    var received: ((String, Any, [String: Any]) -> Void)?
     /// The socket opened (true) or the phone has no computer to talk to (false).
     var connected: ((Bool) -> Void)?
     private(set) var target: Target?
@@ -26,6 +26,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         operations.maxConcurrentOperationCount = 1
         return operations
     }())
+    private var fixedComputer = false
     private var socket: URLSessionWebSocketTask?
     private var isOpen = false
     private var pending: [[String: Any]] = []
@@ -46,13 +47,16 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         DispatchQueue.main.async {
             let store = ComputerStore.shared
             store.$address.combineLatest(store.$currentID)
-                .sink { [weak self] address, _ in
+                .sink { [weak self] address, id in
                     var target: Target?
-                    if let computer = store.current {
+                    if let computer = store.computers.first(where: { $0.id == id }) {
                         if computer.id == Computer.demoID {
                             target = Target(computer: computer, origin: "demo://local", token: "demo")
-                        } else if let token = store.credential(for: computer.id), let origin = address ?? ComputerStore.ordered(computer.addresses).first {
-                            target = Target(computer: computer, origin: origin, token: token)
+                        } else if let token = store.credential(for: computer.id) {
+                            let knownAddress = address.flatMap { computer.addresses.contains($0) ? $0 : nil }
+                            if let origin = knownAddress ?? ComputerStore.ordered(computer.addresses).first {
+                                target = Target(computer: computer, origin: origin, token: token)
+                            }
                         }
                     }
                     self?.queue.async {
@@ -62,6 +66,17 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
                 .store(in: &self.observers)
             store.connect()
         }
+    }
+
+    func start(target: Target) {
+        self.fixedComputer = true
+        self.connect(to: target)
+    }
+
+    func stop() {
+        self.pending.removeAll()
+        self.connect(to: nil)
+        self.session.invalidateAndCancel()
     }
 
     private func connect(to target: Target?) {
@@ -75,6 +90,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
            self.socket != nil, self.isOpen,
            !(!ComputerStore.isLocal(current.origin) && ComputerStore.isLocal(next.origin)) {
             return
+        }
+        if self.target?.computer.id != target?.computer.id {
+            self.pending.removeAll()
         }
         self.target = target
         self.open()
@@ -160,7 +178,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             }
             return
         }
-        self.received?(type, frame["data"] ?? frame)
+        self.received?(type, frame["data"] ?? frame, frame)
     }
 
     /// The socket that was open is not: what was sent on it and not
@@ -194,6 +212,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
                 return
             }
             self.open()
+            guard !self.fixedComputer else { return }
             DispatchQueue.main.async {
                 // The address may be the one that stopped answering.
                 ComputerStore.shared.connect()

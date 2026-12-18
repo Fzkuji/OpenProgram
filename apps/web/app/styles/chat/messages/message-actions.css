@@ -13,7 +13,9 @@
   opacity: 0;
   transition: opacity var(--motion-medium) var(--ease-standard);
 }
-.message:hover .message-actions,
+/* Only the hovered message's own row: a message sent during a run is drawn
+   inside the reply, and the reply's hover must not show its row too. */
+.message:hover > .message-actions-footer .message-actions,
 .attach-card:hover .message-actions,
 .message-actions:focus-within,
 .message-actions.is-chapter-pinned {
@@ -40,26 +42,18 @@
   align-items: center;
 }
 /* Standalone and burst-ending user messages keep the empty structural
-   `.message-actions-footer` spacer (`margin-top: 8px; min-height: 24px`)
-   so the `bottom: -19px` hover pill clears the reply below without dipping
-   over its first line; consecutive grouped user messages (`is-grouped-next`)
-   omit the footer node and keep the tight 6px burst gap. */
+   `.message-actions-footer` spacer (`margin-top: 8px; min-height: 24px`),
+   and their action row is drawn exactly in it: the same plain row, the same
+   8px below the message as a reply's, never over the bubble. */
 
-/* User bubble floating per-message action bar (.message-actions.user-msg-actions),
-   anchored directly to `.message-content` (zero extra wrapper nodes).
-   Unified across all viewport widths as a bottom-right straddling pill
-   (11px over bottom padding + edge, 0px over text, 19px below). */
+/* User message action row (.message-actions.user-msg-actions), anchored
+   directly to `.message-content` (zero extra wrapper nodes). */
 .message-actions.user-msg-actions {
   position: absolute;
-  right: 12px;
-  bottom: -19px;
+  right: 0;
+  top: calc(100% + 8px);
   z-index: 2;
   margin-left: 0;
-  padding: 2px 4px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-full);
-  background: var(--bg-input);
-  box-shadow: var(--shadow-popover);
   white-space: nowrap;
   user-select: none;
   opacity: 0;
@@ -68,6 +62,16 @@
   transition:
     opacity var(--motion-fast) var(--ease-standard),
     transform var(--motion-fast) var(--ease-standard);
+}
+/* Inside a burst there is no spacer (`is-grouped-next` omits the footer node
+   for the tight 6px gap), so the row floats on a surface under its bubble. */
+.message.user.is-grouped-next .message-actions.user-msg-actions {
+  top: calc(100% + 2px);
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-input);
+  box-shadow: var(--shadow-popover);
 }
 .message-actions.user-msg-actions .message-timestamp {
   padding: 0 4px 0 6px;
@@ -100,6 +104,12 @@
   /* 与回复内各块同一个看得见的间距（bubbles.css "Reply block rhythm"）；
      按钮行里时间戳文字上方自带约 3px 空白，扣掉。 */
   margin-top: calc(var(--reply-gap, 12px) - 3px);
+}
+/* A message sent during a run sits inside the reply but keeps the spacer of
+   every other user message. */
+.message.user > .message-actions-footer {
+  justify-content: flex-end;
+  margin-top: 8px;
 }
 /* 时间戳自带 0 6px 内边距；行首那 6px 会让整排比正文右移，去掉。 */
 .message.assistant .message-actions-footer .message-timestamp {

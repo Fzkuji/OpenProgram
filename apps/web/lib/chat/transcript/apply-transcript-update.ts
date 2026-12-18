@@ -215,8 +215,11 @@ type FramePlacement = { row: ChatMsg; gap: boolean };
 /** A frame whose block is reachable: extend it, or say one was lost. */
 function placeFrame(held: ChatMsg, frame: TextFrame): FramePlacement {
   const blocks = [...(held.blocks ?? [])];
-  const block = blocks[frame.itemIndex];
-  const current = block && block.type === frame.type ? block.text ?? "" : "";
+  // A block of another kind only stood in this place (a steer whose own block
+  // was still to come): the text takes it over whole.
+  const standing = blocks[frame.itemIndex];
+  const block = standing?.type === frame.type ? standing : undefined;
+  const current = block?.text ?? "";
   if (frame.offset > current.length) return { row: held, gap: true };
   const fresh = frame.text.slice(current.length - frame.offset);
   if (!fresh) return { row: held, gap: false };

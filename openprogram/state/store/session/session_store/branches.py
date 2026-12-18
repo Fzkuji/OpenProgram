@@ -62,6 +62,13 @@ class BranchesOperations:
         session_id: str,
         head_msg_id: shared.Optional[str] = None,
     ) -> list[dict[str, shared.Any]]:
+        return [shared._node_to_msg(node, session_id) for node in self._branch_nodes(session_id, head_msg_id)]
+
+    def get_branch_ids(self, session_id: str, head_msg_id: shared.Optional[str] = None) -> list[str]:
+        """Walk the same visible branch without materializing message bodies."""
+        return [node.id for node in self._branch_nodes(session_id, head_msg_id)]
+
+    def _branch_nodes(self, session_id, head_msg_id):
         pair = self._open(session_id)
         if pair is None:
             return []
@@ -99,7 +106,7 @@ class BranchesOperations:
 
         chain = idx.get_branch(head, _edge)
         return [
-            shared._node_to_msg(n, session_id) for n in chain
+            n for n in chain
             if (n.metadata or {}).get("display") != "root"
             and not (n.metadata or {}).get("rewound")
             and n.id not in hidden

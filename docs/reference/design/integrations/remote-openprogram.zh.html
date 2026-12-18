@@ -95,9 +95,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row">A 上的设置 → 设备</th><td>一个列表：OpenProgram 操作的电脑，以及与它配对的手机和浏览器，每台手机可改名、可吊销，并显示最近使用时间。<strong>添加设备</strong>先问是什么设备（照搬 Codex 和 Claude 的流程）：<em>手机或平板</em>或<em>另一台电脑 → 让它用这台</em>显示二维码和链接，链接带着所有已打开的地址，十分钟有效，过期后自动换新。列表下方是<em>从哪里打开这台电脑</em>：同一 Wi-Fi 和任何地方（见下）</td></tr>
+<tr><th scope="row">A 上的设置 → 设备</th><td><strong>添加设备</strong>中选择<em>手机或平板</em>或<em>另一台电脑 → 让它用这台</em>。系统相机只打开二维码的首个地址，因此已启用且获准的“任何地方”HTTPS 地址优先，同一 Wi-Fi 地址仍在链接内。一次性配对码十分钟有效，过期自动更换。可在设备列表中改名或撤销授权。</td></tr>
 <tr><th scope="row">A 上的设置 → 设备 → 这台电脑</th><td><strong>允许已配对设备操作这台电脑</strong>：默认关闭；打开后，配对电脑上的对话可以用 <code translate="no">computer_use</code> 操作 A</td></tr>
-<tr><th scope="row">B 上的设置 → 设备</th><td><strong>添加设备 → 另一台电脑 → 在这里看它的对话</strong>：粘贴 A 的链接。B 在 A 第一个有响应的地址上兑换，这台机器带着连接点出现。它的菜单里没有编辑：只能通过配对添加</td></tr>
+<tr><th scope="row">B 上的设置 → 设备</th><td><strong>添加设备 → 另一台电脑 → 在这里看它的对话</strong>：粘贴 A 的链接。B 在 A 第一个有响应的地址上兑换，这台机器带着连接点出现。最后一个地址在建立连接时超时会重试一次。若所有地址均失败，错误信息按地址列出原因，不含配对码。</td></tr>
 <tr><th scope="row">手机或浏览器</th><td>扫 A 的二维码即登录 A；无需安装</td></tr>
 <tr><th scope="row">设置 → 渠道 → 添加 bot → 微信</th><td>在窗口里画出微信二维码，并显示等待扫码、已扫、已确认、已过期几种状态，用的是现有的 <code translate="no">start_channel_login</code> 操作。终端命令不再是唯一方式</td></tr>
 </tbody>
@@ -120,7 +120,7 @@
 </ul>
 <p>配对链接列出所有地址：第一个带 <code translate="no">#pair=&lt;配对码&gt;</code>，其余每个写成 <code translate="no">&amp;via=&lt;origin&gt;</code>。浏览器忽略其余地址；另一台 OpenProgram 全部保存，每次连接都依次尝试，就像 T3 Code 依次尝试一台机器的各条路由。</p>
 <p>不需要安装任何东西。所有者打开开关，在浏览器里登录一次 Tailscale（免费的个人 tailnet 就够），如果 tailnet 还没开 HTTPS 和 Funnel，再开一次。</p>
-<p>手机不需要应用，用浏览器打开地址即可。能访问地址不等于能登录；和同一 Wi-Fi 一样，每台设备仍要用一次性配对码配对。</p>
+<p>“添加手机或平板”生成供系统相机和 App 扫描的<a href="../distribution/mobile-app.zh.html#pairing">通用链接</a>。未安装时显示 TestFlight 安装和邀请说明。添加另一台电脑仍使用直接配对链接。</p>
 <p>同类做法：Claude Code Remote Control 和 Codex remote control 经它们自己的服务器中转，手机通过厂商连到电脑。OpenProgram 没有可中转的服务器，所以内嵌 <code translate="no">tsnet</code>。</p>
 <p>OpenClaw 和 T3 Code 也借 Tailscale 从别处连到电脑，但要所有者自己安装它。</p>
 

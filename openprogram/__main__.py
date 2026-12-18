@@ -5,7 +5,29 @@ to re-exec the current python/virtualenv without relying on whatever
 ``openprogram`` shim happens to be on PATH. That only works if this
 module exists.
 """
-from openprogram.interfaces.cli.application import main
+import sys
+
+
+def main():
+    # Only the exact invocation used by the desktop launcher needs no CLI
+    # parsing. Options (including --profile), help and errors still use it.
+    if sys.argv[1:] != ["worker", "run"]:
+        from openprogram.interfaces.cli.application import main as cli_main
+        return cli_main()
+
+    from openprogram.host._platform import lean_imports
+    lean_imports.install()
+    from openprogram.host._platform.environment import ensure_utf8_stdio
+    from openprogram.host._platform.runtime_layout import apply_base_environment
+    from openprogram.operations import worker
+    from openprogram.operations.worker.lifecycle import use_named_runtime_for_cli
+
+    apply_base_environment()
+    use_named_runtime_for_cli()
+    ensure_utf8_stdio()
+    # run_foreground configures logging before it starts any services.
+    sys.exit(worker.run_foreground())
+
 
 if __name__ == "__main__":
     main()

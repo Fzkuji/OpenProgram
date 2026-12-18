@@ -160,6 +160,8 @@ def branch_row_ids(db: Any, session_id: str, head: str | None) -> list[str]:
     from openprogram.state.store.session.session_store import BrokenPredecessorChainError
 
     try:
+        if callable(getattr(type(db), "get_branch_ids", None)):
+            return db.get_branch_ids(session_id, head)
         return [row.get("id") for row in db.get_branch(session_id, head) or []]
     except BrokenPredecessorChainError as exc:
         _log.warning("[transcript] broken predecessor chain in %s: %s", session_id, exc)

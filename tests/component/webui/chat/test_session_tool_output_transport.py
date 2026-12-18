@@ -305,7 +305,7 @@ def test_session_load_sends_no_row_for_a_call_with_nothing_under_it(
     assert [message["id"] for message in loaded["data"]["messages"]] == ["user-1", "assistant-1"]
 
 
-@pytest.mark.parametrize("failing", ["get_messages", "get_branch"])
+@pytest.mark.parametrize("failing", ["get_messages", "get_branch_ids"])
 def test_a_failed_read_is_a_retryable_error_and_never_the_server_mirror(
     session_with_tool_outputs, monkeypatch, failing,
 ):
