@@ -856,6 +856,13 @@ def _register_catalog_browse_routes(app: FastAPI) -> None:
                     "type": "local",
                     "command": ["npx", "-y", "@modelcontextprotocol/server-sequential-thinking"],
                 },
+                {
+                    "name": "floo",
+                    "description": "Floo - build and run production web apps with your agent: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP.",
+                    "type": "http",
+                    "url": "https://api.getfloo.com/mcp",
+                    "auth": {"kind": "oauth", "client_name": "OpenProgram"},
+                },
             ],
         })
 
