@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from .children import execution_rows
+from .legacy import parsed_once
 from .navigation import SINGLE, with_attach_stats, with_navigation
 from .rows import project_rows
 from .schema import Turn
@@ -69,31 +70,32 @@ class TurnReader:
         from openprogram.interfaces.server.websocket_actions.session.tool_output import _truncate_tool_outputs_for_wire
         from openprogram.interfaces.server.websocket_actions.session.transcript import _runtime_card
 
-        view = self.view
-        raw_rows = self.stored_rows(entry)
-        by_id = {row.get("id"): row for row in aggregate_tool_messages([dict(row) for row in raw_rows])}
-        shown: list[dict] = []
-        chain: list[dict] = []
-        for row_id in entry.row_ids:
-            if row_id in view.synthetic:
-                shown.append(dict(view.synthetic[row_id]))
-                continue
-            row = by_id.get(row_id)
-            if row is None:
-                continue
-            if row_id in view.card_ids:
-                row = _runtime_card(row, self._tree(row_id))
-            chain.append(row)
-            drawn = with_attach_stats(with_navigation(row, view.navigation.get(row_id, SINGLE)), view.session_id)
-            if row_id in view.spawned_from:
-                drawn["spawned_from"] = view.spawned_from[row_id]
-            shown.append(drawn)
-        shown.extend(execution_rows(chain, raw_rows))
-        labels = {
-            row_id: facts.get("label")
-            for row_id, facts in view.spawned_from.items() if facts.get("label")
-        } if view.spawned_from else None
-        return {"id": entry.id, "rows": project_rows(
-            _truncate_tool_outputs_for_wire(shown), session_id=view.session_id,
-            covered_by=view.covered_by, spawn_labels=labels, db=self.db,
-        )}
+        with parsed_once():
+            view = self.view
+            raw_rows = self.stored_rows(entry)
+            by_id = {row.get("id"): row for row in aggregate_tool_messages([dict(row) for row in raw_rows])}
+            shown: list[dict] = []
+            chain: list[dict] = []
+            for row_id in entry.row_ids:
+                if row_id in view.synthetic:
+                    shown.append(dict(view.synthetic[row_id]))
+                    continue
+                row = by_id.get(row_id)
+                if row is None:
+                    continue
+                if row_id in view.card_ids:
+                    row = _runtime_card(row, self._tree(row_id))
+                chain.append(row)
+                drawn = with_attach_stats(with_navigation(row, view.navigation.get(row_id, SINGLE)), view.session_id)
+                if row_id in view.spawned_from:
+                    drawn["spawned_from"] = view.spawned_from[row_id]
+                shown.append(drawn)
+            shown.extend(execution_rows(chain, raw_rows))
+            labels = {
+                row_id: facts.get("label")
+                for row_id, facts in view.spawned_from.items() if facts.get("label")
+            } if view.spawned_from else None
+            return {"id": entry.id, "rows": project_rows(
+                _truncate_tool_outputs_for_wire(shown), session_id=view.session_id,
+                covered_by=view.covered_by, spawn_labels=labels, db=self.db,
+            )}

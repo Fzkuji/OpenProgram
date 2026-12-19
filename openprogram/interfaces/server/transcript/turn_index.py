@@ -8,7 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
-from .legacy import branch_row_ids, parsed_extra, resolve_folded_head
+from .legacy import branch_row_ids, parsed_extra, parsed_once, resolve_folded_head
 
 MAX_VIEWS = 16
 SUB_AGENT_KEY = "#sub-agent:"
@@ -310,10 +310,15 @@ def positions_of(entries: list[TurnEntry], first: int) -> dict[str, int]:
     return positions
 
 
+@parsed_once()
 def build_view(
     db: Any, session_id: str, state: tuple | None, conv_head: str | None, tip_from: str | None = None,
 ) -> TranscriptView:
     """Index a branch from the store. Runs on a worker thread.
+
+    Each stored ``extra`` is parsed once for the whole build: folding the
+    tool rows, pairing them with their calls and finding their parents all
+    read it.
 
     With ``tip_from`` the branch is a sub-agent's: its own prompts and replies
     up to the newest turn below that head. It has no version arrows and no

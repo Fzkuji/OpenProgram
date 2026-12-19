@@ -498,6 +498,10 @@ def _model_calls_by_reply(graph: Graph, read_ids: list[str]) -> "dict[str, dict[
     return calls
 
 
+# How a JSON object names the mark, whatever wrote it.
+_ROUND_MARK = '"round_start"'
+
+
 def _reply_rounds(node: Call) -> "list[list[dict]] | None":
     """A reply's signed reasoning, text and call blocks, split into the
     provider responses that made them, or None when the reply does not record where each began.
@@ -512,6 +516,11 @@ def _reply_rounds(node: Call) -> "list[list[dict]] | None":
         return None
     extra = md.get("extra")
     if isinstance(extra, str):
+        # A reply's ``extra`` holds every tool result of its turn, megabytes
+        # in a long one, and this runs for every reply of every render. One
+        # written with the marks names the key; any other is not parsed.
+        if _ROUND_MARK not in extra:
+            return None
         try:
             import json as _json
 

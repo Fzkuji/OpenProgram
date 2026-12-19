@@ -5,7 +5,9 @@ import json
 import logging
 import math
 import re
-from typing import Any
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Iterator
 
 _log = logging.getLogger(__name__)
 
@@ -20,14 +22,47 @@ _RECEIPT = re.compile(r"^\[(task|message) from (\S+?)(?: \((.*?)\))?\][^\n]*\n+"
 _HANDOFF = re.compile(r"^(?:📨 Message from|↩️ Reply from) “[^”\n]*” \(([^()\s]+)\)[^\n]*:\n")
 
 
+# The ``extra`` strings already parsed inside :func:`parsed_once`, by the
+# string object: ``id(text) -> (text, parsed)``. The entry keeps the string
+# alive, so its id names no other string while the entry stands.
+_parsed: ContextVar[dict[int, tuple[str, Any]] | None] = ContextVar("parsed_extras", default=None)
+
+
+@contextmanager
+def parsed_once() -> Iterator[None]:
+    """Parse each ``extra`` string once for as long as the block runs.
+
+    A turn's projection reads one row's ``extra`` in several places, and a
+    reply's holds every tool result of the turn, so parsing it is most of
+    what the projection costs. Inside the block :func:`parsed_extra` hands
+    every reader of one string the same dict: readers must not change it.
+    """
+    if _parsed.get() is not None:
+        yield
+        return
+    token = _parsed.set({})
+    try:
+        yield
+    finally:
+        _parsed.reset(token)
+
+
 def parsed_extra(row: dict) -> dict | None:
     """``extra`` as a dict, from an object or a JSON string."""
     extra = row.get("extra")
     if isinstance(extra, str) and extra:
-        try:
-            extra = json.loads(extra)
-        except (TypeError, ValueError):
-            return None
+        seen = _parsed.get()
+        known = seen.get(id(extra)) if seen is not None else None
+        if known is not None and known[0] is extra:
+            extra = known[1]
+        else:
+            text = extra
+            try:
+                extra = json.loads(text)
+            except (TypeError, ValueError):
+                extra = None
+            if seen is not None:
+                seen[id(text)] = (text, extra)
     return extra if isinstance(extra, dict) else None
 
 

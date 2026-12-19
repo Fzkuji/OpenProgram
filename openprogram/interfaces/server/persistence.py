@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Optional
 
-from openprogram.interfaces.server.transcript.legacy import provider_call_id
+from openprogram.interfaces.server.transcript.legacy import parsed_extra, provider_call_id
 from openprogram.state.store.session.nodes import WITHIN_CALL
 
 
@@ -150,13 +150,7 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
         if m.get("role") == "tool":
             caller_id = m.get("caller")
             if not caller_id:
-                extra = m.get("extra")
-                if isinstance(extra, str):
-                    try:
-                        import json as _json
-                        extra = _json.loads(extra)
-                    except Exception:  # noqa: BLE001
-                        extra = None
+                extra = parsed_extra(m)
                 if isinstance(extra, dict):
                     # _msg_adapter writes the blob key as "caller".
                     caller_id = (extra.get("tool_use") or {}).get("caller")
@@ -194,18 +188,10 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
     # so the frontend mapper sees them directly on the message object.
     # A reply written through the append fallback has no ``extra``: its
     # blocks are already top-level.
-    import json as _json2
     for m in out:
         if m.get("role") != "assistant":
             continue
-        extra = m.get("extra")
-        if isinstance(extra, str):
-            try:
-                extra = _json2.loads(extra)
-            except Exception:
-                extra = None
-        if not isinstance(extra, dict):
-            extra = {}
+        extra = parsed_extra(m) or {}
         if extra.get("stream_seq"):
             # The last stream frame a still-running reply's content
             # reflects; the client applies only later frames on top.
@@ -252,13 +238,7 @@ def _stringify_input(tool_msg: dict) -> str:
     string so the frontend's ``compactArgs`` parser can read it the
     same way as live ``tool_call_started`` events.
     """
-    extra = tool_msg.get("extra")
-    if isinstance(extra, str):
-        try:
-            import json as _json
-            extra = _json.loads(extra)
-        except Exception:  # noqa: BLE001
-            extra = None
+    extra = parsed_extra(tool_msg)
     if isinstance(extra, dict):
         tu = extra.get("tool_use")
         if isinstance(tu, dict):

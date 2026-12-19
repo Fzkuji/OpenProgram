@@ -15,7 +15,8 @@ TOOL_OUTPUT_INLINE_MAX_BYTES = 32 * 1024
 
 def _serialized_string_prefix(text: str, limit: int = TOOL_OUTPUT_INLINE_MAX_BYTES) -> str:
     """Longest leading substring whose JSON string stays within ``limit``."""
-    low, high = 0, len(text)
+    # Every character is at least one byte of the JSON string.
+    low, high = 0, min(len(text), limit)
     while low < high:
         middle = (low + high + 1) // 2
         size = len(json.dumps(
@@ -81,28 +82,59 @@ def call_tree_rows(rows: list[dict]) -> list[dict]:
     return [shape for _, shape in kept]
 
 
+# The most bytes one character takes in a JSON string: a control character
+# written as ``\u00XX``.
+_JSON_CHAR_MAX_BYTES = 6
+
+
 def _truncate_tool_record(
     record: dict,
     *,
     message_id: str,
     fallback_node_id: str | None = None,
+    seen: dict | None = None,
 ) -> dict:
+    """``record`` with a result over the wire cap cut to it; ``record`` itself otherwise.
+
+    ``seen`` holds what one pass over a turn already decided. A reply's
+    calls are stored up to three times over (its calls, its blocks, the
+    blocks inside ``extra``), so the same result comes by again as the same
+    object or as an equal string.
+    """
     result = record.get("result")
-    serialized = json.dumps(
-        result, ensure_ascii=False, default=str,
-    ).encode("utf-8")
-    if len(serialized) <= TOOL_OUTPUT_INLINE_MAX_BYTES:
+    if isinstance(result, str) and len(result) * _JSON_CHAR_MAX_BYTES + 2 <= TOOL_OUTPUT_INLINE_MAX_BYTES:
         return record
     node_id = record.get("tool_call_id") or fallback_node_id
-    if not node_id:
+    by_record = (id(record), message_id, node_id)
+    if seen is not None and by_record in seen:
+        return seen[by_record][1]
+    truncated = _bounded_record(record, result, message_id, node_id, seen)
+    if seen is not None:
+        seen[by_record] = (record, truncated)  # holds the record, so its id stays its own
+    return truncated
+
+
+def _bounded_record(record: dict, result, message_id: str, node_id, seen: dict | None) -> dict:
+    cut = seen.get(result) if seen is not None and isinstance(result, str) else None
+    if cut is None:
+        serialized = json.dumps(
+            result, ensure_ascii=False, default=str,
+        ).encode("utf-8")
+        if len(serialized) <= TOOL_OUTPUT_INLINE_MAX_BYTES:
+            cut = (len(serialized), None)
+        else:
+            text = result if isinstance(result, str) else serialized.decode("utf-8")
+            cut = (len(serialized), _serialized_string_prefix(text))
+        if seen is not None and isinstance(result, str):
+            seen[result] = cut
+    total, prefix = cut
+    if prefix is None or not node_id:
         return record
-    text = result if isinstance(result, str) else serialized.decode("utf-8")
-    prefix = _serialized_string_prefix(text)
     return {
         **record,
         "result": prefix,
         "truncated": True,
-        "total_bytes": len(serialized),
+        "total_bytes": total,
         "message_id": message_id,
         "node_id": node_id,
     }
@@ -113,6 +145,7 @@ def _truncate_tool_blocks(
     *,
     message_id: str,
     tool_node_ids: list[str],
+    seen: dict | None = None,
 ) -> tuple[list, bool]:
     changed = False
     tool_index = 0
@@ -126,7 +159,7 @@ def _truncate_tool_blocks(
         )
         tool_index += 1
         truncated = _truncate_tool_record(
-            block, message_id=message_id, fallback_node_id=fallback,
+            block, message_id=message_id, fallback_node_id=fallback, seen=seen,
         )
         changed = changed or truncated is not block
         output.append(truncated)
@@ -136,6 +169,7 @@ def _truncate_tool_blocks(
 def _truncate_tool_outputs_for_wire(messages: list[dict]) -> list[dict]:
     """Copy only messages whose inline tool result crosses the wire cap."""
     output = []
+    seen: dict = {}
     for message in messages:
         message_id = str(message.get("id") or "")
         tool_calls = message.get("tool_calls")
@@ -148,7 +182,7 @@ def _truncate_tool_outputs_for_wire(messages: list[dict]) -> list[dict]:
         copied = message
         if isinstance(tool_calls, list):
             truncated_calls = [
-                _truncate_tool_record(call, message_id=message_id)
+                _truncate_tool_record(call, message_id=message_id, seen=seen)
                 if isinstance(call, dict) else call
                 for call in tool_calls
             ]
@@ -159,7 +193,7 @@ def _truncate_tool_outputs_for_wire(messages: list[dict]) -> list[dict]:
         blocks = message.get("blocks")
         if isinstance(blocks, list):
             truncated_blocks, blocks_changed = _truncate_tool_blocks(
-                blocks, message_id=message_id, tool_node_ids=tool_node_ids,
+                blocks, message_id=message_id, tool_node_ids=tool_node_ids, seen=seen,
             )
             if blocks_changed:
                 copied = {**copied, "blocks": truncated_blocks}
@@ -171,6 +205,7 @@ def _truncate_tool_outputs_for_wire(messages: list[dict]) -> list[dict]:
                 extra["blocks"],
                 message_id=message_id,
                 tool_node_ids=tool_node_ids,
+                seen=seen,
             )
             if extra_changed:
                 truncated_extra = {**extra, "blocks": extra_blocks}
