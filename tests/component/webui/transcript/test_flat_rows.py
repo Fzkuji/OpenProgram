@@ -128,3 +128,27 @@ def test_the_http_command_route_sends_the_newest_rows_within_its_budget(chat, mo
     loaded = next(frame["data"] for frame in result["frames"] if frame["type"] == "session_loaded")
     assert [row["id"] for row in loaded["messages"]] == ["u2", "u2_reply"]
     assert commands.HTTP_ROW_BYTES < 4 * 1024 * 1024
+
+
+def test_a_whole_conversation_asks_the_store_once_for_many_turns(chat, monkeypatch):
+    """Each question to the store finds the conversation's folder again; a question a turn is a
+    thousand folder lookups for a thousand turns."""
+    from openprogram.interfaces.server.transcript import turns
+    from openprogram.interfaces.server.transcript.flat_rows import flat_rows
+    from openprogram.interfaces.server.transcript.turn_index import get_view
+
+    view = get_view(chat, SESSION, chat.get_session(SESSION)["head_id"])
+    one_by_one = flat_rows(chat, view)
+    asked = []
+    read = chat.get_messages_by_id
+    monkeypatch.setattr(chat, "get_messages_by_id", lambda session_id, ids: asked.append(list(ids)) or read(session_id, ids))
+
+    assert flat_rows(chat, view) == one_by_one
+    assert len(asked) == 1 and len(view.turns) == 3
+
+    asked.clear()
+    monkeypatch.setattr(turns, "READ_TOGETHER", 2)
+    assert flat_rows(chat, view) == one_by_one
+    assert len(asked) == 2
+    assert [row["content"] for row in one_by_one] == [
+        "question 0", "answer 0", "question 1", "answer 1", "question 2", "answer 2"]

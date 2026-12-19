@@ -190,7 +190,7 @@ def test_cancelled_refresh_drops_entry_when_work_finishes(monkeypatch):
             started.set()
             await finish.wait()
 
-        monkeypatch.setattr(load, "run_for_conversation", refresh)
+        monkeypatch.setattr(load, "run_beside_conversation", refresh)
         server = SimpleNamespace(refresh_context_stats=object())
         caller = asyncio.create_task(load._coalesced_context_refresh(server, "s", "h"))
         await asyncio.wait_for(started.wait(), 2)
