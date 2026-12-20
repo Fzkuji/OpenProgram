@@ -28,6 +28,21 @@ def _result(value: dict) -> JSONResponse:
     return JSONResponse(value, status_code=409 if value.get("error_code") == "CONFLICT" else 503)
 
 
+def _files_write_refusal(request: Request) -> JSONResponse | None:
+    """The 403 for a scoped caller (an API key, an OIDC, SAML or OAuth client, a mesh
+    peer) whose scopes lack ``files:write``. Every other caller passes: the owner's
+    own requests are not scoped."""
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
+
+    state = request.scope.get("state")
+    authority = state.get("authority") if isinstance(state, dict) else None
+    if not isinstance(authority, dict) or authority.get("speaker_kind") not in SCOPED_SPEAKER_KINDS:
+        return None
+    if authority_has_scope(authority, "files:write"):
+        return None
+    return JSONResponse({"error": "FORBIDDEN", "message": "the files:write scope is required"}, status_code=403)
+
+
 def _baseline(value) -> str:
     if not isinstance(value, str) or (value != "absent" and not re.fullmatch(r"[a-f0-9]{64}", value)):
         raise DocumentHistoryError("a valid baseline revision is required", "INVALID_REQUEST")
@@ -112,6 +127,8 @@ def register(app):
 
     @router.put("/api/documents/content")
     async def put_content(request: Request, project_id: str, path: str):
+        if (refusal := _files_write_refusal(request)) is not None:
+            return refusal
         try:
             baseline = _baseline(request.headers.get("x-baseline-revision"))
             key = _key(request.headers.get("idempotency-key"))
@@ -145,6 +162,8 @@ def register(app):
 
     @router.post("/api/documents/history/restore")
     async def restore(request: Request):
+        if (refusal := _files_write_refusal(request)) is not None:
+            return refusal
         try:
             import json
             payload = json.loads(await _raw_body(request, 16 * 1024))

@@ -328,7 +328,12 @@ class MeshCoordinator:
         elif method in {"GET", "HEAD"}:
             if "read_projects" not in peer.permissions and "read_files" not in peer.permissions:
                 raise PermissionError("peer lacks read permission for forwarded GET")
-        elif raw_path.startswith(("/api/documents/", "/api/projects")):
+        elif raw_path.startswith("/api/documents/"):
+            # Publishing or restoring a document changes a file in a project, and
+            # send_messages, which every paired node holds by default, does not grant that.
+            if "write_files" not in peer.permissions:
+                raise PermissionError("peer lacks write_files permission for forwarded document write")
+        elif raw_path.startswith("/api/projects"):
             if "write_files" not in peer.permissions and "send_messages" not in peer.permissions:
                 raise PermissionError("peer lacks write permission for forwarded write")
         else:
