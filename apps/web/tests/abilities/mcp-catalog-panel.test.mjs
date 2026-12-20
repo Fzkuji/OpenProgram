@@ -202,4 +202,25 @@ describe("MCP catalog panel", () => {
     await view.rerender(createElement(CatalogPanel, { existingNames: new Set(), onInstalled: async () => {}, query: "WEB" }));
     assert.match(view.container.textContent, /Quick install/);
   });
+
+  test("remote quick-install entries display auth kind and post url + auth unchanged", async () => {
+    const floo = {
+      name: "floo",
+      description: "Floo remote MCP server.",
+      type: "http",
+      url: "https://api.getfloo.com/mcp",
+      auth: { kind: "oauth", client_name: "OpenProgram" },
+    };
+    serve((url) => Promise.resolve(url === "/api/mcp/catalog/suggested"
+      ? { suggested: [], quick_install: [floo] }
+      : {}));
+    view = await mount();
+    await flush(view);
+    assert.match(view.container.textContent, /http · oauth/);
+    await click(view, button(view.container, "Install"));
+    await flush(view);
+    const post = requests.find((request) => request.url === "/api/mcp/servers");
+    assert.equal(post.init.method, "POST");
+    assert.deepEqual(JSON.parse(post.init.body), floo);
+  });
 });

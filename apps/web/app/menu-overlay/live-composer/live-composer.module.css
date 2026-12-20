@@ -1,0 +1,53 @@
+/* Transparent frameless floating Composer stage (rendered inside Electron's
+   transparent BrowserWindow when Live Control is active). No outer window
+   chrome, no opaque backdrop — only the native Luma pills & inputWrapper,
+   aligned strictly to the exact same left & right column edges (0px delta). */
+
+.stage {
+  --chat-column-gutter: 0px;
+  --composer-column-gutter: 0px;
+  --chat-column-max: 100%;
+  box-sizing: border-box;
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  background: transparent;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 0 24px 12px;
+}
+
+.content {
+  width: 100%;
+  max-width: 100%;
+}
+
+/* Strip the docked chat-mask backdrop so the desktop shines through cleanly
+   around the native raised pills and inputWrapper. */
+.stage :global([data-composer-input-area]) {
+  --chat-column-gutter: 0px;
+  --composer-column-gutter: 0px;
+  --chat-column-max: 100%;
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  padding: 12px 0;
+  background: transparent;
+}
+
+/* Keep the env chip row flush-left with .inputWrapper and .controlsRow
+   (accounting for its 6px shadow padding via -6px negative horizontal margin). */
+.stage :global([data-environment-row]) {
+  width: calc(100% + 12px);
+  max-width: calc(100% + 12px);
+  margin: -6px -6px 4px;
+}
+
+.stage :global([data-composer-input-area])::before,
+.stage :global([data-composer-input-area])::after {
+  display: none;
+}

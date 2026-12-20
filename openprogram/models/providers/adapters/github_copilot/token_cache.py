@@ -23,7 +23,6 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from openprogram.host.security.safe_http import configured_safe_client, safe_client
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
 
@@ -61,6 +60,10 @@ def _http_exchange(
     base_url: Optional[str] = None,
 ) -> CopilotApiToken:
     """Trade a GitHub OAuth token for a Copilot api_token via HTTP."""
+    # Imported here: the HTTP client is loaded when a token is exchanged, not
+    # when the provider's adapters are imported.
+    from openprogram.host.security.safe_http import configured_safe_client, safe_client
+
     url = (base_url or "https://api.github.com").rstrip("/") + "/copilot_internal/v2/token"
     if base_url:
         origin = normalize_origin(base_url)

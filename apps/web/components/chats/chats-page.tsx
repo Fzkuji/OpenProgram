@@ -673,7 +673,7 @@ export function ChatsPage({
                           aria-expanded={open}
                           aria-controls={panelId}
                           onClick={() => setGroupsOpen([b], !open)}
-                          className="group/head -mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-fs-base font-medium text-text-primary outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50"
+                          className="group/head -mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-fs-base font-medium text-text-primary outline-none hover:bg-muted/60 focus-visible:bg-muted/60"
                         >
                           <ChevronRight
                             aria-hidden="true"
@@ -706,7 +706,7 @@ export function ChatsPage({
                                 if (next.has(b)) next.delete(b); else next.add(b);
                                 return next;
                               })}
-                              className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-fs-base text-text-muted outline-none hover:bg-muted/60 hover:text-text-primary focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+                              className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-fs-base text-text-muted outline-none hover:bg-muted/60 hover:text-text-primary focus-visible:bg-muted/60"
                             >
                               <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
                                 {all ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
@@ -846,7 +846,7 @@ function ChatRow({
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+      className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/60 focus-visible:bg-muted/60"
     >
       {selectable ? (
         <span className="flex shrink-0 text-text-secondary" aria-hidden="true">

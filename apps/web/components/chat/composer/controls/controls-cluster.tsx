@@ -136,7 +136,7 @@ export const ControlsCluster = memo(function ControlsCluster({
   const chat = useSessionAgentSettings().chat;
   const outside = !!(chat?.harness ?? harnessOf(chat?.provider));
   const anyToolActive =
-    (!outside && webSearchEnabled) || unattended || (!outside && sandboxEnabled && sandboxAvailable);
+    (!outside && webSearchEnabled) || unattended || liveControl.open || (!outside && sandboxEnabled && sandboxAvailable);
   const effortColor = effortLevelColor(thinkingOptions, thinking);
 
   return (
@@ -294,6 +294,23 @@ export const ControlsCluster = memo(function ControlsCluster({
                     label={text("Sandbox", "沙箱")}
                     on
                     onToggle={toggleSandbox}
+                  />
+                </HoverTip>
+              )}
+              {liveControl.available && liveControl.open && (
+                <HoverTip
+                  label={
+                    <TipBody
+                      title={text("Live Control on", "实时控制已开启")}
+                      detail={text("Click to turn off Live Control.", "点击关闭实时控制。")}
+                    />
+                  }
+                >
+                  <ToolChip
+                    icon={<LiveControlIcon size={16} />}
+                    label={text("Live Control", "实时控制")}
+                    on
+                    onToggle={liveControl.toggle}
                   />
                 </HoverTip>
               )}

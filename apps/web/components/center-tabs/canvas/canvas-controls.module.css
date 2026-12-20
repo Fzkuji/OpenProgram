@@ -186,10 +186,6 @@
   transform: none;
   transition: opacity var(--motion-medium) var(--ease-standard) 120ms, transform var(--motion-medium) var(--pop) 120ms;
 }
-.light:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
 /* The menu unfolds out of the sheet: its height grows from nothing, so
    the sheet behind it grows with it, and folds back before it goes. */
 .drawerWrap {

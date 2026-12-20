@@ -167,6 +167,12 @@ async def _send_error(send, status: int, error: str) -> None:
 
 
 def office_install_rejection(request) -> dict | None:
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+    state = request.scope.get("state")
+    authority = state.get("authority") if isinstance(state, dict) else None
+    if isinstance(authority, dict) and authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+        return {"available": False, "reason": "local_owner_required"}
     client = request.client.host if request.client else ""
     if not is_loopback_host(client):
         return {"available": False, "reason": "local_client_required"}

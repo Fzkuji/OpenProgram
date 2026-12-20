@@ -24,6 +24,7 @@ class FakeWindow {
   }
   setIgnoreMouseEvents(value) { this.ignoresMouse = value; }
   setAlwaysOnTop(value) { this.onTop = value; this.orderOps.push(`top:${value}`); }
+  setVisibleOnAllWorkspaces(value, opts) { this.allWorkspaces = { value, opts }; }
   moveAbove(source) {
     if (FakeWindow.refuse) throw new Error("Invalid media source id");
     this.above.push(source);
@@ -162,6 +163,58 @@ assert.deepEqual(second.sent.at(-1)[1].annotations, [
 control.showControl({ ...report, session_id: "t", frame: [500, 300, 200, 100], glow: true, companionState: "stopped" });
 assert.equal(second.sent.at(-1)[1].companionState, "stopped");
 assert.equal(second.sent.at(-1)[1].glow, true);
+
+// Skydive-style on-screen overlay canvas items (text, card, circle, arrow)
+// preserve safe visual attributes, drop unsafe CSS strings, and keep
+// desktop-wide overlays (window_id: 0) visible across fullscreen Spaces.
+control.showControl({
+  session_id: "t",
+  window_id: 0,
+  active: true,
+  frame: [0, 0, 1440, 900],
+  glow: false,
+  annotations: [
+    {
+      id: "hero",
+      kind: "text",
+      x: 720,
+      y: 450,
+      width: 0,
+      height: 0,
+      text: "福",
+      fontSize: 180,
+      color: "#ef4444",
+      bg: "glass",
+      weight: 700,
+      opacity: 0.95,
+    },
+    {
+      id: "arr1",
+      kind: "arrow",
+      x: 100,
+      y: 200,
+      x2: 400,
+      y2: 350,
+      width: 0,
+      height: 0,
+      label: "Look here",
+      color: "url(javascript:alert(1))",
+    },
+  ],
+});
+const canvasAnnotations = second.sent.at(-1)[1].annotations;
+assert.equal(canvasAnnotations.length, 2);
+assert.equal(canvasAnnotations[0].kind, "text");
+assert.equal(canvasAnnotations[0].text, "福");
+assert.equal(canvasAnnotations[0].fontSize, 180);
+assert.equal(canvasAnnotations[0].color, "#ef4444");
+assert.equal(canvasAnnotations[0].bg, "glass");
+assert.equal(canvasAnnotations[0].weight, 700);
+assert.equal(canvasAnnotations[1].kind, "arrow");
+assert.equal(canvasAnnotations[1].x2, 400 + MARGIN);
+assert.equal(canvasAnnotations[1].y2, 350 + MARGIN);
+assert.equal(canvasAnnotations[1].color, undefined, "unsafe CSS color string must be stripped");
+assert.equal(second.allWorkspaces?.value, true, "desktop-wide overlay stays visible across Spaces");
 
 // A theme change paints App windows only: a background colour on this
 // transparent window would draw the overlay on an opaque tile.

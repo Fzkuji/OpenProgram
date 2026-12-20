@@ -395,6 +395,7 @@
    centre is `--composer-corner` away from the wrapper's bottom-left
    corner → concentric with that corner's quarter-circle. */
 .plusBtn {
+  position: relative;
   width: var(--composer-button-size);
   height: var(--composer-button-size);
   border-radius: var(--radius-md);
@@ -412,7 +413,21 @@
   color: var(--text-bright);
 }
 .plusBtn.hasActive {
-  color: var(--accent-blue);
+  color: var(--text-primary);
+}
+.menuActiveDotSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.menuActiveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-green);
 }
 
 /* Active tool chips — circular icon by default, hover expands to reveal
@@ -607,19 +622,29 @@
 .controlsRow .effortText {
   display: inline-flex;
 }
-/* State tints that are information, not chrome: the plus button and
-   an enabled tool chip show the accent while a tool is on. */
-.controlsRow .plusBtn.hasActive,
+/* Active tools outside in the bottom row show as clean accent-blue icon
+   chips (green dot lives ONLY inside the opened options popup menu).
+   Hovering any active chip smoothly expands it to reveal × for 1-click off. */
+.controlsRow .plusBtn.hasActive {
+  color: var(--text-secondary);
+}
 .controlsRow .toolChip:not(.toolChipOff) {
   color: var(--accent-blue);
+  width: var(--ui-button-h-sm);
+  padding-left: 6px;
+  padding-right: 6px;
+  justify-content: flex-start;
+  overflow: hidden;
 }
-/* The internal band's ×-slide is suppressed here — it would shift the
-   row's neighbours on every hover; the chip body click already toggles
-   the tool off (ToolChip's onClick={onToggle}). */
-.controlsRow .toolChip:hover .toolChipClose {
-  max-width: 0;
-  margin-left: 0;
-  opacity: 0;
+.controlsRow .toolChip:not(.toolChipOff):hover {
+  width: 46px;
+  padding-right: 6px;
+  color: var(--accent-blue);
+}
+.controlsRow .toolChip:not(.toolChipOff):hover .toolChipClose {
+  max-width: 12px;
+  margin-left: 4px;
+  opacity: 0.9;
 }
 
 /* Effort control — wrapper around the text trigger + the reused

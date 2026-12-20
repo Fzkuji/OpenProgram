@@ -28,7 +28,6 @@
 .button[aria-pressed="true"],
 .button[aria-pressed="true"]:hover { background: var(--bg-hover); color: var(--foreground); }
 .button:disabled { opacity: 0.4; cursor: default; }
-.button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 
 .readout {
   min-width: 56px;

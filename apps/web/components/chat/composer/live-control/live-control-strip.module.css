@@ -10,6 +10,33 @@
   border-bottom: 1px solid var(--border);
 }
 
+.strip[data-floating="true"] {
+  padding-left: 6px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.strip[data-floating="true"] :is(button, a, input) {
+  -webkit-app-region: no-drag;
+}
+
+.dragGrip {
+  width: 22px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  cursor: grab;
+  -webkit-app-region: drag;
+}
+
+.dragGrip:active {
+  cursor: grabbing;
+}
+
 .dot {
   width: 7px;
   height: 7px;
@@ -17,6 +44,9 @@
   flex-shrink: 0;
   background: var(--accent-green);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-green) 20%, transparent);
+}
+
+.dot[data-busy="true"] {
   animation: livePulse 2.2s ease-in-out infinite;
 }
 
@@ -56,6 +86,27 @@
   flex-shrink: 0;
 }
 
+.modelTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 18px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.modelTrigger:hover {
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+
 .step {
   font-size: var(--fs-xs);
   line-height: 18px;
@@ -66,33 +117,6 @@
   min-width: 0;
   padding-left: 6px;
   border-left: 1px solid var(--border);
-}
-
-.hint {
-  font-size: var(--fs-xs);
-  line-height: 18px;
-  color: var(--text-muted);
-  flex-shrink: 0;
-  margin-right: 2px;
-}
-
-@media (max-width: 680px) {
-  .hint {
-    display: none;
-  }
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-/* Decision card in .decisionColumn above EnvironmentRow */
-.decisionWrap {
-  max-width: var(--chat-column-max);
-  margin: 0 auto 10px;
 }
 
 .decisionCard {
@@ -127,11 +151,6 @@
   color: var(--accent-red);
 }
 
-.decisionBody {
-  flex: 1;
-  min-width: 0;
-}
-
 .decisionTitle {
   font-size: var(--fs-sm);
   font-weight: 500;
@@ -151,11 +170,4 @@
   line-height: 17px;
   color: var(--accent-red);
   margin-top: 3px;
-}
-
-.decisionActions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
 }

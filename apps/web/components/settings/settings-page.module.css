@@ -264,11 +264,6 @@
 .swatchCustom[data-active] {
   color: var(--ink-on-fill);
 }
-.swatch:focus-visible,
-.swatchCustom:has(input:focus-visible) {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
 .effectsPreviewBackground {
   position: relative;
   display: grid;

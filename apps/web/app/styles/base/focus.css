@@ -23,6 +23,35 @@ button:focus-visible:not([role="tab"]),
   box-shadow: none !important;
   filter: brightness(1.08);
 }
+/* Segmented/groove tabs (TabsTrigger, CAPSULE_OPTION, SECTION_OPTION), ARIA
+   button/toggle/combobox controls, button/badge links, sidebar nav links, and
+   disclosure summaries never draw an unintended outer focus outline or ring.
+   Top center-strip tabs (<div role="tab" data-tab-id>) keep their theme-owned
+   outline treatment in tab-strip.module.css. */
+button[role="tab"]:not([data-tab-id]):focus,
+[data-slot="tabs-trigger"]:focus,
+[role="combobox"]:focus,
+[role="switch"]:focus,
+[role="checkbox"]:focus,
+[role="radio"]:focus,
+a[data-slot="button"]:focus,
+a[data-slot="badge"]:focus,
+a.ui-list-item:focus,
+summary:focus {
+  outline: none !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
+  --tw-ring-offset-shadow: 0 0 #0000 !important;
+  --tw-inset-ring-shadow: 0 0 #0000 !important;
+}
+button[role="tab"]:not([data-tab-id]):focus-visible,
+[data-slot="tabs-trigger"]:focus-visible,
+[role="switch"]:focus-visible,
+[role="checkbox"]:focus-visible,
+[role="radio"]:focus-visible,
+a.ui-list-item:focus-visible,
+summary:focus-visible {
+  box-shadow: none !important;
+}
 /* Popover / dropdown / menu panels receive programmatic focus when they
    open (Radix moves focus into the panel). That's not keyboard navigation,
    so the focus ring above must not paint a ring around the whole

@@ -468,7 +468,6 @@
 .fileCrumbList > li:last-child { flex: 0 1 auto; }
 .fileCrumbRoot { max-width: 40%; }
 .fileCrumbList button { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: transparent; border: 0; font: inherit; cursor: pointer; border-radius: var(--radius-xs); }
-.fileCrumbList button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .fileCrumbMore:hover { color: var(--foreground); }
 .fileCrumbMenu { width: max-content; min-width: 140px; max-width: min(300px, calc(100vw - 24px)); }
 .fileCrumbMenu [role="menuitem"] { overflow-wrap: anywhere; }

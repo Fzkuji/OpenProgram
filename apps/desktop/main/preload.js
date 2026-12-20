@@ -133,15 +133,24 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     onShow: (cb) => fanOut("quick-entry:show", cb),
     onDeliver: (cb) => fanOut("quick-entry:deliver", cb),
   },
-  // Floating Live Control HUD (main/windows/live-control-bar.js, macOS only).
+  // Floating Live Control / Frameless Floating Composer (main/windows/live-control-bar.js, macOS only).
   liveControl: process.platform === "darwin" ? {
     openBar: (options) => ipcRenderer.invoke("live-control:open-bar", options),
+    enterFloating: (options) => ipcRenderer.invoke("live-control:enter-floating", options),
+    exitFloating: (payload) => ipcRenderer.invoke("live-control:exit-floating", payload),
+    getHandoff: () => ipcRenderer.invoke("live-control:get-handoff"),
+    floatingReady: () => ipcRenderer.send("live-control:floating-ready"),
+    syncDraft: (payload) => ipcRenderer.send("live-control:sync-draft", payload),
     closeBar: () => ipcRenderer.send("live-control:close-bar"),
     toggle: (options) => ipcRenderer.invoke("live-control:toggle", options),
     resizeBar: (height) => ipcRenderer.send("live-control:resize-bar", height),
     isOpen: () => ipcRenderer.invoke("live-control:is-open"),
     openSession: (sessionId) => ipcRenderer.invoke("live-control:open-session", sessionId),
     onOpenSession: (cb) => fanOut("live-control:open-session", cb),
+    onToggleInline: (cb) => fanOut("live-control:toggle-inline", cb),
+    onFloatingRevealed: (cb) => fanOut("live-control:floating-revealed", cb),
+    onFloatingExiting: (cb) => fanOut("live-control:floating-exiting", cb),
+    onFloatingExited: (cb) => fanOut("live-control:floating-exited", cb),
   } : undefined,
   // Video of one pane of this page: `arm` lets the page's next request for
   // its own display stream through; the rest writes the encoded file.

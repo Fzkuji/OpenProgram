@@ -61,7 +61,7 @@ const MENU_MOTION =
 const ContextMenuContent = React.forwardRef<
   React.ElementRef<typeof ContextMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Content>
->(({ className, ...props }, ref) => {
+>(({ className, onCloseAutoFocus, ...props }, ref) => {
   const sheet = usePhoneSheet()
   const swipe = usePhoneSheetSwipe(sheet)
   return (
@@ -71,6 +71,14 @@ const ContextMenuContent = React.forwardRef<
         data-slot="context-menu-content"
         data-phone-sheet={sheet ? "" : undefined}
         {...swipe}
+        onCloseAutoFocus={(event) => {
+          if (onCloseAutoFocus) {
+            onCloseAutoFocus(event)
+          } else {
+            // Do not leave stray programmatic focus on the trigger after closing.
+            event.preventDefault()
+          }
+        }}
         className={cn(MENU_PANEL, MENU_MOTION, "min-w-36 text-text-primary", className)}
         {...props}
       />

@@ -108,6 +108,42 @@ TOOLS = [
     },
     {
         "type": "function",
+        "name": "overlay",
+        "description": (
+            "Draw, smoothly update in place, or clear persistent visual elements directly on the desktop screen "
+            "(text/giant words, floating cards, circles, boxes, arrows, pins). Reuse the same `id` with op='update' "
+            "and `fontSize` or `scale` to resize/move/recolor without recreating."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": ["upsert", "update", "remove", "clear"]},
+                "id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["text", "card", "circle", "box", "arrow", "pin"]},
+                "center": {"type": "boolean"},
+                "ref": {"type": "string"},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "w": {"type": "number"},
+                "h": {"type": "number"},
+                "r": {"type": "number"},
+                "x2": {"type": "number"},
+                "y2": {"type": "number"},
+                "text": {"type": "string"},
+                "title": {"type": "string"},
+                "label": {"type": "string"},
+                "fontSize": {"type": "number"},
+                "scale": {"type": "number"},
+                "color": {"type": "string"},
+                "bg": {"type": "string"},
+                "weight": {"type": "number"},
+                "opacity": {"type": "number"},
+            },
+            "required": ["op"],
+        },
+    },
+    {
+        "type": "function",
         "name": "check",
         "description": "Ask the fast verifier a yes/no question about the current screen.",
         "parameters": {
@@ -1427,6 +1463,41 @@ class RealtimeLiveSession:
             if res.error:
                 out["error"] = res.error
             return out
+
+        if name == "overlay":
+            op = str(args.get("op") or "upsert").lower()
+            cmd_args: dict[str, Any] = {"op": op}
+            if args.get("id"):
+                cmd_args["id"] = str(args["id"])[:40]
+            if args.get("kind"):
+                cmd_args["kind"] = str(args["kind"])
+            if args.get("center"):
+                cmd_args["center"] = True
+            if args.get("ref"):
+                norm_ref = parse_element_ref(str(args["ref"]))
+                if norm_ref:
+                    cmd_args["ref"] = norm_ref
+            for k in ("x", "y", "w", "h", "r", "x2", "y2", "fontSize", "scale", "weight", "opacity"):
+                if k in args and args[k] is not None:
+                    cmd_args[k] = float(args[k])
+            for k in ("text", "title", "label", "color", "bg"):
+                if k in args and args[k] is not None:
+                    cmd_args[k] = str(args[k])
+            cmd = Command("overlay", cmd_args, f"overlay {op} {cmd_args.get('id', '')}".strip())
+            res = await self.executor.execute(cmd, frame)
+            self._emit(
+                "command.executed",
+                command=cmd.raw,
+                verb="overlay",
+                via=res.via,
+                ok=res.ok,
+                error=res.error,
+                annotation=res.annotation,
+            )
+            out_ov: dict[str, Any] = {"ok": res.ok, "overlay": res.annotation, "mode": self.executor.mode}
+            if res.error:
+                out_ov["error"] = res.error
+            return out_ov
 
         if name == "check":
             if self.decider is None:

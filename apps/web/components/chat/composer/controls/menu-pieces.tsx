@@ -31,7 +31,6 @@ import {
   MENU_ITEM_STATES,
   itemCls,
 } from "@/components/ui/menu/menu-styles";
-import { MenuCheck } from "@/components/ui/menu/menu-check";
 
 /**
  * Drive an animated toolbar icon from its *container's* hover, so the
@@ -158,11 +157,12 @@ export const PlusMenuRow = forwardRef<ElementRef<typeof DropdownMenuItem>, PlusM
         ) : null}
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {trailing}
-        {/* Grammar A: the selected row shows the blue check; every
-            other row reserves the column so right-side metadata (the
-            Tools gear) stays aligned. */}
+        {/* Active toggles show the unified green status dot; inactive rows
+            reserve CHECK_SLOT_PAD so right-side metadata stays aligned. */}
         {active ? (
-          <MenuCheck />
+          <span className={styles.menuActiveDotSlot} aria-hidden="true">
+            <span className={styles.menuActiveDot} />
+          </span>
         ) : (
           <span className={CHECK_SLOT_PAD} />
         )}

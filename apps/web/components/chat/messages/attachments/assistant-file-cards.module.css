@@ -15,7 +15,6 @@
 button.preview { cursor:pointer; }
 /* Media and page images sit on the inset well; lists and text stay on the card. */
 .card[data-kind="image"] .preview, .card[data-kind="video"] .preview, .shown[data-kind="image"] .preview, .shown[data-kind="video"] .preview { border-bottom:0; background:var(--bg-primary); }
-button.preview:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
 .card[data-kind="image"] button.preview, .shown[data-kind="image"] button.preview { display:flex; justify-content:center; cursor:zoom-in; }
 /* Never upscale: a small image keeps its own size, centred on the well. */
 .preview img { display:block; max-width:100%; max-height:360px; width:auto; height:auto; }

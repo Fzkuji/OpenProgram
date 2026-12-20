@@ -3,6 +3,7 @@
 // newly-created draft under the chosen project or a selected recent session.
 
 import { queueComposerPrompt } from "@/lib/chat/composer-inbox";
+import { useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { useSessionStore } from "@/lib/session-store";
 import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
 import type { DesktopBridge, QuickEntryDeliverPayload } from "./bridge-api";
@@ -44,5 +45,16 @@ export function subscribeQuickEntry(bridge: DesktopBridge): void {
     if (!sid) return;
     openSession(sid);
     showCenterSurface();
+  });
+
+  bridge.liveControl?.onToggleInline?.(() => {
+    showCenterSurface();
+    const rawId = (useSessionStore.getState().currentSessionId ?? "").trim();
+    const sessionId = rawId && !rawId.startsWith("local_") ? rawId : undefined;
+    void useLiveControlStore.getState().toggle(sessionId);
+  });
+
+  bridge.liveControl?.onFloatingExited?.(() => {
+    useLiveControlStore.getState().syncFloatingClosed();
   });
 }

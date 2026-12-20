@@ -328,7 +328,12 @@ class MeshCoordinator:
         elif method in {"GET", "HEAD"}:
             if "read_projects" not in peer.permissions and "read_files" not in peer.permissions:
                 raise PermissionError("peer lacks read permission for forwarded GET")
-        elif raw_path.startswith(("/api/documents/", "/api/projects")):
+        elif raw_path.startswith("/api/documents/"):
+            # Publishing or restoring a document changes a file in a project, and
+            # send_messages, which every paired node holds by default, does not grant that.
+            if "write_files" not in peer.permissions:
+                raise PermissionError("peer lacks write_files permission for forwarded document write")
+        elif raw_path.startswith("/api/projects"):
             if "write_files" not in peer.permissions and "send_messages" not in peer.permissions:
                 raise PermissionError("peer lacks write permission for forwarded write")
         else:
@@ -380,6 +385,39 @@ class MeshCoordinator:
             raise ValueError("invalid forwarded body_b64 encoding") from exc
         if len(body_bytes) > 6 * 1024 * 1024:
             raise ValueError("forwarded request body exceeds 6 MiB limit")
+
+        from openprogram.state.mesh_state import OWNER_AUTHORITY_PERMISSION
+
+        if method not in {"GET", "HEAD"}:
+            # A forwarded rewind that restores project files requires write_files,
+            # matching the WS rewind gate; conversation-only rewind keeps send_messages.
+            if raw_path == "/api/chat/rewind":
+                rewind_mode = "code_and_conversation"
+                if body_bytes:
+                    try:
+                        parsed_body = json.loads(body_bytes.decode("utf-8"))
+                        if isinstance(parsed_body, dict) and parsed_body.get("mode"):
+                            rewind_mode = str(parsed_body["mode"]).strip()
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+                if rewind_mode != "conversation" and "write_files" not in peer.permissions:
+                    raise PermissionError("peer lacks write_files permission for forwarded rewind")
+            # Mutating execution controls, goal runs, or always-on wakes acts with
+            # the owner's authority on this machine and requires remote_exec.
+            elif (
+                raw_path.startswith("/api/execution/")
+                or (
+                    raw_path.startswith("/api/sessions/")
+                    and (
+                        raw_path.endswith("/goal")
+                        or "/always-on/" in raw_path
+                    )
+                )
+            ):
+                if OWNER_AUTHORITY_PERMISSION not in peer.permissions:
+                    raise PermissionError(
+                        f"peer lacks {OWNER_AUTHORITY_PERMISSION} permission for forwarded owner action"
+                    )
 
         peer_scopes: list[str] = []
         if "read_projects" in peer.permissions:
@@ -447,10 +485,20 @@ class MeshCoordinator:
                         raise ValueError("forwarded HTTP response exceeds 8 MiB limit")
                     resp_chunks.append(bytes(chunk))
 
-        async with contextlib.AsyncExitStack() as astack:
-            scope["fastapi_middleware_astack"] = astack
-            target_asgi = getattr(target_app, "router", None) or target_app
-            await target_asgi(scope, _receive, _send)
+        from openprogram.runtime.permissions.authority import release_mesh_peer, serve_mesh_peer
+
+        serving = serve_mesh_peer(
+            peer.node_id,
+            peer.display_name,
+            as_owner=OWNER_AUTHORITY_PERMISSION in peer.permissions,
+        )
+        try:
+            async with contextlib.AsyncExitStack() as astack:
+                scope["fastapi_middleware_astack"] = astack
+                target_asgi = getattr(target_app, "router", None) or target_app
+                await target_asgi(scope, _receive, _send)
+        finally:
+            release_mesh_peer(serving)
         raw_resp = b"".join(resp_chunks)
         return {
             "status": resp_status,

@@ -6,6 +6,7 @@ import { JSDOM } from "jsdom";
 
 import { tabIsFree } from "../../lib/keybindings/tab-key.ts";
 import { ACTIONS } from "../../lib/keybindings/core.ts";
+import { dispatchKeydown, registerShortcut } from "../../lib/keybindings/registry.ts";
 
 const page = (html) => {
   const { window } = new JSDOM(`<body>${html}</body>`);
@@ -22,23 +23,76 @@ test("the left sidebar's shortcut is Tab", () => {
 test("Tab is free on the page and in the message input", () => {
   assert.equal(tabIsFree(page("")), true);
   assert.equal(tabIsFree(at(page(`<div id="in" data-composer-input contenteditable="true" tabindex="0"></div>`), "in")), true);
-  assert.equal(tabIsFree(page(`<div role="listbox" hidden></div><div aria-hidden="true"><div role="menu"></div></div>`)), true, "a menu that is not shown");
+  assert.equal(
+    tabIsFree(page(`<div role="listbox" hidden></div><div aria-hidden="true"><div role="menu"></div></div><div role="menu" data-state="closed"></div>`)),
+    true,
+    "a hidden or closing menu/dialog does not block Tab",
+  );
 });
 
 test("Tab stays Tab in other fields and while a menu or dialog is open", () => {
   assert.equal(tabIsFree(at(page(`<input id="in">`), "in")), false);
+  assert.equal(tabIsFree(at(page(`<textarea id="in"></textarea>`), "in")), false);
+  assert.equal(tabIsFree(at(page(`<select id="in"><option>a</option></select>`), "in")), false);
   assert.equal(tabIsFree(at(page(`<div id="in" contenteditable="true" tabindex="0"></div>`), "in")), false);
+  assert.equal(tabIsFree(at(page(`<div id="in" role="textbox" tabindex="0"></div>`), "in")), false);
   assert.equal(tabIsFree(page(`<div role="dialog"></div>`)), false);
+  assert.equal(tabIsFree(at(page(`<div role="dialog"></div><button id="in"></button>`), "in")), false, "an open dialog blocks Tab even when focus sits on an outside button");
   assert.equal(tabIsFree(at(page(`<div role="listbox"></div><textarea id="in" data-composer-input></textarea>`), "in")), false);
   assert.equal(tabIsFree(at(page(`<div role="menu"><button id="in"></button></div>`), "in")), false);
 });
 
-test("going through the controls with the keyboard, Tab goes on", () => {
-  const doc = at(page(`<button id="in"></button>`), "in");
-  const button = doc.getElementById("in");
-  const matches = button.matches.bind(button);
-  for (const visible of [true, false]) {
-    button.matches = (selector) => selector === ":focus-visible" ? visible : matches(selector);
-    assert.equal(tabIsFree(doc), !visible);
+test("Tab stays free on focused buttons, triggers, links and controls even when :focus-visible matches", () => {
+  const controls = [
+    `<button id="in" type="button">Action</button>`,
+    `<button id="in" type="button" role="combobox" aria-expanded="false">Model</button>`,
+    `<button id="in" type="button" role="switch" aria-checked="true"></button>`,
+    `<button id="in" type="button" role="tab" aria-selected="true">Tab</button>`,
+    `<div id="in" role="button" tabindex="0">Chip</div>`,
+    `<a id="in" href="#chat">Nav</a>`,
+  ];
+  for (const html of controls) {
+    const doc = at(page(html), "in");
+    const el = doc.getElementById("in");
+    const matches = el.matches.bind(el);
+    for (const visible of [true, false]) {
+      el.matches = (selector) => selector === ":focus-visible" ? visible : matches(selector);
+      assert.equal(tabIsFree(doc), true, `${html} with :focus-visible=${visible} must still run Tab shortcut`);
+    }
+  }
+});
+
+test("dispatchKeydown prevents default Tab traversal when focus sits on a :focus-visible button", () => {
+  const doc = at(page(`<button id="a">A</button><button id="b">B</button>`), "a");
+  const buttonA = doc.getElementById("a");
+  const origMatches = buttonA.matches.bind(buttonA);
+  buttonA.matches = (selector) => selector === ":focus-visible" ? true : origMatches(selector);
+
+  let toggled = 0;
+  const unregister = registerShortcut("app.toggleSidebar", (event) => {
+    if ((event.key === "Tab" || event.code === "Tab") && !tabIsFree(doc)) return false;
+    if (!event.repeat) toggled += 1;
+  });
+
+  try {
+    let prevented = false;
+    const event = {
+      key: "Tab",
+      code: "Tab",
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      repeat: false,
+      isComposing: false,
+      get defaultPrevented() { return prevented; },
+      preventDefault() { prevented = true; },
+    };
+    const handled = dispatchKeydown(event);
+    assert.equal(handled, true);
+    assert.equal(prevented, true, "Tab must call preventDefault so browser focus does not jump to button B");
+    assert.equal(toggled, 1);
+  } finally {
+    unregister();
   }
 });

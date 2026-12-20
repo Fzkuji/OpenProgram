@@ -70,7 +70,7 @@ ROLES = {
         entries=("openprogram.interfaces.cli",),
         entry_functions=(),
         ours=frozenset({
-            "host", "host._platform", "host.worker", "interfaces", "interfaces.cli",
+            "host", "host._platform", "interfaces", "interfaces.cli",
         }),
         third_party=frozenset(),
     ),

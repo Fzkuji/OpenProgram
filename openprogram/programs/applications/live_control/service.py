@@ -50,6 +50,77 @@ def remember_mode(mode: str) -> None:
         _log.debug("failed to persist live_control.mode setting", exc_info=True)
 
 
+def remember_planner_model(model_ref: str) -> None:
+    """Persist ``live_control.planner_model`` when the user switches planner models."""
+    cleaned = str(model_ref or "").strip()
+    if not cleaned:
+        return
+    try:
+        from openprogram.state.user import config as user_config
+
+        cfg = user_config.read_config()
+        section = cfg.get("live_control")
+        if not isinstance(section, dict):
+            section = {}
+            cfg["live_control"] = section
+        if section.get("planner_model") == cleaned:
+            return
+        section["planner_model"] = cleaned
+        user_config.write_config(cfg)
+    except Exception:
+        _log.debug("failed to persist live_control.planner_model setting", exc_info=True)
+
+
+_PREFERRED_PLANNERS: tuple[str, ...] = (
+    "openai-codex/gpt-6.1-terra",
+    "openai-codex/gpt-6.3-astra",
+    "openai-codex/gpt-6.2-astra",
+    "openai-codex/gpt-6.1-sol",
+    "openai/gpt-6.1-terra",
+    "boottoken/claude-fable-5-1",
+    "boottoken/claude-opus-5-5",
+    "anthropic/claude-sonnet-4-6",
+    "google-vertex/gemini-4-neon",
+    "google-vertex/gemini-4-carbon",
+    "google/gemini-2.5-flash",
+)
+
+
+def _pick_default_planner(planners: list[dict[str, str]]) -> str:
+    """Pick the best available vision/computer-use planner model.
+
+    Prefers an explicit ``live_control.planner_model`` config override, then
+    proven computer-use / vision models (such as ``openai-codex/gpt-6.1-terra``),
+    then the user's configured default chat model, and only falls back to
+    ``planners[0]`` when none of those are present.
+    """
+    if not planners:
+        return ""
+    by_id = {row["id"]: row["id"] for row in planners if row.get("id")}
+    try:
+        from openprogram.state.user import config as user_config
+
+        cfg = user_config.read_config()
+        saved = (cfg.get("live_control") or {}).get("planner_model")
+        if isinstance(saved, str) and saved.strip() in by_id:
+            return saved.strip()
+        default_provider = str(cfg.get("default_provider") or "").strip()
+        default_model = str(cfg.get("default_model") or "").strip()
+        default_ref = f"{default_provider}/{default_model}" if default_provider and default_model else ""
+    except Exception:
+        default_ref = ""
+    for candidate in _PREFERRED_PLANNERS:
+        if candidate in by_id:
+            return candidate
+    if default_ref and default_ref in by_id:
+        return default_ref
+    for row in planners:
+        mid = row.get("id") or ""
+        if mid and not mid.startswith("openrouter/"):
+            return mid
+    return planners[0]["id"]
+
+
 def _available_models() -> dict[str, list[dict[str, str]]]:
     planners: list[dict[str, str]] = []
     deciders: list[dict[str, str]] = [{"id": "local", "name": "Local heuristics (offline)"}]
@@ -92,6 +163,10 @@ class LiveControlService:
     @staticmethod
     def list_models() -> dict[str, list[dict[str, str]]]:
         return _available_models()
+
+    @staticmethod
+    def remember_planner_model(model_ref: str) -> None:
+        remember_planner_model(model_ref)
 
     @staticmethod
     def status() -> dict[str, Any]:
@@ -138,8 +213,7 @@ class LiveControlService:
                 )
         if not planner_model:
             models = _available_models()["planners"]
-            if models:
-                planner_model = models[0]["id"]
+            planner_model = _pick_default_planner(models)
         sess = session.LiveControlSession(
             mode=resolved_mode,
             transport=transport,

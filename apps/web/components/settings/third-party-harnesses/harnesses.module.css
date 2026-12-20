@@ -88,12 +88,6 @@
   cursor: pointer;
 }
 
-.sessionMain:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
-}
-
 /* A folder the sessions ran in: open or folded. */
 .group + .group > .folder,
 .group > .session,

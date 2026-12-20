@@ -69,11 +69,6 @@
   color: var(--text-primary);
 }
 
-.effort-fast-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
 .effort-fast-toggle[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
@@ -229,11 +224,6 @@
 .effort-help:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.effort-help:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
 }
 
 /* Level name over the thumb. Hidden until the pill marks the slider

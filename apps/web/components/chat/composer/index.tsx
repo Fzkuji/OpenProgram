@@ -406,8 +406,11 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const setFnFormClosingLocal = fnForm.setClosing;
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  // Chat mode only: the function form keeps its own layout.
-  const tuck = useTuckedControls(wrapperRef, !fnFormActive);
+  const liveControlFloatingSurface = useLiveControlStore((s) => s.floatingSurface);
+  // Chat mode only: the function form and the floating Live Control Composer
+  // keep their own layout (disabling tuck avoids per-pointermove elementsFromPoint
+  // hit-testing and accidental rim bounces near the drag grip).
+  const tuck = useTuckedControls(wrapperRef, !fnFormActive && !liveControlFloatingSurface);
   const controlsRowRef = useRef<HTMLDivElement | null>(null);
   useCompactControlsRow(controlsRowRef);
   // Voice input dictates into this chat's draft (chat mode only).

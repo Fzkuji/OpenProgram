@@ -99,7 +99,7 @@ function TabsTrigger({
       className={cn(
         // The chosen one is marked by aria-selected, which a tooltip trigger
         // wrapped around it leaves alone (it rewrites data-state).
-        "relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border-0 bg-transparent font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start hover:text-text-bright aria-selected:text-text-bright focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border-0 bg-transparent font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start hover:text-text-bright aria-selected:text-text-bright disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         "group-data-[variant=default]/tabs-list:h-(--ui-choice-h) group-data-[variant=default]/tabs-list:px-3 group-data-[variant=default]/tabs-list:text-fs-sm",
         "group-data-[variant=section]/tabs-list:h-(--ui-button-h) group-data-[variant=section]/tabs-list:px-4 group-data-[variant=section]/tabs-list:text-fs-base",
         className

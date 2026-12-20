@@ -15,6 +15,8 @@ import { create } from "zustand";
 import type { VoiceLevel } from "@/components/chat/composer/voice/use-voice-input";
 import {
   desktopBridge,
+  type FloatingComposerBounds,
+  type FloatingComposerDraftPayload,
   type NativeActionCue,
   type NativeControl,
 } from "@/lib/desktop/bridge/bridge-api";
@@ -32,6 +34,7 @@ import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { errorDetailText } from "@/lib/net/error-text";
 import { jsonFetch } from "@/lib/net/fetch-client";
+import { useSessionStore } from "@/lib/session-store";
 import type { VoiceRecorder } from "@/lib/voice/recorder";
 
 export interface LiveControlAudioSnapshot extends LiveControlSnapshot {
@@ -42,11 +45,20 @@ export interface LiveControlAudioSnapshot extends LiveControlSnapshot {
   };
 }
 
+export interface LivePlannerModelOption {
+  id: string;
+  name: string;
+  provider?: string;
+}
+
 interface StatusPayload {
   available?: boolean;
   reason?: string;
   capability?: string | null;
   active?: LiveControlAudioSnapshot | null;
+  models?: {
+    planners?: LivePlannerModelOption[];
+  };
   voice_model?: {
     setting?: string;
     resolved?: string | null;
@@ -77,18 +89,28 @@ export interface MissingLivePermission {
 export interface LiveControlStoreState {
   active: boolean;
   starting: boolean;
+  floatingSurface: boolean;
+  floatingRemote: boolean;
+  floatingRevealed: boolean;
   snapshot: LiveControlAudioSnapshot | null;
+  plannerModels: LivePlannerModelOption[];
   micOn: boolean;
   speaking: boolean;
+  transcribing: boolean;
+  lastTranscript: string;
   levels: VoiceLevel[];
   errorMsg: string;
   confirmNotice: { confirmId: string; text: string } | null;
   missingPermission: MissingLivePermission | null;
   needsDrive: LiveControlNeedsDrive | null;
 
-  start: (originSessionId?: string) => Promise<void>;
+  start: (originSessionId?: string, opts?: { inFloatingSurface?: boolean }) => Promise<void>;
   stop: () => Promise<void>;
   toggle: (originSessionId?: string) => Promise<void>;
+  syncFloatingClosed: (payload?: FloatingComposerDraftPayload) => void;
+  setFloatingRevealed: (revealed: boolean) => void;
+  setPlannerModel: (modelId: string) => Promise<void>;
+  clearOverlay: () => Promise<void>;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   sendUtterance: (rawText: string) => Promise<boolean>;
@@ -110,6 +132,39 @@ let recorder: VoiceRecorder | null = null;
 let duplex: DuplexVoiceController | null = null;
 let activeSessionId: string | null = null;
 let replacingSessionId: string | null = null;
+let floatingExitedSubscribed = false;
+let inFlightAudio = 0;
+
+function isLiveSnapshot(value: unknown): value is LiveControlAudioSnapshot {
+  if (!value || typeof value !== "object") return false;
+  const obj = value as Record<string, unknown>;
+  return typeof obj.id === "string" && obj.id.length > 0 && typeof obj.state === "string";
+}
+
+function currentDraftSnapshot(matchedArea?: HTMLElement | null, fallbackKey?: string | null): FloatingComposerDraftPayload {
+  const sessionState = useSessionStore.getState();
+  const draftKey =
+    (fallbackKey && fallbackKey.trim())
+    || sessionState.activeChatKey
+    || sessionState.currentSessionId
+    || "__new__";
+  const textareaValue = matchedArea?.querySelector<HTMLTextAreaElement>("textarea")?.value;
+  const draftText =
+    typeof textareaValue === "string"
+      ? textareaValue
+      : (sessionState.composerDrafts[draftKey] ?? "");
+  return { draftKey, draftText };
+}
+
+function ensureFloatingExitedListener() {
+  if (floatingExitedSubscribed || typeof window === "undefined") return;
+  const onFloatingExited = desktopBridge()?.liveControl?.onFloatingExited;
+  if (!onFloatingExited) return;
+  floatingExitedSubscribed = true;
+  onFloatingExited((payload) => {
+    useLiveControlStore.getState().syncFloatingClosed(payload);
+  });
+}
 
 function wsUrlForLiveControl(sessionId: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -129,21 +184,26 @@ function clearOverlayForSession(sessionId: string | null) {
   });
 }
 
-function pushLevel(prev: VoiceLevel[], level: number): VoiceLevel[] {
+function pushLevel(prev: VoiceLevel[], level: number, isSpeaking?: boolean): VoiceLevel[] {
   const sample: VoiceLevel = {
     level: Math.min(1, Math.max(0, level)),
-    speaking: level > VOICE_LEVEL_SPEAKING_THRESHOLD,
+    speaking: isSpeaking ?? level > VOICE_LEVEL_SPEAKING_THRESHOLD,
   };
   const next = prev.length >= MAX_LEVEL_SAMPLES ? prev.slice(prev.length - MAX_LEVEL_SAMPLES + 1) : prev.slice();
   next.push(sample);
   return next;
 }
 
-function stopLocalMic() {
+function stopLocalMic(flush = false) {
   duplex?.stop();
   duplex = null;
-  recorder?.cancel();
+  const activeRecorder = recorder;
   recorder = null;
+  if (flush) {
+    activeRecorder?.stop();
+  } else {
+    activeRecorder?.cancel();
+  }
   useLiveControlStore.setState({ micOn: false, speaking: false, levels: [] });
 }
 
@@ -197,16 +257,23 @@ async function connectSse(id: string) {
         useLiveControlStore.setState(patch);
       }
       if (isStopped) {
+        const wasFloatingSurface = useLiveControlStore.getState().floatingSurface;
         stopLocalMic();
         clearOverlayForSession(id);
         closeSse();
         activeSessionId = null;
         useLiveControlStore.setState({
           active: false,
+          floatingRevealed: false,
           snapshot: null,
+          transcribing: false,
+          lastTranscript: "",
           needsDrive: null,
           confirmNotice: null,
         });
+        if (wasFloatingSurface) {
+          void desktopBridge()?.liveControl?.exitFloating?.(currentDraftSnapshot());
+        }
         return;
       }
       const evType = parsed.event?.type;
@@ -243,21 +310,148 @@ async function connectSse(id: string) {
 export const useLiveControlStore = create<LiveControlStoreState>((set, get) => ({
   active: false,
   starting: false,
+  floatingSurface: false,
+  floatingRemote: false,
+  floatingRevealed: false,
   snapshot: null,
+  plannerModels: [],
   micOn: false,
   speaking: false,
+  transcribing: false,
+  lastTranscript: "",
   levels: [],
   errorMsg: "",
   confirmNotice: null,
   missingPermission: null,
   needsDrive: null,
 
-  async start(originSessionId?: string) {
+  setFloatingRevealed(revealed: boolean) {
+    set({ floatingRevealed: revealed });
+  },
+
+  syncFloatingClosed(payload?: FloatingComposerDraftPayload) {
+    if (payload && typeof payload.draftText === "string") {
+      const sessionState = useSessionStore.getState();
+      const targetKey =
+        (payload.draftKey && payload.draftKey.trim())
+        || sessionState.activeChatKey
+        || sessionState.currentSessionId
+        || "__new__";
+      sessionState.setComposerInputFor(targetKey, payload.draftText);
+    }
+    stopLocalMic(false);
+    closeSse();
+    activeSessionId = null;
+    replacingSessionId = null;
+    inFlightAudio = 0;
+    set({
+      active: false,
+      starting: false,
+      floatingSurface: false,
+      floatingRemote: false,
+      floatingRevealed: false,
+      snapshot: null,
+      transcribing: false,
+      lastTranscript: "",
+      errorMsg: "",
+      confirmNotice: null,
+      missingPermission: null,
+      needsDrive: null,
+    });
+  },
+
+  async start(originSessionId?: string, opts?: { inFloatingSurface?: boolean }) {
     if (get().starting) return;
-    set({ active: true, starting: true, errorMsg: "", missingPermission: null, confirmNotice: null });
+    const inFloatingSurface = Boolean(opts?.inFloatingSurface);
+
+    // On macOS Electron from the main window, morph out into the transparent
+    // frameless floating Composer window (which mounts the exact same real
+    // <Composer> component and runs start(..., { inFloatingSurface: true })).
+    if (!inFloatingSurface && typeof window !== "undefined") {
+      const enterFloating = desktopBridge()?.liveControl?.enterFloating;
+      if (enterFloating) {
+        ensureFloatingExitedListener();
+        const areas = Array.from(document.querySelectorAll<HTMLElement>("[data-composer-input-area]"));
+        const visibleAreas = areas.filter((node) => {
+          const rect = node.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        const matchedArea =
+          (originSessionId
+            ? visibleAreas.find((node) =>
+                Boolean(node.querySelector(`[data-composer-session="${CSS.escape(originSessionId)}"]`)),
+              )
+            : undefined)
+          ?? visibleAreas[0]
+          ?? null;
+        let composerBounds: FloatingComposerBounds | undefined;
+        if (matchedArea) {
+          const areaRect = matchedArea.getBoundingClientRect();
+          const boxEl =
+            matchedArea.querySelector<HTMLElement>("[data-composer-session]")
+            ?? matchedArea;
+          const boxRect = boxEl.getBoundingClientRect();
+          const computedPadBottom = parseFloat(window.getComputedStyle(matchedArea).paddingBottom) || 12;
+          const left = boxRect.width > 0 ? boxRect.left : areaRect.left;
+          const width = boxRect.width > 0 ? boxRect.width : areaRect.width;
+          const clientBottom = areaRect.bottom - computedPadBottom;
+          const chromeTop = Math.max(0, window.outerHeight - window.innerHeight);
+          const winScreenX = typeof globalThis.screenX === "number" ? globalThis.screenX : 0;
+          const winScreenY = typeof globalThis.screenY === "number" ? globalThis.screenY : 0;
+          composerBounds = {
+            x: Math.round(winScreenX + left),
+            y: Math.round(winScreenY + chromeTop + areaRect.top),
+            width: Math.round(width),
+            height: Math.round(areaRect.height),
+            clientLeft: Math.round(left),
+            clientTop: Math.round(areaRect.top),
+            clientBottom: Math.round(clientBottom),
+          };
+        }
+        const sessionState = useSessionStore.getState();
+        const { draftKey, draftText } = currentDraftSnapshot(matchedArea, originSessionId);
+        const pendingProjectId = draftKey ? (sessionState.pendingProjectsByChat[draftKey] ?? null) : null;
+        const composerSettings = draftKey ? (sessionState.composerSettingsBySession[draftKey] ?? null) : null;
+
+        set({
+          active: true,
+          starting: false,
+          floatingSurface: false,
+          floatingRemote: true,
+          floatingRevealed: false,
+        });
+        const entered = await enterFloating({
+          sessionId: originSessionId || undefined,
+          draftKey,
+          draftText,
+          pendingProjectId,
+          composerSettings: composerSettings ? ({ ...composerSettings } as Record<string, unknown>) : null,
+          composerBounds,
+        }).catch(() => false);
+        if (entered) return;
+        set({ floatingRemote: false });
+      }
+    }
+
+    const hasRevealSignal = Boolean(
+      inFloatingSurface && typeof window !== "undefined" && desktopBridge()?.liveControl?.onFloatingRevealed,
+    );
+    set({
+      active: true,
+      starting: true,
+      floatingSurface: inFloatingSurface,
+      floatingRemote: false,
+      floatingRevealed: inFloatingSurface ? (hasRevealSignal ? get().floatingRevealed : true) : false,
+      errorMsg: "",
+      missingPermission: null,
+      confirmNotice: null,
+    });
     try {
       await waitForOwnerAuthBootstrap();
       const status = await jsonFetch<StatusPayload>("/api/live-control/status", { cache: "no-store" });
+      if (Array.isArray(status.models?.planners)) {
+        set({ plannerModels: status.models.planners });
+      }
       if (status.available === false) {
         if (status.capability) {
           set({
@@ -307,15 +501,44 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
 
   async stop() {
     const id = activeSessionId ?? get().snapshot?.id ?? null;
-    stopLocalMic();
+    const wasFloatingSurface = get().floatingSurface;
+    const wasFloatingRemote = get().floatingRemote;
+    if (wasFloatingRemote && !wasFloatingSurface) {
+      set({
+        active: false,
+        starting: false,
+        floatingSurface: false,
+        floatingRemote: false,
+        floatingRevealed: false,
+        snapshot: null,
+        errorMsg: "",
+        confirmNotice: null,
+        missingPermission: null,
+        needsDrive: null,
+      });
+      void desktopBridge()?.liveControl?.exitFloating?.();
+      return;
+    }
+
+    const draftPayload = wasFloatingSurface ? currentDraftSnapshot() : undefined;
+    stopLocalMic(false);
     closeSse();
     clearOverlayForSession(id);
     activeSessionId = null;
     replacingSessionId = null;
+    inFlightAudio = 0;
+    // On the floating surface, keep `floatingSurface: true` until the window
+    // closes so Composer does not re-enable tuck or remount LiveControlStrip
+    // mid-exit glide; flip `floatingRevealed: false` so the strip collapses smoothly.
     set({
       active: false,
       starting: false,
+      floatingSurface: wasFloatingSurface,
+      floatingRemote: false,
+      floatingRevealed: false,
       snapshot: null,
+      transcribing: false,
+      lastTranscript: "",
       errorMsg: "",
       confirmNotice: null,
       missingPermission: null,
@@ -328,6 +551,9 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
         // Session may already be stopped.
       }
     }
+    if (wasFloatingSurface) {
+      void desktopBridge()?.liveControl?.exitFloating?.(draftPayload);
+    }
   },
 
   async toggle(originSessionId?: string) {
@@ -335,6 +561,43 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       await get().stop();
     } else {
       await get().start(originSessionId);
+    }
+  },
+
+  async setPlannerModel(modelId: string) {
+    const id = activeSessionId ?? get().snapshot?.id;
+    const cleaned = modelId.trim();
+    if (!id || !cleaned) return;
+    try {
+      const snap = await jsonFetch<LiveControlAudioSnapshot>(
+        `/api/live-control/sessions/${encodeURIComponent(id)}/model`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ planner_model: cleaned }),
+        },
+      );
+      if (isLiveSnapshot(snap)) set({ snapshot: snap, errorMsg: "" });
+    } catch (err) {
+      set({ errorMsg: errorDetailText(err, "切换模型失败。") });
+    }
+  },
+
+  async clearOverlay() {
+    const id = activeSessionId ?? get().snapshot?.id;
+    if (!id) return;
+    try {
+      const snap = await jsonFetch<LiveControlAudioSnapshot>(
+        `/api/live-control/sessions/${encodeURIComponent(id)}/overlay`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "clear" }),
+        },
+      );
+      if (isLiveSnapshot(snap)) set({ snapshot: snap });
+    } catch {
+      // Best-effort clear.
     }
   },
 
@@ -370,9 +633,9 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     const trimmed = rawText.trim();
     const id = activeSessionId ?? get().snapshot?.id;
     if (!trimmed || !id) return false;
-    set({ errorMsg: "" });
+    set({ errorMsg: "", lastTranscript: trimmed });
     try {
-      const snap = await jsonFetch<LiveControlAudioSnapshot>(
+      const resp = await jsonFetch<unknown>(
         `/api/live-control/sessions/${encodeURIComponent(id)}/utterance`,
         {
           method: "POST",
@@ -380,7 +643,11 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           body: JSON.stringify({ text: trimmed }),
         },
       );
-      set({ snapshot: snap });
+      // `/utterance` returns `{ accepted, action }`, not a full snapshot;
+      // preserve the active snapshot and let SSE deliver the state transition.
+      if (isLiveSnapshot(resp)) {
+        set({ snapshot: resp });
+      }
       return true;
     } catch (err) {
       set({ errorMsg: errorDetailText(err, "发送指令失败。") });
@@ -390,7 +657,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
 
   async toggleMic() {
     if (get().micOn) {
-      stopLocalMic();
+      // Flush any phrase currently in progress so clicking mic off sends what was just said.
+      stopLocalMic(true);
       return;
     }
     const id = activeSessionId ?? get().snapshot?.id;
@@ -473,27 +741,50 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     try {
       const { VoiceRecorder: RecorderCtor } = await import("@/lib/voice/recorder");
       const rec = new RecorderCtor({
-        onLevel: (level: number) => {
+        onLevel: (level: number, isSpeaking: boolean) => {
           set((state) => ({
-            speaking: level > VOICE_LEVEL_SPEAKING_THRESHOLD,
-            levels: pushLevel(state.levels, level),
+            speaking: isSpeaking || level > VOICE_LEVEL_SPEAKING_THRESHOLD,
+            levels: pushLevel(state.levels, level, isSpeaking),
           }));
         },
         onPhrase: (wav: Blob) => {
           const curId = activeSessionId ?? get().snapshot?.id;
           if (!curId) return;
+          inFlightAudio += 1;
+          set({ transcribing: true, errorMsg: "" });
           void fetch(`/api/live-control/sessions/${encodeURIComponent(curId)}/audio`, {
             method: "POST",
             headers: { "Content-Type": "audio/wav" },
             body: wav,
             credentials: "include",
           })
-            .then((resp) => (resp.ok ? (resp.json() as Promise<LiveControlAudioSnapshot>) : null))
-            .then((updated) => {
-              if (updated) set({ snapshot: updated });
+            .then(async (resp) => {
+              const payload = (await resp.json().catch(() => null)) as
+                | (Record<string, unknown> & { text?: unknown; error?: unknown; detail?: unknown })
+                | null;
+              if (!resp.ok || payload?.error) {
+                set({
+                  errorMsg: errorDetailText(
+                    payload?.error ?? payload?.detail,
+                    `语音转写失败 (HTTP ${resp.status})。`,
+                  ),
+                });
+                return;
+              }
+              if (isLiveSnapshot(payload)) {
+                set({ snapshot: payload });
+              }
+              const heard = typeof payload?.text === "string" ? payload.text.trim() : "";
+              if (heard) {
+                set({ lastTranscript: heard, errorMsg: "" });
+              }
             })
-            .catch(() => {
-              // Keep recorder running across transient upload errors.
+            .catch((err) => {
+              set({ errorMsg: errorDetailText(err, "语音上传失败，请检查后台连接。") });
+            })
+            .finally(() => {
+              inFlightAudio = Math.max(0, inFlightAudio - 1);
+              set({ transcribing: inFlightAudio > 0 });
             });
         },
       });
@@ -501,7 +792,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       await rec.start();
       set({ micOn: true });
     } catch (err) {
-      stopLocalMic();
+      stopLocalMic(false);
       set({ errorMsg: errorDetailText(err, "无法访问麦克风。") });
     }
   },
@@ -511,7 +802,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     if (!id) return;
     set({ confirmNotice: null, errorMsg: "" });
     try {
-      const snap = await jsonFetch<LiveControlAudioSnapshot>(
+      const resp = await jsonFetch<unknown>(
         `/api/live-control/sessions/${encodeURIComponent(id)}/confirm/${encodeURIComponent(confirmId)}`,
         {
           method: "POST",
@@ -519,7 +810,9 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           body: JSON.stringify({ approved }),
         },
       );
-      set({ snapshot: snap });
+      if (isLiveSnapshot(resp)) {
+        set({ snapshot: resp });
+      }
     } catch (err) {
       const msg = errorDetailText(err, "请亲自点击确认按钮。");
       set({ confirmNotice: { confirmId, text: msg } });

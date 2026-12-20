@@ -35,6 +35,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from openprogram.host._platform.filesystem import replace_file
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.state.store.snapshot.checkpoint.helpers import (
@@ -367,7 +368,7 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
                 and os.path.samefile(path, dest)
             )
             if same_inode:
-                os.replace(path, dest)
+                replace_file(path, dest)
             else:
                 if expected_dst is not None:
                     write_checked_atomic(dest, raw_bytes, expected_state=expected_dst, source_state={})
@@ -428,7 +429,7 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
             )
             if same_inode:
                 write_checked(path, text)
-                os.replace(path, dest)
+                replace_file(path, dest)
             else:
                 write_checked(dest, text)
                 if src_mode is not None:

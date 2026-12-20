@@ -116,14 +116,54 @@ export interface DesktopBridge {
   liveControl?: DesktopLiveControlApi;
 }
 
+export interface FloatingComposerBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  clientLeft?: number;
+  clientTop?: number;
+  clientBottom?: number;
+}
+
+export interface FloatingComposerDraftPayload {
+  draftKey?: string;
+  draftText?: string;
+}
+
+export interface FloatingComposerHandoff {
+  sessionId?: string;
+  draftKey?: string;
+  draftText?: string;
+  pendingProjectId?: string | null;
+  composerSettings?: Record<string, unknown> | null;
+  minHeight?: number;
+}
+
 export interface DesktopLiveControlApi {
   openBar(options?: { mode?: string; targetApp?: string; sessionId?: string }): Promise<boolean>;
+  enterFloating?(options?: {
+    sessionId?: string;
+    draftKey?: string;
+    draftText?: string;
+    pendingProjectId?: string | null;
+    composerSettings?: Record<string, unknown> | null;
+    composerBounds?: FloatingComposerBounds;
+  }): Promise<boolean>;
+  exitFloating?(payload?: FloatingComposerDraftPayload): Promise<boolean>;
+  getHandoff?(): Promise<FloatingComposerHandoff | null>;
+  floatingReady?(): void;
+  syncDraft?(payload: FloatingComposerDraftPayload): void;
   closeBar(): void;
   toggle(options?: { mode?: string; targetApp?: string; sessionId?: string }): Promise<boolean>;
   resizeBar(height: number): void;
   isOpen(): Promise<boolean>;
   openSession?(sessionId: string): Promise<boolean>;
   onOpenSession?(cb: (payload: { sessionId: string }) => void): () => void;
+  onToggleInline?(cb: () => void): () => void;
+  onFloatingRevealed?(cb: () => void): () => void;
+  onFloatingExiting?(cb: () => void): () => void;
+  onFloatingExited?(cb: (payload?: FloatingComposerDraftPayload) => void): () => void;
 }
 
 export interface QuickEntryAppContext {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { SolarIcon } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,9 @@ import styles from "./live-control-strip.module.css";
 export function LiveControlDecision() {
   const { text } = useTranslation();
   const active = useLiveControlStore((s) => s.active);
+  const floatingSurface = useLiveControlStore((s) => s.floatingSurface);
+  const floatingRemote = useLiveControlStore((s) => s.floatingRemote);
+  const floatingRevealed = useLiveControlStore((s) => s.floatingRevealed);
   const snapshot = useLiveControlStore((s) => s.snapshot);
   const missingPermission = useLiveControlStore((s) => s.missingPermission);
   const needsDrive = useLiveControlStore((s) => s.needsDrive);
@@ -44,7 +47,12 @@ export function LiveControlDecision() {
     return () => clearInterval(timer);
   }, [pendingConfirm]);
 
-  const visible = active && Boolean(pendingConfirm || missingPermission || needsDrive || errorMsg);
+  const effectiveError = errorMsg || (snapshot?.error ? String(snapshot.error) : "");
+  const surfaceAllowsDecision = !floatingRemote && (!floatingSurface || floatingRevealed);
+  const visible =
+    active
+    && surfaceAllowsDecision
+    && Boolean(pendingConfirm || missingPermission || needsDrive || effectiveError);
 
   let tone: "risk" | "neutral" = "neutral";
   let content: React.ReactNode = null;
@@ -57,7 +65,7 @@ export function LiveControlDecision() {
         <div className={styles.decisionIcon}>
           <SolarIcon name="danger-triangle" size={16} fit="fill" aria-hidden="true" />
         </div>
-        <div className={styles.decisionBody}>
+        <div className="min-w-0 flex-1">
           <div className={styles.decisionTitle}>
             {pendingConfirm.reason || text("Confirm sensitive desktop action", "确认高危桌面操作")}
           </div>
@@ -68,7 +76,7 @@ export function LiveControlDecision() {
             <div className={styles.decisionNotice}>{confirmNotice.text}</div>
           ) : null}
         </div>
-        <div className={styles.decisionActions}>
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             type="button"
             variant="elevated"
@@ -94,13 +102,13 @@ export function LiveControlDecision() {
         <div className={styles.decisionIcon}>
           <SolarIcon name="shield-check" size={16} fit="fill" aria-hidden="true" />
         </div>
-        <div className={styles.decisionBody}>
+        <div className="min-w-0 flex-1">
           <div className={styles.decisionTitle}>
             {text("macOS permission needed", "需要授予 macOS 系统权限")}
           </div>
           <div className={styles.decisionSub}>{missingPermission.reason}</div>
         </div>
-        <div className={styles.decisionActions}>
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button type="button" variant="elevated" size="sm" onClick={() => void stop()}>
             {text("Close", "关闭")}
           </Button>
@@ -122,7 +130,7 @@ export function LiveControlDecision() {
         <div className={styles.decisionIcon}>
           <SolarIcon name="cursor" size={16} fit="fill" aria-hidden="true" />
         </div>
-        <div className={styles.decisionBody}>
+        <div className="min-w-0 flex-1">
           <div className={styles.decisionTitle}>
             {text(`${appName} needs a foreground click`, `${appName} 的当前弹窗需要前台点击`)}
           </div>
@@ -130,7 +138,7 @@ export function LiveControlDecision() {
             {text("Allow clicking this dialog? Move mouse anytime to take back control.", "允许操作这个弹窗？执行时移动鼠标可随时接管。")}
           </div>
         </div>
-        <div className={styles.decisionActions}>
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button type="button" variant="elevated" size="sm" onClick={() => void dismissNeedsDrive()}>
             {text("Cancel", "取消")}
           </Button>
@@ -140,18 +148,18 @@ export function LiveControlDecision() {
         </div>
       </>
     );
-  } else if (errorMsg) {
+  } else if (effectiveError) {
     tone = "risk";
     content = (
       <>
         <div className={styles.decisionIcon}>
           <SolarIcon name="danger-triangle" size={16} fit="fill" aria-hidden="true" />
         </div>
-        <div className={styles.decisionBody}>
+        <div className="min-w-0 flex-1">
           <div className={styles.decisionTitle}>{text("Live Control", "实时控制")}</div>
-          <div className={styles.decisionSub}>{errorMsg}</div>
+          <div className={styles.decisionSub}>{effectiveError}</div>
         </div>
-        <div className={styles.decisionActions}>
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button type="button" variant="elevated" size="sm" onClick={clearError}>
             {text("Dismiss", "知道了")}
           </Button>
@@ -160,11 +168,20 @@ export function LiveControlDecision() {
     );
   }
 
+  // Preserve the last rendered decision content while MotionDrawer animates
+  // closed so dismissing/confirming never flashes an empty card shell.
+  const lastRenderedRef = useRef<{ tone: "risk" | "neutral"; content: React.ReactNode } | null>(null);
+  if (visible && content) {
+    lastRenderedRef.current = { tone, content };
+  }
+  const activeTone = visible && content ? tone : (lastRenderedRef.current?.tone ?? tone);
+  const activeContent = visible && content ? content : (lastRenderedRef.current?.content ?? null);
+
   return (
     <MotionDrawer open={visible} slidePx={6}>
-      <div className={styles.decisionWrap} data-live-control-decision="">
-        <div className={styles.decisionCard} data-tone={tone} role="alert">
-          {content}
+      <div className="mx-auto mb-2.5 max-w-[var(--chat-column-max)]" data-live-control-decision="">
+        <div className={styles.decisionCard} data-tone={activeTone} role="alert">
+          {activeContent}
         </div>
       </div>
     </MotionDrawer>

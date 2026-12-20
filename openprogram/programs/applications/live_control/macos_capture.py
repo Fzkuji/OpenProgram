@@ -201,6 +201,7 @@ class ScreenStream:
         refused: frozenset[str] | None = None,
         capture_fn: Callable[[], tuple[bytes, int, int, int, tuple[float, float], float] | None] | None = None,
         on_frame: Callable[[Frame], None] | None = None,
+        should_capture: Callable[[], bool] | None = None,
     ) -> None:
         self.ring = ring
         self.active_fps = max(0.2, active_fps)
@@ -212,7 +213,9 @@ class ScreenStream:
             lambda: _default_capture(self.display_id, target_app=self.target_app, refused=self.refused)
         )
         self._on_frame = on_frame
+        self._should_capture = should_capture
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._busy_until = 0.0
         self._thread: threading.Thread | None = None
         self._prev_jpeg: bytes | None = None
@@ -220,16 +223,19 @@ class ScreenStream:
 
     def mark_active(self, hold_s: float = 4.0) -> None:
         self._busy_until = max(self._busy_until, time.monotonic() + hold_s)
+        self._wake.set()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        self._wake.clear()
         self._thread = threading.Thread(target=self._run, name="live-control-capture", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
         self._thread = None
@@ -267,10 +273,23 @@ class ScreenStream:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            try:
-                self.step_once()
-                self.last_error = None
-            except Exception as exc:
-                self.last_error = f"{type(exc).__name__}: {exc}"[:240]
-            fps = self.active_fps if time.monotonic() < self._busy_until else self.idle_fps
-            self._stop.wait(timeout=1.0 / fps)
+            self._wake.clear()
+            allowed = True
+            if self._should_capture is not None:
+                try:
+                    allowed = bool(self._should_capture())
+                except Exception:
+                    allowed = True
+            if allowed:
+                try:
+                    self.step_once()
+                    self.last_error = None
+                except Exception as exc:
+                    self.last_error = f"{type(exc).__name__}: {exc}"[:240]
+                fps = self.active_fps if time.monotonic() < self._busy_until else self.idle_fps
+                wait_s = 1.0 / fps
+            else:
+                # Idle cascaded / paused sessions sleep quietly (0% WindowServer/OCR overhead)
+                # and wake immediately when mark_active() is called.
+                wait_s = 0.5
+            self._wake.wait(timeout=wait_s)

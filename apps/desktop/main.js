@@ -3404,7 +3404,15 @@ function createBackgroundTray() {
     open: () => { void ensureMainWindow(); },
     screenshot: () => { void screenshots?.start(); },
     screenshotAccelerator: () => keybindings.accelerator("app.screenshot"),
-    liveControl: process.platform === "darwin" ? () => { liveControlBar?.toggle(); } : undefined,
+    liveControl: process.platform === "darwin" ? () => {
+      void Promise.resolve(ensureMainWindow()).then((win) => {
+        if (!win || win.isDestroyed?.()) return;
+        if (win.isMinimized?.()) win.restore();
+        win.show?.();
+        win.focus?.();
+        win.webContents?.send?.("live-control:toggle-inline");
+      }, () => {});
+    } : undefined,
     stop: async () => {
       invalidateWorkerStartUrlCache();
       if (shellContext) await shellContext.stopWorker();

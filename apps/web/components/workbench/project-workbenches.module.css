@@ -15,7 +15,6 @@
   transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
 }
 .card:hover { border-color: color-mix(in srgb, var(--accent-orange) 45%, var(--border-light)); box-shadow: var(--shadow-popover); transform: translateY(-1px); }
-.card:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
 
 .thumb {
   position: relative;

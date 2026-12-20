@@ -101,13 +101,6 @@
   cursor: pointer;
 }
 
-.preview:focus-visible,
-.imagePreview:focus-visible,
-.tileRemove:focus-visible,
-.remove:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 
 .iconWell {
   width: 34px;

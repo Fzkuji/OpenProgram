@@ -584,8 +584,13 @@ def _capture_turn_inputs(_s, ws, req: _ChatRequest, msg_id: str):
         raise
 
     try:
-        from openprogram.runtime.permissions.authority import local_owner_authority
-        _local_authority = local_owner_authority()
+        from openprogram.runtime.permissions.authority import (
+            local_owner_authority,
+            restricted_mesh_peer_authority,
+        )
+        # A chat a paired computer forwards runs as the owner's only when that
+        # computer holds the owner's authority here.
+        _local_authority = restricted_mesh_peer_authority() or local_owner_authority()
         # A client with no one behind it (``openprogram --print`` in a
         # pipeline) says so, and the turn runs as one nobody answers: an
         # operation that would ask is refused at once and the question tool

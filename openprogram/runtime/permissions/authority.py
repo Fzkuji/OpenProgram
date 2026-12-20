@@ -10,6 +10,7 @@ tool call onto one capability and decides it with this table.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -204,6 +205,54 @@ def mcp_client_authority(client_id: str) -> dict[str, Any]:
     }
 
 
+def mesh_peer_authority(node_id: str, display: str) -> dict[str, Any]:
+    """A paired computer the owner has not let act for them here.
+
+    A paired computer acts with the owner's authority only while it holds
+    ``mesh_state.OWNER_AUTHORITY_PERMISSION``. Without it, a message it sends
+    still starts a turn, with the tier a paired chat-channel sender has: the
+    turn answers and reads the conversation's memory, and it reads no file,
+    writes none and runs nothing.
+    """
+    if not str(node_id or "").strip():
+        raise AuthorityError("mesh peer authority requires the peer's node ID")
+    return {
+        "speaker_kind": "human",
+        "speaker_id": f"mesh/{node_id}",
+        "speaker_display": sanitize_speaker_display(str(display or node_id)),
+        "principal_id": owner_principal_id(),
+        "authority_tier": "paired",
+        "interaction": "non-interactive",
+    }
+
+
+# The paired computer the running request is served for, when it may not act
+# as the owner here: its node id and display name. Unset for the owner's own
+# requests and for a paired computer that holds the owner's authority.
+_restricted_mesh_peer: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "openprogram_restricted_mesh_peer", default=None)
+
+
+def serve_mesh_peer(node_id: str, display: str, *, as_owner: bool) -> contextvars.Token:
+    """Say which paired computer the rest of this task is served for.
+
+    Every place that authenticates a paired computer's request calls this
+    before it handles the request; :func:`release_mesh_peer` takes it back.
+    """
+    return _restricted_mesh_peer.set(None if as_owner else (str(node_id), str(display or node_id)))
+
+
+def release_mesh_peer(token: contextvars.Token) -> None:
+    _restricted_mesh_peer.reset(token)
+
+
+def restricted_mesh_peer_authority() -> dict[str, Any] | None:
+    """The authority of a turn this request starts when a paired computer
+    without the owner's authority sent it; ``None`` for every other request."""
+    peer = _restricted_mesh_peer.get()
+    return mesh_peer_authority(*peer) if peer is not None else None
+
+
 def authority_from_message(session_id: str, message_id: str) -> dict[str, Any]:
     """Read authority persisted on a turn node; no ambient identity fallback."""
     if not session_id or not message_id:
@@ -260,6 +309,10 @@ __all__ = [
     "channel_owner_authority",
     "paired_channel_authority",
     "mcp_client_authority",
+    "mesh_peer_authority",
+    "serve_mesh_peer",
+    "release_mesh_peer",
+    "restricted_mesh_peer_authority",
     "authority_from_message",
     "turn_origin",
 ]

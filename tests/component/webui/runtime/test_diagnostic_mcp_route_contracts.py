@@ -95,3 +95,29 @@ def test_mcp_detail_route_contract_and_missing_status(monkeypatch):
     assert response.json() == detail
     assert missing.status_code == 404
     assert missing.json() == {"detail": "server 'missing' not loaded"}
+
+
+def test_mcp_catalog_suggested_includes_floo_quick_install():
+    from openprogram.extensions.mcp.config import parse_entry
+    from openprogram.interfaces.server.routes.catalog import mcp
+
+    app = FastAPI()
+    mcp.register(app)
+
+    response = TestClient(app).get("/api/mcp/catalog/suggested")
+
+    assert response.status_code == 200
+    entries = {entry["name"]: entry for entry in response.json()["quick_install"]}
+    floo = entries["floo"]
+    assert floo["type"] == "http"
+    assert floo["url"] == "https://api.getfloo.com/mcp"
+    assert floo["auth"] == {"kind": "oauth", "client_name": "OpenProgram"}
+    # The quick-install entry must round-trip through both parse_entry and
+    # _parse_body, the exact parser POST /api/mcp/servers uses on Install.
+    for cfg in (parse_entry("floo", floo), mcp._parse_body(floo)):
+        assert cfg is not None
+        assert cfg.type == "http"
+        assert cfg.url == "https://api.getfloo.com/mcp"
+        assert cfg.auth_kind == "oauth"
+        assert cfg.oauth is not None
+        assert cfg.oauth.client_name == "OpenProgram"

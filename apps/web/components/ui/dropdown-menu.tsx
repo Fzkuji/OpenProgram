@@ -35,7 +35,7 @@ const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & { phoneDrop?: boolean }
->(({ className, align = "end", sideOffset = 4, hideWhenDetached = true, phoneDrop, onPointerDownOutside, ...props }, ref) => {
+>(({ className, align = "end", sideOffset = 4, hideWhenDetached = true, phoneDrop, onPointerDownOutside, onCloseAutoFocus, ...props }, ref) => {
   const sheet = usePhoneSheet()
   const swipe = usePhoneSheetSwipe(sheet)
   return (
@@ -52,6 +52,14 @@ const DropdownMenuContent = React.forwardRef<
           // iOS: the click that follows does not reach what is under it.
           if (sheet) swallowNextClick()
           onPointerDownOutside?.(event)
+        }}
+        onCloseAutoFocus={(event) => {
+          if (onCloseAutoFocus) {
+            onCloseAutoFocus(event)
+          } else {
+            // Do not leave stray programmatic focus on the trigger button after closing.
+            event.preventDefault()
+          }
         }}
         className={cn(
           "z-(--z-popover) outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2",

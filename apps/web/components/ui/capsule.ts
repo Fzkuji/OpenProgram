@@ -14,7 +14,7 @@ export const CAPSULE_GROOVE =
 
 /** One option in CAPSULE_GROOVE. */
 export const CAPSULE_OPTION =
-  "relative z-10 inline-flex h-(--ui-choice-h) shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-transparent px-3 text-fs-sm font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) hover:text-text-bright focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-selected:text-text-bright aria-pressed:text-text-bright disabled:pointer-events-none disabled:opacity-50"
+  "relative z-10 inline-flex h-(--ui-choice-h) shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-transparent px-3 text-fs-sm font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) hover:text-text-bright aria-selected:text-text-bright aria-pressed:text-text-bright disabled:pointer-events-none disabled:opacity-50"
 
 /** The groove of a page's section switch: one size up (4px around 8px). */
 export const SECTION_GROOVE =
@@ -22,7 +22,7 @@ export const SECTION_GROOVE =
 
 /** One section in SECTION_GROOVE. */
 export const SECTION_OPTION =
-  "relative z-10 inline-flex h-(--ui-button-h) shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-transparent px-4 text-fs-base font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) hover:text-text-bright focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-selected:text-text-bright aria-pressed:text-text-bright"
+  "relative z-10 inline-flex h-(--ui-button-h) shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-transparent px-4 text-fs-base font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) hover:text-text-bright aria-selected:text-text-bright aria-pressed:text-text-bright"
 
 /** The row that carries a page's section switch: the switch centred on the
  *  line between the header above and the content below (the line is this

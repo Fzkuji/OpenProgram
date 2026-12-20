@@ -92,7 +92,6 @@
 .cardFrameActive,.morphSlot:hover .cardFrameActive{box-shadow:var(--composer-shadow-focus),0 0 0 1.5px var(--accent-blue)}
 .rowFrame{border:1px solid var(--border);background:var(--bg-input)}
 .agentCard{display:flex;flex-direction:column;gap:8px;padding:14px;border:0;background:transparent;color:var(--text-primary);text-align:left}
-.agentCard:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent-blue) 35%,transparent)}
 .cardName strong{overflow:hidden;font-size:var(--fs-base);font-weight:600;text-overflow:ellipsis;white-space:nowrap}
 .cardName small{overflow:hidden;color:var(--text-muted);font-family:var(--font-mono);font-size:var(--fs-sm);text-overflow:ellipsis;white-space:nowrap}
 .cardTag{flex:none;color:var(--text-muted);font-size:var(--fs-sm)}

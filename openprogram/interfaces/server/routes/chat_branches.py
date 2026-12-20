@@ -134,9 +134,13 @@ def _fork_user_turn_and_run(
         # Which message the new turn sends is decided in the runtime, so
         # every surface (``--print`` too) forks the same way.
         from openprogram.runtime.conversation.turn_admission.branch_fork import ForkError, plan_fork
-        from openprogram.runtime.permissions.authority import local_owner_authority
+        from openprogram.runtime.permissions.authority import (
+            local_owner_authority,
+            restricted_mesh_peer_authority,
+        )
+        turn_authority = restricted_mesh_peer_authority() or local_owner_authority()
         try:
-            plan = plan_fork(msgs, pivot_id, new_content, authority=local_owner_authority())
+            plan = plan_fork(msgs, pivot_id, new_content, authority=turn_authority)
         except ForkError as exc:
             return {"__error__": (str(exc), exc.status)}
         src_user, new_user, new_msg_id = plan.source, plan.message, plan.msg_id
@@ -155,7 +159,6 @@ def _fork_user_turn_and_run(
     # forked message id is transport/DAG provenance only; execution_id is
     # minted by the canonical store and returned after admission.
     try:
-        from openprogram.runtime.permissions.authority import local_owner_authority
         from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
         from openprogram.runtime.conversation.turn_admission.turn_input import build_turn_request
 
@@ -184,7 +187,7 @@ def _fork_user_turn_and_run(
             from openprogram.state.store.session.files.media import attachments_from_records
             dispatch_attachments = attachments_from_records(
                 new_user["media"], _db_for_retry()._session_dir(session_id)) or None  # noqa: SLF001
-        authority = local_owner_authority()
+        authority = turn_authority
         # A retry or an edit makes a new branch that starts with a copy of
         # the settings the branch it leaves from has now (model, effort,
         # permission, Sandbox, Agent), never the settings the old turn ran
@@ -527,6 +530,14 @@ async def post_chat_rewind(request: Request = None, body: dict = None):
         )
     if mode not in REWIND_MODES:
         return JSONResponse(content={"error": f"unknown mode {mode!r}"}, status_code=400)
+    if mode != "conversation" and isinstance(actor, dict):
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
+
+        if actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS and not authority_has_scope(actor, "files:write"):
+            return JSONResponse(
+                content={"error": "FORBIDDEN", "message": "the files:write scope is required"},
+                status_code=403,
+            )
     tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
     if tenant_err is not None:
         return tenant_err

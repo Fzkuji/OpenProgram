@@ -173,7 +173,7 @@ export function CatalogPanel({
                     <ManageCatalogCard
                       key={s.name}
                       title={s.name}
-                      subtitle={s.type}
+                      subtitle={`${s.type}${s.auth?.kind && s.auth.kind !== "none" ? ` · ${s.auth.kind}` : ""}`}
                       description={s.description}
                       status={installed ? <span className={`${shared.badge} ${shared.badgeGreen}`}>{text("installed", "已安装")}</span> : undefined}
                       meta={(s.tags || []).slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}

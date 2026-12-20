@@ -501,10 +501,6 @@
   background: var(--bg-hover, var(--bg-subtle));
   text-decoration: none;
 }
-.compaction-summary-toggle:focus-visible {
-  outline: 2px solid var(--accent-blue);
-  outline-offset: 1px;
-}
 .compaction-summary-chev {
   transition: transform var(--motion-disclosure-open) var(--ease-disclosure);
   opacity: 0.8;
@@ -1013,7 +1009,7 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
 .turn-error-details summary:hover { color: var(--text-primary); }
 .turn-error-details summary svg { transition: transform var(--motion-medium) var(--ease-standard); }
 .turn-error-details[open] summary svg { transform: rotate(180deg); }
-.turn-error-details summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xs); }
+.turn-error-details summary:focus-visible { border-radius: var(--radius-xs); }
 .turn-error-details pre {
   margin: 8px 0 0;
   padding: 10px 12px;

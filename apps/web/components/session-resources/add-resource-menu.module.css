@@ -12,7 +12,6 @@
   transition: background .12s ease, color .12s ease, border-color .12s ease;
 }
 .pill:hover, .pill[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-primary); border-color: color-mix(in srgb, var(--text-muted) 40%, var(--border-light)); }
-.pill:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
 
 /* One choice: a tinted icon tile, a title and a line under it. */
 .option {

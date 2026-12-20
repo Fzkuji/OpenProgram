@@ -43,16 +43,22 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
 
   const finite = (value) => typeof value === "number" && Number.isFinite(value);
   const rect = (value) => Array.isArray(value) && value.length === 4 && value.every(finite) ? value : null;
+  const OVERLAY_KINDS = new Set(["pin", "box", "circle", "arrow", "text", "card"]);
+  const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9.,%\s]+\)|hsla?\([0-9.,%\s]+\)|[a-zA-Z]{3,24})$/;
+  const safeColor = (v) => (typeof v === "string" && SAFE_COLOR_RE.test(v.trim()) ? v.trim() : null);
+
   const sanitizeAnnotations = (raw, bounds) => {
     if (!Array.isArray(raw)) return [];
     const out = [];
-    for (const item of raw.slice(0, 12)) {
+    for (const item of raw.slice(0, 24)) {
       if (!item || typeof item !== "object") continue;
       if (!finite(item.x) || !finite(item.y)) continue;
       const width = finite(item.width) && item.width >= 0 ? item.width : 0;
       const height = finite(item.height) && item.height >= 0 ? item.height : 0;
-      const kind = item.kind === "box" && width > 0 && height > 0 ? "box" : "pin";
-      out.push({
+      const rawKind = typeof item.kind === "string" ? item.kind : "";
+      let kind = OVERLAY_KINDS.has(rawKind) ? rawKind : (width > 0 && height > 0 ? "box" : "pin");
+      if (kind === "box" && (width <= 0 || height <= 0)) kind = "pin";
+      const entry = {
         id: typeof item.id === "string" && item.id ? item.id.slice(0, 40) : `ann_${out.length}`,
         x: item.x - bounds.x,
         y: item.y - bounds.y,
@@ -60,7 +66,41 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
         height,
         label: typeof item.label === "string" ? item.label.slice(0, 160) : "",
         kind,
-      });
+      };
+      if (finite(item.x2) && finite(item.y2)) {
+        entry.x2 = item.x2 - bounds.x;
+        entry.y2 = item.y2 - bounds.y;
+      }
+      if (typeof item.text === "string" && item.text.length > 0) {
+        entry.text = item.text.slice(0, 1200);
+      }
+      if (typeof item.title === "string" && item.title.length > 0) {
+        entry.title = item.title.slice(0, 120);
+      }
+      if (finite(item.fontSize)) {
+        entry.fontSize = Math.max(12, Math.min(600, Math.round(item.fontSize)));
+      }
+      const color = safeColor(item.color);
+      if (color) entry.color = color;
+      if (typeof item.bg === "string") {
+        const rawBg = item.bg.trim().toLowerCase();
+        if (rawBg === "none" || rawBg === "transparent" || rawBg === "glass") {
+          entry.bg = rawBg;
+        } else {
+          const parsedBg = safeColor(item.bg);
+          if (parsedBg) entry.bg = parsedBg;
+        }
+      }
+      if (finite(item.weight)) {
+        entry.weight = Math.max(300, Math.min(900, Math.round(item.weight)));
+      }
+      if (finite(item.opacity)) {
+        entry.opacity = Math.max(0.05, Math.min(1, Number(item.opacity)));
+      }
+      if (typeof item.anchor === "string" && item.anchor === "center") {
+        entry.anchor = "center";
+      }
+      out.push(entry);
     }
     return out;
   };
@@ -160,6 +200,9 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     if (!placed && !entry.floating) {
       entry.floating = true;
       try { entry.win.setAlwaysOnTop(true, "floating"); } catch { /* gone */ }
+      if (typeof entry.win.setVisibleOnAllWorkspaces === "function") {
+        try { entry.win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* gone */ }
+      }
     }
   }
 

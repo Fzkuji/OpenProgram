@@ -80,7 +80,105 @@
 .annotationBox {
   fill: color-mix(in srgb, var(--agent-accent) 12%, transparent);
   stroke: var(--agent-accent);
-  stroke-width: 2;
+  stroke-width: 2.5;
+  transition: x 240ms var(--ease-standard), y 240ms var(--ease-standard),
+    width 240ms var(--ease-standard), height 240ms var(--ease-standard),
+    opacity 200ms ease, stroke 200ms ease;
+}
+
+.annotationCircle {
+  fill: color-mix(in srgb, var(--agent-accent) 10%, transparent);
+  stroke: var(--agent-accent);
+  stroke-width: 3;
+  transition: cx 240ms var(--ease-standard), cy 240ms var(--ease-standard),
+    r 260ms var(--ease-standard), opacity 200ms ease, stroke 200ms ease;
+}
+
+.annotationArrow {
+  stroke: var(--agent-accent);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  filter: drop-shadow(0 2px 6px var(--agent-cursor-shadow));
+  transition: opacity 200ms ease, stroke 200ms ease;
+}
+
+.overlayText {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: var(--text-bright);
+  font-family: var(--font-sans);
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  text-align: center;
+  white-space: pre-wrap;
+  max-width: 90vw;
+  pointer-events: none;
+  text-shadow:
+    0 4px 24px var(--scrim-attachment-preview),
+    0 1px 4px var(--agent-cursor-shadow);
+  transition:
+    left 260ms var(--ease-standard),
+    top 260ms var(--ease-standard),
+    font-size 280ms var(--ease-standard),
+    color 200ms ease,
+    opacity 200ms ease,
+    transform 260ms var(--ease-standard);
+  animation: overlay-item-in 200ms var(--ease-standard);
+}
+
+.overlayTextPill {
+  padding: 0.2em 0.45em;
+  border-radius: var(--radius-2xl);
+  text-shadow: none;
+  box-shadow: var(--composer-shadow-focus);
+}
+
+.overlayTextGlass {
+  background: color-mix(in srgb, var(--bg-input) 84%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+.overlayCard {
+  position: absolute;
+  padding: 16px 20px;
+  border-radius: var(--radius-2xl);
+  background: color-mix(in srgb, var(--bg-input) 88%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  box-shadow: var(--composer-shadow-focus);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  line-height: 1.55;
+  pointer-events: none;
+  transition:
+    left 260ms var(--ease-standard),
+    top 260ms var(--ease-standard),
+    width 260ms var(--ease-standard),
+    min-height 260ms var(--ease-standard),
+    font-size 240ms var(--ease-standard),
+    opacity 200ms ease;
+  animation: overlay-item-in 220ms var(--ease-standard);
+}
+
+.overlayCardTitle {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-bright);
+  margin-bottom: 6px;
+}
+
+.overlayCardBody {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@keyframes overlay-item-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .annotationPin {

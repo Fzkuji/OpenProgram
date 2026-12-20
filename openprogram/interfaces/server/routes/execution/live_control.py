@@ -332,6 +332,60 @@ def register(app):
             return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
         return JSONResponse(_enrich_snapshot(sess.snapshot(), sess))
 
+    @app.post("/api/live-control/sessions/{session_id}/model")
+    async def api_live_control_model(session_id: str, request: Request):
+        if (svc := await _async_service()) is None:
+            return JSONResponse(NOT_ENABLED, status_code=404)
+        if (refused := _local_owner(request)) is not None:
+            return refused
+        sess = svc.get(session_id)
+        if sess is None:
+            return _missing()
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "Expected JSON."}, status_code=400)
+        if not isinstance(body, dict) or not str(body.get("planner_model") or "").strip():
+            return JSONResponse({"error": "planner_model is required."}, status_code=400)
+        model_ref = str(body["planner_model"]).strip()
+        try:
+            sess.set_planner_model(model_ref)
+        except svc.LiveControlError as exc:
+            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
+        remember = getattr(svc, "remember_planner_model", None)
+        if callable(remember):
+            await asyncio.to_thread(remember, model_ref)
+        return JSONResponse(_enrich_snapshot(sess.snapshot(), sess))
+
+    @app.post("/api/live-control/sessions/{session_id}/overlay")
+    async def api_live_control_overlay(session_id: str, request: Request):
+        if (svc := await _async_service()) is None:
+            return JSONResponse(NOT_ENABLED, status_code=404)
+        if (refused := _local_owner(request)) is not None:
+            return refused
+        sess = svc.get(session_id)
+        if sess is None:
+            return _missing()
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "Expected JSON."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Expected JSON object."}, status_code=400)
+        payload = dict(body)
+        payload.setdefault("persistent", True)
+        if payload.get("center"):
+            newest = sess.ring.newest()
+            if newest is not None:
+                cx, cy = newest.to_screen_point(newest.width / 2.0, newest.height / 2.0)
+            else:
+                cx, cy = 640.0, 400.0
+            payload["x"] = cx
+            payload["y"] = cy
+            payload["anchor"] = "center"
+        sess.apply_overlay(payload)
+        return JSONResponse(_enrich_snapshot(sess.snapshot(), sess), headers={"Cache-Control": "no-store"})
+
     @app.post("/api/live-control/sessions/{session_id}/needs-drive/dismiss")
     async def api_live_control_dismiss_needs_drive(session_id: str, request: Request):
         if (svc := await _async_service()) is None:

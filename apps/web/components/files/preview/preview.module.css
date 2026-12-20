@@ -14,7 +14,7 @@
 :is(.preview, .controls) button:not([data-slot]):disabled { opacity: .45; cursor: default; }
 :is(.preview, .controls) input:not([data-slot]) { height: var(--ui-button-h-sm); border: 1px solid transparent; border-radius: var(--radius-md); background: var(--bg-input); color: var(--text-bright); padding: 0 10px; font: inherit; font-size: var(--fs-sm); min-width: 72px; }
 :is(.preview, .controls) input:not([data-slot]):focus { outline: none; border-color: color-mix(in srgb, var(--text-primary) 35%, transparent); }
-:is(.preview, .controls) :is(button:not([data-slot]), input:not([data-slot]), a:not([data-slot])):focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
+:is(.preview, .controls) :is(input:not([data-slot]), a:not([data-slot])):focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
 :is(.preview, .controls) a:not([data-slot]) { color: var(--text-secondary); font-size: var(--fs-xs); white-space: nowrap; flex-shrink: 0; }
 :is(.preview, .controls) a:not([data-slot]):hover { color: var(--text-primary); }
 :is(.preview, .controls) [role="alert"] { color: var(--status-error); }

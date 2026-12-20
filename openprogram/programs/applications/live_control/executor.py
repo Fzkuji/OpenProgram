@@ -288,6 +288,84 @@ class LiveExecutor:
             self.on_annotation(ann)
         return ann
 
+    def _scale_dims(self, w: float, h: float, frame: Frame | None) -> tuple[float, float]:
+        if frame is not None and (w or h):
+            px_w, px_h = to_frame_pixels(w, h, frame.width, frame.height, self.space)
+            scale = frame.scale if frame.scale > 0 else 1.0
+            return px_w / scale, px_h / scale
+        return w, h
+
+    def _frame_center(self, frame: Frame | None) -> tuple[float, float]:
+        if frame is not None:
+            return frame.to_screen_point(frame.width / 2.0, frame.height / 2.0)
+        return 640.0, 400.0
+
+    def _make_overlay(self, cmd: Command, frame: Frame | None, resolved: ResolvedTarget | None = None) -> dict[str, Any]:
+        args = cmd.args
+        op = str(args.get("op") or "upsert")
+        payload: dict[str, Any] = {"op": op, "persistent": True, "at": time.time()}
+        if "id" in args:
+            payload["id"] = str(args["id"])
+        if op in ("clear", "remove"):
+            if self.on_annotation is not None:
+                self.on_annotation(payload)
+            return payload
+
+        if "kind" in args:
+            payload["kind"] = str(args["kind"])
+        if resolved is not None and resolved.screen_point is not None:
+            if resolved.screen_frame is not None and resolved.screen_frame[2] > 0 and resolved.screen_frame[3] > 0:
+                rx, ry, rw, rh = resolved.screen_frame
+                if payload.get("kind") == "circle":
+                    rad = max(16.0, max(rw, rh) / 2.0 + 8.0)
+                    payload.update({"x": rx + rw / 2.0, "y": ry + rh / 2.0, "width": rad * 2.0, "height": rad * 2.0})
+                else:
+                    payload.update({"x": rx, "y": ry, "width": rw, "height": rh})
+            else:
+                payload.update({"x": resolved.screen_point[0], "y": resolved.screen_point[1]})
+            payload["ref"] = resolved.ref
+        else:
+            if args.get("center"):
+                cx, cy = self._frame_center(frame)
+                payload["x"] = cx
+                payload["y"] = cy
+                payload["anchor"] = "center"
+            elif "x" in args and "y" in args:
+                px, py = self._map_point(float(args["x"]), float(args["y"]), frame)
+                payload["x"] = px
+                payload["y"] = py
+            elif "x" in args:
+                px, _ = self._map_point(float(args["x"]), 0.0, frame)
+                payload["x"] = px
+            elif "y" in args:
+                _, py = self._map_point(0.0, float(args["y"]), frame)
+                payload["y"] = py
+
+            if "x2" in args and "y2" in args:
+                px2, py2 = self._map_point(float(args["x2"]), float(args["y2"]), frame)
+                payload["x2"] = px2
+                payload["y2"] = py2
+
+            if "r" in args:
+                rw, _ = self._scale_dims(float(args["r"]) * 2.0, 0.0, frame)
+                payload["width"] = max(16.0, rw)
+                payload["height"] = max(16.0, rw)
+            else:
+                if "w" in args or "h" in args:
+                    sw, sh = self._scale_dims(float(args.get("w") or 0.0), float(args.get("h") or 0.0), frame)
+                    if "w" in args:
+                        payload["width"] = max(0.0, sw)
+                    if "h" in args:
+                        payload["height"] = max(0.0, sh)
+
+        for key in ("text", "label", "title", "color", "bg", "fontSize", "weight", "opacity", "scale"):
+            if key in args and args[key] is not None:
+                payload[key] = args[key]
+
+        if self.on_annotation is not None:
+            self.on_annotation(payload)
+        return payload
+
     def _make_annotation(self, cmd: Command, frame: Frame | None) -> dict[str, Any]:
         pt = self._map_point(float(cmd.args["x"]), float(cmd.args["y"]), frame)
         w = float(cmd.args.get("w") or 0)
@@ -343,6 +421,15 @@ class LiveExecutor:
                 return ExecResult(ok=True, via="annotate", cursor=resolved.screen_point, annotation=ann)
             ann = self._make_annotation(cmd, frame)
             return ExecResult(ok=True, via="annotate", cursor=(ann["x"], ann["y"]), annotation=ann)
+        if verb == "overlay":
+            resolved = None
+            if "ref" in cmd.args:
+                resolved = await asyncio.to_thread(self._resolve_ref_target, str(cmd.args["ref"]), frame)
+                if not resolved.ok or resolved.screen_point is None:
+                    return ExecResult(ok=False, via="overlay", error=resolved.error or "target_changed")
+            ann = self._make_overlay(cmd, frame, resolved=resolved)
+            pt = (float(ann["x"]), float(ann["y"])) if "x" in ann and "y" in ann else None
+            return ExecResult(ok=True, via="overlay", cursor=pt, annotation=ann)
         if verb == "inspect":
             if frame is None:
                 return ExecResult(ok=False, via="none", error="no_frame")

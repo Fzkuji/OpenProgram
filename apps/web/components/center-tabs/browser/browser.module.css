@@ -768,7 +768,6 @@
 }
 .sessionNavigation button:hover:not(:disabled) { background: var(--muted); }
 .sessionNavigation button:disabled { opacity: .35; cursor: default; }
-.sessionNavigation button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
 .webPipEmbedHint { font-size: var(--fs-2xs); color: var(--text-muted); padding: 2px 6px; }
 .webPipFrame { position: absolute; display: block; width: 1920px; height: 1080px; border: 0; background: white; transform-origin: top left; }

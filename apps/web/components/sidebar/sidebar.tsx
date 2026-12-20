@@ -368,7 +368,7 @@ export const Sidebar = memo(function Sidebar() {
   }
 
   useShortcut("app.toggleSidebar", (event) => {
-    if (event.key === "Tab" && !tabIsFree()) return false;
+    if ((event.key === "Tab" || event.code === "Tab") && !tabIsFree()) return false;
     // Held down, it does not flap.
     if (!event.repeat) toggleSidebar();
   });

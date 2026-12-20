@@ -526,7 +526,7 @@ async def forward_ws_action_via_mesh(page: Any, node_id: str, cmd: dict[str, Any
         sanitize_ws_action_cmd,
     )
 
-    req_perm = allowed_permission_for_ws_action(action)
+    req_perm = allowed_permission_for_ws_action(action, cmd)
     if req_perm is None or req_perm not in peer.permissions:
         return False
     try:

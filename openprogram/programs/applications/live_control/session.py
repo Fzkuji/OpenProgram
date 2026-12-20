@@ -157,6 +157,7 @@ class LiveControlSession:
             stream_fn=stream_fn,
             on_event=self._on_planner_event,
             elements=self.elements,
+            overlay_context_fn=self._format_overlay_context,
             live_session_id=self.id,
         )
         self.capture = (
@@ -166,6 +167,7 @@ class LiveControlSession:
                 target_app=self.target_app,
                 capture_fn=capture_fn,
                 on_frame=self._on_captured_frame,
+                should_capture=self._should_background_capture,
             )
             if (start_capture or capture_fn is not None)
             else None
@@ -214,9 +216,10 @@ class LiveControlSession:
             return
         now = time.time()
         with self._lock:
-            if not self._annotations:
+            ephemeral = [a for a in self._annotations if not a.get("persistent")]
+            if not ephemeral:
                 return
-            earliest = min(float(a.get("at", now)) for a in self._annotations)
+            earliest = min(float(a.get("at", now)) for a in ephemeral)
         delay = max(0.05, (earliest + ANNOTATION_TTL_S) - now + 0.02)
 
         def _arm() -> None:
@@ -234,13 +237,16 @@ class LiveControlSession:
             self._annotation_timer = None
         remaining = self._prune_annotations()
         self._broadcast_overlay()
-        if remaining:
+        if any(not a.get("persistent") for a in remaining):
             self._schedule_annotation_expiry()
 
     def _prune_annotations(self) -> list[dict[str, Any]]:
         now = time.time()
         with self._lock:
-            self._annotations = [a for a in self._annotations if (now - float(a.get("at", 0))) < ANNOTATION_TTL_S]
+            self._annotations = [
+                a for a in self._annotations
+                if a.get("persistent") or (now - float(a.get("at", 0))) < ANNOTATION_TTL_S
+            ]
             return list(self._annotations)
 
     def _broadcast_overlay(self, *, active: bool | None = None) -> None:
@@ -305,26 +311,167 @@ class LiveControlSession:
             _log.debug("record_action_point failed", exc_info=True)
         self._signal("overlay.cue", cue=cue_data)
 
+    def _should_background_capture(self) -> bool:
+        """Avoid burning ~600ms ScreenCaptureKit + AX/OCR passes while idle/paused.
+
+        Captures one initial warm frame on start, continuously while actively
+        executing or streaming realtime video, and sleeps quietly while idle in
+        cascaded mode (waking immediately via ``mark_active()`` on utterance).
+        """
+        if self.state in ("stopped", "paused"):
+            return False
+        if self.ring.seq == 0:
+            return True
+        if self.transport == "realtime":
+            return True
+        return self.state in ("thinking", "working", "confirming")
+
     def _on_captured_frame(self, frame: Frame) -> None:
         if self.state != "stopped":
             self.elements.request_refresh(frame)
 
-    def _on_annotation(self, ann: dict[str, Any]) -> None:
-        entry = {
-            "id": "ann_" + uuid.uuid4().hex[:8],
-            "x": float(ann.get("x", 0)),
-            "y": float(ann.get("y", 0)),
-            "width": float(ann.get("width", 0)),
-            "height": float(ann.get("height", 0)),
-            "label": str(ann.get("label") or "")[:160],
-            "kind": str(ann.get("kind") or "pin"),
-            "at": float(ann.get("at") or time.time()),
-        }
+    def _format_overlay_context(self, frame: Frame) -> str | None:
+        items = self._prune_annotations()
+        if not items:
+            return None
+        ox, oy = frame.origin
+        scale = frame.scale if frame.scale > 0 else 1.0
+        parts: list[str] = []
+        for item in items[-16:]:
+            oid = str(item.get("id") or "")
+            kind = str(item.get("kind") or "pin")
+            fx = int(round((float(item.get("x", 0)) - ox) * scale))
+            fy = int(round((float(item.get("y", 0)) - oy) * scale))
+            desc = f'id="{oid}" kind={kind} x={fx} y={fy}'
+            w = float(item.get("width", 0))
+            h = float(item.get("height", 0))
+            if w > 0 or h > 0:
+                desc += f" w={int(round(w * scale))} h={int(round(h * scale))}"
+            if "fontSize" in item and item["fontSize"]:
+                desc += f" size={int(item['fontSize'])}"
+            if item.get("color"):
+                desc += f" color={item['color']}"
+            if item.get("text"):
+                desc += f' text={str(item["text"])[:80]!r}'
+            elif item.get("label"):
+                desc += f' label={str(item["label"])[:80]!r}'
+            parts.append(desc)
+        return "Active screen overlay items (use `overlay update ID ...` to transform in place):\n  - " + "\n  - ".join(parts)
+
+    def set_planner_model(self, model_ref: str) -> str:
+        cleaned = str(model_ref or "").strip()
+        if not cleaned:
+            raise LiveControlError("planner_model is required.", code="invalid_model", status_code=400)
         with self._lock:
-            self._annotations.append(entry)
-            self._annotations = self._annotations[-12:]
+            if self.state == "stopped":
+                raise LiveControlError("Session has stopped.", code="session_stopped", status_code=409)
+            self.planner_model = cleaned
+            self.planner.model_ref = cleaned
+        self._signal("model.changed", planner_model=cleaned)
+        return cleaned
+
+    def apply_overlay(self, ann: dict[str, Any]) -> list[dict[str, Any]]:
+        """Apply an overlay upsert/update/remove/clear mutation and broadcast immediately."""
+        self._on_annotation(ann)
+        return self._prune_annotations()
+
+    def _on_annotation(self, ann: dict[str, Any]) -> None:
+        op = str(ann.get("op") or "upsert").lower()
+        now = float(ann.get("at") or time.time())
+        if op == "clear":
+            with self._lock:
+                self._annotations.clear()
+            self._cancel_annotation_timer()
+            self._broadcast_overlay()
+            return
+        if op == "remove":
+            target_id = str(ann.get("id") or "")
+            with self._lock:
+                self._annotations = [a for a in self._annotations if a.get("id") != target_id]
+            self._broadcast_overlay()
+            return
+
+        oid = str(ann.get("id") or "").strip() or ("ann_" + uuid.uuid4().hex[:8])
+        persistent = bool(ann.get("persistent", False))
+
+        with self._lock:
+            existing_idx = next((i for i, a in enumerate(self._annotations) if a.get("id") == oid), None)
+            if op == "update" and existing_idx is not None:
+                entry = dict(self._annotations[existing_idx])
+                entry["at"] = now
+                entry["persistent"] = True
+                scale_factor = float(ann["scale"]) if "scale" in ann and ann["scale"] is not None else None
+                for k in ("x", "y", "width", "height", "x2", "y2"):
+                    if k in ann and ann[k] is not None:
+                        entry[k] = float(ann[k])
+                if "fontSize" in ann and ann["fontSize"] is not None:
+                    entry["fontSize"] = max(12, min(600, int(round(float(ann["fontSize"])))))
+                elif scale_factor is not None:
+                    if entry.get("kind") in ("text", "card"):
+                        cur_size = float(entry.get("fontSize") or (96 if entry.get("kind") == "text" else 16))
+                        entry["fontSize"] = max(12, min(600, int(round(cur_size * scale_factor))))
+                    if float(entry.get("width", 0)) > 0:
+                        entry["width"] = round(float(entry["width"]) * scale_factor, 1)
+                    if float(entry.get("height", 0)) > 0:
+                        entry["height"] = round(float(entry["height"]) * scale_factor, 1)
+                for k in ("color", "bg", "anchor"):
+                    if k in ann and ann[k] is not None:
+                        entry[k] = str(ann[k])[:64]
+                if "weight" in ann and ann["weight"] is not None:
+                    entry["weight"] = max(300, min(900, int(round(float(ann["weight"])))))
+                if "opacity" in ann and ann["opacity"] is not None:
+                    entry["opacity"] = max(0.05, min(1.0, float(ann["opacity"])))
+                if "text" in ann and ann["text"] is not None:
+                    entry["text"] = str(ann["text"])[:1200]
+                if "label" in ann and ann["label"] is not None:
+                    entry["label"] = str(ann["label"])[:160]
+                if "title" in ann and ann["title"] is not None:
+                    entry["title"] = str(ann["title"])[:120]
+                self._annotations[existing_idx] = entry
+            else:
+                kind = str(ann.get("kind") or ("box" if float(ann.get("width", 0)) > 0 and float(ann.get("height", 0)) > 0 else "pin"))
+                entry = {
+                    "id": oid,
+                    "x": float(ann.get("x", 0)),
+                    "y": float(ann.get("y", 0)),
+                    "width": float(ann.get("width", 0)),
+                    "height": float(ann.get("height", 0)),
+                    "label": str(ann.get("label") or "")[:160],
+                    "kind": kind,
+                    "at": now,
+                }
+                if persistent:
+                    entry["persistent"] = True
+                if "x2" in ann and ann["x2"] is not None:
+                    entry["x2"] = float(ann["x2"])
+                if "y2" in ann and ann["y2"] is not None:
+                    entry["y2"] = float(ann["y2"])
+                if "text" in ann and ann["text"] is not None:
+                    entry["text"] = str(ann["text"])[:1200]
+                if "title" in ann and ann["title"] is not None:
+                    entry["title"] = str(ann["title"])[:120]
+                if "fontSize" in ann and ann["fontSize"] is not None:
+                    entry["fontSize"] = max(12, min(600, int(round(float(ann["fontSize"])))))
+                elif kind == "text":
+                    entry["fontSize"] = 96
+                if "color" in ann and ann["color"] is not None:
+                    entry["color"] = str(ann["color"])[:64]
+                if "bg" in ann and ann["bg"] is not None:
+                    entry["bg"] = str(ann["bg"])[:64]
+                if "weight" in ann and ann["weight"] is not None:
+                    entry["weight"] = max(300, min(900, int(round(float(ann["weight"])))))
+                if "opacity" in ann and ann["opacity"] is not None:
+                    entry["opacity"] = max(0.05, min(1.0, float(ann["opacity"])))
+                if "anchor" in ann and ann["anchor"] is not None:
+                    entry["anchor"] = str(ann["anchor"])[:32]
+                if existing_idx is not None:
+                    self._annotations[existing_idx] = entry
+                else:
+                    self._annotations.append(entry)
+                    self._annotations = self._annotations[-24:]
         self._broadcast_overlay()
-        self._schedule_annotation_expiry()
+        if not persistent:
+            self._schedule_annotation_expiry()
 
     # ------------------------------------------------------------------ callbacks
 
@@ -696,7 +843,8 @@ class LiveControlSession:
 
         if self.capture is not None:
             self.capture.mark_active()
-            if self.ring.newest() is None:
+            latest = self.ring.newest()
+            if latest is None or (time.monotonic() - latest.ts) > 1.5:
                 await asyncio.to_thread(self.capture.step_once)
 
         async with self._utterance_lock:

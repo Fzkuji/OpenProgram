@@ -35,7 +35,14 @@ hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse
 wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
-annotate X Y [W H] "label" | annotate #ID "label" (highlight an element or region on screen)
+annotate X Y [W H] "label" | annotate #ID "label" (brief highlight on screen)
+overlay text ID (X Y|center) "text" [size=N] [color=C] [bg=B]   (display persistent text/word directly on screen; size 12..600)
+overlay card ID (X Y|center) W H "body" [title="..."] [bg=B]    (floating info/step card on screen)
+overlay circle ID (X Y R|#ID) ["label"] [color=C]               (circle an area or element)
+overlay box ID (X Y W H|#ID) ["label"] [color=C]                (highlight box around area or element)
+overlay arrow ID X1 Y1 X2 Y2 ["label"] [color=C]                (draw arrow pointing from X1 Y1 to X2 Y2)
+overlay update ID [size=N] [scale=F] [x=X|center] [y=Y] [w=W] [h=H] [color=C] [bg=B] [opacity=O] ["new text"] (smoothly transform an existing overlay element in place without recreating it)
+overlay remove ID | overlay clear                               (remove one item or clear the screen canvas)
 say "short reply"         (brief spoken/HUD status update)
 note "text"               (remember something for later turns)
 handoff "task"            (propose handing off a long/multi-step task to the conversation Agent; waits for user click)
@@ -49,6 +56,8 @@ Rules:
 - Emit at most 6 commands per turn, then stop for a fresh frame.
 - Prefer keyboard shortcuts (cmd+space, cmd+l, cmd+t, cmd+tab) when faster.
 - Use annotate when guiding the user or highlighting where an action lands.
+- Use overlay commands when the user asks to show/display text, giant words, cards, circles, boxes, or arrows directly on screen; use a memorable ID (e.g. `word`, `card1`, `hint1`) and `overlay update ID ...` (e.g. `size=...` or `scale=1.8`) to resize, move, or recolor an existing element smoothly in place.
+- If the user asks you only to point out, show, display on screen, or guide them without clicking (e.g. "just show me", "don't click", "指给我看", "别帮我点", "屏幕上显示个字", "弄大一点"), emit ONLY overlay/annotate and say/done — never click, type, drag, scroll, or press keys.
 - For long, multi-step, coding, file, or research tasks, emit handoff "task" to propose a handoff card instead of operating everything via GUI.
 - Never send, delete, buy, post, or submit anything the user did not clearly ask for.
 - When complete, emit done "summary"."""
@@ -59,6 +68,8 @@ Rules:
 - Emit at most 6 commands per turn, then stop for a fresh frame.
 - Actions route directly to the target background application window without stealing focus; do NOT emit global OS shortcuts (such as Spotlight or App Switcher). Use in-app shortcuts (cmd+l, cmd+t, cmd+f) and window coordinates instead.
 - Use annotate when guiding the user or highlighting where an action lands.
+- Use overlay commands when the user asks to show/display text, giant words, cards, circles, boxes, or arrows directly on screen; use a memorable ID (e.g. `word`, `card1`, `hint1`) and `overlay update ID ...` (e.g. `size=...` or `scale=1.8`) to resize, move, or recolor an existing element smoothly in place.
+- If the user asks you only to point out, show, display on screen, or guide them without clicking (e.g. "just show me", "don't click", "指给我看", "别帮我点", "屏幕上显示个字", "弄大一点"), emit ONLY overlay/annotate and say/done — never click, type, drag, scroll, or press keys.
 - For long, multi-step, coding, file, or research tasks, emit handoff "task" to propose a handoff card instead of operating everything via GUI.
 - Never send, delete, buy, post, or submit anything the user did not clearly ask for.
 - When complete, emit done "summary"."""
@@ -177,6 +188,7 @@ def build_context_text(
     notes: list[str] | None = None,
     inspect_rect: tuple[int, int, int, int] | None = None,
     elements_text: str | None = None,
+    overlay_text: str | None = None,
 ) -> str:
     lines = [f"Task: {task}"]
     if transcript:
@@ -187,6 +199,8 @@ def build_context_text(
     lines.append(screen)
     if elements_text:
         lines.append(elements_text)
+    if overlay_text:
+        lines.append(overlay_text)
     if inspect_rect is not None:
         ix, iy, iw, ih = inspect_rect
         lines.append(f"Zoomed region ({ix}, {iy}, {iw}, {ih}) attached as second image.")
@@ -286,6 +300,7 @@ class LivePlanner:
         stream_fn: Callable[..., AsyncIterator[str]] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         elements: ElementTracker | None = None,
+        overlay_context_fn: Callable[[Frame], str | None] | None = None,
         live_session_id: str = "",
     ) -> None:
         self.model_ref = model_ref
@@ -299,6 +314,7 @@ class LivePlanner:
         self._stream_takes_crop = _accepts_inspect_crop(self._stream_fn)
         self._on_event = on_event
         self.elements: ElementTracker | None = elements if elements is not None else getattr(executor, "elements", None)
+        self._overlay_context_fn = overlay_context_fn
         self.live_session_id = live_session_id
         self.task = ""
         self.task_from_partial = False
@@ -326,6 +342,7 @@ class LivePlanner:
         inspect_rect: tuple[int, int, int, int] | None = None,
         elements_text: str | None = None,
     ) -> str:
+        overlay_text = self._overlay_context_fn(frame) if self._overlay_context_fn is not None else None
         return build_context_text(
             task=self.task,
             frame=frame,
@@ -340,6 +357,7 @@ class LivePlanner:
             notes=self.notes,
             inspect_rect=inspect_rect,
             elements_text=elements_text,
+            overlay_text=overlay_text,
         )
 
     def upgrade_utterance(self, text: str) -> None:

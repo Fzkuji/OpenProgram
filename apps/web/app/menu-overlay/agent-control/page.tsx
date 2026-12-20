@@ -29,8 +29,18 @@ interface OverlayAnnotation {
   y: number;
   width: number;
   height: number;
+  x2?: number;
+  y2?: number;
   label: string;
-  kind: "box" | "pin";
+  text?: string;
+  title?: string;
+  fontSize?: number;
+  color?: string;
+  bg?: string;
+  weight?: number;
+  opacity?: number;
+  anchor?: "center";
+  kind: "box" | "pin" | "circle" | "arrow" | "text" | "card";
 }
 
 interface ControlUpdate {
@@ -180,6 +190,9 @@ function AgentControlPage() {
           <filter id="agent-control-glow" x="-10%" y="-10%" width="120%" height="120%">
             <feGaussianBlur stdDeviation={11} />
           </filter>
+          <marker id="agent-control-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="context-stroke" />
+          </marker>
         </defs>
         <g mask="url(#agent-control-uncovered)">
           {update.glow === false ? null : (
@@ -201,36 +214,152 @@ function AgentControlPage() {
           ) : null}
           {annotations.length ? (
             <g data-agent-control-annotations="true">
-              {annotations.map((ann) =>
-                ann.kind === "box" ? (
-                  <rect
-                    key={ann.id}
-                    className={styles.annotationBox}
-                    x={ann.x}
-                    y={ann.y}
-                    width={ann.width}
-                    height={ann.height}
-                    rx={6}
-                  />
-                ) : (
-                  <g key={ann.id}>
-                    <circle className={styles.annotationPulse} cx={ann.x} cy={ann.y} r={14} />
-                    <circle className={styles.annotationPin} cx={ann.x} cy={ann.y} r={6} />
+              {annotations.map((ann) => {
+                const strokeColor = ann.color || undefined;
+                const opacity = ann.opacity ?? 1;
+                if (ann.kind === "box") {
+                  return (
+                    <rect
+                      key={ann.id}
+                      className={styles.annotationBox}
+                      x={ann.x}
+                      y={ann.y}
+                      width={ann.width}
+                      height={ann.height}
+                      rx={8}
+                      style={{
+                        stroke: strokeColor,
+                        fill: strokeColor ? `color-mix(in srgb, ${strokeColor} 14%, transparent)` : undefined,
+                        opacity,
+                      }}
+                    />
+                  );
+                }
+                if (ann.kind === "circle") {
+                  const r = Math.max(12, Math.max(ann.width, ann.height) / 2 || 36);
+                  return (
+                    <circle
+                      key={ann.id}
+                      className={styles.annotationCircle}
+                      cx={ann.x}
+                      cy={ann.y}
+                      r={r}
+                      style={{
+                        stroke: strokeColor,
+                        fill: strokeColor ? `color-mix(in srgb, ${strokeColor} 12%, transparent)` : undefined,
+                        opacity,
+                      }}
+                    />
+                  );
+                }
+                if (ann.kind === "arrow" && typeof ann.x2 === "number" && typeof ann.y2 === "number") {
+                  return (
+                    <line
+                      key={ann.id}
+                      className={styles.annotationArrow}
+                      x1={ann.x}
+                      y1={ann.y}
+                      x2={ann.x2}
+                      y2={ann.y2}
+                      markerEnd="url(#agent-control-arrow)"
+                      style={{ stroke: strokeColor, opacity }}
+                    />
+                  );
+                }
+                if (ann.kind === "text" || ann.kind === "card") {
+                  return null;
+                }
+                return (
+                  <g key={ann.id} style={{ opacity }}>
+                    <circle className={styles.annotationPulse} cx={ann.x} cy={ann.y} r={14} style={{ stroke: strokeColor }} />
+                    <circle className={styles.annotationPin} cx={ann.x} cy={ann.y} r={6} style={{ fill: strokeColor }} />
                   </g>
-                ),
-              )}
+                );
+              })}
             </g>
           ) : null}
         </g>
       </svg>
       {annotations.map((ann) => {
-        const labelX = ann.kind === "box" ? ann.x + ann.width / 2 : ann.x;
+        if (ann.kind === "text") {
+          const content = ann.text || ann.label;
+          if (!content) return null;
+          const fontSize = ann.fontSize ?? 96;
+          const hasBg = Boolean(ann.bg && ann.bg !== "none" && ann.bg !== "transparent");
+          const isGlass = ann.bg === "glass";
+          return (
+            <div
+              key={ann.id}
+              data-overlay-kind="text"
+              data-overlay-id={ann.id}
+              className={`${styles.overlayText} ${hasBg ? styles.overlayTextPill : ""} ${isGlass ? styles.overlayTextGlass : ""}`}
+              style={{
+                left: `${ann.x}px`,
+                top: `${ann.y}px`,
+                fontSize: `${fontSize}px`, // glyph: dynamic on-screen canvas text size (12..420px)
+                fontWeight: ann.weight ?? 700,
+                color: ann.color || undefined,
+                background: hasBg && !isGlass ? ann.bg : undefined,
+                opacity: ann.opacity ?? 1,
+              }}
+            >
+              {content}
+            </div>
+          );
+        }
+        if (ann.kind === "card") {
+          const content = ann.text || ann.label;
+          if (!content && !ann.title) return null;
+          const cardW = ann.width > 0 ? ann.width : 320;
+          const cardH = ann.height > 0 ? ann.height : undefined;
+          const centered = ann.anchor === "center";
+          const hasCustomBg = Boolean(ann.bg && ann.bg !== "glass" && ann.bg !== "none" && ann.bg !== "transparent");
+          return (
+            <div
+              key={ann.id}
+              data-overlay-kind="card"
+              data-overlay-id={ann.id}
+              className={styles.overlayCard}
+              style={{
+                left: `${ann.x}px`,
+                top: `${ann.y}px`,
+                width: `${cardW}px`,
+                minHeight: cardH ? `${cardH}px` : undefined,
+                transform: centered ? "translate(-50%, -50%)" : undefined,
+                fontSize: ann.fontSize ? `${ann.fontSize}px` : undefined, // glyph: dynamic on-screen overlay card size
+                color: ann.color || undefined,
+                background: hasCustomBg ? ann.bg : undefined,
+                opacity: ann.opacity ?? 1,
+              }}
+            >
+              {ann.title ? <div className={styles.overlayCardTitle}>{ann.title}</div> : null}
+              {content ? <div className={styles.overlayCardBody}>{content}</div> : null}
+            </div>
+          );
+        }
+        const labelX =
+          ann.kind === "box"
+            ? ann.x + ann.width / 2
+            : ann.kind === "arrow" && typeof ann.x2 === "number"
+              ? (ann.x + ann.x2) / 2
+              : ann.x;
+        const labelY =
+          ann.kind === "circle"
+            ? ann.y - Math.max(12, Math.max(ann.width, ann.height) / 2 || 36) - 26
+            : ann.kind === "arrow" && typeof ann.y2 === "number"
+              ? Math.min(ann.y, ann.y2) - 26
+              : ann.y - 26;
         if (!ann.label || coveredPoint(occluders, labelX, ann.y)) return null;
         return (
           <div
             key={ann.id}
             className={styles.annotationLabel}
-            style={{ left: `${labelX}px`, top: `${Math.max(8, ann.y - 26)}px` }}
+            style={{
+              left: `${labelX}px`,
+              top: `${Math.max(8, labelY)}px`,
+              borderColor: ann.color || undefined,
+              opacity: ann.opacity ?? 1,
+            }}
           >
             {ann.label}
           </div>

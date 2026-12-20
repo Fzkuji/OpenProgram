@@ -5,7 +5,6 @@
 .kind { display:flex; align-items:center; gap:12px; padding:14px; border:0; border-radius:var(--radius-2xl); background:var(--bg-input); box-shadow:var(--composer-shadow); color:var(--text-secondary); font:inherit; text-align:left; cursor:pointer; transition:box-shadow .15s; }
 .kind:hover:not(:disabled) { box-shadow:var(--composer-shadow-focus); color:var(--text-primary); }
 .kind:disabled { cursor:default; opacity:.6; }
-.kind:focus-visible { outline:2px solid var(--ring); outline-offset:3px; }
 .kindIcon { display:flex; align-items:center; justify-content:center; flex-shrink:0; width:42px; height:42px; border-radius:var(--radius-md); color:var(--bg-primary); }
 .kind[data-kind="docx"] .kindIcon { background:var(--accent-blue); }
 .kind[data-kind="xlsx"] .kindIcon { background:var(--accent-green); }
