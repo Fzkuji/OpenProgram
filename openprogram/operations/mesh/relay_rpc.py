@@ -26,7 +26,12 @@ from openprogram.operations.mesh.relay_tunnel import (
     get_mesh_relay_broker,
 )
 from openprogram.operations.mesh.remote_ops import audit_denied_remote_op
-from openprogram.state.mesh_state import MeshPeer, MeshStateStore, get_mesh_state_store
+from openprogram.state.mesh_state import (
+    OWNER_AUTHORITY_PERMISSION,
+    MeshPeer,
+    MeshStateStore,
+    get_mesh_state_store,
+)
 from openprogram.state.trace_context import (
     bind_trace_context,
     current_traceparent,
@@ -90,6 +95,12 @@ _MESH_WS_WRITE_ACTIONS = frozenset({
     "rewind",
     "reapply_turn",
 })
+# Of the write actions, the ones that put words into a turn that runs with the
+# owner's authority: text added to a running turn, and the answer to a question
+# it asked.
+_MESH_WS_OWNER_ACTIONS = frozenset({"steer_message", "follow_up_answer"})
+# And the ones that put a project's files back as an earlier turn left them.
+_MESH_WS_FILE_ACTIONS = frozenset({"revert_turn", "reapply_turn", "rewind"})
 _STRIPPED_WS_CMD_KEYS = frozenset({
     "authority",
     "speaker_kind",
@@ -115,11 +126,17 @@ def get_mesh_ws_action_dispatcher() -> MeshWsActionDispatcherHook | None:
         return _WS_ACTION_DISPATCHER
 
 
-def allowed_permission_for_ws_action(action: str) -> str | None:
+def allowed_permission_for_ws_action(action: str, cmd: Any = None) -> str | None:
     """Return required peer permission for a peer-forwarded WS action, or None if forbidden."""
     act = str(action or "").strip()
     if act in _MESH_WS_READ_ACTIONS:
         return "read_projects"
+    if act in _MESH_WS_OWNER_ACTIONS:
+        return OWNER_AUTHORITY_PERMISSION
+    if act in _MESH_WS_FILE_ACTIONS:
+        # A rewind that moves only the conversation changes no file.
+        mode = str(cmd.get("mode") or "").strip() if isinstance(cmd, dict) else ""
+        return "send_messages" if act == "rewind" and mode == "conversation" else "write_files"
     if act in _MESH_WS_WRITE_ACTIONS:
         return "send_messages"
     return None
@@ -140,7 +157,7 @@ def sanitize_ws_action_cmd(action: str, cmd: Any) -> dict[str, Any]:
 async def dispatch_mesh_ws_action(peer: MeshPeer, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Enforce WS action ACLs and run the registered WS dispatcher for an inbound mesh peer."""
     action = str(body.get("action") or "").strip()
-    req_perm = allowed_permission_for_ws_action(action)
+    req_perm = allowed_permission_for_ws_action(action, body.get("cmd"))
     if req_perm is None:
         return 403, {"error": f"ws action {action!r} not allowed over mesh"}
     if req_perm not in peer.permissions:
@@ -252,7 +269,8 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
         and parts[4] == "resolve"
         and clean_method == "POST"
     ):
-        return "send_messages"
+        # The decision is recorded as the owner's and releases the call it approves.
+        return OWNER_AUTHORITY_PERMISSION
     if (
         len(parts) == 5
         and parts[:3] == ["api", "mesh", "sessions"]
@@ -1071,9 +1089,16 @@ class MeshRelayRpcChannel:
 
         if self._local_dispatch is None:
             return 501, {"error": "relay_dispatch_not_configured"}
-        res = self._local_dispatch(peer, method, path, body)
-        if inspect.isawaitable(res):
-            res = await res
+        from openprogram.runtime.permissions.authority import release_mesh_peer, serve_mesh_peer
+
+        serving = serve_mesh_peer(
+            peer.node_id, peer.display_name, as_owner=OWNER_AUTHORITY_PERMISSION in peer.permissions)
+        try:
+            res = self._local_dispatch(peer, method, path, body)
+            if inspect.isawaitable(res):
+                res = await res
+        finally:
+            release_mesh_peer(serving)
         return int(res[0]), dict(res[1] or {})
 
     async def call_peer(

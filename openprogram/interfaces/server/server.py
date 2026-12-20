@@ -625,6 +625,7 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
             from openprogram.runtime.permissions.authority import (
                 local_owner_authority,
                 owner_authority,
+                restricted_mesh_peer_authority,
             )
 
             clean_proj = str(project_id or "").strip()
@@ -683,7 +684,9 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
                     logger.debug("mesh turn done loop closed")
 
             pid = getattr(owner_auth, "owner_principal_id", None) if owner_auth is not None else None
-            auth_payload = owner_authority(pid) if pid else local_owner_authority()
+            # A paired computer that may not act as the owner here gets its own authority.
+            auth_payload = restricted_mesh_peer_authority() or (
+                owner_authority(pid) if pid else local_owner_authority())
             start_owner_turn(
                 session_id,
                 "default",

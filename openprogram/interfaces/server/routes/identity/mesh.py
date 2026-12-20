@@ -19,7 +19,7 @@ from openprogram.operations.mesh.coordinator import (
     build_mesh_pairing_link,
     get_mesh_coordinator,
 )
-from openprogram.state.mesh_state import MeshPeer
+from openprogram.state.mesh_state import OWNER_AUTHORITY_PERMISSION, MeshPeer
 
 _MAX_MESH_BODY_BYTES = 1_048_576  # 1 MiB
 _SSE_EVENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -148,6 +148,12 @@ async def _require_peer_or_operator(
             return None, None, JSONResponse({"error": "unknown_peer"}, status_code=403)
         if peer_permission is not None and peer_permission not in peer.permissions:
             return None, None, JSONResponse({"error": f"peer lacks {peer_permission} permission"}, status_code=403)
+        # For the rest of this request: a turn it starts runs with the owner's
+        # authority only when the paired computer holds it.
+        from openprogram.runtime.permissions.authority import serve_mesh_peer
+
+        serve_mesh_peer(peer.node_id, peer.display_name,
+                        as_owner=OWNER_AUTHORITY_PERMISSION in peer.permissions)
         return actor, peer, None
 
     from openprogram.state.authority import authority_has_scope
@@ -1189,7 +1195,8 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         actor, peer, err = await _require_peer_or_operator(
             request,
             coord,
-            peer_permission="send_messages",
+            # The decision is recorded as the owner's and releases the call it approves.
+            peer_permission=OWNER_AUTHORITY_PERMISSION,
             operator_scope="mesh:write",
         )
         if err is not None:

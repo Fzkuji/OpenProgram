@@ -45,6 +45,12 @@ ALL_PEER_PERMISSIONS = frozenset({
     "inference_host",
     "visual_control",
 })
+#: A paired computer holding this acts with the owner's authority here: a turn
+#: its message starts may read and write files and run commands, and it may
+#: approve, steer and answer for the owner. Running commands on this machine is
+#: what the permission already grants, and each of those reaches the same end.
+#: Without it the turn runs as ``runtime.permissions.authority.mesh_peer_authority``.
+OWNER_AUTHORITY_PERMISSION = "remote_exec"
 MESH_TOKEN_PREFIX = "opm1."
 _MESH_TOKEN_RE = re.compile(r"^opm1\.([A-Za-z0-9_-]{8,64})\.([A-Za-z0-9_-]{24,128})$")
 _SAFE_MESH_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -3846,6 +3852,7 @@ __all__ = [
     "ALL_PEER_PERMISSIONS",
     "CRDTEntry",
     "DEFAULT_PEER_PERMISSIONS",
+    "OWNER_AUTHORITY_PERMISSION",
     "MESH_TOKEN_PREFIX",
     "MeshIdentity",
     "MeshPeer",
