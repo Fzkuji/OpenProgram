@@ -231,7 +231,10 @@ def main():
                     if command["kind"] == "stop":
                         if stopping_at is None and members_alive():
                             if os.name == "posix":
-                                os.killpg(proc.pid, signal.SIGTERM)
+                                try:
+                                    os.killpg(proc.pid, signal.SIGTERM)
+                                except ProcessLookupError:
+                                    pass
                             else:
                                 tree.terminate_members()
                             stopping_at = time.monotonic()
@@ -241,7 +244,10 @@ def main():
                         # group. A terminal's Ctrl-C arrives as written input.
                         if stopping_at is None and members_alive():
                             if os.name == "posix":
-                                os.killpg(proc.pid, signal.SIGINT)
+                                try:
+                                    os.killpg(proc.pid, signal.SIGINT)
+                                except ProcessLookupError:
+                                    pass
                             else:
                                 tree.terminate_members()
                     elif command["kind"] == "resize":
@@ -313,7 +319,10 @@ def main():
             if (stopping_at is not None and not killed
                     and time.monotonic() - stopping_at >= STOP_GRACE_SECONDS and members_alive()):
                 if os.name == "posix":
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 else:
                     tree.terminate_members()
                 killed = True

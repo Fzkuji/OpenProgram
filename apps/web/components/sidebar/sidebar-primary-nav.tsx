@@ -27,10 +27,11 @@ import { onStartupReady } from "@/lib/net/startup-ready";
 import {
   sidebarNavActionClass,
   sidebarNavIconClass,
-  sidebarNavItemActiveClass,
   sidebarNavItemClass,
   sidebarNavLabelClass,
 } from "./nav-classes";
+import { MovesOn } from "./moves";
+import styles from "./sidebar.module.css";
 
 type NavIcon = ForwardRefExoticComponent<
   AnimatedNavIconProps & RefAttributes<AnimatedNavIconHandle>
@@ -44,8 +45,10 @@ function SidebarNavLink({
   icon: Icon,
   className = "",
   action,
+  badge,
   prefetch,
   onPick,
+  line,
 }: {
   href: string;
   id: string;
@@ -54,10 +57,14 @@ function SidebarNavLink({
   icon: NavIcon;
   className?: string;
   action?: ReactNode;
+  /** A count on the icon's corner, where the row shows its icon alone. */
+  badge?: string;
   /** The page whose first reads start when the pointer or focus arrives. */
   prefetch?: PrefetchPage;
   /** Light this link before its route commits. */
   onPick?: (href: string) => void;
+  /** On the wide sidebar's line, not in the column. */
+  line?: boolean;
 }) {
   const iconRef = useRef<AnimatedNavIconHandle>(null);
   return (
@@ -72,11 +79,13 @@ function SidebarNavLink({
       }}
       className={
         sidebarNavItemClass +
-        " rail-row" +
+        " rail-row relative isolate " +
         className +
-        (active ? " " + sidebarNavItemActiveClass : "")
+        (active ? " text-nav-color-hover" : "")
       }
       id={id}
+      data-flip={`link:${id}`}
+      data-flip-carry={line ? undefined : "row"}
       onMouseEnter={() => {
         iconRef.current?.startAnimation?.();
         if (prefetch) void prefetchPage(prefetch);
@@ -84,6 +93,8 @@ function SidebarNavLink({
       onFocus={() => { if (prefetch) void prefetchPage(prefetch); }}
       onMouseLeave={() => iconRef.current?.stopAnimation?.()}
     >
+      {active ? <i aria-hidden="true" data-flip="place" data-flip-size="" data-flip-carry="over"
+        className="pointer-events-none absolute -inset-px -z-1 rounded-(--ui-list-radius) bg-bg-hover" /> : null}
       <span className={sidebarNavIconClass}>
         <Icon ref={iconRef} size={20} aria-hidden="true" />
       </span>
@@ -91,16 +102,20 @@ function SidebarNavLink({
           both states and fades with it (styles/base/layout.css .rail-row):
           a row with an action keeps the label and the action together. */}
       {action ? (
-        <span className="sidebar-nav-text flex min-w-0 items-center gap-[12px]">
+        <span className="sidebar-nav-text flex min-w-0 items-center gap-[12px]" data-flip={`label:${id}`}>
           <span className={sidebarNavLabelClass}>{label}</span>
           {action}
         </span>
       ) : (
-        <span className={sidebarNavLabelClass}>{label}</span>
+        <span className={sidebarNavLabelClass} data-flip={`label:${id}`}>{label}</span>
       )}
+      {badge ? <span aria-hidden="true" className={styles.navBadge}>{badge}</span> : null}
     </Link>
   );
 }
+
+/** How many links there are. */
+export const NAV_LINKS = 5;
 
 /** Which of the fixed links a route belongs to ("" for none). */
 type NavSection = "tasks" | "agents" | "ability" | "applications" | "history" | "";
@@ -119,7 +134,7 @@ export function navSectionFor(pathname: string): NavSection {
 /** Follows the route and passes on only what the links draw from it: which
  *  one is active and where the Ability link goes. A navigation that changes
  *  neither (Settings, one chat to another) leaves the links as they are. */
-export function SidebarPrimaryNav() {
+export function SidebarPrimaryNav({ line = false }: { line?: boolean }) {
   // shell-route: the active link is drawn from the route; this leaf is all that renders on a navigation.
   const pathname = usePathname();
   // The route changes once the page it opens is ready, so a link lit from
@@ -140,10 +155,10 @@ export function SidebarPrimaryNav() {
       else if (kind === "plugins" || kind === "skills" || kind === "programs") setAbilityHref(`/${kind}`);
     } catch { /* ignore */ }
   }, [pathname]);
-  return <PrimaryNavLinks active={active} abilityHref={abilityHref} onPick={onPick} />;
+  return <PrimaryNavLinks line={line} active={active} abilityHref={abilityHref} onPick={onPick} />;
 }
 
-const PrimaryNavLinks = memo(function PrimaryNavLinks({ active, abilityHref, onPick }: { active: NavSection; abilityHref: string; onPick: (href: string) => void }) {
+const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHref, onPick }: { line: boolean; active: NavSection; abilityHref: string; onPick: (href: string) => void }) {
   const { t, text } = useTranslation();
   // What always-on Agents and scheduled tasks left for the user (the Tasks page's Inbox).
   const { items: inbox } = usePendingInbox();
@@ -284,11 +299,14 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ active, abilityHref, onP
 
   return (
     <div className="flex flex-col gap-px shrink-0 px-[8px] pt-px">
+      <MovesOn form={active} only="[data-flip='place']" />
       {items.map((item) => (
         <SidebarNavLink
+          line={line}
           key={item.id}
           {...item}
           onPick={onPick}
+          badge={item.id === "navTasks" && inbox.length ? (inbox.length > 99 ? "99+" : String(inbox.length)) : undefined}
           action={item.id === "navAbility" ? refreshAction : item.id === "navTasks" ? inboxCount : undefined}
         />
       ))}

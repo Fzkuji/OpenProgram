@@ -43,18 +43,37 @@ _DESCRIPTION = (
 def _is_dangerous_root(root: str) -> bool:
     """Return True if `root` is a directory whose recursive walk is
     almost never what the caller wanted (home, filesystem root,
-    common parent dirs that hold everything). Cheap pre-check we run
-    before invoking `_glob.glob` with a `**` pattern."""
+    common parent dirs that hold everything)."""
     try:
-        rp = os.path.realpath(root).rstrip("/")
+        rp = os.path.realpath(root)
     except Exception:
         return False
-    if rp in ("", "/"):
+    stripped = rp.rstrip("/\\")
+    if not stripped or os.path.dirname(rp) == rp:
         return True
-    home = os.path.expanduser("~").rstrip("/")
-    if home and rp == home:
-        return True
+    rp_norm = os.path.normcase(stripped)
+    home_raw = os.path.expanduser("~")
+    if home_raw and home_raw != "~":
+        for candidate in (os.path.abspath(home_raw), os.path.realpath(home_raw)):
+            cand_stripped = candidate.rstrip("/\\")
+            if cand_stripped and rp_norm == os.path.normcase(cand_stripped):
+                return True
     return False
+
+
+def _normalize_glob_pattern(pattern: str) -> str:
+    pat = pattern.replace("\\", "/").strip()
+    while pat.startswith("./"):
+        pat = pat[2:]
+    return pat.strip("/")
+
+
+def _is_recursive_glob(pat_norm: str) -> bool:
+    """True when a glob pattern walks recursively or fans out across top-level entries."""
+    if not pat_norm or "**" in pat_norm or "/" not in pat_norm:
+        return True
+    first_segment = pat_norm.split("/", 1)[0]
+    return any(ch in first_segment for ch in "*?[")
 
 
 def _safe_mtime(path: str) -> float:
@@ -67,12 +86,25 @@ def _safe_mtime(path: str) -> float:
 def _discover_with_rg(root: str, pattern: str, *, include_ignored: bool) -> list[str] | None:
     if not shutil.which("rg"):
         return None
+    pat_norm = _normalize_glob_pattern(pattern)
+    if not pat_norm:
+        return []
     cmd = ["rg", "--files", "--color=never"]
     if include_ignored:
         cmd.extend(["--no-ignore", "--hidden"])
-    cmd.extend(["--glob", pattern, "--", root])
+    if "/" in pat_norm and "**" not in pat_norm:
+        cmd.extend(["--max-depth", str(pat_norm.count("/") + 1)])
+    cmd.extend(["--glob", pat_norm, "--", "."])
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(
+            cmd,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode not in (0, 1):
@@ -81,28 +113,40 @@ def _discover_with_rg(root: str, pattern: str, *, include_ignored: bool) -> list
     for line in proc.stdout.splitlines():
         if not line:
             continue
-        out.append(line if os.path.isabs(line) else os.path.join(root, line))
+        if os.path.isabs(line):
+            out.append(os.path.normpath(line))
+            continue
+        rel = line[2:] if line.startswith(("./", ".\\")) else line
+        out.append(os.path.normpath(os.path.join(root, rel)))
     return out
 
 
 def _discover_with_walk(root: str, pattern: str, *, include_ignored: bool) -> list[str]:
     from ._remote import _glob_regex
 
-    pat_norm = pattern.replace("\\", "/")
+    pat_norm = _normalize_glob_pattern(pattern)
+    if not pat_norm:
+        return []
     pat_parts = set(pat_norm.split("/"))
     regex = _glob_regex(pat_norm)
+    unanchored = "/" not in pat_norm and "**" not in pat_norm
+    max_depth = (pat_norm.count("/") + 1) if ("/" in pat_norm and "**" not in pat_norm) else None
     matches: list[str] = []
     for cur_root, dirs, files in os.walk(root):
+        rel_dir = os.path.relpath(cur_root, root)
+        cur_depth = 0 if rel_dir == "." else (rel_dir.count(os.sep) + 1)
         if not include_ignored:
             dirs[:] = [
                 d for d in dirs
                 if d in pat_parts or d not in _SKIP_DIRS
             ]
+        if max_depth is not None and cur_depth + 1 >= max_depth:
+            dirs[:] = []
         for fname in files:
             fp = os.path.join(cur_root, fname)
-            rel = os.path.relpath(fp, root).replace(os.sep, "/")
-            if regex.match(rel):
-                matches.append(fp)
+            rel = fname if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/{fname}"
+            if regex.match(rel) or (unanchored and regex.match(fname)):
+                matches.append(os.path.normpath(fp))
     return matches
 
 
@@ -140,12 +184,11 @@ def glob_tool(
     if not os.path.isdir(root):
         return f"Error: not a directory: {root}"
 
-    # Hard guard: refuse `**`-style recursive walks rooted at $HOME or
-    # "/". The LLM occasionally targets these when it has no project
-    # root in context; the walk takes minutes, blocks the turn, and
-    # produces useless 50k-entry result lists. Force the caller to
-    # pick a narrower root instead of silently doing the slow thing.
-    if "**" in pattern and _is_dangerous_root(root):
+    # Hard guard: refuse recursive walks rooted at $HOME or "/". Note that
+    # `rg --files` recurses by default even when `pattern` omits `**`
+    # (e.g. `*.py` or `*`).
+    pat_norm = _normalize_glob_pattern(pattern)
+    if _is_recursive_glob(pat_norm) and _is_dangerous_root(root):
         return (
             f"Error: refusing recursive glob over {root!r}. "
             "Scope `path` to the specific project / directory you "

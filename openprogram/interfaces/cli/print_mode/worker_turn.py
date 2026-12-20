@@ -248,7 +248,8 @@ class _Relay:
     """
 
     def __init__(self, session_id: str, request_id: str, on_text, ask, on_stop=None,
-                 on_execution=None, on_server=None, on_ack=None, on_notice=None):
+                 on_execution=None, on_server=None, on_ack=None, on_notice=None,
+                 on_stream_event=None, on_status=None):
         self.session_id = session_id
         self.request_id = request_id
         self.on_text = on_text
@@ -264,10 +265,15 @@ class _Relay:
         # Called with ``{to, from, cause}`` when another of the provider's
         # credentials took over (a ``retry`` frame with reason ``credential``).
         self.on_notice = on_notice
+        # Called with raw ``stream_event`` payload dicts for real-time stream-json.
+        self.on_stream_event = on_stream_event
+        # Called with ``(status, reason_code, detail_dict)`` on execution state changes.
+        self.on_status = on_status
         self.execution_id: str | None = None
         self.status_version = None
         # The execution's status as the worker last broadcast it.
         self.status: str | None = None
+        self.reason_code: str | None = None
         self.msg_id: str | None = None
         # Set once the relay follows the turn on a socket other than the one
         # that sent it: frames may have passed while no socket was open, so
@@ -348,9 +354,14 @@ class _Relay:
         version = execution.get("status_version")
         if type(version) is int and (type(self.status_version) is not int
                                      or version >= self.status_version):
+            prev = (self.status, self.reason_code)
             self.status_version = version
             if execution.get("status"):
                 self.status = str(execution["status"])
+            raw_reason = execution.get("reason_code")
+            self.reason_code = str(raw_reason) if raw_reason else None
+            if self.on_status is not None and self.status and (self.status, self.reason_code) != prev:
+                self.on_status(self.status, self.reason_code, execution)
 
     def stop(self, ws, reconnect: Callable[[], Any] | None = None) -> WorkerTurnStopped:
         """Cancel the execution on the worker and wait until it has ended.
@@ -720,14 +731,19 @@ class _Relay:
             what = data.get("type")
             if what == "stream_event":
                 event = data.get("event")
-                if (self.on_text is not None and isinstance(event, dict)
-                        and event.get("type") == "text"):
-                    from openprogram.state.messages.reply_text import stream_text
-                    self.on_text(stream_text(event))
-                elif (self.on_notice is not None and isinstance(event, dict)
-                        and event.get("type") == "retry" and event.get("reason") == "credential"
-                        and isinstance(event.get("credential"), dict) and event["credential"].get("to")):
-                    self.on_notice(event["credential"])
+                if isinstance(event, dict):
+                    if self.on_text is not None and event.get("type") == "text":
+                        from openprogram.state.messages.reply_text import stream_text
+                        self.on_text(stream_text(event))
+                    elif (self.on_notice is not None
+                            and event.get("type") == "retry" and event.get("reason") == "credential"
+                            and isinstance(event.get("credential"), dict) and event["credential"].get("to")):
+                        self.on_notice(event["credential"])
+                    if self.on_stream_event is not None:
+                        self.on_stream_event(event)
+            elif what in ("approval_request", "wait", "ask_user"):
+                if self.on_status is not None:
+                    self.on_status("waiting", str(data.get("reason") or what), data)
             elif what == "result":
                 if self.status in _STOPPING_STATUSES:
                     # A stop from elsewhere (the Web UI's stop button): the
@@ -858,8 +874,11 @@ class _Relay:
         self.execution_id = execution_id
         self.msg_id = f"{execution_id}_user"
         self.status = None
+        self.reason_code = None
         self.status_version = None
         self.restarted = True
+        if self.on_status is not None:
+            self.on_status("restarted", "worker_restart", {"execution_id": execution_id})
         self.query_state(ws)
 
     def _reply_from_session(self, data: dict) -> WorkerTurn:
@@ -976,6 +995,8 @@ def run_turn_via_worker(
     no_web: bool = False,
     on_ack: Callable[[dict], None] | None = None,
     on_notice: Callable[[dict], None] | None = None,
+    on_stream_event: Callable[[dict], None] | None = None,
+    on_status: Callable[[str, str | None, dict], None] | None = None,
 ) -> WorkerTurn:
     """Send one chat turn to the worker and wait for its result.
 
@@ -1054,7 +1075,7 @@ def run_turn_via_worker(
         command["response_format"] = payload
 
     relay = _Relay(session_id, request_id, on_text, ask, on_stop, on_execution, on_server,
-                   on_ack, on_notice)
+                   on_ack, on_notice, on_stream_event=on_stream_event, on_status=on_status)
     find = reconnect or resolve_worker
     ws = _open(endpoint)
     try:

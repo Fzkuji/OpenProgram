@@ -133,6 +133,16 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     onShow: (cb) => fanOut("quick-entry:show", cb),
     onDeliver: (cb) => fanOut("quick-entry:deliver", cb),
   },
+  // Floating Live Control HUD (main/windows/live-control-bar.js, macOS only).
+  liveControl: process.platform === "darwin" ? {
+    openBar: (options) => ipcRenderer.invoke("live-control:open-bar", options),
+    closeBar: () => ipcRenderer.send("live-control:close-bar"),
+    toggle: (options) => ipcRenderer.invoke("live-control:toggle", options),
+    resizeBar: (height) => ipcRenderer.send("live-control:resize-bar", height),
+    isOpen: () => ipcRenderer.invoke("live-control:is-open"),
+    openSession: (sessionId) => ipcRenderer.invoke("live-control:open-session", sessionId),
+    onOpenSession: (cb) => fanOut("live-control:open-session", cb),
+  } : undefined,
   // Video of one pane of this page: `arm` lets the page's next request for
   // its own display stream through; the rest writes the encoded file.
   paneRecording: {
@@ -175,6 +185,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     host: () => ipcRenderer.invoke("embedded-window:host"),
     captureSource: (windowId) => ipcRenderer.invoke("embedded-window:source", windowId),
     setCount: (count) => ipcRenderer.send("embedded-window:count", count),
+    setShortcutCapture: (active) => ipcRenderer.send("embedded-window:shortcuts", Boolean(active)),
     onRelease: (callback) => {
       const listener = () => callback();
       ipcRenderer.on("embedded-window:release", listener);

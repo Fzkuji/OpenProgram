@@ -617,7 +617,6 @@ export function ProgramsPage({
                   <pre>{selectedNode.management_commands?.join("\n")}</pre>
                 </div>}
                 {launcher.dialog}
-                {launcher.error ? <div className={styles.loadState} role="alert">{launcher.error}</div> : null}
                 {detailEntry ? (
                   <ProgramDetail
                     entry={detailEntry}

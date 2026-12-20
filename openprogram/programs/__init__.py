@@ -210,6 +210,7 @@ OPT_IN_TOOLS: frozenset[str] = frozenset({
     "visual_act",
     "visual_snapshot",
     "request_human_takeover",
+    "visual_session_close",
 })
 
 
@@ -288,6 +289,7 @@ TOOLSETS: dict[str, dict[str, list[str]]] = {
             "visual_act",
             "visual_snapshot",
             "request_human_takeover",
+            "visual_session_close",
         ],
         "includes": ["default"],
     },

@@ -15,7 +15,7 @@
  * 不走这里（assistant-bubble 平铺实时块），落定后切到本组件。
  */
 import { stepOpenByDefault } from "@/lib/prefs/transcript-view";
-import { useTranscriptViewHere } from "../list/transcript-view-scope";
+import { useRowSessionId, useTranscriptViewHere } from "../list/transcript-view-scope";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
 import { memo, useEffect, useState } from "react";
 import { ArrowUpRight, Check, ChevronRight, Copy, Square } from "lucide-react";
@@ -44,7 +44,7 @@ import { fetchFullToolOutput } from "@/lib/net/tool-output";
 import { copyText as copyToClipboard } from "@/lib/clipboard";
 import { showToast } from "@/lib/format-utils/toast";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
-import { checkoutBranch } from "@/lib/runtime-bridge/session/conversations";
+import * as conversationsModule from "@/lib/runtime-bridge/session/conversations";
 import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { SubAgentTranscript, subAgentKey } from "../cards/sub-agent-transcript";
 import { LlmNodeContent } from "./llm-node-content";
@@ -832,6 +832,7 @@ export function TreeStep({ node, actions, defaultKidsOpen, sessionId, ended }: {
  *  的回复；运行中可取消。 */
 export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId?: string }) {
   const { text } = useTranslation();
+  const currentSessionId = useRowSessionId();
   const view = useTranscriptViewHere();
   const [chosen, setOpen] = useChosenOpen(expansionId ?? `card:${card.id}`);
   const open = chosen ?? stepOpenByDefault(view, "subagent");
@@ -869,7 +870,18 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
         headId: targetHead || undefined,
       })
       || targetHead;
-    const moved = target ? await checkoutBranch(targetSessionId, target) : { ok: false };
+    if (
+      targetSessionId !== currentSessionId &&
+      "openSessionAtBranch" in conversationsModule &&
+      typeof conversationsModule.openSessionAtBranch === "function"
+    ) {
+      await conversationsModule.openSessionAtBranch(targetSessionId, target || undefined, {
+        currentSessionId,
+        split: e.metaKey || e.ctrlKey,
+      });
+      return;
+    }
+    const moved = target ? await conversationsModule.checkoutBranch(targetSessionId, target) : { ok: false };
     if (!moved.ok) setOpen(true);
   }
   function cancel(e: React.MouseEvent) {

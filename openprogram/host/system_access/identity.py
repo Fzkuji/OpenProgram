@@ -53,8 +53,17 @@ def _managed_worker() -> bool:
             return True
     except Exception:
         _log.debug('runtime_layout unavailable while checking managed worker', exc_info=True)
-    expected = _APP / 'Contents/Resources/runtime/OpenProgram.app/Contents/MacOS/OpenProgram'
-    return Path(sys.executable).absolute() == expected
+    exe = Path(sys.executable).absolute()
+    dev_runtime = (
+        Path.home()
+        / '.openprogram-dev/runtime/OpenProgram Dev.app/Contents/MacOS/OpenProgram Dev'
+    )
+    expected = {
+        _APP / 'Contents/Resources/runtime/OpenProgram.app/Contents/MacOS/OpenProgram',
+        dev_runtime,
+    }
+    resolved_expected = expected | {p.resolve() for p in expected if p.exists()}
+    return exe in resolved_expected or exe.resolve() in resolved_expected
 
 
 @lru_cache(maxsize=4)
@@ -87,7 +96,11 @@ def _identity_for(app: Path, bundle_id: str) -> dict | None:
     try:
         if app.is_symlink():
             return None
-        paths = [app / 'Contents/MacOS/OpenProgram', app / 'Contents/_CodeSignature/CodeResources']
+        macos_dir = app / 'Contents/MacOS'
+        exe = macos_dir / 'OpenProgram'
+        if not exe.is_file():
+            exe = macos_dir / app.stem
+        paths = [exe, app / 'Contents/_CodeSignature/CodeResources']
         stamp = tuple((s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
                       for s in (p.stat() for p in paths))
         return _verified_identity(stamp, app, bundle_id)
@@ -178,6 +191,32 @@ def _identity_for_capability(capability: str) -> dict | None:
     return None
 
 
+_LEGACY_RUNTIME_BUNDLES = frozenset({'ai.openprogram.runtime', 'ai.openprogram.runtime.dev'})
+
+
+def _prior_grant(state: dict, capability: str, bundle_id: str) -> object:
+    """Resolve the prior receipt for ``(bundle_id, capability)`` without mixing Stable and Dev."""
+    by_bundle = state.get('granted_by_bundle')
+    if isinstance(by_bundle, dict) and bundle_id:
+        bundle_grants = by_bundle.get(bundle_id)
+        if isinstance(bundle_grants, dict) and capability in bundle_grants:
+            return bundle_grants[capability]
+    grants = state.get('granted_by_capability')
+    old = grants.get(capability) if isinstance(grants, dict) else None
+    if isinstance(old, dict):
+        old_bundle = old.get('bundle_id')
+        if old_bundle == bundle_id or old_bundle in _LEGACY_RUNTIME_BUNDLES:
+            return old
+        old = None
+    if old is None and capability == 'screen_recording':
+        legacy = state.get('granted')
+        if isinstance(legacy, dict):
+            legacy_bundle = legacy.get('bundle_id')
+            if legacy_bundle == bundle_id or legacy_bundle in _LEGACY_RUNTIME_BUNDLES or not bundle_id:
+                return legacy
+    return old
+
+
 def observe(row: dict) -> dict:
     """Attach recovery advice, recording only the actual worker's successful check."""
     capability = row.get('id')
@@ -186,20 +225,29 @@ def observe(row: dict) -> dict:
     identity = _identity_for_capability(capability)
     if identity is None:
         return row
+    bundle_id = str(identity.get('bundle_id') or '')
     try:
         with _receipt() as state:
             if row['status'] == 'granted':
+                if bundle_id:
+                    by_bundle = state.setdefault('granted_by_bundle', {})
+                    if not isinstance(by_bundle, dict):
+                        by_bundle = {}
+                        state['granted_by_bundle'] = by_bundle
+                    bundle_grants = by_bundle.setdefault(bundle_id, {})
+                    if not isinstance(bundle_grants, dict):
+                        bundle_grants = {}
+                        by_bundle[bundle_id] = bundle_grants
+                    bundle_grants[capability] = identity
                 grants = state.setdefault('granted_by_capability', {})
                 if not isinstance(grants, dict):
                     grants = {}
                     state['granted_by_capability'] = grants
-                grants[capability] = identity
+                existing = grants.get(capability)
+                if not isinstance(existing, dict) or existing.get('bundle_id') in (None, '', bundle_id) or bundle_id == _BUNDLE_ID:
+                    grants[capability] = identity
             elif row['status'] == 'not_granted':
-                grants = state.get('granted_by_capability', {})
-                old = grants.get(capability) if isinstance(grants, dict) else None
-                # Read the pre-requirement screen receipt for compatibility.
-                if old is None and capability == 'screen_recording':
-                    old = state.get('granted')
+                old = _prior_grant(state, capability, bundle_id)
                 if (_valid_grant(old, capability=capability, legacy=capability == 'screen_recording') and
                         ((old.get('requirement') and old.get('requirement') != identity.get('requirement')) or
                          (not old.get('requirement') and old.get('hash') != identity.get('hash')))):
@@ -241,26 +289,45 @@ def prepare_request(row: dict) -> None:
     identity = _identity_for_capability(capability)
     if identity is None:
         return
+    bundle_id = str(identity.get('bundle_id') or '')
     try:
         with _receipt() as state:
-            grants = state.get('granted_by_capability', {})
-            old = grants.get(capability) if isinstance(grants, dict) else None
-            if old is None and capability == 'screen_recording':
-                old = state.get('granted')
+            old = _prior_grant(state, capability, bundle_id)
             marker = state.setdefault('reset_for', {})
             if not isinstance(marker, dict):
                 marker = {}
                 state['reset_for'] = marker
+            by_bundle_reset = state.setdefault('reset_for_bundle', {})
+            if not isinstance(by_bundle_reset, dict):
+                by_bundle_reset = {}
+                state['reset_for_bundle'] = by_bundle_reset
+            bundle_marker = by_bundle_reset.setdefault(bundle_id, {}) if bundle_id else {}
+            if not isinstance(bundle_marker, dict):
+                bundle_marker = {}
+                if bundle_id:
+                    by_bundle_reset[bundle_id] = bundle_marker
+            already_reset_bundle = (
+                isinstance(bundle_marker.get(capability), dict)
+                and bundle_marker[capability].get('bundle_id') == bundle_id
+                and (
+                    (identity.get('requirement') and bundle_marker[capability].get('requirement') == identity.get('requirement'))
+                    or (not identity.get('requirement') and bundle_marker[capability].get('hash') == identity.get('hash'))
+                )
+            )
             if (not _valid_grant(old, capability=capability, legacy=capability == 'screen_recording') or
                     (old.get('requirement') and old.get('requirement') == identity.get('requirement')) or
                     (not old.get('requirement') and old.get('hash') == identity.get('hash')) or
+                    already_reset_bundle or
                     (isinstance(marker.get(capability), dict) and
                      marker[capability].get('bundle_id') == identity.get('bundle_id') and
-                     marker[capability].get('requirement') == identity.get('requirement')) or
+                     marker[capability].get('requirement') == identity.get('requirement') and
+                     (identity.get('requirement') or marker[capability].get('hash') == identity.get('hash'))) or
                     (capability == 'screen_recording' and
                      marker.get('bundle_id') == identity.get('bundle_id') and
                      not marker.get('requirement') and marker.get('hash') == identity.get('hash'))):
                 return
+            if bundle_id:
+                bundle_marker[capability] = identity
             marker[capability] = identity
             # Preserve the original screen receipt shape for older readers.
             if capability == 'screen_recording':

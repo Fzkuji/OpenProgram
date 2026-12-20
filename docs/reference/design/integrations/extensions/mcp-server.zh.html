@@ -12,9 +12,13 @@
 <tr><th scope="row"><code translate="no">prompt_cancel</code></th><td>取消本连接发起的进行中提示</td><td><code translate="no">reply</code></td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">tools_list</code></th><td>列出对此客户端暴露的 Runtime 工具及 schema</td><td><code translate="no">reply</code></td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">tool_call</code></th><td>按名调用一个已暴露的 Runtime 工具</td><td>取决于工具</td><td>经过下面三道关卡</td></tr>
+<tr><th scope="row"><code translate="no">live_status</code></th><td>仅返回 Live Control 是否在运行及当前模式（仅本机 HTTP 且开启 <code translate="no">mcp_server.live_control</code> 时提供）</td><td><code translate="no">reply</code></td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">live_annotate</code></th><td>在屏幕上绘制 5 秒后自动消失、带凭据 <code translate="no">client_id</code> 来源标记的标注（每分钟最多 20 次；仅本机 HTTP）</td><td><code translate="no">reply</code></td><td>仅临时叠加标注</td></tr>
+<tr><th scope="row"><code translate="no">live_request</code></th><td>提交不超过 500 字的纯文本任务请求，在浮条上经用户本人物理点击批准后按当前模式执行（同时仅限一条待处理请求，60 秒超时；仅本机 HTTP）</td><td><code translate="no">reply</code></td><td>仅经本人批准后执行；只返回状态与一句话结果</td></tr>
 </tbody>
 </table>
-<p class="note">不提供：工具注册、改写配置、读取凭据、直接的文件工具。读文件走 <code translate="no">tool_call</code>。同类：codex 两个工具，openclaw 九个，hermes 十个；暴露全部工具的做法被排除。</p>
+<p class="note">不提供：工具注册、改写配置、读取凭据、直接的文件工具，以及直接的 Live Control 操控（<code translate="no">act</code>、<code translate="no">mode</code>、<code translate="no">stop</code>）。读文件走 <code translate="no">tool_call</code>。同类：codex 两个工具，openclaw 九个，hermes 十个；暴露全部工具的做法被排除。</p>
+<p class="note">三项 Live Control 工具仅在开启 <code translate="no">mcp_server.live_control</code>（默认关闭）且请求来自本机回环（<code translate="no">is_local_loopback_request</code>）的 Worker HTTP 接口（<code translate="no">/v1/mcp</code>、<code translate="no">/api/mcp/http</code>、<code translate="no">/gateway/mcp/openprogram/tools</code>）时列出；命令行 stdio <code translate="no">openprogram mcp serve</code> 绝不列出它们，外部程序也拿不到截图、窗口名、控件列表和执行命令。</p>
 <p class="note">同样这些已暴露的 Runtime 工具，也经<a href="../model-gateway.zh.html">模型网关</a>的 Streamable HTTP 在 <code translate="no">/gateway/mcp/openprogram/tools</code> 提供，单个工具在 <code translate="no">…/tools/&lt;tool&gt;</code>，受同样三道关卡约束。每个 Agent 以它的网关身份作为一个客户端，绝不是 owner；审批固定为 <code translate="no">ask</code> 且无人审批，所以需要询问的工具会被拒绝（<code translate="no">models/gateway/mcp/tools.py</code>）。</p>
 
 <h2 id="scope">每次 <code translate="no">tool_call</code> 的三道关卡</h2>

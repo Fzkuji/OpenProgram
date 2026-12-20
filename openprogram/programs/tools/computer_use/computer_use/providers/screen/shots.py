@@ -39,12 +39,22 @@ def _scale(display) -> float:
 
 
 def _driver_for(system: str):
-    """The screen driver of this platform, or None where there is none."""
+    """The screen driver of this platform, or None where there is none or it cannot run here."""
     if system == "Darwin":
         from ...desktop.macos import screen as screen_macos
         if not screen_macos.MacScreen.support()["available"]:
             return None
         return screen_macos.backend
+    if system == "Windows":
+        from ...desktop.windows import screen as screen_windows
+        if not screen_windows.WindowsScreen.support()["available"]:
+            return None
+        return screen_windows.backend
+    if system == "Linux":
+        from ...desktop.linux import screen as screen_linux
+        if not screen_linux.LinuxScreen.support()["available"]:
+            return None
+        return screen_linux.backend
     return None
 
 

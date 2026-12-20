@@ -205,3 +205,34 @@ def test_the_windows_that_can_cover_are_the_ordinary_ones_of_other_processes():
     rows = [{"kCGWindowOwnerPID": 5, "kCGWindowLayer": 0}, {"kCGWindowOwnerPID": 6, "kCGWindowLayer": 25},
             {"kCGWindowOwnerPID": 9, "kCGWindowLayer": 0}, {"kCGWindowOwnerPID": 0, "kCGWindowLayer": 0}]
     assert window_owners(rows, own_pid=9) == {5}
+
+
+def test_touch_delivers_control_before_returning_and_resyncs_stationary_window(monkeypatch):
+    _fake(monkeypatch)
+    monkeypatch.setattr(window_watch, "window_place", lambda window_id, rows=None: {"frame": [10, 20, 300, 200], "occluders": []})
+    monkeypatch.setattr(window_watch, "_screen_rows", lambda: [])
+    monkeypatch.setattr(window_watch, "_button_held", lambda: False)
+    events = []
+
+    def report(_info, payload):
+        events.append(("control", payload["active"], payload["frame"]))
+
+    watch = window_watch.WindowWatch(report=report, make_source=lambda changed: _Source(changed))
+    try:
+        watch.touch("s", 7, {"app_name": "Calculator"})
+        events.append(("cue-1",))
+        assert events[:2] == [
+            ("control", True, [10, 20, 300, 200]),
+            ("cue-1",),
+        ], "initial active:True report must arrive before touch() returns so synchronous action cues are not dropped"
+
+        # Turn 2 touches the same stationary window within IDLE_SECONDS after the UI ended the previous turn's overlay:
+        watch.touch("s", 7, {"app_name": "Calculator"})
+        events.append(("cue-2",))
+        assert events[2:4] == [
+            ("control", True, [10, 20, 300, 200]),
+            ("cue-2",),
+        ], "re-touching a stationary watched window must re-emit active:True before returning"
+    finally:
+        watch.release("s")
+        _settle()

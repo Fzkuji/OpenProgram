@@ -242,5 +242,5 @@ def dispatch_usage(args, parser) -> int:
         return _cmd_harnesses(days=getattr(args, "days", 30), as_json=as_json)
     if verb == "tuning":
         return _cmd_tuning(days=getattr(args, "days", 30.0), as_json=as_json)
-    parser.print_help()
+    parser.print_commands()
     return 2

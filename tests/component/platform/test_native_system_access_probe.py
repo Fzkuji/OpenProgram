@@ -4,7 +4,17 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from openprogram.host import system_access
+
+
+@pytest.fixture(autouse=True)
+def _isolated_desktop_app_host(monkeypatch):
+    """Keep host /Applications/OpenProgram.app from altering bare executor probe tests."""
+    from openprogram.host.system_access import macos_identity
+
+    monkeypatch.setattr(macos_identity, 'desktop_app_bundle', lambda *a, **kw: None)
 
 
 def _probe_payload(executable, *, screen_recording='granted', accessibility='granted'):
@@ -190,3 +200,50 @@ def test_probe_timeout_is_unknown(monkeypatch):
     monkeypatch.setattr(subprocess, 'run', timeout)
     rows = {row['id']: row for row in system_access.report()['capabilities']}
     assert all(row['status'] == 'unknown' for row in rows.values())
+
+
+def test_native_executor_accepts_openprogram_dev_and_probe_wraps_cli_under_desktop_app(monkeypatch, tmp_path):
+    import plistlib
+    from openprogram.host.system_access import macos_identity
+
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(macos_identity.sys, 'platform', 'darwin')
+
+    # 1. _native_executor accepts 'OpenProgram Dev' helper executable:
+    dev_helper = tmp_path / 'OpenProgram Dev.app' / 'Contents' / 'MacOS' / 'OpenProgram Dev'
+    dev_helper.parent.mkdir(parents=True)
+    dev_helper.write_text('')
+    monkeypatch.setattr(
+        'openprogram.host.worker.process.worker_executable',
+        lambda: str(dev_helper),
+    )
+    assert system_access._native_executor() == str(dev_helper.resolve())
+
+    # 2. When NOT already hosted under an OpenProgram .app responsible process (e.g. CLI `openprogram doctor`),
+    # _native_probe wraps command via wrap_with_desktop_app_host and matches inner Python/runtime executable:
+    desktop_app = tmp_path / 'OpenProgram Dev.app_outer'
+    outer_bundle = tmp_path / 'Applications' / 'OpenProgram Dev.app'
+    (outer_bundle / 'Contents' / 'MacOS').mkdir(parents=True)
+    (outer_bundle / 'Contents' / 'MacOS' / 'OpenProgram').write_text('')
+    (outer_bundle / 'Contents' / 'Info.plist').write_bytes(
+        plistlib.dumps({'CFBundleIdentifier': 'ai.openprogram.desktop.dev', 'CFBundleName': 'OpenProgram Dev'})
+    )
+    monkeypatch.setattr(macos_identity, 'responsible_app_bundle', lambda pid=None: None)
+    monkeypatch.setattr(macos_identity, 'desktop_app_bundle', lambda *a, **kw: outer_bundle)
+
+    seen = []
+    inner_resolved = str(dev_helper.resolve())
+
+    def run(command, **kwargs):
+        seen.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(_probe_payload(inner_resolved)), stderr='')
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    probed = system_access._native_probe()
+    assert probed is not None
+    assert probed['capabilities']['screen_recording']['status'] == 'granted'
+    assert seen[0][0][0] == str(outer_bundle / 'Contents' / 'MacOS' / 'OpenProgram')
+    assert seen[0][0][4] == str(dev_helper.resolve())
+    assert seen[0][1]['env']['ELECTRON_RUN_AS_NODE'] == '1'
+    assert seen[0][1]['env']['OPENPROGRAM_RESPONSIBLE_APP'] == str(outer_bundle)
+

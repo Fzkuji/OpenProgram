@@ -138,6 +138,33 @@ def _grant_escalation(session_id: str, args: dict) -> None:
             _session_escalations.setdefault(session_id, set()).add(cmd)
 
 
+def _asked_in_session(req) -> str | None:
+    """The caller conversation showing ``req``'s approval card when cross-session."""
+    from openprogram.runtime.permissions.policy import asks_through_caller
+    if not asks_through_caller(req):
+        return None
+    route = getattr(req, "asks_through", None) or {}
+    sid = str(route.get("session_id") or "").strip()
+    if sid and sid != getattr(req, "session_id", None):
+        return sid
+    return None
+
+
+def _approval_sessions(req) -> list[str]:
+    """Conversations where a persistent grant from ``req`` is recorded:
+    both ``asked_in_session`` (where the user clicked Allow) and ``req.session_id``."""
+    out: list[str] = []
+    for sid in (_asked_in_session(req), str(getattr(req, "session_id", "") or "").strip()):
+        if sid and sid not in out:
+            out.append(sid)
+    return out
+
+
+def _escalation_granted_for(req, args: dict) -> bool:
+    sessions = _approval_sessions(req)
+    return any(_escalation_granted(sid, args) for sid in sessions) if sessions else False
+
+
 def wrap_with_approval(
     agent_tool,
     req: "TurnRequest",
@@ -195,7 +222,7 @@ def wrap_with_approval(
         decision, reason = verdict.outcome, verdict.code
         if (decision != "deny" and req.permission_mode != "bypass"
                 and _escalation_needed(name, args)
-                and not _escalation_granted(req.session_id, args)
+                and not _escalation_granted_for(req, args)
                 and can_approve(req)):
             return _escalation_manifest(call_id, args)
         if decision != "deny" and can_approve(req):
@@ -375,7 +402,7 @@ def wrap_with_approval(
                 return _denied(refusal.no_one_to_approve(
                     name, args, source=req.source, mode=req.permission_mode,
                     wanted="SANDBOX_ESCALATION", layer="sandbox"))
-            if not _escalation_granted(req.session_id, args):
+            if not _escalation_granted_for(req, args):
                 approved, reason, scope = await await_user_approval(
                     req=req, tool_name=f"{name}:{ESCALATION_SUFFIX}",
                     args=_escalation_args(args), on_event=on_event, tool_call_id=str(call_id),
@@ -384,7 +411,8 @@ def wrap_with_approval(
                     note = reason.strip() if isinstance(reason, UserDeclineReason) else None
                     return _denied(refusal.escalation_declined(name, args, note))
                 if scope == "session":
-                    _grant_escalation(req.session_id, args)
+                    for target_sid in _approval_sessions(req):
+                        _grant_escalation(target_sid, args)
         from openprogram.host.sandbox import escalated_policy
         with escalated_policy():
             return await _run_original(call_id, args, cancel, on_update)
@@ -409,11 +437,13 @@ def wrap_with_approval(
             note = reason.strip() if isinstance(reason, UserDeclineReason) else None
             return _denied(refusal.declined(name, args, layer=layer, note=note))
         if scope == "always" and not one_shot_approval(name, args):
-            if not _persist_always_allow_rule(req.session_id, name, args):
+            targets = _approval_sessions(req)
+            if not targets or not all(_persist_always_allow_rule(target_sid, name, args) for target_sid in targets):
                 return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
                                              "Could not save the project approval rule, so the operation was not executed. Ask again."))
         if scope == "session" and name in _SESSION_SCOPE_TOOLS:
-            if not _persist_session_allow_rule(req.session_id, name, args):
+            targets = _approval_sessions(req)
+            if not targets or not all(_persist_session_allow_rule(target_sid, name, args) for target_sid in targets):
                 return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
                                              "Could not save the conversation approval rule, so the operation was not executed. Ask again."))
         prepared = prepared_by_call.get(str(call_id))

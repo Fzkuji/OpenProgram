@@ -57,6 +57,17 @@ button.preview:focus-visible { outline:2px solid var(--ring); outline-offset:-2p
 @container (max-width: 460px) {
   .footer .actions { width:100%; padding-left:46px; }
 }
+/* Narrower still, the second action is its icon alone: both stay in view,
+   and the card stays as tall as it is. The words are still read out. */
+@container (max-width: 330px) {
+  .footer .actions > :nth-child(2) .words { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+}
+@container (max-width: 258px) {
+  .floating .actions > :nth-child(2) .words { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+}
+@container (max-width: 180px) {
+  .footer .actions { padding-left:0; }
+}
 
 
 /* A card with a preview: the card is the preview alone, its name one

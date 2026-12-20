@@ -49,21 +49,39 @@ def _invocation(command: str, cwd: str | None = None, *,
     if policy is None:
         policy = _sandbox.resolve_policy()
     from openprogram.host.sandbox.recoverable_delete import (
+        TRASH_ENV,
         prepare_child_env,
         sandbox_writable_root,
     )
     if command_shell.resolve_shell(policy=policy).sandboxed:
+        assert policy is not None
         trash_root = sandbox_writable_root()
+        eff_policy = policy
         if trash_root:
             prepared_env = prepare_child_env(_sandbox.child_env(policy))
-            policy = replace(
+            extra_pass = () if TRASH_ENV in policy.pass_env else (TRASH_ENV,)
+            eff_policy = replace(
                 policy,
                 writable_roots=policy.writable_roots + (trash_root,),
+                pass_env=policy.pass_env + extra_pass,
             )
         else:
             prepared_env = _sandbox.child_env(policy)
-        args, shell = _sandbox.wrap_command(command, cwd or os.getcwd(), policy)
-        return (args, shell, prepared_env, True)
+        try:
+            args, shell = _sandbox.wrap_command(command, cwd or os.getcwd(), eff_policy)
+            return (args, shell, prepared_env, True)
+        except _sandbox.SandboxUnavailable as exc:
+            if (
+                eff_policy.network_domains is not None
+                or _sandbox.unavailable_policy() == sandbox_settings.UNAVAILABLE_POLICY_REFUSE
+            ):
+                raise
+            log.warning(
+                "sandbox requested but unavailable (%s) — running the command WITHOUT a sandbox",
+                exc,
+            )
+            args, shell, fallback_env = host_shell_invocation(command, prepare_child_env())
+            return (args, shell, fallback_env, False)
     if policy is not None:
         # Configured, but resolve_shell found the sandbox cannot run here.
         reason = _sandbox.unavailable_reason()

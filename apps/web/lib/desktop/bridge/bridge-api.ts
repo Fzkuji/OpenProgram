@@ -57,6 +57,8 @@ export interface DesktopBridge {
     /** The capture source id of a window, for getUserMedia; null when it has none. */
     captureSource(windowId: number): Promise<string | null>;
     setCount(count: number): void;
+    /** Ignore App menu shortcuts while typing into a focused embedded window. */
+    setShortcutCapture?(active: boolean): void;
     /** The App window is closing: give the windows back, then call `released`. */
     onRelease(callback: () => void): () => void;
     released(): void;
@@ -110,6 +112,18 @@ export interface DesktopBridge {
   screenshot?: DesktopScreenshotApi;
   /** Floating Spotlight-style Quick Entry overlay. Absent in older shells. */
   quickEntry?: DesktopQuickEntryApi;
+  /** Floating Live Control HUD. Absent in older shells. */
+  liveControl?: DesktopLiveControlApi;
+}
+
+export interface DesktopLiveControlApi {
+  openBar(options?: { mode?: string; targetApp?: string; sessionId?: string }): Promise<boolean>;
+  closeBar(): void;
+  toggle(options?: { mode?: string; targetApp?: string; sessionId?: string }): Promise<boolean>;
+  resizeBar(height: number): void;
+  isOpen(): Promise<boolean>;
+  openSession?(sessionId: string): Promise<boolean>;
+  onOpenSession?(cb: (payload: { sessionId: string }) => void): () => void;
 }
 
 export interface QuickEntryAppContext {
@@ -251,6 +265,16 @@ export interface NativeActionCue {
 /** Where the desktop app window an Agent controls is, in screen points, or
  *  (``active: false``) that control ended. Rects are [x, y, width, height];
  *  ``buttons`` is relative to the window, the rest are on screen. */
+export interface NativeControlAnnotation {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label: string;
+  kind: "box" | "pin";
+}
+
 export interface NativeControl {
   session_id: string;
   window_id: number;
@@ -259,6 +283,9 @@ export interface NativeControl {
   frame: number[] | null;
   buttons: number[] | null;
   occluders: number[][];
+  glow?: boolean;
+  annotations?: NativeControlAnnotation[];
+  companionState?: "idle" | "listening" | "thinking" | "working" | "confirming" | "paused" | "error" | "stopped";
 }
 
 /** The preload-exposed bridge, or null outside the desktop shell. */

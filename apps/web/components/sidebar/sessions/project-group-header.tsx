@@ -7,8 +7,11 @@ import { SolarIcon } from "@/components/solar-icons";
 import { MachineIcon } from "@/components/machines/machine-icon";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
 import { activateOnKey } from "@/lib/utils";
-import { sidebarNavIconClass, sidebarNavItemClass, sidebarProjectActionClass, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
+import { useTranslation } from "@/lib/i18n";
+import { keyFocus, sidebarNavIconClass, sidebarNavItemClass, sidebarProjectActionClass, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
+import type { ActivityState } from "./activity";
+import { StateDot } from "./state-dot";
 
 /* ---- project group header (Group-by → Project mode) --------------
  * The EXACT nav-row recipe the Functions/Chats links use: `ui-list-item`
@@ -21,10 +24,12 @@ import styles from "../sidebar.module.css";
  * when the row has focus or while its menu is open, and then the name's
  * fade, as on a chat title, starts early enough to pass under both. The project's path lives in the
  * row's title tooltip. A project on another machine shows that machine
- * right of its name: the machine's icon with its connection dot, then its
- * name in small muted text. Chat rows never show a machine. */
+ * at the row's end, as a chat row shows its agent: the machine's icon (14px)
+ * with its connection dot, then its name in small muted text, at most 60%
+ * of the row. It stays in view while the buttons show, moved left to stand beside
+ * them. Chat rows never show a machine. */
 export function ProjectGroupHeader({
-  name,
+  name, parent,
   path,
   machineId,
   collapsed,
@@ -34,9 +39,11 @@ export function ProjectGroupHeader({
   dragProps,
   onMove,
   reorderHint,
-  icon, logoUrl, menuTrigger, menuOpen = false,
+  icon, logoUrl, menuTrigger, menuOpen = false, count, state,
 }: {
   name: string;
+  /** The folder it is in, when another project here has the same name. */
+  parent?: string;
   path: string;
   /** The machine the folder is on; nothing is shown for this computer. */
   machineId?: string;
@@ -50,10 +57,18 @@ export function ProjectGroupHeader({
   icon?: string;
   logoUrl?: string;
   menuTrigger: React.ReactNode;
+  /** The project's chats, loaded or not. */
+  count?: number;
+  /** The state that speaks for them, as a chat's own mark shows it. */
+  state?: ActivityState;
   /** The project menu is open: the name fades early (list-row.css) and
    *  the + stays shown, as on hover. */
   menuOpen?: boolean;
 }) {
+  const { t } = useTranslation();
+  const stateWord: Record<ActivityState, string> = {
+    needs_input: t("sidebar.needs_input"), working: t("sidebar.running"), failed: t("sidebar.failed"), unread: t("sidebar.unread"),
+  };
   const remote = !!machineId && machineId !== LOCAL_ID;
   const machines = useMachines((s) => s.items);
   const machine = remote ? findMachine(machines, machineId) : null;
@@ -63,6 +78,7 @@ export function ProjectGroupHeader({
   return (
     <div
       {...dragProps}
+      {...keyFocus}
       className={sidebarNavItemClass + " " + styles.projectHeader + " " + styles.reflow
         + " relative"
         + " select-none cursor-grab active:cursor-grabbing"}
@@ -99,11 +115,45 @@ export function ProjectGroupHeader({
       </span>
       {/* Like a chat title: no ellipsis, the end fades out, and while the
           buttons show the fade starts earlier so the name passes under both. */}
-      <span className="sidebar-nav-label min-w-0 flex-1 overflow-hidden whitespace-nowrap leading-[20px] title-fade title-fade-two">{name}</span>
+      {/* Beside a machine the name ends before the buttons, so it keeps the plain fade. */}
+      <span className={"sidebar-nav-label min-w-0 flex-1 overflow-hidden whitespace-nowrap leading-[20px] title-fade" + (remote ? "" : " title-fade-two")}>{name}{parent ? <span className="ml-[6px] font-normal text-text-muted">{parent}</span> : null}</span>
       {remote ? (
-        <span className="flex min-w-0 max-w-[45%] shrink items-center gap-[4px] text-fs-xs text-text-muted" data-project-machine={machineId}>
-          <MachineIcon machine={machine} size={20} />
+        // Small and muted, like a chat row's agent mark, but it never hides:
+        // the row is acted on while hovered, and that is when the machine
+        // matters. It moves left by the width of the + and the ⋯ on hover,
+        // on focus and while the menu is open, and stands beside them.
+        <span
+          className="ml-[6px] flex min-w-0 max-w-[60%] shrink-0 items-center gap-[4px] text-fs-xs leading-[16px] text-text-muted
+            transition-[margin] duration-150 group-hover:mr-[var(--project-actions-w)] group-data-[key-focus]:mr-[var(--project-actions-w)]"
+          style={{
+            "--project-actions-w": "calc(2 * var(--ui-list-action-size) + 6px)",
+            ...(menuOpen ? { marginRight: "var(--project-actions-w)" } : null),
+          } as React.CSSProperties}
+          data-tip={machine?.name ?? machineId}
+          data-project-machine={machineId}
+        >
+          <MachineIcon machine={machine} size={14} />
           <span className="truncate">{machine?.name ?? machineId}</span>
+        </span>
+      ) : null}
+      {state ? (
+        <span
+          data-flip-end=""
+          className="mr-[-4px] flex shrink-0 items-center gap-[6px] text-text-muted transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
+          style={menuOpen ? { opacity: 0 } : undefined}
+        >
+          <StateDot state={state} label={stateWord[state]} />
+        </span>
+      ) : null}
+      {count ? (
+        // How many chats the project has; it steps aside for the buttons.
+        <span
+          className="shrink-0 text-fs-xs leading-[16px] text-text-muted transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
+          style={menuOpen ? { opacity: 0 } : undefined}
+          data-project-count=""
+          data-flip-end=""
+        >
+          {count}
         </span>
       ) : null}
       {/* The buttons sit 4px inside the visible row edge, aligned with chat
@@ -117,7 +167,7 @@ export function ProjectGroupHeader({
             e.stopPropagation();
             onNewSession();
           }}
-          className={sidebarProjectActionClass + " text-text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus:opacity-100 group-data-[menu-open]:opacity-100 hover:text-text-bright"}
+          className={sidebarProjectActionClass + " text-text-muted opacity-0 pointer-events-none transition-opacity duration-150 group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none group-data-[menu-open]:opacity-100 group-data-[menu-open]:pointer-events-auto group-data-[key-focus]:opacity-100 group-data-[key-focus]:pointer-events-auto hover:text-text-bright"}
         >
           <Plus size={SIDEBAR_ROW_ACTION_ICON} strokeWidth={2} />
         </button>

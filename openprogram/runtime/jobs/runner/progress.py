@@ -257,10 +257,12 @@ class ProgressOperations:
                     hits.append((sid, found))
         if not hits:
             return None
-        # Prefer the execution home. A linked job is mirrored into the
-        # caller session with parent_session_id rewritten; that copy
-        # must not win cancel / load over the target that holds the
-        # inbox entry.
+        # Prefer the execution home. A linked job is also mirrored into
+        # caller_session_id; that copy must not win cancel / load over the
+        # target session that owns the execution and inbox entry.
+        for sid, found in hits:
+            if sid == found.parent_session_id and (not found.caller_session_id or found.caller_session_id != sid):
+                return sid
         for sid, found in hits:
             if found.caller_session_id and found.caller_session_id != sid:
                 return sid
@@ -386,7 +388,12 @@ class ProgressOperations:
             # can see what failed.
             # A /spawn the user waited on keeps its branch listed.
             keeps_branch = job.wait and not _card_attach(node)[0].get("tool_call_id")
-            if job.head_id and job.status == shared.JobStatus.COMPLETED and not keeps_branch:
+            if (
+                card_session == target_session
+                and job.head_id
+                and job.status == shared.JobStatus.COMPLETED
+                and not keeps_branch
+            ):
                 try:
                     db.mark_merged(target_session, [job.head_id])
                 except Exception:
@@ -486,6 +493,20 @@ class ProgressOperations:
         # costs what its longest chain already spent.
         chain_messages = max(int(j.chain_messages or 0) for j in jobs)
         chain_generations = max(int(j.caller_chain_generations or 0) for j in jobs)
+        self_addrs = {
+            deliver_session,
+            *(f"{deliver_session}:{j.caller_msg_id}" for j in jobs if j.caller_msg_id),
+        }
+        chain_ancestors: list[str] = []
+        for j in jobs:
+            for anc in j.chain_ancestors or ():
+                if anc and anc not in self_addrs and anc not in chain_ancestors:
+                    chain_ancestors.append(anc)
+        if not chain_ancestors and job.parent_job_id:
+            parent_job = shared._store_load(deliver_session, job.parent_job_id)
+            for anc in (parent_job.chain_ancestors if parent_job is not None else None) or ():
+                if anc and anc not in self_addrs and anc not in chain_ancestors:
+                    chain_ancestors.append(anc)
 
         def _go():
             try:
@@ -558,7 +579,7 @@ class ProgressOperations:
             # and jobs spawned here would record no parent, escaping the
             # cascade in cancel_execution.
             from openprogram.runtime.jobs.chain_budgets import (
-                set_chain_generations, set_chain_messages,
+                set_chain_ancestors, set_chain_generations, set_chain_messages,
             )
             # The reply hop costs what the child already spent — an
             # explicit send_message reply lands at the same count.
@@ -571,6 +592,7 @@ class ProgressOperations:
             # shape the whole tool exists for.
             set_chain_messages(chain_messages)
             set_chain_generations(chain_generations)
+            set_chain_ancestors(chain_ancestors)
             # The follow-up continues the DISPATCHER's work, not the
             # finished job's, so it chains where the job did. None for a
             # job spawned from a plain user turn, which had no job either.

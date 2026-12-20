@@ -1,0 +1,38 @@
+/* Floating bottom-center Live Control HUD inside a 24px transparent shadow gutter. */
+
+.hud {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.hud :is(button, input, select, [data-slot="toggle-group"], [data-slot="toggle-group-item"]) {
+  -webkit-app-region: no-drag;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.dot[data-state="listening"],
+.dot[data-state="thinking"],
+.dot[data-state="working"] {
+  background: var(--agent-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--agent-accent) 25%, transparent);
+}
+
+.dot[data-state="paused"] {
+  background: var(--pill-warn);
+}
+
+.dot[data-state="confirming"],
+.dot[data-state="error"] {
+  background: var(--pill-danger);
+}
+
+.confirmCard {
+  background: color-mix(in srgb, var(--pill-danger) 12%, var(--bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--pill-danger) 45%, transparent);
+}

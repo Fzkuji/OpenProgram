@@ -2,10 +2,10 @@
 
 import { memo, useContext, useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { LOCAL_ID } from "@/lib/machines/store";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { activityTs } from "@/lib/session-store/conversation-views";
 import type { ConvSummary } from "@/lib/session-store/types";
-import { activityState, type ActivityState } from "./activity";
 import { ConvRow, type ConvRowActivity } from "./conv-item";
 import { labelFor, type LegacyConv } from "./helpers";
 import { ListContext, type NamedProject } from "./list-context";
@@ -22,7 +22,7 @@ function projectsBut(projects: readonly NamedProject[], home: string): NamedProj
 
 /** One conversation of the list: its row, with what the list knows about it. */
 export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSummary }) {
-  const { t, text, locale } = useTranslation();
+  const { t, locale } = useTranslation();
   const list = useContext(ListContext);
   const { actions, selection } = list;
   const conv = row as LegacyConv;
@@ -45,16 +45,8 @@ export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSu
   const selected = selection.ids.includes(id);
   let activity: ConvRowActivity | undefined;
   if (list.activityAt !== null) {
-    const state = activityState(conv, running);
-    const words: Partial<Record<ActivityState, string>> = {
-      needs_input: text("Needs input", "等待输入"),
-      failed: text("Failed", "运行失败"),
-      working: text("Running", "运行中"),
-    };
-    const word = state && words[state];
     activity = {
       project: home?.name,
-      status: word ? { label: word, tone: state } : undefined,
       time: formatRelativeTime(activityTs(conv), locale === "zh" ? "zh" : "en", list.activityAt),
     };
   }
@@ -76,8 +68,9 @@ export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSu
       running={running}
       groups={list.groups as string[]}
       projects={list.projects && projectsBut(list.projects, home?.id ?? "")}
-      dragProps={list.dragProps?.(id, home?.id ?? "")}
+      dragProps={conv.pinned ? undefined : list.dragProps?.(id, home?.id ?? "")}
       activity={activity}
+      machineId={(list.rowMachines || conv.pinned) && conv.machine_id && conv.machine_id !== LOCAL_ID ? conv.machine_id : undefined}
       {...handlers}
     />
   );

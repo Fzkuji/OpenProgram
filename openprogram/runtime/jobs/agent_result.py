@@ -93,22 +93,33 @@ def _calls_on_branch(index: Any, job: Job) -> int:
 
 
 def subtree_jobs(job: Job) -> list[Job]:
-    """``job`` and every helper started under it (``parent_job_id``) in the
-    conversations the tree runs in (a helper forked into a conversation none
-    of them runs in is not found). Tool calls stay the helper's own; tokens
-    and cost are the subtree's, since a helper's helpers spend on its task."""
+    """``job`` and every helper started under it (``parent_job_id``) across
+    the conversations the tree runs in. Tool calls stay the helper's own
+    (read from ``job.parent_session_id``); tokens and cost are the subtree's,
+    since a helper's helpers spend on its task."""
     from openprogram.runtime.jobs.store import stored_jobs
 
     found = {job.id: job}
-    # Each helper is stored in the conversation it runs in; its own
-    # helpers are looked for there and in the conversation it started in.
-    sessions, frontier = {job.parent_session_id}, [job]
+    # Each helper is stored in the conversation it runs in and mirrored at
+    # its caller; expand discovered execution and caller conversations so
+    # cross-session child helpers are always included once.
+    sessions = {s for s in (job.parent_session_id, job.caller_session_id) if s}
+    frontier = [job]
     while frontier:
-        stored = [stored_jobs(session_id) for session_id in sorted(sessions)]
-        frontier = [child for parent in frontier for jobs in stored
-                    for child in jobs.started_by.get(parent.id, ()) if child.id not in found]
-        found.update((child.id, child) for child in frontier)
-        sessions |= {child.parent_session_id for child in frontier}
+        next_frontier: list[Job] = []
+        for session_id in sorted(sessions):
+            jobs = stored_jobs(session_id)
+            for parent in frontier:
+                for child in jobs.started_by.get(parent.id, ()):
+                    if child.id not in found:
+                        found[child.id] = child
+                        next_frontier.append(child)
+        for child in next_frontier:
+            if child.parent_session_id:
+                sessions.add(child.parent_session_id)
+            if child.caller_session_id:
+                sessions.add(child.caller_session_id)
+        frontier = next_frontier
     return list(found.values())
 
 

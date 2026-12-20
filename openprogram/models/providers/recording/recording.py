@@ -795,7 +795,7 @@ def dispatch_recordings(args: Any) -> int:
             payload = prune_recordings(args.older_than_days, dry_run=args.dry_run)
             _print_json(payload)
         else:
-            args._cmd_parser.print_help()
+            args._cmd_parser.print_commands()
             return 2
         return 0
     except (OSError, ValueError, RuntimeError) as exc:

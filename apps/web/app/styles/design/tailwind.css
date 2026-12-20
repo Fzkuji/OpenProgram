@@ -13,6 +13,10 @@
    explicitly light is dark (shadcn components rely on this variant). */
 @custom-variant dark (&:where(:root:not([data-theme-mode="light"]), :root:not([data-theme-mode="light"]) *));
 
+/* `wide:` is for a sidebar that lays its list out in columns of cards. The
+   list says so itself (components/sidebar/use-wide-list.ts). */
+@custom-variant wide (&:where([data-wide-list="true"], [data-wide-list="true"] *));
+
 /* shadcn/ui state variants, copied from the shadcn package's tailwind.css
    (packages/shadcn/src/tailwind.css). The registry components write
    data-open: / data-checked: … for Radix's data-state attributes. */

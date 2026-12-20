@@ -44,6 +44,9 @@ class FakeExtension:
     def is_alive(self):
         return True
 
+    def close(self):
+        pass
+
     def _tabs(self):
         return "\n".join(f"- {index}:{' (current)' if index == self.selected else ''} [{page['title']}]({page['url']})"
                          for index, page in enumerate(self.pages))
@@ -95,11 +98,22 @@ def connect(monkeypatch):
     # Ending a connection runs on a thread of its own; here it runs in place.
     monkeypatch.setattr(user_browser, "_in_background", lambda target, *args: target(*args))
     monkeypatch.setattr(extension_browser.shutil, "which", lambda name: "/usr/local/bin/npx")
+    monkeypatch.setattr(extension_browser.catalog, "executable", lambda name: f"/opt/{name}/{name}")
+    monkeypatch.setattr(extension_browser, "_has_extension", lambda name: True)
     clients = {}
     monkeypatch.setattr(extension_browser, "_clients", clients)
+    by_name = {}
+
+    def _reopen(session, browser):
+        fake = by_name[browser]
+        clients[(session, browser)] = fake
+        return fake
+
+    monkeypatch.setattr(extension_browser, "_client", _reopen)
 
     def connect(name="chrome", *urls):
         fake = FakeExtension(*urls)
+        by_name[name] = fake
         clients[("s", name)] = fake
         return user_browser.UserBrowser(SimpleNamespace(extension=extension_browser), name), fake
     return connect
@@ -355,6 +369,34 @@ def test_a_browser_that_does_not_connect_answers_with_its_code_and_sends_nothing
     assert result.text.startswith("DEPENDENCY_MISSING: ") and "Install Node.js" in result.text
 
 
+def test_the_connection_runs_outside_the_sandbox_and_a_silent_one_says_how_long_it_waited(monkeypatch):
+    import asyncio
+    from openprogram.extensions.mcp import client as mcp_client
+
+    configs = []
+
+    class Silent:
+        error = None
+
+        def __init__(self, config):
+            configs.append(config)
+
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(mcp_client, "MCPClient", Silent)
+    connection = extension_browser._Client(["npx", "playwright"])
+    try:
+        assert configs[0].sandbox == "off"
+        with pytest.raises(TimeoutError, match="no answer within 0 s"):
+            connection._submit(asyncio.Event().wait(), timeout=0.05)
+    finally:
+        connection.close()
+
+
 def test_a_connection_lost_during_a_step_says_its_outcome_is_unknown(connect):
     chrome, fake = connect()
     fake.failing["browser_click"] = RuntimeError("socket closed")
@@ -386,7 +428,8 @@ def test_a_stale_ref_stops_the_list_with_the_page_as_it_is(connect):
 def test_the_users_browser_is_one_grant_under_its_own_rule(connect):
     chrome, _ = connect()
     assert chrome.approval({}, [("click", {})]) == Approval("computer_use controls your Google Chrome", "browser chrome")
-    assert chrome.approval({}, [("upload_file", {"path": "/a"})]).rule == "browser chrome"
+    upload_approval = chrome.approval({}, [("upload_file", {"path": "/a"})])
+    assert upload_approval.rule is None and "Google Chrome" in upload_approval.shown and "/a" in upload_approval.shown
     assert chrome.authority([("get_state", {})], False) == "process.exec"
     assert chrome.runs_page_script([("evaluate", {"script": "1"})])
     # One key for the whole browser: a tab has another id in each conversation, and a step without tab names none.
@@ -831,3 +874,362 @@ def test_a_chooser_left_open_is_closed_and_the_call_goes_through():
     result = _extension_browser(client).run("press_key", {"key": "Escape"})
     assert result["ok"] and "closed with no file chosen" in result["result"]
     assert ("browser_file_upload", {}) in client.calls
+
+
+# -- B3: connection failure stage diagnosis & read-only auto-reconnect -----------------
+
+def _fake_trace():
+    events = {"fail": [], "recovered": []}
+
+    class _Trace:
+        @staticmethod
+        def fail(cause, *, code="", sent=None, stage=""):
+            events["fail"].append({"cause": cause, "code": code, "sent": sent, "stage": stage})
+
+        @staticmethod
+        def recovered(kind):
+            events["recovered"].append(kind)
+
+    return _Trace(), events
+
+
+def test_diagnose_reports_every_stage_in_order_and_never_leaks_token(tmp_path, monkeypatch):
+    from openprogram.programs.applications.browser import catalog
+
+    secret = "tok-super-secret-987654"
+    monkeypatch.setattr(extension_browser, "_data_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(extension_browser, "token", lambda: secret)
+
+    # 1. node: npx missing -> stops first even if browser & extension are also missing.
+    monkeypatch.setattr(extension_browser.shutil, "which", lambda name: None)
+    monkeypatch.setattr(catalog, "executable", lambda name: "")
+    stage = extension_browser.diagnose("chrome")
+    assert stage.stage == "node" and "Node.js" in stage.message and "Install Node.js" in stage.missing
+    assert secret not in stage.message and secret not in stage.missing
+
+    # 2. browser: npx found, executable missing.
+    monkeypatch.setattr(extension_browser.shutil, "which", lambda name: "/usr/local/bin/npx")
+    stage = extension_browser.diagnose("chrome")
+    assert stage.stage == "browser" and "Google Chrome" in stage.message and stage.missing
+    assert secret not in stage.message and secret not in stage.missing
+
+    # 3. extension: executable found, no profile holds EXTENSION_ID.
+    monkeypatch.setattr(catalog, "executable", lambda name: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    stage = extension_browser.diagnose("chrome")
+    assert stage.stage == "extension" and extension_browser.STORE_URL in (stage.message + " " + stage.missing)
+    assert secret not in stage.message and secret not in stage.missing
+
+    # 4. server: extension installed, MCPClient.error non-empty (and scrubs any embedded token).
+    (tmp_path / "chrome" / "Default" / "Extensions" / extension_browser.EXTENSION_ID).mkdir(parents=True)
+    raw_err = f"spawn EACCES with PLAYWRIGHT_MCP_EXTENSION_TOKEN={secret} and {secret}"
+    stage = extension_browser.diagnose("chrome", server_error=raw_err)
+    assert stage.stage == "server" and "spawn EACCES" in stage.message
+    assert secret not in stage.message and secret not in stage.missing
+
+    # 5. confirm: all above ok, no token configured.
+    monkeypatch.setattr(extension_browser, "token", lambda: "")
+    stage = extension_browser.diagnose("chrome", error=TimeoutError("no answer within 125 s"))
+    assert stage.stage == "confirm" and "Google Chrome" in stage.message
+    assert ("token" in stage.message.lower() or "approve" in stage.message.lower())
+    assert secret not in stage.message
+
+    # 6. connect: all above ok, token configured, still timed out (token scrubbed if echoed in error).
+    monkeypatch.setattr(extension_browser, "token", lambda: secret)
+    stage = extension_browser.diagnose("chrome", error=TimeoutError(f"timed out using {secret}"))
+    assert stage.stage == "connect" and "restart" in stage.message.lower()
+    assert secret not in stage.message and secret not in stage.missing
+
+
+def test_extension_browser_fails_fast_on_missing_extension_and_reports_server_error(tmp_path, monkeypatch):
+    from openprogram.extensions.mcp import client as mcp_client
+    from openprogram.programs.applications.browser import catalog
+
+    secret = "tok-never-echo-123"
+    monkeypatch.setattr(extension_browser, "_clients", {})
+    monkeypatch.setattr(extension_browser, "_data_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(extension_browser.shutil, "which", lambda name: "/usr/local/bin/npx")
+    monkeypatch.setattr(catalog, "executable", lambda name: "/opt/chrome/chrome")
+    monkeypatch.setattr(extension_browser, "token", lambda: secret)
+
+    spawned = []
+    monkeypatch.setattr(extension_browser, "_client", lambda s, b: spawned.append((s, b)))
+
+    # Missing extension fails fast before spawning Playwright MCP.
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+    chrome = user_browser.UserBrowser(SimpleNamespace(extension=extension_browser), "chrome")
+    result = _run(chrome, [("get_state", {})])
+    assert result.text.startswith("DEPENDENCY_MISSING: ")
+    assert extension_browser.STORE_URL in result.text
+    assert result.json_data == {"action_dispatched": False}
+    assert spawned == []
+    assert events["fail"] == [{"cause": "connect", "code": "DEPENDENCY_MISSING", "sent": False, "stage": "extension"}]
+
+    # Install extension, let real _client run against a failing MCPClient with MCPClient.error set.
+    (tmp_path / "chrome" / "Default" / "Extensions" / extension_browser.EXTENSION_ID).mkdir(parents=True)
+    monkeypatch.undo()
+    monkeypatch.setattr(extension_browser, "_clients", {})
+    monkeypatch.setattr(extension_browser, "_data_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(extension_browser.shutil, "which", lambda name: "/usr/local/bin/npx")
+    monkeypatch.setattr(catalog, "executable", lambda name: "/opt/chrome/chrome")
+    monkeypatch.setattr(extension_browser, "token", lambda: secret)
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+    events["fail"].clear()
+
+    class BrokenMCP:
+        def __init__(self, config):
+            self.error = f"npx exited 127 (token={secret})"
+
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(mcp_client, "MCPClient", BrokenMCP)
+    result = _run(chrome, [("get_state", {})])
+    assert result.text.startswith("MACHINE_UNREACHABLE: your Google Chrome did not connect")
+    assert "npx exited 127" in result.text
+    assert secret not in result.text
+    assert result.json_data == {"action_dispatched": False}
+    assert events["fail"] == [{"cause": "connect", "code": "MACHINE_UNREACHABLE", "sent": False, "stage": "server"}]
+
+
+def test_read_only_step_auto_reconnects_once_and_recovers(connect, monkeypatch):
+    chrome, first = connect("chrome", "https://a.test/")
+    first.failing["browser_snapshot"] = RuntimeError("socket closed")
+    second = FakeExtension("https://a.test/")
+    created = []
+
+    def make_client(session, browser):
+        created.append((session, browser))
+        extension_browser._clients[(session, browser)] = second
+        return second
+
+    monkeypatch.setattr(extension_browser, "_client", make_client)
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+
+    result = _run(chrome, [("get_state", {"include": "tree"})])
+    assert not result.is_error, result.text
+    assert "https://a.test/" in result.text
+    assert len(created) == 1
+    assert events["recovered"] == ["reconnect"]
+    assert events["fail"] == []
+
+
+def test_read_only_step_reconnects_at_most_once_per_call(connect, monkeypatch):
+    chrome, first = connect("chrome", "https://a.test/")
+    first.failing["browser_snapshot"] = RuntimeError("socket closed 1")
+    second = FakeExtension("https://a.test/")
+    second.failing["browser_snapshot"] = RuntimeError("socket closed 2")
+    created = []
+
+    def make_client(session, browser):
+        created.append((session, browser))
+        extension_browser._clients[(session, browser)] = second
+        return second
+
+    monkeypatch.setattr(extension_browser, "_client", make_client)
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+
+    result = _run(chrome, [("get_state", {"include": "tree"})])
+    assert result.is_error and result.text.startswith("MACHINE_UNREACHABLE: ")
+    assert result.json_data == {"action_dispatched": False}
+    assert len(created) == 1
+    assert events["recovered"] == []
+    assert events["fail"] == [{"cause": "lost", "code": "MACHINE_UNREACHABLE", "sent": False, "stage": ""}]
+
+
+def test_mutating_and_evaluate_steps_never_replay_on_lost_connection(connect, monkeypatch):
+    chrome, fake = connect("chrome", "https://a.test/")
+    reconnected = []
+    monkeypatch.setattr(extension_browser, "_client", lambda s, b: reconnected.append((s, b)))
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+
+    # click fails mid-flight -> OUTCOME_UNKNOWN, no reconnect, server saw exactly 1 click.
+    fake.failing["browser_click"] = RuntimeError("socket closed")
+    result = _run(chrome, [("click", {"element": "e1"})])
+    assert result.text.startswith("OUTCOME_UNKNOWN: ") and "do not repeat it" in result.text
+    assert [name for name, _ in fake.acts()].count("browser_click") == 1
+    assert reconnected == []
+    assert events["recovered"] == []
+    assert events["fail"] == [{"cause": "lost", "code": "OUTCOME_UNKNOWN", "sent": True, "stage": ""}]
+
+    # evaluate can mutate the page -> NOT read-only -> OUTCOME_UNKNOWN, no reconnect, sent once.
+    events["fail"].clear()
+    fake.calls.clear()
+    fake.failing = {"browser_evaluate": RuntimeError("socket closed")}
+    result = _run(chrome, [("evaluate", {"script": "() => 1"})])
+    assert result.text.startswith("OUTCOME_UNKNOWN: ")
+    assert [name for name, _ in fake.acts()].count("browser_evaluate") == 1
+    assert reconnected == []
+    assert events["recovered"] == []
+    assert events["fail"] == [{"cause": "lost", "code": "OUTCOME_UNKNOWN", "sent": True, "stage": ""}]
+
+
+def test_unsent_tab_selection_drop_reconnects_and_refuses_missing_tab(connect, monkeypatch):
+    chrome, first = connect("chrome", "https://a.test/", "https://b.test/")
+    tab_b = _run(chrome, [("list_tabs", {})]).json_data["tabs"][1]["tab"]
+    _run(chrome, [("get_state", {"include": "tree"})], {"tab": tab_b})
+    first.calls.clear()
+
+    # Drop during tabs listing before click is sent -> reconnect restores tab_b by URL (fresh page keys) and clicks once.
+    first.failing["browser_run_code_unsafe"] = RuntimeError("socket closed")
+    second = FakeExtension("https://a.test/", "https://b.test/")
+    for idx, page in enumerate(second.pages, 1):
+        page["key"] = f"reconn2-{idx}"
+    created = []
+
+    def make_second(session, browser):
+        created.append((session, browser))
+        extension_browser._clients[(session, browser)] = second
+        return second
+
+    monkeypatch.setattr(extension_browser, "_client", make_second)
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+
+    result = _run(chrome, [("click", {"element": "e1"})])
+    assert not result.is_error, result.text
+    assert result.text.startswith(f"tab {tab_b} · b.test")
+    assert [name for name, _ in first.acts()] == []
+    assert [name for name, _ in second.acts()].count("browser_click") == 1
+    assert len(created) == 1
+    assert events["recovered"] == ["reconnect"]
+
+    # Drop again, but after reconnect tab_b is gone -> BAD_ARGUMENT with open tabs, never clicks another tab.
+    second.failing["browser_run_code_unsafe"] = RuntimeError("socket closed")
+    third = FakeExtension("https://a.test/", "https://c.test/")
+    for idx, page in enumerate(third.pages, 1):
+        page["key"] = f"reconn3-{idx}"
+
+    def make_third(session, browser):
+        created.append((session, browser))
+        extension_browser._clients[(session, browser)] = third
+        return third
+
+    monkeypatch.setattr(extension_browser, "_client", make_third)
+    result = _run(chrome, [("click", {"element": "e9"})])
+    assert result.is_error and result.text.startswith(f"BAD_ARGUMENT: tab {tab_b}, the one you used last here")
+    assert "c.test" in result.text
+    assert [name for name, _ in third.acts()] == []
+
+
+def test_batch_read_drop_on_step_3_reconnects_without_replaying_earlier_steps(connect, monkeypatch):
+    chrome, first = connect("chrome", "https://a.test/")
+    first.failing["browser_snapshot"] = RuntimeError("socket closed")
+    second = FakeExtension("https://a.test/")
+    created = []
+
+    def make_client(session, browser):
+        created.append((session, browser))
+        extension_browser._clients[(session, browser)] = second
+        return second
+
+    monkeypatch.setattr(extension_browser, "_client", make_client)
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+
+    result = _run(chrome, [
+        ("click", {"element": "e1"}),
+        ("type_text", {"element": "e2", "text": "hello", "clear": True}),
+        ("get_state", {"include": "tree"}),
+    ])
+    assert not result.is_error, result.text
+    assert "3 of 3 steps done." in result.text
+    assert [name for name, _ in first.acts()] == ["browser_click", "browser_type", "browser_snapshot"]
+    assert [name for name, _ in second.acts()] == ["browser_snapshot"]
+    assert len(created) == 1
+    assert events["recovered"] == ["reconnect"]
+    assert events["fail"] == []
+
+
+def test_batch_reconnect_failure_reports_completed_steps_and_sent_true(connect, monkeypatch):
+    chrome, first = connect("chrome", "https://a.test/")
+    first.failing["browser_snapshot"] = RuntimeError("socket closed")
+
+    def cant_reconnect(session, browser):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(extension_browser, "_client", cant_reconnect)
+    monkeypatch.setattr(extension_browser, "token", lambda: "tok-batch-secret")
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+
+    result = _run(chrome, [
+        ("click", {"element": "e1"}),
+        ("get_state", {"include": "tree"}),
+    ])
+    assert result.is_error and result.text.startswith("MACHINE_UNREACHABLE: step 2 (get_state): ")
+    assert "Steps done: 1. click." in result.text
+    assert "tok-batch-secret" not in result.text
+    assert result.json_data != {"action_dispatched": False}
+    assert events["fail"] == [{"cause": "connect", "code": "MACHINE_UNREACHABLE", "sent": True, "stage": "connect"}]
+
+
+def test_list_tabs_auto_reconnects_and_batch_limits_to_one_reconnect(connect, monkeypatch):
+    chrome, first = connect("chrome", "https://a.test/")
+    first.failing["browser_run_code_unsafe"] = RuntimeError("broken pipe")
+    second = FakeExtension("https://a.test/")
+    created = []
+
+    def make_second(session, browser):
+        created.append((session, browser))
+        extension_browser._clients[(session, browser)] = second
+        return second
+
+    monkeypatch.setattr(extension_browser, "_client", make_second)
+    trace_obj, events = _fake_trace()
+    monkeypatch.setattr(user_browser, "_trace", trace_obj)
+
+    listed = _run(chrome, [("list_tabs", {})])
+    assert not listed.is_error and len(listed.json_data["tabs"]) == 1
+    assert len(created) == 1 and events["recovered"] == ["reconnect"]
+
+    # In a batch, once step 1 recovers via reconnect, a second drop on step 2 must NOT reconnect again.
+    created.clear()
+    events["recovered"].clear()
+    events["fail"].clear()
+    second.failing["browser_snapshot"] = RuntimeError("drop 1")
+    third = FakeExtension("https://a.test/")
+    snapshots = 0
+    original = third.call
+
+    def call_third(name, arguments):
+        nonlocal snapshots
+        if name == "browser_snapshot":
+            snapshots += 1
+            if snapshots == 2:
+                raise RuntimeError("drop 2")
+        return original(name, arguments)
+
+    third.call = call_third
+
+    def make_third(session, browser):
+        created.append((session, browser))
+        extension_browser._clients[(session, browser)] = third
+        return third
+
+    monkeypatch.setattr(extension_browser, "_client", make_third)
+    result = _run(chrome, [
+        ("get_state", {"include": "tree"}),
+        ("find", {"text": "a.test"}),
+    ])
+    assert result.is_error and result.text.startswith("MACHINE_UNREACHABLE: step 2 (find): ")
+    assert "Steps done: 1. get_state." in result.text
+    assert len(created) == 1
+    assert events["recovered"] == ["reconnect"]
+    assert events["fail"] == [{"cause": "lost", "code": "MACHINE_UNREACHABLE", "sent": True, "stage": ""}]
+
+
+def test_lost_error_scrubs_configured_token(connect, monkeypatch):
+    secret = "tok-lost-secret-42"
+    monkeypatch.setattr(extension_browser, "token", lambda: secret)
+    chrome, fake = connect("chrome", "https://a.test/")
+    fake.failing["browser_click"] = RuntimeError(f"closed PLAYWRIGHT_MCP_EXTENSION_TOKEN={secret} ({secret})")
+    result = _run(chrome, [("click", {"element": "e1"})])
+    assert result.text.startswith("OUTCOME_UNKNOWN: ")
+    assert secret not in result.text

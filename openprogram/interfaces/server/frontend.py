@@ -232,7 +232,7 @@ async def watch_frontend(stop: asyncio.Event, on_change, *, interval: float = 2.
 # --- build gate -------------------------------------------------------------
 
 # Source roots whose newest mtime invalidates the export.
-_SOURCE_ROOTS = ("app", "components", "lib", "package.json")
+_SOURCE_ROOTS = ("app", "components", "lib", "public", "package.json")
 
 _PRECOMPRESSED_MEDIA_TYPES = frozenset({
     "application/gzip",
@@ -339,8 +339,8 @@ def ensure_frontend_built() -> None:
     """Build ``apps/web/out/`` if missing or stale. Raises on build failure.
 
     Freshness contract: ``out/index.html`` exists (export completed) and
-    is no older than the newest file under app/, components/, lib/ or
-    package.json. No BUILD_ID dance — the export has no server process
+    is no older than the newest file under app/, components/, lib/, public/
+    or package.json. No BUILD_ID dance — the export has no server process
     caching manifests, files on disk are the whole truth.
     """
     wd = web_dir()

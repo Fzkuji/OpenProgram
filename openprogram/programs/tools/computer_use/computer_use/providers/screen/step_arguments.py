@@ -7,6 +7,7 @@ from typing import Any
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
 from ... import errors
+from ...desktop.cross_platform.base import ALWAYS_REFUSED_BUNDLES
 
 
 MAX_SECONDS = 10.0
@@ -26,7 +27,8 @@ class Policy:
         return self.refused_app(owner) or (owner.own and not self.bypass)
 
     def refused_app(self, owner) -> bool:
-        return bool({owner.bundle.lower(), owner.name.lower()} & self.refused)
+        bundle = owner.bundle.lower()
+        return bundle in ALWAYS_REFUSED_BUNDLES or bool({bundle, owner.name.lower()} & self.refused)
 
 
 def _read_policy() -> Policy:

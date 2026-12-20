@@ -19,11 +19,18 @@ stamp() {
   printf '[dev refresh %s] %s\n' "$(date '+%H:%M:%S')" "$*"
 }
 
+# Each check can be switched off for this machine: `openprogram dev checks`
+# (openprogram/operations/worker/dev_instance.py) writes one `name=off` a line.
+check_off() {
+  grep -qxF "$1=off" "$state_dir/deploy-checks" 2>/dev/null || return 1
+  stamp "the $1 check is off (openprogram dev checks $1 on turns it on)"
+}
+
 test -n "$uv_bin" && test -x "$uv_bin" || {
   printf 'uv is required to refresh the development instance\n' >&2
   exit 1
 }
-if test -n "$(git -C "$repo_root" status --porcelain --untracked-files=all)"; then
+if test -n "$(git -C "$repo_root" status --porcelain --untracked-files=all)" && ! check_off uncommitted; then
   printf 'refusing to deploy uncommitted source changes; commit them first\n' >&2
   exit 1
 fi
@@ -55,7 +62,9 @@ printf '%s\n' "$(dirname "$common_dir")" > "$state_dir/source-repo"
 "$repo_root/scripts/git-hooks/install.sh" || stamp "could not sync the git hooks"
 docs_python="$(dirname "$common_dir")/.venv/bin/python"
 last_revision="$(cat "$runtime/source-revision" 2>/dev/null || true)"
-if test -x "$docs_python" && test -n "$last_revision" && test "$last_revision" != "$revision" \
+if check_off docs; then
+  :
+elif test -x "$docs_python" && test -n "$last_revision" && test "$last_revision" != "$revision" \
   && git -C "$repo_root" cat-file -e "$last_revision^{commit}" 2>/dev/null; then
   (cd "$repo_root" && "$docs_python" -B -m scripts.docs_site.check --base "$last_revision" --report-only) \
     || stamp "the docs check could not run; continuing"
@@ -79,7 +88,9 @@ if test -n "$perf_inputs"; then
   perf_inputs="$perf_inputs $(git -C "$repo_root" ls-files -s scripts/testing/perf apps/web/tests/perf | shasum -a 256 | cut -d' ' -f1)"
 fi
 perf_passed="$repo_root/apps/web/.next/cache/.openprogram-perf-passed"
-if test -n "$perf_inputs" && test "$perf_inputs" = "$(cat "$perf_passed" 2>/dev/null)"; then
+if check_off performance; then
+  :
+elif test -n "$perf_inputs" && test "$perf_inputs" = "$(cat "$perf_passed" 2>/dev/null)"; then
   stamp "scenario gate skipped: this export and its budgets already passed"
 else
   stamp "running the scenario gate"
@@ -87,7 +98,8 @@ else
   rm -f "$perf_passed"
   (cd "$repo_root" && "$docs_python" -B -m scripts.testing.perf) || {
     printf 'scenario gate failed: the development instance was not switched (details above;\n' >&2
-    printf 'a budget is raised only in apps/web/tests/perf/perf-budgets.json, with the reason)\n' >&2
+    printf 'a budget is raised only in apps/web/tests/perf/perf-budgets.json, with the reason;\n' >&2
+    printf 'openprogram dev checks performance off deploys without this check)\n' >&2
     exit 1
   }
   if test -n "$perf_inputs"; then printf '%s\n' "$perf_inputs" > "$perf_passed"; fi

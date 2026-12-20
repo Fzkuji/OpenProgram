@@ -160,10 +160,8 @@ async def handle_test_machine(ws, cmd: dict):
 
 
 def _connect(link: str, name: str):
-    from urllib.parse import urlsplit
-
     from openprogram.host import machines
-    from openprogram.host.machines.peer import redeem
+    from openprogram.host.machines.peer import computer_name, redeem
     from openprogram.interfaces.server import server as _s
 
     own_port = getattr(getattr(_s, "_owner_auth_state", None), "port", None)
@@ -178,27 +176,9 @@ def _connect(link: str, name: str):
     if before is not None:
         return machines.save_machine({"id": before.id, "name": name.strip() or before.name,
                                       "connection": connection})
-    name = name.strip() or _computer_name([urlsplit(route).hostname or ""
-                                           for route in (paired["url"], *paired["routes"])])
+    # Its address names it until it connects and says its own name (remote_machines/links.py).
+    name = name.strip() or computer_name([paired["url"], *paired["routes"]])
     return machines.save_machine({"name": name, "connection": connection})
-
-
-def _computer_name(hosts: list[str]) -> str:
-    """A name for a computer from its addresses: the first that is a name, up to its first dot.
-    A numeric address is no name to cut (``192.168.0.105`` is not ``192``), so it stays whole."""
-    import ipaddress
-
-    numeric = ""
-    for host in hosts:
-        host = host.strip().strip("[]")
-        if not host:
-            continue
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            return host.split(".", 1)[0]
-        numeric = numeric or host
-    return numeric or "OpenProgram"
 
 
 def _paired_at(machines, routes: list[str]):

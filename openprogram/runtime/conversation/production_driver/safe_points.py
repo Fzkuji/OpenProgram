@@ -20,8 +20,11 @@ def _digest(*parts: str) -> str:
     return shared.hashlib.sha256(value).hexdigest()
 
 
-def _interrupt_cancelled() -> None:
+def _interrupt_cancelled(cancel_event: shared.threading.Event | None = None) -> None:
     """Interrupt the Agent loop because the execution is cancelling."""
+    if cancel_event is not None and not cancel_event.is_set():
+        from openprogram.runtime.execution.run_control.wakeups import set_and_fire
+        set_and_fire(cancel_event)
     from openprogram.models.providers.failures.errors import ExecInterrupt
     raise ExecInterrupt("cancelled")
 
@@ -98,8 +101,18 @@ class _AgentSafePointHook:
         return None
 
     def reset_turn(self) -> None:
-        """Clear cached turn IDs before a stop-hook continuation runs."""
-        self.journal.state.turn = {}
+        """Clear cached per-turn state before a stop-hook continuation runs."""
+        state = self.journal.state
+        state.turn = {}
+        if isinstance(getattr(state, "decisions", None), list):
+            state.decisions.clear()
+        if isinstance(getattr(state, "steers_before", None), list):
+            state.steers_before.clear()
+        if isinstance(getattr(state, "repeat_failures", None), dict):
+            state.repeat_failures.clear()
+        if isinstance(getattr(state, "loaded_deferred_tools", None), list):
+            state.loaded_deferred_tools.clear()
+        self.tool_arguments.clear()
 
     def _turn(self, payload: shared.Mapping[str, shared.Any]) -> dict[str, str]:
         """The turn's message identities."""
@@ -109,18 +122,32 @@ class _AgentSafePointHook:
         if execution is None:
             raise shared.AgentDriverError("execution_not_found", "execution disappeared at safe point")
         raw = payload.get("turn") if isinstance(payload.get("turn"), shared.Mapping) else {}
+        exec_user_id = getattr(execution, "user_message_id", None)
+        exec_assistant_id = getattr(execution, "assistant_message_id", None)
         user_id = str(
-            raw.get("user_message_id") or getattr(execution, "user_message_id", None)
+            raw.get("user_message_id") or exec_user_id
             or getattr(self.request, "user_msg_id", "") or "durable-user"
         )
-        return {
+        assistant_id = str(
+            raw.get("assistant_message_id") or (
+                f"{user_id}_reply" if raw.get("user_message_id") and user_id != exec_user_id
+                else exec_assistant_id
+            ) or f"{user_id}_reply"
+        )
+        turn_info: dict[str, str] = {
             "user_message_id": user_id,
-            "assistant_message_id": str(
-                raw.get("assistant_message_id") or getattr(execution, "assistant_message_id", None)
-                or f"{user_id}_reply"
-            ),
+            "assistant_message_id": assistant_id,
             "base_history_head_id": str(raw.get("base_history_head_id") or user_id),
         }
+        if (
+            isinstance(exec_user_id, str) and exec_user_id
+            and (user_id != exec_user_id or getattr(self.request, "source", None) == "hook_continue")
+        ):
+            turn_info["root_user_message_id"] = exec_user_id
+            if isinstance(exec_assistant_id, str) and exec_assistant_id:
+                turn_info["root_assistant_message_id"] = exec_assistant_id
+            turn_info["continuation_source"] = str(getattr(self.request, "source", None) or "hook_continue")
+        return turn_info
 
     def _fragment(self, service, *, waiting_on: str | None = None, managed_action=None):
         """The small checkpoint manifest naming this journal position."""
@@ -148,9 +175,9 @@ class _AgentSafePointHook:
         """Consume pause at the last completed step, without starting work."""
         attempt = self.attempt
         execution = service.executions.get_execution(attempt.execution_id)
-        if execution.status is ExecutionStatus.CANCELLING or self.cancel_event.is_set():
-            _interrupt_cancelled()
-        if execution.current_attempt_id != attempt.attempt_id:
+        if self.cancel_event.is_set() or (execution is not None and execution.status is ExecutionStatus.CANCELLING):
+            _interrupt_cancelled(self.cancel_event)
+        if execution is None or execution.current_attempt_id != attempt.attempt_id:
             raise shared.AgentDriverError("stale_owner", "this attempt no longer owns the execution")
         if execution.status is not ExecutionStatus.PAUSING:
             return False
@@ -184,7 +211,7 @@ class _AgentSafePointHook:
         # after the producer closes and its partial response is saved.
         current = service.executions.get_execution(attempt.execution_id)
         if self.cancel_event.is_set() or (current and current.status is ExecutionStatus.CANCELLING):
-            _interrupt_cancelled()
+            _interrupt_cancelled(self.cancel_event)
         command = self._current_command(service, attempt.execution_id)
         payload["steer_pending"] = bool(
             current and current.current_attempt_id == attempt.attempt_id
@@ -428,6 +455,8 @@ class _AgentSafePointHook:
             self._take_steers(service)
             return False
         execution = service.executions.get_execution(self.attempt.execution_id)
+        if execution is None or execution.current_attempt_id != self.attempt.attempt_id:
+            raise shared.AgentDriverError("stale_owner", "this attempt no longer owns the execution")
         managed = None
         if command.kind is CommandKind.STEP:
             managed = {"action_id": _digest(self.provider_action_id, str(self.journal.position))}
@@ -490,9 +519,9 @@ class _AgentSafePointHook:
         if kind == "tool.before" and payload.get("batch_member"):
             service = self.driver._control_service()
             execution = service.executions.get_execution(self.attempt.execution_id)
-            if execution.status is ExecutionStatus.CANCELLING or self.cancel_event.is_set():
-                _interrupt_cancelled()
-            if execution.current_attempt_id != self.attempt.attempt_id:
+            if self.cancel_event.is_set() or (execution is not None and execution.status is ExecutionStatus.CANCELLING):
+                _interrupt_cancelled(self.cancel_event)
+            if execution is None or execution.current_attempt_id != self.attempt.attempt_id:
                 raise shared.AgentDriverError("stale_owner", "this attempt no longer owns the execution")
             command = self._current_command(service, self.attempt.execution_id)
             if command is not None and command.kind in (CommandKind.PAUSE, CommandKind.STEP):

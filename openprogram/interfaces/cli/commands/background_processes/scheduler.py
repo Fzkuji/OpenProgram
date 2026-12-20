@@ -147,5 +147,5 @@ def dispatch_scheduler(args, parser) -> int:
         return _cmd_set_enabled(args.task_id, enabled=False, as_json=as_json)
     if verb == "remove":
         return _cmd_remove(args.task_id, as_json=as_json)
-    parser.print_help()
+    parser.print_commands()
     return 2

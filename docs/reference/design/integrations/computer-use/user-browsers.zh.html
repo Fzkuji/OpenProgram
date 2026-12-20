@@ -1,6 +1,6 @@
 <title>用户的浏览器</title>
 <meta name="description" content="computer_use 如何驱动用户自己的浏览器：Chromium 系经 Playwright Extension，Safari 经 AppleScript，Firefox 经 WebDriver BiDi，以及后两者共用的页面层。">
-<meta name="covers" content="openprogram/programs/applications/browser/catalog.py openprogram/programs/applications/browser/safari.py openprogram/programs/applications/browser/firefox.py openprogram/programs/applications/browser/script_page.py">
+<meta name="covers" content="openprogram/programs/applications/browser/catalog.py openprogram/programs/applications/browser/extension.py openprogram/programs/applications/browser/safari.py openprogram/programs/applications/browser/firefox.py openprogram/programs/applications/browser/script_page.py openprogram/programs/tools/computer_use/computer_use/providers/browser/user.py">
 <h1>用户的浏览器</h1>
 
 <p>带 <code translate="no">app</code> 的 <code translate="no">type="browser"</code> 驱动用户已经在用的浏览器，带他们的标签页和登录状态。每个浏览器动作相同、快照格式相同，背后是三种引擎。</p>
@@ -23,6 +23,8 @@
 <tr><th scope="row">设置里列出每个浏览器和扩展是否装好</th><td><code translate="no">extension.status()</code> 列出这台电脑上找到的浏览器；Chromium 浏览器的资料夹里有扩展目录就算就绪，只读磁盘，不启动浏览器。<strong>设置 &gt; 浏览器</strong>显示这些行，没装扩展的浏览器带一个去商店的链接，不必等某次操作失败才知道。</td></tr>
 <tr><th scope="row">所有 Chromium 系浏览器都走 Playwright Extension</th><td>这个扩展在 Chrome 应用商店上，Brave、Vivaldi、Opera、Arc 和 Chromium 都从那里安装。一种通道只需一套动作映射和一套 ref。</td></tr>
 <tr><th scope="row">没有 Playwright 渠道的浏览器用可执行文件指定，并设 <code translate="no">PWTEST_EXTENSION_USER_DATA_DIR</code></th><td>Playwright MCP 0.0.79 只认 Chrome 和 Edge 的渠道。给了 <code translate="no">--executable-path</code> 时，它只能通过这个变量找到装了扩展的配置文件，并据此加上 <code translate="no">--user-data-dir</code> 和 <code translate="no">--profile-directory</code>；不设的话，连接页会在没有扩展的配置文件里打开。</td></tr>
+<tr><th scope="row">每个对话一条 Playwright Extension 连接，按阶段诊断失败</th><td>扩展支持多条并发连接并按连接隔离标签页，因此每个对话保留独立连接。<code translate="no">extension.diagnose()</code> 按 <code translate="no">node</code>、<code translate="no">browser</code>、<code translate="no">extension</code>、<code translate="no">server</code>、<code translate="no">confirm</code>、<code translate="no">connect</code> 顺序检查，缺少前置条件时立即返回，在 <code translate="no">Unavailable</code> 上附带 <code translate="no">stage</code>，并清除错误文本中的令牌。</td></tr>
+<tr><th scope="row">仅对只读和未发送步骤自动重连一次</th><td>连接断开时，<code translate="no">UserBrowser._steps()</code> 每次调用最多重连一次，仅重试 <code translate="no">vocabulary.READS</code> 中的步骤或发送前的标签页选择；批量前序步骤不重做。写操作和已发出动作（含 <code translate="no">evaluate</code>）绝不重放，返回 <code translate="no">OUTCOME_UNKNOWN</code>；重连后匹配不到原标签页时返回 <code translate="no">BAD_ARGUMENT</code> 和标签页列表。</td></tr>
 <tr><th scope="row">Safari 用 AppleScript，不用 WebKit 或 <code translate="no">safaridriver</code></th><td>Playwright 的 WebKit 不是用户的 Safari，没有他们的登录状态。<code translate="no">safaridriver</code> 驱动一个单独的自动化窗口，会把用户锁在外面，也不留状态。Apple 事件能到达用户自己的标签页，<code translate="no">do JavaScript</code> 在里面运行页面层。</td></tr>
 <tr><th scope="row">Safari 的异步结果在一次 <code translate="no">osascript</code> 运行里轮询</th><td><code translate="no">doJavaScript</code> 只返回同步值。启动脚本开始工作，把结果按令牌存在页面上；同一次 JXA 运行每 50 毫秒读一次，所以一步只起一个进程，而不是每次轮询一个。</td></tr>
 <tr><th scope="row">Safari 的标签页键靠启发式保持</th><td>Safari 的标签页没有 id。只要窗口和序号、或 URL 和标题仍与上次列表相符，标签页就保留它的键；两者都不符的标签页得到新键，所以过期的键会被拒绝，而不是落到别的页面上。</td></tr>

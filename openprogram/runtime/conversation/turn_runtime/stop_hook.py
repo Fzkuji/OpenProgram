@@ -92,6 +92,14 @@ def continue_stop_hook_turns(
         if outcome.allowed:
             return result
 
+        deferred_close = getattr(result, "_deferred_turn_close", None)
+        if callable(deferred_close):
+            setattr(result, "_deferred_turn_close", None)
+            try:
+                deferred_close(continuing=True)
+            except TypeError:
+                deferred_close()
+
         reason = "; ".join(outcome.reasons) or "hook denied the stop"
         from openprogram.state.authority import runtime_authority
         from openprogram.runtime.permissions.identity import detached_from_window
@@ -114,8 +122,11 @@ def continue_stop_hook_turns(
         }
         if execution_context is not None:
             hook = execution_context.get("safe_point_hook")
-            if hook is not None and callable(getattr(hook, "reset_turn", None)):
-                hook.reset_turn()
+            if hook is not None:
+                if callable(getattr(hook, "reset_turn", None)):
+                    hook.reset_turn()
+                if hasattr(hook, "request"):
+                    hook.request = next_req
             turn_kwargs["execution_context"] = execution_context
         result = run_turn(next_req, **turn_kwargs)
         used += 1

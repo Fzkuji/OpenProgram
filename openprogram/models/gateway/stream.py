@@ -16,6 +16,7 @@ after content streamed ends with an error rather than repeating itself).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from typing import Any, AsyncIterator
@@ -26,8 +27,32 @@ from .conversion import GatewayError
 
 _log = logging.getLogger(__name__)
 _END = object()
-#: Events that write nothing to the client by themselves.
-_SILENT = frozenset({"start", "retry", "structured_output_retry"})
+#: Events that write zero bytes to any gateway client by themselves.
+_SILENT = frozenset({
+    "start",
+    "retry",
+    "structured_output_retry",
+    "text_start",
+    "thinking_start",
+    "toolcall_start",
+    "toolcall_delta",
+    "servertool_start",
+})
+
+
+def _item_attr(item: Any, name: str, default: Any = None) -> Any:
+    if isinstance(item, dict):
+        return item.get(name, default)
+    return getattr(item, name, default)
+
+
+def _is_silent_event(item: Any) -> bool:
+    kind = _item_attr(item, "type")
+    if kind in _SILENT:
+        return True
+    if kind in ("text_delta", "thinking_delta") and not _item_attr(item, "delta"):
+        return True
+    return False
 
 
 def error_of_message(message: AssistantMessage | None, provider: str = "") -> GatewayError:
@@ -143,8 +168,11 @@ class UpstreamCall:
 
         async def produce() -> None:
             try:
-                async for event in restored(active_stream_fn(model, context, options), vault):
-                    await queue.put(event)
+                upstream_iter = restored(active_stream_fn(model, context, options), vault)
+                cm = contextlib.aclosing(upstream_iter) if hasattr(upstream_iter, "aclose") else contextlib.nullcontext(upstream_iter)
+                async with cm as events_iter:
+                    async for event in events_iter:
+                        await queue.put(event)
                 await queue.put(_END)
             except asyncio.CancelledError:
                 raise
@@ -165,18 +193,18 @@ class UpstreamCall:
                     break
                 if isinstance(item, BaseException):
                     raise error_of_exception(item, model.provider)
-                kind = getattr(item, "type", None)
+                kind = _item_attr(item, "type")
                 if kind == "error":
-                    raise error_of_message(getattr(item, "error", None), model.provider)
+                    raise error_of_message(_item_attr(item, "error"), model.provider)
                 call._head.append(item)
-                if kind not in _SILENT:
+                if not _is_silent_event(item):
                     break
         except BaseException:
             await call.close()
             raise
         return call
 
-    async def events(self) -> AsyncIterator[Any]:
+    async def events(self, *, streaming: bool = True) -> AsyncIterator[Any]:
         """The provider's events; raises :class:`GatewayError` on failure."""
         try:
             while True:
@@ -185,13 +213,13 @@ class UpstreamCall:
                     return
                 if isinstance(item, BaseException):
                     raise error_of_exception(item, self.model.provider)
-                kind = getattr(item, "type", None)
+                kind = _item_attr(item, "type")
                 if kind == "error":
-                    raise error_of_message(getattr(item, "error", None), self.model.provider)
-                if kind == "retry" and getattr(item, "restart", None) and self.wrote:
+                    raise error_of_message(_item_attr(item, "error"), self.model.provider)
+                if kind == "retry" and _item_attr(item, "restart") and self.wrote:
                     raise GatewayError(502, "api_error",
                                        "the model's reply was interrupted after it started")
-                if kind not in _SILENT:
+                if streaming and not _is_silent_event(item):
                     self.wrote = True
                 yield item
         finally:
@@ -200,9 +228,10 @@ class UpstreamCall:
     async def final(self) -> AssistantMessage:
         """The whole reply, for a request that did not ask for a stream."""
         final = None
-        async for event in self.events():
-            if getattr(event, "type", None) == "done":
-                final = event.message
+        async with contextlib.aclosing(self.events(streaming=False)) as evs:
+            async for event in evs:
+                if _item_attr(event, "type") == "done":
+                    final = _item_attr(event, "message")
         if final is None:
             raise GatewayError(502, "api_error", "the model ended without a reply")
         return final

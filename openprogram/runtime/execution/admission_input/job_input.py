@@ -114,7 +114,14 @@ def _validate_context(value: Any, request: Mapping[str, Any]) -> dict[str, Any]:
     deferred = context["deferred_inbox"]
     if deferred is not None:
         deferred = _object(deferred, "job_context.deferred_inbox", _DEFERRED_KEYS)
-        if set(deferred) != _DEFERRED_KEYS or not all(isinstance(deferred[key], str) and deferred[key] for key in _DEFERRED_KEYS):
+        if (
+            set(deferred) != _DEFERRED_KEYS
+            or not isinstance(deferred["target_head_id"], str)
+            or not all(
+                isinstance(deferred[key], str) and deferred[key]
+                for key in ("sender_session_id", "sender_msg_id")
+            )
+        ):
             raise JobAgentInputError("job_context.deferred_inbox requires non-empty identity fields")
     context["deferred_inbox"] = deferred
 

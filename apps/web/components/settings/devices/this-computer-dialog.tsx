@@ -54,14 +54,25 @@ export function capabilityName(row: Capability, text: Text): string {
 /** The setting that lets paired devices operate this computer. */
 export const PAIRED_DEVICES = "computer_use.paired_devices";
 
-export async function updatePairedDevicesSetting(on: boolean): Promise<void> {
+/** The setting that lets computer_use operate local desktop apps without per-app prompts. */
+export const ALLOW_ANY_APP = "computer_use.allow_any_app";
+
+async function updateBooleanSetting(key: string, on: boolean): Promise<void> {
   setCachedSettings<{ settings?: SettingRow[] }>(SETTINGS_URL, (prev) => prev && {
     ...prev,
-    settings: (prev.settings ?? []).map((row) => (row.key === PAIRED_DEVICES ? { ...row, value: on } : row)),
+    settings: (prev.settings ?? []).map((row) => (row.key === key ? { ...row, value: on } : row)),
   });
-  await jsonFetch("/api/settings", { method: "POST", body: JSON.stringify({ key: PAIRED_DEVICES, value: on }) })
+  await jsonFetch("/api/settings", { method: "POST", body: JSON.stringify({ key, value: on }) })
     .catch(() => {});
   await refreshSettings(SETTINGS_URL);
+}
+
+export async function updatePairedDevicesSetting(on: boolean): Promise<void> {
+  await updateBooleanSetting(PAIRED_DEVICES, on);
+}
+
+export async function updateAllowAnyAppSetting(on: boolean): Promise<void> {
+  await updateBooleanSetting(ALLOW_ANY_APP, on);
 }
 
 export async function turnOnCapability(row: Capability): Promise<void> {

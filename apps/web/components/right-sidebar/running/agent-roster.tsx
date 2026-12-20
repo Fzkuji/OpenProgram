@@ -3,6 +3,7 @@
 /** An agent as a row in Activity: a helper a scheduled run started (avatar,
  *  name, status badge, what its subtree cost), or a message the conversation
  *  sent that is still unanswered. */
+import type { MouseEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -13,10 +14,12 @@ import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { AgentGlyph, Status, type Text } from "./running-rows";
 import styles from "./running-panel.module.css";
 
+export type OutgoingOrRosterStatus = RosterStatus | "relaying";
+
 /** One status set for every agent row. Waiting on the reader and stalled
  *  are the outlined badge with the yellow dot; at rest it is muted. */
 /** The words of each status, the same wherever an agent's state is named. */
-export function rosterBadgeWords(status: RosterStatus, text: Text): string {
+export function rosterBadgeWords(status: OutgoingOrRosterStatus, text: Text): string {
   switch (status) {
     case "running": return text("Running", "正在运行");
     case "approval": return text("Needs approval", "等你授权");
@@ -24,14 +27,17 @@ export function rosterBadgeWords(status: RosterStatus, text: Text): string {
     case "stalled": return text("Stalled", "无进展");
     case "failed": return text("Failed", "失败");
     case "waiting": return text("Waiting", "等待中");
+    case "relaying": return text("Relaying", "等待转交");
     default: return text("Idle", "空闲");
   }
 }
 
-export function RosterBadge({ status, text }: { status: RosterStatus; text: Text }) {
+export function RosterBadge({ status, text }: { status: OutgoingOrRosterStatus; text: Text }) {
   const words = rosterBadgeWords(status, text);
   switch (status) {
-    case "running": return <Badge variant="secondary"><span data-icon="inline-start" className="indicator-dot sm --neutral pulse-opacity" aria-hidden="true" />{words}</Badge>;
+    case "running":
+    case "relaying":
+      return <Badge variant="secondary"><span data-icon="inline-start" className="indicator-dot sm --neutral pulse-opacity" aria-hidden="true" />{words}</Badge>;
     case "approval": case "input": case "stalled":
       return <Badge variant="outline"><span data-icon="inline-start" className="indicator-dot sm --warn" aria-hidden="true" />{words}</Badge>;
     case "failed": return <Badge variant="destructive">{words}</Badge>;
@@ -41,7 +47,7 @@ export function RosterBadge({ status, text }: { status: RosterStatus; text: Text
 
 /** In Activity a helper that waits on the reader says so with a dot and
  *  the words, the way the rows' status lines do, not a pill. */
-const waitsOnReader = (status: RosterStatus) => status === "approval" || status === "input" || status === "stalled";
+const waitsOnReader = (status: OutgoingOrRosterStatus) => status === "approval" || status === "input" || status === "stalled";
 
 /** "18.4k tokens · 12 tool calls", with whatever of the two is known. */
 export function usageTip(facts: { usage: { tokens?: number | null; tool_calls?: number | null } | null } | null | undefined, text: Text): string {
@@ -56,7 +62,7 @@ export function usageTip(facts: { usage: { tokens?: number | null; tool_calls?: 
 
 export interface RosterRowProps {
   name: string;
-  status: RosterStatus;
+  status: OutgoingOrRosterStatus;
   /** Sits this far in: 16 for each level under the agent. */
   indent: number;
   /** Dollars; null when a price is unknown or nothing was spent yet. */
@@ -65,7 +71,7 @@ export interface RosterRowProps {
   tip?: string;
   /** A message sent to another agent: "→ Name". */
   outgoing?: boolean;
-  onOpen: () => void;
+  onOpen: (e?: MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function RosterRow({ name, status, indent, cost = null, tip = "", outgoing = false, onOpen, text }: RosterRowProps & { text: Text }) {

@@ -122,13 +122,15 @@ const stubs = {
   '@/lib/i18n': 'const tr={t:x=>x,text:x=>x}; export const useTranslation=()=>tr;',
   '../animated-icons': 'import {forwardRef} from "react"; const Icon=forwardRef(()=>null); export const PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon,PlusIcon=Icon,SearchIcon=Icon;',
   '@/lib/command-palette': 'export const openCommandPalette=()=>{};',
-  '@/lib/keybindings/use-keybindings': 'export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
+  '@/lib/keybindings/use-keybindings': 'export const useShortcut=()=>{}; export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
   'framer-motion': 'import React,{forwardRef} from "react"; export const motion={div:forwardRef(({layoutScroll,...props},ref)=>React.createElement("div",{...props,ref}))};',
   '../user-menu-footer': 'import React from "react"; export const UserMenuFooter=()=>React.createElement("div",{className:"user-menu-footer"});',
   './sessions/sessions-list': 'export const SessionsList=()=>null;',
   './sessions/favorites-list': 'export const FavoritesList=()=>null;',
   './sessions/section-header': 'export const SectionHeader=()=>null;',
-  './sidebar-primary-nav': 'export const SidebarPrimaryNav=()=>null;',
+  './sidebar-primary-nav': 'export const SidebarPrimaryNav=()=>null,NAV_LINKS=5;',
+  './rail-summary': 'export const RailSummary=()=>null;',
+  './sessions/session-detail': 'export const SessionDetail=()=>null;',
   './use-window-globals': 'export const useWindowGlobals=()=>({availableFunctions:[],programsMeta:{}});',
   '@/lib/runtime-bridge/state': 'export const runtimeState={};',
   '@/lib/tabs/navigation/open-session': 'export const openNewChat=()=>"draft";',
@@ -176,7 +178,9 @@ test('the footer is the card\'s last child, beside the held content, and the she
   }
 });
 
-test('a favourite row is moved, never scaled, when the sidebar changes width', () => {
-  // Reorder.Item animates size by default: a drag of the rail's edge stretched the row's text.
-  assert.match(read('components/sidebar/sessions/favorites-list.tsx'), /<Reorder\.Item[^>]*?layout="position"/s);
+test('a pinned program\'s row is moved, never scaled, when the sidebar changes width', () => {
+  // Its text would be stretched: it has a key to move by, and no size that moves.
+  const list = read('components/sidebar/sessions/favorites-list.tsx');
+  assert.match(list, /data-flip=\{`program:\$\{entry\.key\}`\}/);
+  assert.doesNotMatch(list, /data-flip-size|<Reorder/);
 });

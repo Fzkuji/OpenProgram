@@ -329,3 +329,161 @@ def test_windows_keys_and_text_become_posted_messages():
     assert out[4] == (55, w.WM_SYSKEYDOWN, 0x46, w.key_lparam(0x1E, extended=False, up=False, alt=True))
     assert out[5] == (55, w.WM_KEYDOWN, 0x25, w.key_lparam(0x1E, extended=True, up=False))
     assert [m[2] for m in out[6:]] == [0xE9, 0x0D, 0xD83D, 0xDE00], "text goes per UTF-16 unit, newline as CR"
+
+
+def test_macos_embedder_posts_special_text_keys_omits_keyup_unicode_and_isolates_gesture_groups(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.embedding import macos as mac_embed
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import skylight as sky_mod
+
+    key_events = []
+    mouse_stamps = []
+
+    class FakeCG:
+        kCGEventSourceStateHIDSystemState = 1
+        kCGEventLeftMouseDown = 1
+        kCGEventLeftMouseUp = 2
+        kCGEventLeftMouseDragged = 6
+        kCGEventRightMouseDown = 3
+        kCGEventRightMouseUp = 4
+        kCGEventRightMouseDragged = 7
+        kCGEventOtherMouseDown = 25
+        kCGEventOtherMouseUp = 26
+        kCGEventOtherMouseDragged = 27
+        kCGEventMouseMoved = 5
+        kCGMouseButtonLeft = 0
+        kCGMouseButtonRight = 1
+        kCGMouseButtonCenter = 2
+        kCGScrollEventUnitPixel = 0
+
+        @staticmethod
+        def CGPoint(x, y):
+            return (x, y)
+
+        @staticmethod
+        def CGEventSourceCreate(state):
+            return "src"
+
+        @staticmethod
+        def CGEventCreateKeyboardEvent(source, code, down):
+            ev = {"kind": "kbd", "code": code, "down": down, "flags": 0, "unicode": None}
+            return ev
+
+        @staticmethod
+        def CGEventSetFlags(ev, flags):
+            ev["flags"] = flags
+
+        @staticmethod
+        def CGEventKeyboardSetUnicodeString(ev, length, text):
+            ev["unicode"] = text
+
+        @staticmethod
+        def CGEventCreateMouseEvent(source, etype, point, code):
+            return {"kind": "mouse", "etype": etype, "point": point, "button": code, "flags": 0}
+
+    class FakeSky:
+        available = True
+
+        def __init__(self):
+            self._group = 100
+
+        def next_group(self):
+            self._group += 1
+            return self._group
+
+        def focus_without_raise(self, pid, wid):
+            return True
+
+        def stamp_mouse(self, ev, **kwargs):
+            if ev["etype"] != FakeCG.kCGEventMouseMoved or kwargs["click_state"] != 0:
+                mouse_stamps.append((kwargs["window_id"], ev["etype"], kwargs["subtype"], kwargs["group"]))
+
+        def post(self, pid, ev, keyboard=False):
+            if keyboard:
+                key_events.append((ev["code"], ev["down"], ev["unicode"]))
+
+    fake_sky = FakeSky()
+    monkeypatch.setattr(mac_embed, "_desktop", lambda: SimpleNamespace(
+        _frameworks_cached=lambda: (None, None, FakeCG, None),
+    ))
+    monkeypatch.setattr(mac_embed, "_computer", lambda: SimpleNamespace(
+        _frame=lambda el: (10.0, 20.0, 400.0, 300.0),
+    ))
+    monkeypatch.setattr(sky_mod, "skylight", lambda: fake_sky)
+    monkeypatch.setattr(mac_embed.time, "sleep", lambda _s: None)
+
+    emb = mac_embed.MacEmbedder()
+    rec1 = {"pid": 11, "element": "el1", "frame": (10.0, 20.0, 400.0, 300.0)}
+    rec2 = {"pid": 22, "element": "el2", "frame": (50.0, 60.0, 400.0, 300.0)}
+
+    emb._post(1, rec1, {"type": "text", "text": "a \t\n\r"})
+    assert key_events == [
+        (0, True, "a"), (0, False, None),
+        (49, True, " "), (49, False, None),
+        (48, True, None), (48, False, None),
+        (36, True, None), (36, False, None),
+        (36, True, None), (36, False, None),
+    ]
+    key_events.clear()
+    emb._post(1, rec1, {"type": "key", "code": "KeyB", "key": "b", "down": True, "mods": []})
+    emb._post(1, rec1, {"type": "key", "code": "KeyB", "key": "b", "down": False, "mods": []})
+    assert key_events == [(0x0B, True, "b"), (0x0B, False, None)]
+
+    # Interleaved drag on window 1 and click on window 2 keep separate groups and consistent SUBTYPE_DEFAULT.
+    emb._post(1, rec1, {"type": "down", "x": 5, "y": 5, "button": 0, "clicks": 1})
+    emb._post(2, rec2, {"type": "down", "x": 8, "y": 8, "button": 0, "clicks": 1})
+    emb._post(1, rec1, {"type": "move", "x": 15, "y": 15, "buttons": 1})
+    emb._post(1, rec1, {"type": "up", "x": 15, "y": 15, "button": 0, "clicks": 1})
+    emb._post(2, rec2, {"type": "up", "x": 8, "y": 8, "button": 0, "clicks": 1})
+
+    w1_stamps = [(etype, sub, grp) for wid, etype, sub, grp in mouse_stamps if wid == 1]
+    w2_stamps = [(etype, sub, grp) for wid, etype, sub, grp in mouse_stamps if wid == 2]
+    assert [sub for _, sub, _ in w1_stamps] == [sky_mod.SUBTYPE_DEFAULT] * 3
+    assert len({grp for _, _, grp in w1_stamps}) == 1
+    assert len({grp for _, _, grp in w2_stamps}) == 1
+    assert w1_stamps[0][2] != w2_stamps[0][2]
+
+
+def test_disconnecting_websocket_releases_only_its_own_embedded_window_holders(monkeypatch, actions):
+    fake = _Embedder()
+    monkeypatch.setattr(embedding, "embedder", lambda: fake)
+    ws_a, ws_b = _Socket(), _Socket()
+
+    async def run():
+        await actions.handle_attach(ws_a, {"action": "embedded_window_attach", "request_id": "1", "window_id": 5,
+                                           "holder": "tab:a1", "place": True, "host": HOST})
+        await actions.handle_attach(ws_a, {"action": "embedded_window_attach", "request_id": "2", "window_id": 6,
+                                           "holder": "tab:a2", "place": True, "host": HOST})
+        await actions.handle_detach(ws_a, {"action": "embedded_window_detach", "request_id": "3", "window_id": 6,
+                                           "holder": "tab:a2"})
+        await actions.handle_attach(ws_b, {"action": "embedded_window_attach", "request_id": "4", "window_id": 7,
+                                           "holder": "tab:b1", "place": True, "host": HOST})
+
+    asyncio.run(run())
+    fake.calls.clear()
+    actions.release_ws(ws_a)
+    assert fake.calls == [("detach", 5)]
+    assert 5 not in actions._holders
+    assert 7 in actions._holders
+
+    fake.calls.clear()
+    actions.release_ws(ws_b)
+    assert fake.calls == [("detach", 7)]
+    assert not actions._holders
+
+
+def test_windows_embedder_initializes_per_monitor_v2_dpi_awareness_in_init(monkeypatch):
+    from types import SimpleNamespace
+    dpi_calls = []
+
+    class FakeUser32:
+        def SetProcessDpiAwarenessContext(self, ctx):
+            dpi_calls.append(ctx.value if hasattr(ctx, "value") else ctx)
+            return 1
+
+    fake_user32 = FakeUser32()
+    monkeypatch.setattr(windows, "_api", lambda: (fake_user32, SimpleNamespace(), None))
+    monkeypatch.setattr(windows, "_desktop_user32", lambda: dpi_calls.append("desktop_user32") or fake_user32)
+
+    windows.WindowsEmbedder()
+    assert "desktop_user32" in dpi_calls

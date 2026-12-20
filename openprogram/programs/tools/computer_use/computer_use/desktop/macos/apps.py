@@ -128,38 +128,102 @@ class Apps:
         return None
 
     def _running_match_once(self, query: str):
+        """The one running application ``query`` names, or None; raises :class:`BadArgument` listing the
+        candidates when several remain after preferring those with a window and then the exact name."""
+        found = self._running_matches(query)
+        if len(found) <= 1:
+            return found[0] if found else None
+        counts = self._window_counts()
+        found = self._narrow(found, query, counts)
+        if len(found) > 1:
+            raise BadArgument(self._candidates_text(query, found, counts))
+        return found[0]
+
+    def _running_matches(self, query: str) -> list:
+        """Every running application ``query`` names, in one scan. ``pid:N`` and a full path match exactly."""
         appkit = frameworks._appkit()
         q = query.strip().lower()
         pid = int(q[4:]) if q.startswith("pid:") and q[4:].isdigit() else None
+        by_path = q.startswith("/")
+        found = []
         for app in processes.running_applications(appkit):
             if app.isTerminated():
                 continue
             if pid is not None:
                 if int(app.processIdentifier()) == pid:
-                    return app
+                    return [app]
                 continue
-            names = {str(app.bundleIdentifier() or "").lower(), str(app.localizedName() or "").lower()}
             url = app.bundleURL()
-            if url is not None:
-                path = str(url.path())
-                names.update({path.lower(), Path(path).stem.lower()})
-            if q in names:
-                return app
-        if q in _BROWSER_NAMES:
-            return self._running_match_once(_BROWSER_NAMES[q])
-        return None
+            path = str(url.path()) if url is not None else ""
+            if by_path:
+                names = {path.rstrip("/").lower()} if path else set()
+                wanted = q.rstrip("/")
+            else:
+                names = {str(app.bundleIdentifier() or "").lower(), str(app.localizedName() or "").lower()}
+                if path:
+                    names.update({path.lower(), Path(path).stem.lower()})
+                wanted = q
+            # A background-only process has no window to work in: the headless
+            # Chrome of an automation shares the user's Chrome's bundle id.
+            if wanted in names and app.activationPolicy() != appkit.NSApplicationActivationPolicyProhibited:
+                found.append(app)
+        if not found and q in _BROWSER_NAMES:
+            return self._running_matches(_BROWSER_NAMES[q])
+        return found
+
+    def _window_counts(self) -> dict[int, int]:
+        """Normal windows per process id."""
+        counts: dict[int, int] = {}
+        for row in self._window_rows():
+            if row.get("kCGWindowLayer") == 0 and row.get("kCGWindowAlpha", 1) > 0:
+                pid = int(row.get("kCGWindowOwnerPID", -1))
+                counts[pid] = counts.get(pid, 0) + 1
+        return counts
+
+    def _narrow(self, found: list, query: str, counts: dict[int, int]) -> list:
+        """Of several candidates, those with a normal window; of those still several, the exact name."""
+        windowed = [app for app in found if counts.get(int(app.processIdentifier()), 0) > 0]
+        found = windowed or found
+        if len(found) > 1:
+            exact = [app for app in found if str(app.localizedName() or "") == query.strip()]
+            found = exact or found
+        return found
+
+    def _candidates_text(self, query: str, found: list, counts: dict[int, int]) -> str:
+        lines = [f'{len(found)} running applications are named "{query.strip()}"; nothing was sent. '
+                 "Call again with one of:"]
+        for app in found:
+            pid = int(app.processIdentifier())
+            windows = counts.get(pid, 0)
+            url = app.bundleURL()
+            facts = [str(app.bundleIdentifier() or "") or "no bundle id",
+                     f"{windows} window" + ("" if windows == 1 else "s")]
+            if url is not None and str(url.path()):
+                facts.append(str(url.path()))
+            lines.append(f'- app="pid:{pid}"  {app.localizedName() or ""} ({", ".join(facts)})')
+        return "\n".join(lines)
+
+    def _running_match_quiet(self, query: str):
+        """``_running_match_once`` for permission decisions: None when several applications match."""
+        try:
+            return self._running_match_once(query)
+        except BadArgument:
+            return None
 
     def app_key(self, query: str) -> str:
-        """One key for an application however it is named (a name, a bundle id, a path); "" when it is not running."""
+        """One key for an application however it is named (a name, a bundle id, a path); "" when it is not
+        running or several running applications match."""
         if not isinstance(query, str) or not query.strip():
             return ""
-        app = self._running_match_once(query)
+        app = self._running_match_quiet(query)
         if app is None:
             return ""
         return str(app.bundleIdentifier() or "") or f"pid:{int(app.processIdentifier())}"
 
     def resolve_app(self, query: str, *, launch: bool = True):
         """The running application for ``query``, launched in the background if needed."""
+        from openprogram.host._platform import front
+
         if not isinstance(query, str) or not query.strip():
             raise BadArgument("app is required: a name, bundle id or .app path from list_apps")
         app = self._running_match(query)
@@ -172,19 +236,23 @@ class Apps:
                 raise NotDispatched(f"{query!r} is not running")
             if target is None:
                 raise NotDispatched(f"No application matches {query!r}. Call list_apps to see what is available.")
-            subprocess.run(["/usr/bin/open", "-g", "-b", target["bundle_id"]], check=False,
-                           capture_output=True, timeout=20)
-            deadline = time.monotonic() + 20
-            while time.monotonic() < deadline:
-                _check_cancelled()
-                app = self._running_match(target["bundle_id"])
-                if app is not None and app.isFinishedLaunching():
-                    break
-                time.sleep(0.2)
-            if app is None:
-                raise ComputerUseError(f"{target['display_name']} did not start")
-            self._wait_for_window(int(app.processIdentifier()), 5)
-        self._refuse(str(app.bundleIdentifier() or ""), str(app.localizedName() or ""))
+            with front.starting(front.bundles(target["bundle_id"])):
+                subprocess.run(["/usr/bin/open", "-g", "-b", target["bundle_id"]], check=False,
+                               capture_output=True, timeout=20)
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    _check_cancelled()
+                    app = self._running_match(target["bundle_id"])
+                    if app is not None and app.isFinishedLaunching():
+                        break
+                    time.sleep(0.2)
+                if app is None:
+                    raise ComputerUseError(f"{target['display_name']} did not start")
+                self._wait_for_window(int(app.processIdentifier()), 5)
+        bundle_id = str(app.bundleIdentifier() or "")
+        localized = str(app.localizedName() or "")
+        self._refuse(bundle_id, localized)
+        front.note(int(app.processIdentifier()), query, bundle_id, localized)
         return app
 
     def _installed_match(self, query: str) -> dict[str, str] | None:
@@ -211,7 +279,10 @@ class Apps:
         decision; it never launches anything."""
         if not isinstance(query, str) or not query.strip():
             return ""
-        running = self._running_match_once(query)
+        try:
+            running = self._running_match_once(query)
+        except BadArgument:
+            return ""
         if running is not None:
             path = str(running.bundleURL().path()) if running.bundleURL() else ""
             fallback = str(running.localizedName() or "")
@@ -232,7 +303,10 @@ class Apps:
         if not isinstance(query, str) or not query.strip():
             return info
         appkit = frameworks._appkit()
-        running = self._running_match(query)
+        try:
+            running = self._running_match(query)
+        except BadArgument:
+            running = None
         if running is not None:
             path = str(running.bundleURL().path()) if running.bundleURL() else ""
             bundle_id = str(running.bundleIdentifier() or "")

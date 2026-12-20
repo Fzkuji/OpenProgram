@@ -81,7 +81,8 @@ def _resolve_parent() -> tuple[str | None, str | None, str | None]:
     if sid:
         try:
             from openprogram.runtime.context.session_database import default_db
-            sess = default_db().get_session(sid) or {}
+            from openprogram.runtime.conversation.peer_agents.addressing import _session_meta
+            sess = _session_meta(default_db(), sid) or {}
             agent_id = sess.get("agent_id")
             if not aid:
                 # Fall back to the session head as the parent anchor.
@@ -95,23 +96,53 @@ def _resolve_target(to: str, sid: str) -> tuple[str, object]:
     """``to`` as a branch (``SID:HEAD``, a branch or helper name), else as a
     conversation (its id or exact title), else as a saved Agent's name or
     id, which reaches that Agent's one conversation."""
-    status, payload = resolve_existing_target(to, sid)
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.conversation.peer_agents.addressing import (
+        _session_meta,
+        addressable_conversation,
+    )
+
+    clean_to = (to or "").strip()
+    db = default_db()
+    # Fast O(1) path: when ``to`` is an exact session_id, resolve directly
+    # without entering any 200-session branch-name scan.
+    if clean_to and ":" not in clean_to:
+        direct_meta = _session_meta(db, clean_to)
+        if direct_meta is not None:
+            if clean_to != sid and not addressable_conversation(direct_meta):
+                return "error", (
+                    "That conversation cannot take messages: it is archived, "
+                    "a static import without a harness, a sub-agent's or a Try chat."
+                )
+            head = direct_meta.get("head_id")
+            if not head:
+                return "ok", (str(direct_meta["id"]), "")
+            return resolve_existing_target(f"{direct_meta['id']}:{head}", sid)
+
+    status, payload = resolve_existing_target(clean_to, sid)
     if status == "ok":
         return status, payload
+    # If ``to`` was ``SID:HEAD`` for an existing session ``SID`` and failed
+    # (e.g. archived session/branch, ambiguous ancestor, or unknown node on SID),
+    # return that authoritative error directly in O(1) instead of scanning titles.
+    cand_sid, colon, cand_head = clean_to.partition(":")
+    if colon and cand_sid and _session_meta(db, cand_sid) is not None:
+        if not cand_head:
+            return "error", payload
+        return "error", payload
     try:
-        target = resolve_conversation(sid, to)
+        target = resolve_conversation(sid, clean_to)
     except AddressRefused as exc:
         return "error", (f"{payload} As a conversation or Agent: {exc} To start a "
                          "saved Agent that has no conversation, use agent(agent=…).")
     except Exception:  # noqa: BLE001 — an unreadable store leaves the branch answer
-        _log.debug("conversation addressing failed for %r", to, exc_info=True)
+        _log.debug("conversation addressing failed for %r", clean_to, exc_info=True)
         return "error", payload
     head = target.get("head_id")
     if not head:
         # A title match comes from a listing row, which may not carry the head.
         try:
-            from openprogram.runtime.context.session_database import default_db
-            head = (default_db().get_session(target.get("id")) or {}).get("head_id")
+            head = (_session_meta(db, target.get("id")) or {}).get("head_id")
         except Exception:  # noqa: BLE001
             head = None
     if not head:
@@ -132,29 +163,122 @@ def _await_inline_reply(
     run_session: str,
     target_tip: str,
     *,
+    sender_session_id: str,
     timeout_seconds: int,
     initial_output: str,
 ) -> str:
-    """Wait up to ``timeout_seconds`` for a delivered turn and return its reply inline."""
+    """Wait up to ``timeout_seconds`` for a delivered or steered turn and return its reply inline."""
+    import time
     from openprogram.runtime.jobs import agent_result, get_runner, notices
     from openprogram.runtime.jobs.types import is_terminal
 
     timeout = max(5, min(int(timeout_seconds), 1800))
     runner = get_runner()
-    job = runner.await_job(execution_id, timeout=float(timeout))
-    if job is None or not is_terminal(job.status):
-        return (
-            f"{initial_output}\n[timed out waiting {timeout}s — still running in the "
-            "background; the reply will still arrive automatically when finished.]"
-        )
-    try:
-        notices.consume(job)
-    except Exception:  # noqa: BLE001
-        _log.debug("inline reply notice consume skipped for %s", job.id, exc_info=True)
-    rendered = agent_result.render(job)
-    head = job.head_id or target_tip or ""
+    known_job = runner.get_job(execution_id)
+    if known_job is not None:
+        job = runner.await_job(execution_id, timeout=float(timeout))
+        if job is None or not is_terminal(job.status):
+            return (
+                f"{initial_output}\n[timed out waiting {timeout}s — still running in the "
+                "background; the reply will still arrive automatically when finished.]"
+            )
+        if (job.caller_session_id or job.parent_session_id) == sender_session_id:
+            try:
+                notices.consume(job)
+            except Exception:  # noqa: BLE001
+                _log.debug("inline reply notice consume skipped for %s", job.id, exc_info=True)
+        rendered = agent_result.render(job)
+        head = job.head_id or target_tip or ""
+        addr = f"{run_session}:{head}" if head else run_session
+        return f"[reply] execution_id={job.id} target={addr}\n{rendered}"
+
+    # Non-job foreground execution (steered via steer=True): wait for the
+    # target execution / foreground turn to settle, then read its latest reply.
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.conversation.peer_agents.addressing import (
+        _normalize_existing_target,
+        _session_meta,
+    )
+    from openprogram.runtime.conversation.run_control import is_turn_running
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES
+
+    deadline = time.monotonic() + float(timeout)
+    exec_store = default_store()
+    while True:
+        ex = exec_store.get_execution(execution_id)
+        done = (ex is None or ex.status in TERMINAL_EXECUTION_STATUSES) and not is_turn_running(run_session)
+        if done:
+            break
+        if time.monotonic() >= deadline:
+            return (
+                f"{initial_output}\n[timed out waiting {timeout}s — target turn is still running.]"
+            )
+        try:
+            from openprogram.host.cancellation import check_cancelled
+            check_cancelled()
+        except Exception:
+            break
+        time.sleep(0.1)
+
+    head = target_tip or ""
+    if head:
+        st, snapped = _normalize_existing_target(run_session, head)
+        if st == "ok" and isinstance(snapped, str):
+            head = snapped
+    if not head:
+        head = str((_session_meta(default_db(), run_session) or {}).get("head_id") or "")
+    reply_text = notices.tip_reply(run_session, head or None) or "(no text)"
     addr = f"{run_session}:{head}" if head else run_session
-    return f"[reply] execution_id={job.id} target={addr}\n{rendered}"
+    return f"[reply] execution_id={execution_id} target={addr}\n{reply_text}"
+
+
+def _closes_branch_or_session_cycle(run_session: str, branch_from: str) -> bool:
+    if closes_cycle(run_session, branch_from):
+        return True
+    if not branch_from:
+        return False
+    waiting = current_chain_ancestors()
+    if not waiting:
+        return False
+    from openprogram.runtime.conversation.peer_agents.addressing import (
+        _normalize_existing_target,
+    )
+    prefix = f"{run_session}:"
+    for entry in waiting:
+        if entry.startswith(prefix):
+            anc_node = entry[len(prefix):]
+            if anc_node:
+                st, snapped = _normalize_existing_target(run_session, anc_node)
+                if st == "ok" and snapped == branch_from:
+                    return True
+    return False
+
+
+def _is_own_running_foreground_branch(sid: str, branch_from: str) -> bool:
+    """True when a foreground turn on ``sid`` addresses its own running active branch."""
+    if not sid:
+        return False
+    if not branch_from:
+        return True
+    try:
+        from openprogram.runtime.conversation.run_control import is_turn_running
+        if not is_turn_running(sid):
+            return False
+        from openprogram.runtime.jobs.runner import _current_job_id
+        cur_job_id = _current_job_id.get()
+        if cur_job_id is not None:
+            from openprogram.runtime.jobs import get_runner
+            from openprogram.runtime.jobs.types import branch_nodes
+            cur_job = get_runner().get_job(cur_job_id)
+            if cur_job is not None and not cur_job.advance_head:
+                return branch_from in branch_nodes(cur_job)
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.conversation.peer_agents.addressing import _session_meta
+        current_head = (_session_meta(default_db(), sid) or {}).get("head_id")
+        return bool(current_head and branch_from == current_head)
+    except Exception:
+        return False
 
 
 def _send_message_impl(
@@ -212,15 +336,15 @@ def _send_message_impl(
     if status != "ok":
         return f"[send_message error] {payload}"
     run_session, branch_from = payload  # type: ignore[misc]
-    if run_session == sid and branch_from == aid:
+    if run_session == sid and (branch_from == aid or _is_own_running_foreground_branch(sid, branch_from)):
         return (
             "[send_message refused] target is your own current turn — "
             "that's a direct loop. Pick a different agent, or use the "
             "`agent` tool to start a new one."
         )
-    if run_session != sid and closes_cycle(run_session, branch_from):
-        # A→B→A: the conversation is already waiting on this chain, and
-        # its answer reaches it on its own (the hand-off's cycle rule).
+    if _closes_branch_or_session_cycle(run_session, branch_from):
+        # A→B→A (cross-session or same-session branch hop): the caller is
+        # already waiting on this chain, and its answer reaches it on its own.
         return (
             f"[send_message refused] {to!r} is already waiting on this chain of "
             "messages; your final reply goes back to it on its own. Answer "
@@ -230,20 +354,29 @@ def _send_message_impl(
         # Another conversation answers as its own Agent, as a handoff did.
         with contextlib.suppress(Exception):
             from openprogram.runtime.context.session_database import default_db
-            chosen_agent = (default_db().get_session(run_session) or {}).get("agent_id") or chosen_agent
+            from openprogram.runtime.conversation.peer_agents.addressing import _session_meta
+            chosen_agent = (_session_meta(default_db(), run_session) or {}).get("agent_id") or chosen_agent
 
     # A watch, not a message: one notice when the target goes idle.
     if notify_when_idle and not (message or "").strip():
         return _watch(sid, aid, parent_agent or chosen_agent, run_session, branch_from,
                       messages, generations, caller_authority)
+    if not (message or "").strip():
+        return (
+            "[send_message error] `message` is required — provide text to send, "
+            "or pass notify_when_idle=true with an empty message to watch until idle."
+        )
 
     if not claim_send(sid, agent_id=parent_agent):
         raise refusal.agent_budget("send_message", "sends this hour", max_sends_per_hour(agent_id=parent_agent),
                                    "wait, or finish the work here")
     from openprogram.runtime.conversation.peer_agents.dispatch import deliver
-    # Who waits on the message from here on: this chain's waiters and,
-    # across conversations, this one.
+    # Who waits on the message from here on: this chain's waiters, this branch
+    # anchor (for same-session branch cycle detection), and across sessions, sid.
     ancestors = [*current_chain_ancestors()]
+    branch_anc = f"{sid}:{aid}"
+    if branch_anc not in ancestors:
+        ancestors.append(branch_anc)
     if run_session != sid and sid not in ancestors:
         ancestors.append(sid)
     out = deliver(
@@ -255,11 +388,16 @@ def _send_message_impl(
     if out.startswith("[send_message error]") or out.startswith("[send_message] duplicate"):
         release_send(sid)
         return out
-    if wait_for_reply and (out.startswith("[delivered]") or out.startswith("[queued]")):
+    if wait_for_reply and (
+        out.startswith("[delivered]")
+        or out.startswith("[queued]")
+        or out.startswith("[steering]")
+    ):
         exec_id = _extract_execution_id(out)
         if exec_id:
             return _await_inline_reply(
                 exec_id, run_session, branch_from,
+                sender_session_id=sid,
                 timeout_seconds=timeout_seconds, initial_output=out,
             )
     return out
@@ -268,15 +406,17 @@ def _send_message_impl(
 def _watch(sid, aid, agent_id, run_session, branch_from, messages, generations, authority) -> str:
     from openprogram.runtime.conversation.peer_agents import inbox
     from openprogram.runtime.jobs import notices
-    address = f"{run_session}:{branch_from}"
-    if not inbox.target_busy(run_session, branch_from, sid):
-        reply = notices.tip_reply(run_session, branch_from) or "(no text)"
+    address = f"{run_session}:{branch_from}" if branch_from else run_session
+    tip = branch_from or None
+    if not inbox.target_busy(run_session, tip, sid):
+        reply = notices.tip_reply(run_session, tip) or "(no text)"
         # The sender has this reply now; a notice for the job that wrote it
         # would only repeat it.
-        notices.consume_reply(sid, run_session, branch_from)
+        if tip:
+            notices.consume_reply(sid, run_session, tip)
         return f"[idle] {address} is not running anything. Its latest reply:\n{reply}"
     if not notices.watch(
-        sender_session_id=sid, target_session_id=run_session, target_head_id=branch_from,
+        sender_session_id=sid, target_session_id=run_session, target_head_id=branch_from or "",
         label=target_label(run_session, branch_from, sid), agent_id=agent_id, chain_messages=messages,
         chain_generations=generations, authority=authority,
     ):

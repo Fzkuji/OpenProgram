@@ -166,21 +166,14 @@ const DICT = {
 
   // Sidebar secondary labels and actions
   "sidebar.refresh": { en: "Refresh", zh: "刷新" },
-  "sidebar.favorite_functions": { en: "Pinned", zh: "快捷入口" },
   "sidebar.show": { en: "Show", zh: "显示" },
   "sidebar.hide": { en: "Hide", zh: "隐藏" },
-  "sidebar.clear_all": { en: "Clear all", zh: "清空全部" },
   "sidebar.no_conversations": { en: "No conversations yet", zh: "暂无会话" },
   "sidebar.delete_chat": { en: "Delete chat", zh: "删除会话" },
-  "sidebar.delete_all_chats": { en: "Delete all chats", zh: "删除全部会话" },
   "sidebar.cancel": { en: "Cancel", zh: "取消" },
   "sidebar.delete": { en: "Delete", zh: "删除" },
   "sidebar.untitled": { en: "Untitled", zh: "未命名" },
   "sidebar.running": { en: "running", zh: "运行中" },
-  "sidebar.delete_all_irreversible": {
-    en: "This cannot be undone.",
-    zh: "此操作无法撤销。",
-  },
   // Conversation context menu + Recents filter
   "sidebar.auto_rename": { en: "Auto rename", zh: "自动命名" },
   "sidebar.rename": { en: "Rename", zh: "重命名" },

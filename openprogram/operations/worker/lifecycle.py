@@ -476,8 +476,24 @@ def _stop_process(pid: int) -> int:
         clear_stop_request()
 
 
+#: Graceful stop budget covering active-work drain, parallel daemon joins,
+#: uvicorn socket close, SessionStore/event_log flush, and bounded thread exit.
+STOP_GRACE_SECONDS = 20.0
+
+
+def _stop_grace_seconds() -> float:
+    raw_drain = os.environ.get("OPENPROGRAM_DRAIN_TIMEOUT_S", "").strip()
+    extra = 0.0
+    if raw_drain:
+        try:
+            extra = max(0.0, min(300.0, float(raw_drain)) - 3.0)
+        except ValueError:
+            extra = 0.0
+    return STOP_GRACE_SECONDS + extra
+
+
 def _await_stop(pid: int) -> int:
-    deadline = time.time() + 5.0
+    deadline = time.time() + _stop_grace_seconds()
     while time.time() < deadline:
         if not _process_alive(pid):
             print("Stopped.")
@@ -636,7 +652,7 @@ def _format_duration(seconds: float) -> str:
 
 
 def print_status(*, channel_status: Callable[[], list[dict]]) -> int:
-    """One-screen status report for the worker.
+    """One-screen status report for the worker; 1 when none runs.
 
     ``channel_status`` lists every channel account with its state; the CLI
     passes ``openprogram.interfaces.channels.list_status``.
@@ -656,7 +672,7 @@ def print_status(*, channel_status: Callable[[], list[dict]]) -> int:
         print()
         print("  Start it with:  openprogram")
         print("  Or install as a service (auto-start at login):  openprogram worker install")
-        return 0
+        return 1
 
 
     started = _worker_start_time(pid) if pid is not None else None

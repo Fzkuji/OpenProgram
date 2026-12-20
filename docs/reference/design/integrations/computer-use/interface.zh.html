@@ -7,7 +7,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">步骤落点</th><td>在一个点名元素或坐标的步骤执行前，<code translate="no">MacComputer.act</code> 先算出它落在哪里（元素的中心取自它的 <code translate="no">AXPosition</code> 和 <code translate="no">AXSize</code>，截图坐标则按窗口原点和缩放换算），调用 <code translate="no">native_window.note_action_point</code>，再等待 <code translate="no">CUE_LEAD_SECONDS</code>（0.15 秒），让光标先到。</td></tr>
+<tr><th scope="row">步骤落点</th><td>在一个点名元素或坐标的步骤执行前，<code translate="no">MacComputer.act</code> 先算出它落在哪里（元素的中心取自它的 <code translate="no">AXPosition</code> 和 <code translate="no">AXSize</code>，截图坐标则按窗口原点和缩放换算），调用 <code translate="no">native_window.note_action_point</code>，随即执行操作；光标动画可能比实际输入稍晚到达。</td></tr>
 <tr><th scope="row">坐标系</th><td>这个点以屏幕点为单位、原点在主显示器左上角，与 Electron 的坐标空间相同。</td></tr>
 <tr><th scope="row">帧</th><td>worker 把它作为 <code translate="no">native.action</code> 帧广播（<code translate="no">session_id</code>、<code translate="no">x</code>、<code translate="no">y</code>、<code translate="no">sequence</code>、<code translate="no">at</code>、<code translate="no">action</code>、<code translate="no">app_name</code>）；agentic 子进程通过与被操作窗口相同的父进程通道转发（<code translate="no">kind: "action"</code>）。</td></tr>
 <tr><th scope="row">Web 客户端</th><td>Web 客户端里 <code translate="no">native-window-store.ts</code> 在<strong>显示操作</strong>没有关闭时把帧交给 <code translate="no">openprogramDesktop.nativeActionCue</code>。</td></tr>
@@ -82,7 +82,7 @@
 <tr><th scope="row">隔离世界</th><td>两者运行在同一 isolated world（<code translate="no">apps/desktop/main/web-views/web-views.js</code> 中的 <code translate="no">PICKER_WORLD</code>），共享取消钩子，一个模式会结束另一个。</td></tr>
 <tr><th scope="row">框选遮罩</th><td><code translate="no">capturePage</code> 取矩形前先移除区域遮罩并绘制两帧，按页面缩放换算。</td></tr>
 <tr><th scope="row">送达</th><td>文件经 <code translate="no">lib/chat/composer-inbox.ts</code> 到达目标对话：显示该对话的输入框把它当作拖入文件，否则一直等到有输入框显示。</td></tr>
-<tr><th scope="row">@ 菜单</th><td>输入框的 <code translate="no">@</code> 菜单在文件之前列出这个会话 Resources 里的全部网页、标签页里的其他应用窗口和正在运行的应用（<code translate="no">attach/mention/mention-sources.ts</code>）。标签页写成指向其地址的 markdown 链接，应用写成名称加 bundle id，窗口写成够到它的调用参数（<code translate="no">target "app", app "Notes", window_id 812</code>），所以「这个标签页」不用模型去猜。</td></tr>
+<tr><th scope="row">@ 菜单</th><td>输入框的 <code translate="no">@</code> 菜单在文件之前列出这个会话 Resources 里的全部网页、标签页里的其他应用窗口和正在运行的应用（<code translate="no">attach/mention/mention-sources.ts</code>）。标签页写成指向其地址的 markdown 链接，应用写成名称加 bundle id，窗口写成够到它的调用参数（<code translate="no">type="window", app="Notes", title="812"</code>），所以「这个标签页」不用模型去猜。</td></tr>
 <tr><th scope="row">正在运行的应用</th><td><code translate="no">@</code> 菜单里正在运行的应用来自带 <code translate="no">running: true</code> 的 <code translate="no">computer_use_apps</code>，它列出被拒应用之外的常规应用，页面里缓存十秒。</td></tr>
 </tbody>
 </table>

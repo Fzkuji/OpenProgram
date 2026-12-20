@@ -30,6 +30,7 @@ import time
 from typing import Any
 
 from . import catalog
+from . import page_actions as pa
 from .extension import Lost, Unavailable
 from .script_page import ScriptError, ScriptPage, Unsupported
 
@@ -108,17 +109,20 @@ _LIST = r"""
   if (!s.running()) return "[]";
   const out = [];
   const ids = s.windows.id();
+  let seenDocWindow = false;
   for (let w = 0; w < ids.length; w++) {
     const win = s.windows.byId(ids[w]);
     let urls, names;
     try { urls = win.tabs.url(); names = win.tabs.name(); } catch (e) { continue; }
     if (!urls || !urls.length) continue;
+    const isFrontDoc = !seenDocWindow;
+    seenDocWindow = true;
     let current = 0, bounds = null;
     try { current = win.currentTab.index(); } catch (e) {}
     try { bounds = win.bounds(); } catch (e) {}
     for (let i = 0; i < urls.length; i++)
       out.push({window: ids[w], index: i + 1, url: urls[i] || "", title: names[i] || "", visible: i + 1 === current,
-                front: w === 0, bounds});
+                front: isFrontDoc, bounds});
   }
   return JSON.stringify(out);
 })()
@@ -159,7 +163,8 @@ def run_script(window: int, index: int, expression: str, token: str, seconds: fl
 
 
 def navigate_script(window: int, index: int, url: str) -> str:
-    return f"(() => {{ {_tab(window, index)}.url = {json.dumps(url)}; return \"ok\"; }})()"
+    checked_url = pa.user_browser_url(url, "navigate")
+    return f"(() => {{ {_tab(window, index)}.url = {json.dumps(checked_url)}; return \"ok\"; }})()"
 
 
 def close_script(window: int, index: int) -> str:
@@ -167,21 +172,31 @@ def close_script(window: int, index: int) -> str:
 
 
 def create_script(url: str, visible: bool) -> str:
-    """AppleScript that opens ``url``: in a new tab of the front window, made its front tab (``visible``), or
-    in a window of its own, which Safari opens behind the application in front. Prints "<window id> <tab>"."""
-    address = applescript_string(url)
+    """AppleScript that opens ``url``: in a new tab of the front document window, made its front tab (``visible``),
+    or in a window of its own, which Safari opens behind the application in front. Prints "<window id> <tab>"."""
+    checked_url = pa.user_browser_url(url, "create_tab")
+    address = applescript_string(checked_url)
     if visible:
-        return ("tell application \"Safari\"\n"
-                "  if (count of windows) is 0 then make new document\n"
-                "  tell front window\n"
-                f"    set current tab to (make new tab at end of tabs with properties {{URL:{address}}})\n"
-                "    return ((id as text) & \" \" & ((count of tabs) as text))\n"
-                "  end tell\n"
-                "end tell")
-    return ("tell application \"Safari\"\n"
-            f"  make new document with properties {{URL:{address}}}\n"
-            "  return ((id of front window as text) & \" 1\")\n"
-            "end tell")
+        return (
+            'tell application "Safari"\n'
+            '  if (count of (windows whose document is not missing value)) is 0 then\n'
+            f'    make new document with properties {{URL:{address}}}\n'
+            '    set docWindow to first window whose document is not missing value\n'
+            '    return ((id of docWindow as text) & " 1")\n'
+            '  end if\n'
+            '  tell (first window whose document is not missing value)\n'
+            f'    set current tab to (make new tab at end of tabs with properties {{URL:{address}}})\n'
+            '    return ((id as text) & " " & ((count of tabs) as text))\n'
+            '  end tell\n'
+            'end tell'
+        )
+    return (
+        'tell application "Safari"\n'
+        f'  make new document with properties {{URL:{address}}}\n'
+        '  set docWindow to first window whose document is not missing value\n'
+        '  return ((id of docWindow as text) & " 1")\n'
+        'end tell'
+    )
 
 
 # -- tab keys -------------------------------------------------------------------------
@@ -271,7 +286,11 @@ class SafariBrowser(ScriptPage):
         with _lock:
             chosen = _selected.get(self.session)
             if chosen not in {row["key"] for row in rows}:
-                front = next((row for row in rows if row.get("front") and row.get("visible")), None)
+                front = (
+                    next((row for row in rows if row.get("front") and row.get("visible")), None)
+                    or next((row for row in rows if row.get("visible")), None)
+                    or (rows[0] if rows else None)
+                )
                 chosen = front["key"] if front else ""
                 _selected[self.session] = chosen
         return [{"key": row["key"], "url": row["url"], "title": row["title"], "current": row["key"] == chosen}

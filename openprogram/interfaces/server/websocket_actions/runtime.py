@@ -339,15 +339,17 @@ def _cluster_wait_allowed_for_ws_actor(
     from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 
     c_sess = str(meta.get("session_id") or "")
-    if bound_session is not None and c_sess != bound_session:
+    req = meta.get("request") if isinstance(meta.get("request"), dict) else {}
+    asked_in = str(req.get("asked_in_session") or "")
+    allowed_sessions = {s for s in (c_sess, asked_in) if s}
+    if bound_session is not None and bound_session not in allowed_sessions:
         return False
     if not isinstance(actor, dict) or not actor:
         return False
     session_ids = actor.get("session_ids")
     if isinstance(session_ids, (list, tuple, set, frozenset)) and session_ids:
-        if not c_sess or c_sess not in {str(s) for s in session_ids}:
+        if not (allowed_sessions & {str(s) for s in session_ids}):
             return False
-    req = meta.get("request") if isinstance(meta.get("request"), dict) else {}
     c_ws = str(meta.get("workspace_id") or req.get("workspace_id") or "")
     project_ids = actor.get("project_ids")
     if isinstance(project_ids, (list, tuple, set, frozenset)) and project_ids:
@@ -366,6 +368,7 @@ def _cluster_wait_allowed_for_ws_actor(
 
 async def _handle_execution_control(ws, cmd: dict, operation: str) -> None:
     """Submit an exact durable runtime command; drivers never see WS input."""
+    from openprogram.interfaces.server.routes.execution.lifecycle import _resolve_wait_conversation_session
     from openprogram.interfaces.server.websocket_actions.chat.attachments import prepare_steer_payload
 
     scope = getattr(ws, "scope", None)
@@ -374,14 +377,26 @@ async def _handle_execution_control(ws, cmd: dict, operation: str) -> None:
     raw_authority = state.get("authority") if isinstance(state, dict) else None
     eff_bound_session = bound_session if isinstance(bound_session, str) else None
     actor = _trusted_runtime_actor(ws)
-    command, execution = await submit_execution_control(
+    clean_cmd, conv_session_id, mismatch = await asyncio.to_thread(
+        _resolve_wait_conversation_session,
         cmd,
         operation,
-        actor=actor,
-        bound_session=eff_bound_session,
-        surface="ws",
-        prepare_steer=prepare_steer_payload,
+        eff_bound_session,
+        None,
     )
+    if mismatch:
+        command = _rejected_command(clean_cmd, "not_found")
+        execution: Any = {"execution_id": clean_cmd.get("execution_id") or "", "status_version": None}
+    else:
+        command, execution = await submit_execution_control(
+            clean_cmd,
+            operation,
+            actor=actor,
+            bound_session=eff_bound_session,
+            surface="ws",
+            conversation_session_id=conv_session_id,
+            prepare_steer=prepare_steer_payload,
+        )
     if operation in {"wait_answer", "wait_decline"}:
         cmd_dict = command.to_dict() if hasattr(command, "to_dict") else dict(command)
         if cmd_dict.get("status") == "rejected" and cmd_dict.get("rejection_code") == "not_found":
@@ -410,14 +425,20 @@ async def _handle_execution_control(ws, cmd: dict, operation: str) -> None:
                         ):
                             command = rejected_command(cmd, "forbidden")
                         elif owner_worker and owner_worker != bridge.worker_id:
+                            c_sess = str((cwait or {}).get("session_id") or "")
+                            forward_bound = (
+                                c_sess
+                                if eff_bound_session is not None and c_sess and eff_bound_session != c_sess
+                                else eff_bound_session
+                            )
                             try:
                                 forwarded = await asyncio.to_thread(
                                     bridge.forward_wait_resolution,
                                     wait_id,
                                     action=operation,
-                                    payload=dict(cmd),
+                                    payload=dict(clean_cmd),
                                     actor=actor,
-                                    bound_session=eff_bound_session,
+                                    bound_session=forward_bound,
                                 )
                                 if isinstance(forwarded, dict) and isinstance(forwarded.get("command"), dict):
                                     command = forwarded["command"]

@@ -11,7 +11,9 @@ page's focus.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+from urllib.parse import urlsplit
 
 MOUSE_BUTTONS = ("left", "right", "middle")
 DIRECTIONS = ("down", "up", "right", "left")
@@ -174,6 +176,32 @@ def paste_payload(arguments: dict[str, Any]) -> dict[str, str]:
     return {"text": _strip_tags(text), "html": text}
 
 
+def user_browser_url(raw: Any, action: str = "navigate") -> str:
+    """Validate a URL for user-browser ``navigate`` / ``create_tab``: require ``http://`` or ``https://``."""
+    text = str(raw or "").strip() if raw is not None and not isinstance(raw, bool) else ""
+    if not text:
+        raise ActionError("url_required", f"{action} needs url")
+    if any(ord(ch) < 0x20 for ch in text):
+        raise ActionError(
+            "unsupported_url",
+            f'{action} requires an http:// or https:// URL; use action="evaluate" for page JavaScript.',
+        )
+    parsed = urlsplit(text)
+    scheme = parsed.scheme.lower()
+    if scheme in {"javascript", "vbscript", "data"} or text.lower().startswith(("javascript:", "vbscript:", "data:")):
+        raise ActionError(
+            "unsupported_url",
+            f'{action} does not accept {scheme or "script"}: URLs; require http:// or https:// and use '
+            'action="evaluate" for page JavaScript.',
+        )
+    if scheme not in {"http", "https"} or not parsed.netloc:
+        raise ActionError(
+            "unsupported_url",
+            f'{action} requires an http:// or https:// URL; use action="evaluate" for page JavaScript.',
+        )
+    return text
+
+
 _FUNCTION_START = None
 
 # How long a script's promise may take to settle; one that never settles would hold the tab.
@@ -184,7 +212,7 @@ SCRIPT_SECONDS = 30
 # as a console runs it (``_CONSOLE_RUN``), and a promise it returns is given SCRIPT_SECONDS.
 _SCRIPT_RUNNER = r"""(element) => {
   const run = __RUN__;
-  const value = run(element);
+  const value = run(element ?? undefined);
   if (!value || typeof value.then !== "function") return value;
   let timer;
   const limit = new Promise((_, reject) => {
@@ -215,10 +243,159 @@ _CONSOLE_RUN = r"""() => {
   }"""
 
 
+def _skip_js_ws_and_comments(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n:
+        ch = text[pos]
+        if ch.isspace():
+            pos += 1
+        elif text.startswith("//", pos):
+            nl = text.find("\n", pos + 2)
+            pos = n if nl < 0 else nl + 1
+        elif text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                return n
+            pos = end + 2
+        else:
+            break
+    return pos
+
+
+def _skip_js_string(text: str, pos: int) -> int | None:
+    quote = text[pos]
+    n = len(text)
+    pos += 1
+    while pos < n:
+        ch = text[pos]
+        if ch == "\\":
+            pos += 2
+            continue
+        if quote == "`" and text.startswith("${", pos):
+            end = _scan_js_balanced(text, pos + 1, "{", "}")
+            if end is None:
+                return None
+            pos = end
+            continue
+        if ch == quote:
+            return pos + 1
+        pos += 1
+    return None
+
+
+def _scan_js_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int | None:
+    if pos >= len(text) or text[pos] != open_ch:
+        return None
+    depth = 0
+    n = len(text)
+    while pos < n:
+        ch = text[pos]
+        if ch in ("'", '"', "`"):
+            nxt = _skip_js_string(text, pos)
+            if nxt is None:
+                return None
+            pos = nxt
+            continue
+        if text.startswith("//", pos):
+            nl = text.find("\n", pos + 2)
+            pos = n if nl < 0 else nl + 1
+            continue
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                return None
+            pos = end + 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return pos + 1
+        pos += 1
+    return None
+
+
+def _is_single_js_function(script: str) -> bool:
+    """True only when ``script`` as a whole is a single JS function or arrow-function expression."""
+    pos = _skip_js_ws_and_comments(script, 0)
+    async_match = re.match(r"async(?![\w$])", script[pos:])
+    if async_match:
+        after_async = _skip_js_ws_and_comments(script, pos + async_match.end())
+        if after_async < len(script) and not script.startswith("=>", after_async):
+            # Might be `async function ...`, `async (...) => ...`, or `async x => ...`
+            if (
+                re.match(r"function(?![\w$])", script[after_async:])
+                or script[after_async] == "("
+                or re.match(r"[A-Za-z_$][\w$]*", script[after_async:])
+            ):
+                pos = after_async
+    fn_match = re.match(r"function(?![\w$])", script[pos:])
+    if fn_match:
+        pos = _skip_js_ws_and_comments(script, pos + fn_match.end())
+        if pos < len(script) and script[pos] == "*":
+            pos = _skip_js_ws_and_comments(script, pos + 1)
+        ident = re.match(r"[A-Za-z_$][\w$]*", script[pos:])
+        if ident:
+            pos = _skip_js_ws_and_comments(script, pos + ident.end())
+        end_params = _scan_js_balanced(script, pos, "(", ")")
+        if end_params is None:
+            return False
+        pos = _skip_js_ws_and_comments(script, end_params)
+        end_body = _scan_js_balanced(script, pos, "{", "}")
+        if end_body is None:
+            return False
+        return _skip_js_ws_and_comments(script, end_body) == len(script)
+
+    # Arrow function: `(params...) => body` or `ident => body`
+    if pos < len(script) and script[pos] == "(":
+        end_params = _scan_js_balanced(script, pos, "(", ")")
+        if end_params is None:
+            return False
+        pos = _skip_js_ws_and_comments(script, end_params)
+    else:
+        ident = re.match(r"[A-Za-z_$][\w$]*", script[pos:])
+        if not ident:
+            return False
+        pos = _skip_js_ws_and_comments(script, pos + ident.end())
+    if not script.startswith("=>", pos):
+        return False
+    pos = _skip_js_ws_and_comments(script, pos + 2)
+    if pos >= len(script):
+        return False
+    if script[pos] == "{":
+        end_body = _scan_js_balanced(script, pos, "{", "}")
+        if end_body is None:
+            return False
+        return _skip_js_ws_and_comments(script, end_body) == len(script)
+    # Concise expression body: ensure no top-level `;` splits multiple statements.
+    n = len(script)
+    while pos < n:
+        ch = script[pos]
+        if ch in ("'", '"', "`"):
+            nxt = _skip_js_string(script, pos)
+            if nxt is None:
+                return False
+            pos = nxt
+            continue
+        if text_comment := (script.startswith("//", pos) or script.startswith("/*", pos)):
+            pos = _skip_js_ws_and_comments(script, pos)
+            continue
+        if ch in "([{":
+            close_ch = { "(": ")", "[": "]", "{": "}" }[ch]
+            nxt = _scan_js_balanced(script, pos, ch, close_ch)
+            if nxt is None:
+                return False
+            pos = nxt
+            continue
+        if ch == ";":
+            return False
+        pos += 1
+    return True
+
+
 def evaluate_source(arguments: dict[str, Any]) -> str:
     """``script`` as a function the page can call: a function is called, anything else runs as in a console."""
-    import re
-    global _FUNCTION_START
     script = arguments.get("script")
     if not isinstance(script, str) or not script.strip():
         raise ActionError("script_required", "evaluate needs script: an expression, statements or a function such as "
@@ -226,9 +403,7 @@ def evaluate_source(arguments: dict[str, Any]) -> str:
     script = script.strip()
     if len(script) > MAX_SCRIPT_CHARS:
         raise ActionError("script_too_long", f"script is limited to {MAX_SCRIPT_CHARS} characters")
-    if _FUNCTION_START is None:
-        _FUNCTION_START = re.compile(r"^(async\s+)?(function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)")
-    run = f"({script}\n)" if _FUNCTION_START.match(script) else _CONSOLE_RUN.replace("__SCRIPT__", json.dumps(script))
+    run = f"({script}\n)" if _is_single_js_function(script) else _CONSOLE_RUN.replace("__SCRIPT__", json.dumps(script))
     return _SCRIPT_RUNNER.replace("__RUN__", run).replace("__SECONDS__", str(SCRIPT_SECONDS))
 
 
@@ -504,5 +679,5 @@ __all__ = [
     "AT_POINT", "CENTER_SCRIPT", "CHECK_SCRIPT", "DRAG_SCRIPT", "FILE_DROP_SCRIPT", "HOLD_SCRIPT", "ActionError", "EVALUATE_ACTION", "FIELD_KIND_SCRIPT", "HOVER_SCRIPT", "INSERT_TEXT_SCRIPT", "MAX_RESULT_CHARS",
     "MAX_SCRIPT_CHARS", "PAGE_SHARE", "PASTE_SCRIPT", "POINTER_SCRIPT", "SCROLL_SCRIPT", "bound_call", "checked",
     "click_options", "evaluate_source", "evaluation_text", "find_lines", "modifiers", "mouse_options",
-    "option_values", "paste_payload", "scroll_delta",
+    "option_values", "paste_payload", "scroll_delta", "user_browser_url",
 ]

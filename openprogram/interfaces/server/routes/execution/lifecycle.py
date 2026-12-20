@@ -100,6 +100,68 @@ def _actor_and_session(request: Request):
     return actor, bound_session if isinstance(bound_session, str) else None
 
 
+_actor_and_bound_session = _actor_and_session
+
+
+def _resolve_wait_conversation_session(
+    cmd: dict,
+    operation: str,
+    bound_session: str | None,
+    explicit_conversation_session_id: str | None = None,
+) -> tuple[dict, str | None, bool]:
+    """Resolve ``conversation_session_id`` for execution control commands.
+
+    Returns ``(clean_cmd, conversation_session_id, mismatch)``. When a
+    session-bound client answers or declines a wait whose ``asked_in_session``
+    matches ``bound_session``, ``conversation_session_id`` is set to
+    ``bound_session`` so ``submit_execution_control`` authorizes through the
+    caller conversation.
+    """
+    clean_cmd = cmd
+    inline_conv = None
+    if isinstance(cmd, dict) and "conversation_session_id" in cmd and "execution_id" in cmd:
+        raw_conv = cmd.get("conversation_session_id")
+        if raw_conv is None or isinstance(raw_conv, str):
+            inline_conv = raw_conv.strip() if isinstance(raw_conv, str) and raw_conv.strip() else None
+            clean_cmd = {k: v for k, v in cmd.items() if k != "conversation_session_id"}
+    requested = explicit_conversation_session_id or inline_conv
+    if bound_session is not None and requested is not None and requested != bound_session:
+        return clean_cmd, None, True
+
+    if operation in {"wait_answer", "wait_decline"}:
+        payload = clean_cmd.get("payload") if isinstance(clean_cmd, dict) else None
+        wait_id = payload.get("wait_id") if isinstance(payload, dict) else None
+        execution_id = clean_cmd.get("execution_id") if isinstance(clean_cmd, dict) else None
+        if isinstance(wait_id, str) and wait_id:
+            try:
+                from openprogram.runtime.execution import default_store
+                from openprogram.runtime.execution.waits import DurableWaitStore
+
+                store = default_store()
+                wait = DurableWaitStore(store).get_wait(wait_id)
+                if wait is not None and (not execution_id or wait.execution_id == execution_id):
+                    asked_in = (wait.request or {}).get("asked_in_session")
+                    if isinstance(asked_in, str) and asked_in:
+                        if bound_session is not None:
+                            if asked_in == bound_session:
+                                return clean_cmd, bound_session, False
+                            return clean_cmd, None, False
+                        if requested:
+                            return clean_cmd, requested, False
+                        execution = store.get_execution(wait.execution_id)
+                        if execution is not None and execution.session_id != asked_in:
+                            from openprogram.runtime.execution.conversation_scope import in_conversation
+
+                            if in_conversation(store, asked_in, execution):
+                                return clean_cmd, asked_in, False
+            except Exception:  # noqa: BLE001
+                _log.debug("wait conversation scope lookup failed for %s", wait_id, exc_info=True)
+
+    if bound_session is not None:
+        return clean_cmd, (bound_session if requested == bound_session else None), False
+    return clean_cmd, requested, False
+
+
 def _authorize_read(actor, bound_session, execution, action: str, conversation_session_id: str | None = None) -> bool:
     from openprogram.runtime.execution.authorization import ExecutionAuthorizationError, authorize_execution_action
     from openprogram.runtime.execution.projections.public import project_id_for_session
@@ -212,19 +274,33 @@ def register(app):
     async def _command(request: Request, body: dict, operation: str):
         payload = body or {}
         from openprogram.runtime.execution.control.submission import (
+            rejected_command,
             submit_execution_control,
         )
         from openprogram.interfaces.server.websocket_actions.chat.attachments import prepare_steer_payload
 
         actor, bound_session = _actor_and_session(request)
-        command, execution = await submit_execution_control(
+        explicit_conv = request.query_params.get("conversation_session_id")
+        clean_payload, conv_session_id, mismatch = await asyncio.to_thread(
+            _resolve_wait_conversation_session,
             payload,
             operation,
-            actor=actor,
-            bound_session=bound_session,
-            surface="rest",
-            prepare_steer=prepare_steer_payload,
+            bound_session,
+            explicit_conv.strip() if isinstance(explicit_conv, str) and explicit_conv.strip() else None,
         )
+        if mismatch:
+            command = rejected_command(clean_payload, "not_found")
+            execution = {"execution_id": clean_payload.get("execution_id") or "", "status_version": None}
+        else:
+            command, execution = await submit_execution_control(
+                clean_payload,
+                operation,
+                actor=actor,
+                bound_session=bound_session,
+                surface="rest",
+                conversation_session_id=conv_session_id,
+                prepare_steer=prepare_steer_payload,
+            )
         command_data = command.to_dict() if hasattr(command, "to_dict") else dict(command)
         has_public_snapshot = hasattr(execution, "execution_id")
         update = {
@@ -811,3 +887,7 @@ def register(app):
     @app.post("/api/executions/{execution_id}/fork-live", openapi_extra=_openapi_body(LiveForkRequest))
     async def api_executions_fork_live_alias(execution_id: str, request: Request):
         return await _handle_fork_live(execution_id, request)
+
+    from openprogram.interfaces.server.routes import sessions as _sessions_routes
+
+    _sessions_routes.register(app)

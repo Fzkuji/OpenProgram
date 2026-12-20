@@ -173,23 +173,51 @@ def test_reading_a_lot_and_printing_too_much_do_not_stop_the_interpreter(interpr
     assert code.run("print(kept, total)", app, {"app": "Numbers"}, "s").text == "7 1000000"
 
 
-def test_code_past_its_time_says_so_and_settles_the_step_it_was_in(interpreter):
+def test_code_past_its_time_says_so_and_settles_the_step_it_was_in(interpreter, monkeypatch):
     import threading
+    from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox import runner as runner_mod
     targets, answers, effects = interpreter
-    release = threading.Event()
 
-    def slow(subject, steps, call):
-        release.wait(5)
+    # (a) A step returning within the post-deadline grace window settles as uncertain,
+    #     reports partial progress/output, and preserves the interpreter and its variables.
+    release_short = threading.Event()
+
+    def slow_within_grace(subject, steps, call):
+        release_short.wait(0.8)
         return ToolReturn(text="late")
-    answers["act"] = slow
+
+    answers["act"] = slow_within_grace
     try:
-        result = code.run("print('completed earlier work')\nawait cu.click(element=3)", targets["app"],
-                          {"app": "Numbers"}, "s", timeout=1)
+        result = code.run("kept = 'yes'\nprint('completed earlier work')\nawait cu.click(element=3)",
+                          targets["app"], {"app": "Numbers"}, "s", timeout=0.3)
     finally:
-        release.set()
-    assert result.is_error and "ran longer than its 1 seconds" in result.text
-    assert "may or may not have been applied" in result.text and "starts again" in result.text
+        release_short.set()
+    assert result.is_error and "ran longer than its 0.3 seconds" in result.text
+    assert "may or may not have been applied" in result.text
+    assert "kept for the next code call" in result.text
     assert "Output collected before stopping:\ncompleted earlier work" in result.text
+    assert effects.list_unresolved("exec") == []
+    answers.clear()
+    followup = code.run("print(kept)", targets["app"], {"app": "Numbers"}, "s")
+    assert not followup.is_error and followup.text == "yes"
+
+    # (b) A step stuck past the grace window tears down the interpreter and reports "starts again".
+    monkeypatch.setattr(runner_mod, "_RPC_DRAIN_SECONDS", 0.3)
+    release_stuck = threading.Event()
+
+    def stuck_past_grace(subject, steps, call):
+        release_stuck.wait(5)
+        return ToolReturn(text="too late")
+
+    answers["act"] = stuck_past_grace
+    try:
+        hard = code.run("print('before stuck step')\nawait cu.click(element=3)",
+                        targets["app"], {"app": "Numbers"}, "s", timeout=0.2)
+    finally:
+        release_stuck.set()
+    assert hard.is_error and "ran longer than its 0.2 seconds" in hard.text
+    assert "may or may not have been applied" in hard.text and "starts again" in hard.text
+    assert "Output collected before stopping:\nbefore stuck step" in hard.text
     assert effects.list_unresolved("exec") == []
 
 

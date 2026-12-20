@@ -52,10 +52,16 @@ test("a point is covered only inside a window in front", () => {
   assert.equal(coveredPoint([], 150, 80), false);
 });
 
-test("the cursor hides while its point is under another window and shows where the window shows", async () => {
+test("the cursor hides while its point is under another window, including mid-flight Bezier glide frames, and shows where the window shows", async () => {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  const rafQueue = [];
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevNow = globalThis.performance.now;
+  let fakeNow = 1000;
+  globalThis.performance.now = () => fakeNow;
+  globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
   const base = { margin: 32, width: 564, height: 364, appName: "Calculator", buttons: null, reducedMotion: true };
   try {
     await act(async () => root.render(createElement(ControlPage)));
@@ -69,7 +75,25 @@ test("the cursor hides while its point is under another window and shows where t
     // The next step goes to a part of the window that still shows.
     await act(async () => push({ ...base, occluders: [[0, 0, 200, 200]], cursor: { x: 400, y: 250, action: "click", seq: 2 } }));
     assert.equal(cursor.style.opacity, "1");
+
+    // Bezier glide (reducedMotion: false) from uncovered (20, 150) across middle occluder [180, 0, 200, 364] to uncovered (460, 150).
+    await act(async () => push({ ...base, reducedMotion: true, occluders: [[180, 0, 200, 364]], cursor: { x: 20, y: 150, action: "click", seq: 10 } }));
+    assert.equal(cursor.style.opacity, "1");
+
+    rafQueue.length = 0;
+    await act(async () => push({ ...base, reducedMotion: false, occluders: [[180, 0, 200, 364]], cursor: { x: 460, y: 150, action: "click", seq: 11 } }));
+    assert.equal(rafQueue.length, 1);
+    // Mid-flight (50% of duration ~ 1250ms): interpolated point sits inside [180, 380] x [0, 364], so opacity MUST be 0!
+    const midStep = rafQueue.shift();
+    await act(async () => midStep(1250));
+    assert.equal(cursor.style.opacity, "0", "mid-flight cursor under occluder must hide");
+    // Final frame (2000ms): lands at uncovered target (492, 182), so opacity returns to 1!
+    const endStep = rafQueue.shift();
+    await act(async () => endStep(2000));
+    assert.equal(cursor.style.opacity, "1", "landed cursor outside occluder is visible again");
   } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.performance.now = prevNow;
     await act(async () => root.unmount());
     host.remove();
   }

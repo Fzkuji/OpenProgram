@@ -1,6 +1,8 @@
 """Explicit stable-Release or source-checkout upgrades."""
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
 import importlib.metadata
 import json
@@ -14,7 +16,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
-
+from openprogram.interfaces.cli import terminal
 from openprogram.state.user.update_channels import CHANNELS, CONFIG_KEY, DEFAULT_CHANNEL
 
 _log = logging.getLogger(__name__)
@@ -179,6 +181,8 @@ def run_managed_release_upgrade(
         if check_only or not status["update_available"]:
             if as_json:
                 print(json.dumps({"ok": True, **status, "dry_run": dry_run}, indent=2))
+            elif not check_only and terminal.is_tty(sys.stdout):
+                terminal.say("done", f"{status['current_version']} is the latest version.")
             else:
                 print(f"  current        {status['current_version']}")
                 print(f"  latest         {status['latest_version']}")
@@ -398,13 +402,38 @@ def _changed_files(root: Path, old: str, new: str) -> list[str]:
 # ------------------------------------------------------------- step chain
 
 
-class _Steps:
-    """Collects ``{name, ok, detail, duration_s}`` in order, printing live."""
+#: The steps as a person reads them, in order.
+_STEP_NAMES = {
+    "preflight": "Look for new code", "checkout": "Get the new code", "deps": "Install what changed",
+    "build": "Build", "probe": "Try it in a copy", "restart": "Restart", "verify": "Check the running one",
+}
 
-    def __init__(self, quiet: bool, sentinel: Optional[dict] = None):
+
+class _Steps:
+    """Collects ``{name, ok, detail, duration_s}`` in order, printing live.
+
+    On a person's terminal all the steps stand there from the start and are
+    ticked in place; elsewhere each prints its line as it ends."""
+
+    def __init__(self, quiet: bool, sentinel: Optional[dict] = None, *, planned: tuple[str, ...] = ()):
         self.rows: list[dict] = []
         self.quiet = quiet
         self.sentinel = sentinel
+        self.planned = planned
+        self.live: Any = None
+        if planned and not quiet and terminal.can_animate(sys.stdout):
+            self.live = terminal.Steps([_STEP_NAMES[name] for name in planned])
+            self.live.__enter__()
+            self.live.start(_STEP_NAMES[planned[0]])
+
+    def close(self, ok: bool, detail: str = "") -> None:
+        if self.live is not None:
+            if ok and self.live.current:  # it was next, and was not needed
+                self.live.state.pop(self.live.current)
+                self.live.current = ""
+            self.live.finish(ok, detail)
+            self.live.__exit__()
+            self.live = None
 
     def record(self, name: str, ok: bool, detail: str, started: float) -> None:
         row = {
@@ -414,7 +443,12 @@ class _Steps:
             "duration_s": round(time.monotonic() - started, 3),
         }
         self.rows.append(row)
-        if not self.quiet:
+        if self.live is not None:
+            self.live.end(_STEP_NAMES[name], ok, detail, seconds=row["duration_s"])
+            after = self.planned[self.planned.index(name) + 1:]
+            if ok and after:
+                self.live.start(_STEP_NAMES[after[0]])
+        elif not self.quiet:
             mark = "OK  " if ok else "FAIL"
             print(f"  [{mark}] {name:<10} {detail}")
         if self.sentinel is not None:
@@ -518,16 +552,21 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         "from_sha": "", "to_sha": "", "reason": "",
     }
     # A dry run reports a plan; it writes nothing anywhere, sentinel included.
-    steps = _Steps(quiet=as_json, sentinel=None if dry_run else result)
+    planned = tuple(step for step in _STEP_NAMES if not (no_restart and step in ("restart", "verify")))
+    steps = _Steps(quiet=as_json, sentinel=None if dry_run else result, planned=() if dry_run else planned)
     result["steps"] = steps.rows
+    in_place, began = steps.live is not None, time.monotonic()
 
-    def finish(ok: bool, reason: str = "") -> int:
+    def finish(ok: bool, reason: str = "", detail: str = "") -> int:
+        steps.close(ok)
         result["ok"] = ok
         result["reason"] = reason
         if not dry_run:
             _write_sentinel({**result, "current_step": "done"})
         if as_json:
             print(json.dumps(result, indent=2))
+        elif in_place:
+            _tell_result(result, detail, terminal.clock(time.monotonic() - began))
         elif reason and not ok:
             print(f"\nupgrade failed: {reason}")
         return 0 if ok else 1
@@ -645,9 +684,12 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         # 6. restart — the existing worker restart, unchanged.
         started = time.monotonic()
         from openprogram.operations import worker as _worker
-        rc = _worker.restart_worker()
+        said = io.StringIO()
+        # What it prints would break the list of steps; a failure tells it.
+        with contextlib.redirect_stdout(said) if in_place else contextlib.nullcontext():
+            rc = _worker.restart_worker()
         if rc != 0:
-            raise UpgradeError("restart-failed", f"restart exited {rc}")
+            raise UpgradeError("restart-failed", f"restart exited {rc}\n{said.getvalue()}".strip())
         steps.record("restart", True, "worker restarted", started)
 
         # 7. verify — the real instance must report the new sha.
@@ -661,21 +703,44 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         )
         steps.record("verify", ok, detail, started)
         if not ok:
-            if not as_json:
+            if not as_json and not in_place:
                 print("\nThe restarted instance is not serving the new code. "
                       "Roll back manually with:")
                 print(f"  git -C {root} checkout {current} && openprogram restart")
             result["reason"] = "verify-failed"
-            return finish(False, "verify-failed")
+            return finish(False, "verify-failed", "The restarted instance is not serving the new code. "
+                          f"Roll back with: git -C {root} checkout {current} && openprogram restart")
 
-        if not as_json:
+        if not as_json and not in_place:
             print(f"\nupgraded to {target[:12]} ({name}).")
         return finish(True, "")
 
     except UpgradeError as e:
-        if not as_json:
+        if not as_json and not in_place:
             print(f"  [FAIL] {e.reason}: {e.detail}")
-        return finish(False, e.reason)
+        return finish(False, e.reason, e.detail)
+    except BaseException:
+        steps.close(False, "stopped")
+        raise
+
+
+def _tell_result(result: dict, detail: str, took: str) -> None:
+    """The closing lines under the steps that were ticked in place."""
+    before, after = result["from_sha"][:12], result["to_sha"][:12]
+    print()
+    if result["reason"] == "already-up-to-date":
+        terminal.say("done", f"{before} is the latest code.")
+    elif result["ok"]:
+        terminal.say("done", f"{after} is in place, not restarted." if result["reason"] == "restart-skipped"
+                     else f"Now running {after}", detail=took,
+                     hint="openprogram restart" if result["reason"] == "restart-skipped" else "")
+    else:
+        # The checkout is what moves the code; before it nothing changed.
+        moved = any(row["name"] == "checkout" and row["ok"] for row in result["steps"])
+        restarted = any(row["name"] == "restart" and row["ok"] for row in result["steps"])
+        text = ("The new code did not come up." if restarted
+                else f"The running OpenProgram did not change; the checkout is at {after}." if moved else "Nothing changed.")
+        terminal.say("failed", text, detail=detail)
 
 
 def _run_or_fail(
@@ -722,6 +787,39 @@ def run_status(*, channel: Optional[str] = None, as_json: bool = False) -> int:
 
 
 
+#: The phases of an official update as a person reads them.
+_PHASES = {"checking": "Look for an update", "downloading": "Download", "staging_app": "Put the new App together",
+           "building": "Build", "verifying": "Try it in a copy", "quiescing": "Restart", "switching": "Restart"}
+
+
+class _UpdateScreen:
+    """An official update on a terminal: its phases as steps, ticked in place."""
+
+    def __init__(self) -> None:
+        self._steps = terminal.Steps(
+            [_PHASES[phase] for phase in ("checking", "downloading", "building", "verifying", "switching")])
+
+    def __enter__(self) -> "_UpdateScreen":
+        self._steps.__enter__()
+        return self
+
+    def __exit__(self, kind: Any, error: Any, trace: Any) -> None:
+        if kind is not None:
+            self.finish(False)
+        self._steps.__exit__(kind, error, trace)
+
+    def phase(self, name: str, downloaded: int = 0, total: int = 0) -> None:
+        if name in _PHASES:
+            size = 1024 ** 2
+            self._steps.start(_PHASES[name], f"{downloaded / size:.0f} of {total / size:.0f} MB" if total else "")
+
+    def finish(self, ok: bool) -> None:
+        self._steps.finish(ok)
+
+    def tell(self, ok: bool, text: str) -> None:
+        terminal.say("done" if ok else "failed", text)
+
+
 def _cmd_upgrade(args) -> int:
     from openprogram.operations.self_update.github_release.detect import (
         UPDATE_GUIDANCE, InstallMethod, UpdateRoute, detect_install_method, update_route,
@@ -737,9 +835,11 @@ def _cmd_upgrade(args) -> int:
     if current_runtime() is not None:
         from openprogram.operations.self_update.official.command import run
 
+        dry_run = bool(getattr(args, "dry_run", False))
+        watched = not (as_json or check_only or dry_run) and terminal.can_animate(sys.stdout)
         return run(
             getattr(args, "release_directory", None), as_json=as_json,
-            check_only=check_only, dry_run=bool(getattr(args, "dry_run", False)),
+            check_only=check_only, dry_run=dry_run, screen=_UpdateScreen() if watched else None,
             prepare=bool(getattr(args, "prepare", False)),
             apply_held=bool(getattr(args, "apply_held", False)),
         )

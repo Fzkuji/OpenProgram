@@ -11,12 +11,16 @@ from typing import Any, Iterator
 
 _log = logging.getLogger(__name__)
 
-_NOTICE_KINDS = {"report", "reply", "idle"}
+_NOTICE_KINDS = {"report", "reply", "idle", "stalled"}
 _PASTE_LIMIT = 20
 _PASTE_HEAD = 32
 _PASTE_LABEL = 80
-# The receipt line send_message puts before a message it delivers.
-_RECEIPT = re.compile(r"^\[(task|message) from (\S+?)(?: \((.*?)\))?\][^\n]*\n+")
+# The receipt line send_message puts before a message or steer it delivers.
+_RECEIPT = re.compile(r"^\[(task|message|steer) from (\S+?)(?: \((.*?)\))?\][^\n]*\n+")
+# The receipt line external-harness deliveries prepend before cross-session messages.
+_EXTERNAL_RECEIPT = re.compile(
+    r'^\[From OpenProgram session (?:"([^"\n]*)" \(([^()\s]+)\)|([^\s—\]]+)) — [^\n]*\]\n+'
+)
 # The header the removed handoff tool put before a message or reply it
 # carried between conversations: ``📨 Message from “Title” (id):``.
 _HANDOFF = re.compile(r"^(?:📨 Message from|↩️ Reply from) “[^”\n]*” \(([^()\s]+)\)[^\n]*:\n")
@@ -104,17 +108,24 @@ def read_notice(raw: Any) -> list[dict] | None:
     """A background-agent notice's items, kept when each names its kind and line."""
     if not isinstance(raw, list):
         return None
-    items = [
-        {
+    items: list[dict] = []
+    for item in raw:
+        if not (isinstance(item, dict) and item.get("kind") in _NOTICE_KINDS and isinstance(item.get("line"), str)):
+            continue
+        entry: dict[str, Any] = {
             "kind": item["kind"],
             "name": item["name"] if isinstance(item.get("name"), str) else "",
             "failed": item.get("failed") is True,
             "address": item["address"] if isinstance(item.get("address"), str) else "",
             "line": item["line"],
         }
-        for item in raw
-        if isinstance(item, dict) and item.get("kind") in _NOTICE_KINDS and isinstance(item.get("line"), str)
-    ]
+        status = item.get("status")
+        if isinstance(status, str) and status:
+            entry["status"] = status
+        reason = item.get("reason")
+        if isinstance(reason, str) and reason:
+            entry["reason"] = reason
+        items.append(entry)
     return items or None
 
 
@@ -210,5 +221,8 @@ def receipt_address(content: str) -> str | None:
     match = _RECEIPT.match(content)
     if match:
         return match.group(2)
+    external = _EXTERNAL_RECEIPT.match(content)
+    if external:
+        return external.group(2) or external.group(3)
     handed = _HANDOFF.match(content)
     return handed.group(1) if handed else None

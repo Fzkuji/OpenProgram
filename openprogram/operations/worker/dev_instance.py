@@ -22,6 +22,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from openprogram.host._platform.filesystem import replace_file
@@ -39,6 +40,14 @@ DEV_BRANCH = "dev"
 APP_PATH = Path("/Applications/OpenProgram.app")
 DEV_APP_PATH = Path("/Applications/OpenProgram Dev.app")
 SOURCE_REPO_FILE = "source-repo"
+# What a deploy checks, each of which can be off on this machine. The deploy
+# script (scripts/local-instances/refresh-dev-instance.sh) reads the file.
+DEPLOY_CHECKS_FILE = "deploy-checks"
+DEPLOY_CHECKS = {
+    "performance": "Interaction scenarios and the bundle budget; a failure stops the deploy",
+    "docs": "Docs problems since the last deploy; reported, never stops the deploy",
+    "uncommitted": "Refuses a checkout with uncommitted changes when the script is run in it",
+}
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 
 
@@ -497,19 +506,30 @@ def copy_models() -> dict:
         if added:
             copied.append(provider)
 
-    config_path = dev_state_dir() / "config.json"
-    stable_config = json.loads((stable_state_dir() / "config.json").read_text(encoding="utf-8"))
+    from openprogram.state.files.last_good import load_json
+    from openprogram.state.files.private import _private_atomic_update
+    from openprogram.state.user.config import clear_config_cache
+
+    stable_config_path = stable_state_dir() / "config.json"
     try:
-        dev_config = json.loads(config_path.read_text(encoding="utf-8"))
+        stable_raw = stable_config_path.read_bytes()
     except FileNotFoundError:
-        dev_config = {}
-    for key in MODEL_CONFIG_KEYS:
-        if key in stable_config:
-            dev_config[key] = stable_config[key]
-    staged = config_path.with_suffix(".json.incoming")
-    staged.write_text(json.dumps(dev_config, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.chmod(staged, 0o600)
-    replace_file(staged, config_path)
+        stable_raw = None
+    loaded_stable = load_json(stable_config_path, stable_raw) if stable_raw is not None else {}
+    stable_config = loaded_stable if isinstance(loaded_stable, dict) else {}
+
+    model_updates = {key: stable_config[key] for key in MODEL_CONFIG_KEYS if key in stable_config}
+    dev_dir = dev_state_dir()
+    config_path = dev_dir / "config.json"
+    if model_updates or config_path.exists():
+        def _apply_model_config(raw: bytes | None) -> bytes:
+            loaded_dev = load_json(config_path, raw) if raw is not None else {}
+            dev_config = dict(loaded_dev) if isinstance(loaded_dev, dict) else {}
+            dev_config.update(model_updates)
+            return (json.dumps(dev_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+        _private_atomic_update(config_path, _apply_model_config, root=dev_dir)
+        clear_config_cache()
     return {"copied": copied, "oauth_not_copied": skipped}
 
 
@@ -524,20 +544,62 @@ def _managed_worktree(repo: Path, path: Path, revision: str) -> Path:
     return path
 
 
-def _run(script: Path, cwd: Path) -> None:
-    result = subprocess.run(["bash", str(script)], cwd=str(cwd))
-    if result.returncode != 0:
-        raise InstanceError(f"{script.name} failed (exit {result.returncode})")
+def deploy_log() -> Path:
+    """What the last deploy that was followed line by line printed."""
+    return dev_state_dir() / "logs" / "deploy.log"
 
 
-def deploy_dev(ref: str = DEV_BRANCH) -> str:
-    """Build ``ref`` into the development runtime and restart its worker."""
+def _run(script: Path, cwd: Path, on_line: Callable[[str], None] | None = None) -> None:
+    """Run ``script``; with ``on_line`` its output goes there and to :func:`deploy_log`."""
+    if on_line is None:
+        code = subprocess.run(["bash", str(script)], cwd=str(cwd)).returncode
+    else:
+        deploy_log().parent.mkdir(parents=True, exist_ok=True)
+        with open(deploy_log(), "w", encoding="utf-8") as log, subprocess.Popen(
+            ["bash", str(script)], cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace",
+        ) as process:
+            for line in process.stdout:
+                log.write(line)
+                log.flush()
+                on_line(line.rstrip("\n"))
+            code = process.wait()
+    if code != 0:
+        raise InstanceError(f"{script.name} failed (exit {code})")
+
+
+def deploy_checks() -> dict[str, bool]:
+    """Which checks a deploy makes; every one that was not switched off."""
+    try:
+        lines = (dev_state_dir() / DEPLOY_CHECKS_FILE).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    return {name: f"{name}=off" not in lines for name in DEPLOY_CHECKS}
+
+
+def set_deploy_check(name: str, on: bool) -> dict[str, bool]:
+    """Switch one check (or ``all``) for every later deploy on this machine."""
+    if name != "all" and name not in DEPLOY_CHECKS:
+        raise InstanceError(f"unknown check: {name} (there are {', '.join(DEPLOY_CHECKS)})")
+    checks = {each: on if name in (each, "all") else now for each, now in deploy_checks().items()}
+    path = dev_state_dir() / DEPLOY_CHECKS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".tmp")
+    partial.write_text("".join(f"{each}=off\n" for each, now in checks.items() if not now), encoding="utf-8")
+    replace_file(partial, path)
+    return checks
+
+
+def deploy_dev(ref: str = DEV_BRANCH, on_line: Callable[[str], None] | None = None) -> str:
+    """Build ``ref`` into the development runtime and restart its worker.
+
+    ``on_line`` gets each line the build prints, instead of the terminal."""
     repo = source_repo()
     revision = _ref(repo, ref)
     if not revision:
         raise InstanceError(f"unknown ref: {ref}")
     tree = _managed_worktree(repo, dev_state_dir() / "source", revision)
-    _run(tree / "scripts" / "local-instances" / "refresh-dev-instance.sh", tree)
+    _run(tree / "scripts" / "local-instances" / "refresh-dev-instance.sh", tree, on_line)
     return revision
 
 

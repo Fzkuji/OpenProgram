@@ -161,16 +161,76 @@ def _launch_spec(model_id: Optional[str]) -> tuple[list[str], dict[str, str], Op
     return [], {}, model_id
 
 
-def _workdir_for(session_id: str, branch_id: Optional[str]) -> str:
+def _fallback_session_cwd(
+    session_id: str,
+    branch_id: Optional[str] = None,
+    *,
+    record_cwd: Optional[str] = None,
+) -> Optional[str]:
+    """Fallback working directory from the thread record or ``imported_from.cwd``
+    when the session sits in the default unbound project with no worktree."""
     import os
+
+    candidates: list[Any] = []
+    if record_cwd:
+        candidates.append(record_cwd)
+    try:
+        from openprogram.runtime.context.session_database import default_db
+
+        db = default_db()
+        records = handoff.read_records(db, session_id, PROVIDER)
+        if isinstance(records, dict):
+            if branch_id and isinstance(records.get(branch_id), dict):
+                candidates.append(records[branch_id].get("cwd"))
+            for rec in records.values():
+                if isinstance(rec, dict) and rec.get("cwd"):
+                    candidates.append(rec.get("cwd"))
+        get_meta = getattr(db, "get_session_meta", None)
+        session_meta = (get_meta(session_id) if callable(get_meta) else db.get_session(session_id)) or {}
+        imported = session_meta.get("imported_from")
+        if isinstance(imported, dict) and imported.get("cwd"):
+            candidates.append(imported.get("cwd"))
+    except Exception:  # noqa: BLE001
+        _log.debug("fallback cwd lookup skipped for %s", session_id, exc_info=True)
+    for folder in candidates:
+        if isinstance(folder, str) and folder and os.path.isdir(folder):
+            return str(folder)
+    return None
+
+
+def _workdir_for(
+    session_id: str,
+    branch_id: Optional[str],
+    *,
+    record_cwd: Optional[str] = None,
+) -> str:
+    import os
+
+    resolved: Optional[str] = None
+    has_explicit_binding = False
     try:
         from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
-        workdir = runtime_location_for(session_id, branch_id=branch_id).get("workdir")
+        from openprogram.state.store.project import project_store as _projects
+        from openprogram.state.worktree.context import current_worktree_path
+
+        loc = runtime_location_for(session_id, branch_id=branch_id)
+        workdir = loc.get("workdir")
         if workdir:
-            return str(workdir)
+            resolved = str(workdir)
+        bound_project = _projects.project_for_session(session_id) if session_id else None
+        has_explicit_binding = bool(
+            current_worktree_path()
+            or loc.get("worktree") is not None
+            or (bound_project is not None and not getattr(bound_project, "is_default", False))
+        )
     except Exception:  # noqa: BLE001 - the server's folder is never a conversation's
         _log.debug("workdir not resolved for %s", session_id, exc_info=True)
-    return os.path.expanduser("~")
+
+    if not has_explicit_binding:
+        fallback = _fallback_session_cwd(session_id, branch_id, record_cwd=record_cwd)
+        if fallback:
+            return fallback
+    return resolved or os.path.expanduser("~")
 
 
 def _listed_model_for(req: Any, model_id: Optional[str]) -> Optional[dict]:
@@ -247,6 +307,8 @@ class CodexTurn:
         self.server: Optional[AppServer] = None
         self.thread_key = handoff.thread_key(req, history)
         self.pool_key = f"{req.session_id}:{self.thread_key}"
+        self._record_cwd: Optional[str] = None
+        self._last_cwd: Optional[str] = None
 
     # -- frames and blocks ------------------------------------------------
 
@@ -362,7 +424,13 @@ class CodexTurn:
     # -- setup ------------------------------------------------------------
 
     def _cwd(self) -> str:
-        return _workdir_for(self.req.session_id, getattr(self.req, "branch_id", None))
+        cwd = _workdir_for(
+            self.req.session_id,
+            getattr(self.req, "branch_id", None) or self.thread_key,
+            record_cwd=self._record_cwd,
+        )
+        self._last_cwd = cwd
+        return cwd
 
     def _launch(self) -> tuple[list[str], dict[str, str], Optional[str]]:
         """Extra ``app-server`` arguments, environment, and the model id Codex is sent."""
@@ -477,8 +545,9 @@ class CodexTurn:
         # even have moved it since); one taken up from another record gets it here.
         own_thread = (records.get(key) or {}).get("thread_id") if isinstance(records, dict) else None
         start_seen = self.base_seen if plan.action != "resume" or own_thread != thread_id else None
+        self._record_cwd = cwd
         handoff.write_record(db, self.req.session_id, PROVIDER, key,
-                             {"thread_id": thread_id, **({"seen": start_seen} if start_seen else {})})
+                             {"thread_id": thread_id, "cwd": cwd, **({"seen": start_seen} if start_seen else {})})
         return note
 
     def _input(self, note: Optional[str]) -> list[dict]:
@@ -592,7 +661,11 @@ class CodexTurn:
             key = self.thread_key
             own = list((handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}).get("own_turns") or [])
             own = (own + [t for t in self.turn_ids if t not in own])[-_OWN_TURNS_KEPT:]
-            values: dict = {"thread_id": self.thread_id, "own_turns": own}
+            values: dict = {
+                "thread_id": self.thread_id,
+                "own_turns": own,
+                **({"cwd": self._last_cwd} if self._last_cwd else {}),
+            }
             # Seen only once Codex began a turn: a message stopped before it reached the
             # thread goes in with the next turn's handoff.
             if not finished and self.turn_ids and self.held_id:

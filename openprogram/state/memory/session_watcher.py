@@ -577,6 +577,62 @@ def _wait_after_scan(poll_interval: float) -> float:
     return min(float(poll_interval), max(1.0, due - time.time() + 1.0))
 
 
+def _scheduled_branch(rows: list[dict[str, Any]]) -> bool:
+    """Whether a branch ends in an automatic scheduler run."""
+    last_user = next(
+        (row for row in reversed(rows) if row.get("role") == "user"), None
+    )
+    return last_user is not None and last_user.get("source") == "scheduler"
+
+
+def _collect_eligible_messages(db: Any, session_id: str) -> list[dict[str, Any]]:
+    """Collect messages across all eligible active branches of ``session_id``."""
+    if not hasattr(db, "list_branches"):
+        rows = list(db.get_branch(session_id) or [])
+        return [] if _scheduled_branch(rows) else rows
+
+    default_rows = list(db.get_branch(session_id) or [])
+    heads: list[str] = []
+    if hasattr(db, "get_session_meta"):
+        meta = db.get_session_meta(session_id) or {}
+        cur_head = meta.get("last_node_id") or meta.get("head_id")
+        if isinstance(cur_head, str) and cur_head:
+            heads.append(cur_head)
+    elif hasattr(db, "get_session"):
+        sess = db.get_session(session_id) or {}
+        cur_head = sess.get("head_id") or sess.get("last_node_id")
+        if isinstance(cur_head, str) and cur_head:
+            heads.append(cur_head)
+
+    for branch in db.list_branches(session_id) or ():
+        if not isinstance(branch, dict) or branch.get("archived"):
+            continue
+        head = branch.get("head_msg_id")
+        if isinstance(head, str) and head and head not in heads:
+            heads.append(head)
+
+    collected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _extend(branch_rows: list[dict[str, Any]]) -> None:
+        if not branch_rows or _scheduled_branch(branch_rows):
+            return
+        for idx, row in enumerate(branch_rows):
+            row_id = str(row.get("id") or f"#{len(collected)}_{idx}")
+            if row_id not in seen_ids:
+                seen_ids.add(row_id)
+                collected.append(row)
+
+    if default_rows:
+        _extend(default_rows)
+    for head in heads:
+        if default_rows and default_rows[-1].get("id") == head:
+            continue
+        branch_rows = list(db.get_branch(session_id, head) or [])
+        _extend(branch_rows)
+    return collected
+
+
 def _scan(idle_minutes: int) -> int:
     """One pass. Returns number of sessions processed."""
     try:
@@ -638,17 +694,27 @@ def _scan_locked(
         if inspected > 0 and inter_session_pause > 0:
             time.sleep(inter_session_pause)
         inspected += 1
-        pass_through = db.passing_through(sid) if hasattr(db, "passing_through") else contextlib.nullcontext()
-        try:
-            with pass_through:
-                messages = db.get_branch(sid)
-        except Exception:
-            continue
-        if not messages:
-            processed[sid] = updated_at
-            _save_state(state)
-            continue
-        left = _process_session(sid, messages, target=target)
+        active_store = None
+        with contextlib.suppress(Exception):
+            from openprogram.state.store.current import current_store as _cur_store
+
+            cand = _cur_store()
+            if cand is not db and hasattr(cand, "passing_through"):
+                active_store = cand
+        with contextlib.ExitStack() as pass_stack:
+            if hasattr(db, "passing_through"):
+                pass_stack.enter_context(db.passing_through(sid))
+            if active_store is not None:
+                pass_stack.enter_context(active_store.passing_through(sid))
+            try:
+                messages = _collect_eligible_messages(db, sid)
+            except Exception:
+                continue
+            if not messages:
+                processed[sid] = updated_at
+                _save_state(state)
+                continue
+            left = _process_session(sid, messages, target=target)
         code = str(getattr(left, "reason_code", "") or "") if left else ""
         scope = _scope(code) if left is not None else ""
         retry = None

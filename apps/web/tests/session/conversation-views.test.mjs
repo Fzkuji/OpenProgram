@@ -140,3 +140,13 @@ test("totals and the recent list follow the table and keep what did not change",
   assert.deepEqual([third.unread.size, third.groups], [0, ["Home"]]);
   assert.equal(conversationTotals(filled()).count, 0);
 });
+
+test("the totals name the computers that have chats, and only those", () => {
+  const table = filled(row("a", 1), row("b", 2, { machine_id: "omen" }), row("c", 3, { machine_id: "omen" }), row("d", 4, { machine_id: "old", archived: true }));
+  const first = conversationTotals(table).machines;
+  assert.deepEqual([...first].sort(), ["local", "omen"]);
+  writeConversations(table, [{ ...table.b, archived: true }]);
+  assert.equal(conversationTotals(table).machines, first, "the same set while each computer keeps a chat");
+  writeConversations(table, [{ ...table.c, archived: true }, { ...table.d, archived: false }]);
+  assert.deepEqual([...conversationTotals(table).machines].sort(), ["local", "old"]);
+});

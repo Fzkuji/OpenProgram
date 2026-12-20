@@ -161,6 +161,57 @@ def test_frames_from_there_reach_the_page_but_not_the_other_workers_own(quiet, m
     assert links.owner_of("s-new") == "studio"
 
 
+class _Socket:
+    """The other Worker's end of a forwarded connection: what it was sent."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, text):
+        self.sent.append(json.loads(text))
+
+    async def close(self):
+        pass
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("protocol", [3, 0])
+def test_the_other_worker_is_told_how_the_page_reads_a_conversation_first(cfg_path, monkeypatch, protocol):
+    """Without it, it answers in rows, which the page draws as an empty conversation."""
+    import openprogram.interfaces.server.server  # noqa: F401 -- loads the dispatch module in its own order
+    from openprogram.interfaces.server.server_runtime.websocket_dispatch import _note_history_protocol
+
+    machines.save_machine({"name": "Studio", "connection": {
+        "kind": "openprogram", "url": "http://192.168.1.20:18100/", "routes": [],
+        "token": "opd1.0123456789abcdef.secret", "device_id": "0123456789abcdef"}})
+    socket = _Socket()
+
+    async def opened(routes, token, *, preferred=""):
+        return routes[0], socket
+
+    monkeypatch.setattr(links, "open_best_socket", opened)
+    page = _Page()
+    page._history_protocol = protocol
+
+    async def run():
+        upstream = forward.Upstream(page, "studio")
+        assert await upstream.send(json.dumps({"action": "load_session", "session_id": "there"}))
+        assert await upstream.send(json.dumps({"action": "load_session", "session_id": "other"}))
+        await upstream.close()
+
+    asyncio.run(run())
+    there = _Page()
+    _note_history_protocol(there, socket.sent[0])
+    assert getattr(there, "_history_protocol", 0) == protocol
+    assert [cmd["session_id"] for cmd in socket.sent if cmd["action"] == "load_session"] == ["there", "other"]
+    assert len(socket.sent) == (3 if protocol else 2)
+
+
 def test_this_worker_says_it_can_be_listed_from_elsewhere():
     from openprogram.interfaces.server.handshake import REMOTE_CAPABILITY, server_identity
     assert REMOTE_CAPABILITY in server_identity()["capabilities"]
@@ -201,15 +252,51 @@ def test_pairing_reports_each_route_without_the_link_or_retrying_a_read(monkeypa
 def test_a_paired_computer_is_named_from_its_name_never_from_part_of_a_number(cfg_path, monkeypatch):
     from openprogram.interfaces.server.websocket_actions import machines as actions
 
-    assert actions._computer_name(["192.168.0.105", "openprogram-omen.tail1.ts.net"]) == "openprogram-omen"
-    assert actions._computer_name(["192.168.0.105", "172.20.144.1"]) == "192.168.0.105"
-    assert actions._computer_name(["", "[fe80::1]"]) == "fe80::1"
+    assert peer.computer_name(["http://192.168.0.105:18100", "https://openprogram-omen.tail1.ts.net"]) == "Omen"
+    assert peer.computer_name(["http://192.168.0.105", "http://172.20.144.1"]) == "192.168.0.105"
+    assert peer.computer_name(["", "http://[fe80::1]"]) == "fe80::1"
 
     monkeypatch.setattr(peer, "redeem", lambda link, own_port=None: {
         "url": "http://192.168.0.105:18100", "routes": ["https://openprogram-omen.tail1.ts.net"],
         "token": "opd1.first", "device_id": "a" * 16})
     saved = actions._connect("http://192.168.0.105:18100/#pair=c0de", "")
-    assert (saved.id, saved.name) == ("openprogram-omen", "openprogram-omen")
+    assert (saved.id, saved.name) == ("omen", "Omen")
+
+
+def test_a_connected_computer_gives_its_own_name_and_system_unless_the_user_named_it(cfg_path, monkeypatch):
+    route = "https://openprogram-omen.tail1.ts.net"
+    monkeypatch.setattr(peer.here, "is_this_computer", lambda host: False)
+    monkeypatch.setattr(peer, "system_of", lambda route, token: "windows")
+
+    def paired(machine_id, name):
+        machines.save_machine({"id": machine_id, "name": name, "connection": {
+            "kind": "openprogram", "url": route, "token": "opd1.x", "device_id": "a" * 16}})
+        return lambda: machines.get_machine(machine_id)
+
+    # Paired by an older version: the whole label of its address, and no system.
+    old = paired("old", "openprogram-omen")
+    links._name_by_address("old")
+    assert old().name == "Omen"
+    # A Worker that does not introduce its computer is asked for the system only.
+    links._note_host(old(), None)
+    assert (old().name, old().system, old().public()["system"]) == ("Omen", "windows", "windows")
+    links._note_host(old(), {"name": "OMEN", "system": "windows"})
+    assert old().name == "OMEN"
+
+    named = paired("named", "Gaming laptop")
+    links._name_by_address("named")
+    links._note_host(named(), {"name": "OMEN", "system": "windows"})
+    assert (named().name, named().system) == ("Gaming laptop", "windows")
+    # Editing a machine keeps what it said.
+    machines.save_machine({**named().public(), "name": "Den"})
+    assert (named().name, named().system) == ("Den", "windows")
+
+
+def test_this_worker_introduces_its_computer():
+    from openprogram.interfaces.server.handshake import server_identity
+    host = server_identity()["host"]
+    assert host["system"] in ("windows", "macos", "linux") and "." not in host["name"]
+    assert machines.list_machines({})[0].public()["system"] == host["system"]
 
 
 def test_pairing_again_with_the_same_computer_renews_its_entry(cfg_path, monkeypatch):

@@ -695,6 +695,7 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
                 source="mesh",
                 authority=auth_payload,
                 unattended=True,
+                notify_on_pause=True,
             )
             if emit_cb is not None:
                 while True:
@@ -1717,6 +1718,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Recording a demonstration: start, stop, narration and screenshots.
     from openprogram.interfaces.server.routes.execution import recordings as _routes_recordings
     _routes_recordings.register(app)
+
+    # Live Control: real-time voice and continuous screen control.
+    from openprogram.interfaces.server.routes.execution import live_control as _routes_live_control
+    _routes_live_control.register(app)
 
     # The App's screenshot tool: windows to snap to, and text read off a selection.
     from openprogram.interfaces.server.routes import screenshot as _routes_screenshot

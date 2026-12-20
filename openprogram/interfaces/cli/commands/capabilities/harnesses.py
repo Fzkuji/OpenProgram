@@ -133,5 +133,5 @@ def dispatch_harnesses(args, parser) -> int:
         return _cmd_update(args.harness_id, as_json=as_json)
     if verb == "sign-in":
         return _cmd_sign_in(args.harness_id, as_json=as_json)
-    parser.print_help()
+    parser.print_commands()
     return 2

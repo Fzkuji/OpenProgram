@@ -23,6 +23,7 @@ import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { SETTINGS_URL } from "@/lib/settings/settings-urls";
 import { systemAccessQuery, type Capability, type SettingRow } from "@/lib/settings/system-page-queries";
 import {
+  ALLOW_ANY_APP,
   PAIRED_DEVICES,
   WHAT_IT_DOES,
   capabilityName,
@@ -31,6 +32,7 @@ import {
   switchable,
   turnOnAllCapabilities,
   turnOnCapability,
+  updateAllowAnyAppSetting,
   updatePairedDevicesSetting,
 } from "./devices/this-computer-dialog";
 import { SettingsPage, SettingsRow, SettingsSection } from "./settings-ui";
@@ -85,6 +87,7 @@ export function PermissionsSettings() {
     || allRows.some((row) => row.restart_required),
   );
   const settings = useSettingsData<{ settings?: SettingRow[] }>(SETTINGS_URL);
+  const allowAnyAppOn = settings?.settings?.find((row) => row.key === ALLOW_ANY_APP)?.value === true;
   const pairedOn = settings?.settings?.find((row) => row.key === PAIRED_DEVICES)?.value === true;
   const canRelaunch = Boolean(desktopBridge()?.relaunchForPermissions);
 
@@ -320,12 +323,29 @@ export function PermissionsSettings() {
       </SettingsSection>
 
       <SettingsSection
-        title={text("Paired devices", "配对设备")}
+        title={text("Desktop automation", "桌面自动化")}
         description={text(
-          "Control whether paired remote devices may execute desktop actions on this computer.",
-          "控制已配对的远程设备是否可以在这台电脑上执行桌面操作。",
+          "Control per-application prompts and paired remote access for computer_use on this computer.",
+          "控制本机 computer_use 的逐应用询问和配对设备远程操作。",
         )}
       >
+        <SettingsRow
+          htmlFor="permissions-allow-any-app"
+          label={text("Allow operating any application", "允许操作任意应用")}
+          description={text(
+            "When on, operating local apps no longer asks per application. Password fields, system authentication windows, OpenProgram's own windows, browsers, and apps in the refused list remain protected or still ask.",
+            "打开后，操作本机应用不再逐个询问。密码框、系统认证窗口、OpenProgram 自己的窗口和拒绝列表中的应用仍然拒绝，浏览器仍按原有规则询问。",
+          )}
+        >
+          <Switch
+            id="permissions-allow-any-app"
+            data-setting={ALLOW_ANY_APP}
+            aria-label={text("Allow operating any application", "允许操作任意应用")}
+            checked={allowAnyAppOn}
+            disabled={!settings}
+            onCheckedChange={(on) => void updateAllowAnyAppSetting(on)}
+          />
+        </SettingsRow>
         <SettingsRow
           htmlFor="permissions-paired-devices"
           label={text("Let paired devices operate this computer", "允许配对的设备操作这台电脑")}

@@ -125,11 +125,11 @@ class SessionsOperations:
                 **extra,
             )
             sync_active_config(meta, session_id)
-            return True, None
+            return True, dict(meta)
 
-        self._update_meta(session_log, idx, _apply)
+        saved_meta = self._update_meta(session_log, idx, _apply) or extra
 
-        # Write registry entry.
+        # Write registry entry, carrying forward any draft settings picked ahead of create_session.
         _explicit = {"agent_id", "title", "source", "created_at",
                      "updated_at", "channel", "peer_display", "peer_id", "status"}
         self._update_index_entry(
@@ -143,8 +143,8 @@ class SessionsOperations:
             peer_display=peer_display,
             peer_id=peer_id,
             status="idle",
-            **{k: v for k, v in extra.items()
-               if k in self._INDEX_FIELDS and k not in _explicit},
+            **{k: v for k, v in saved_meta.items()
+               if k in self._INDEX_FIELDS and k not in _explicit and v is not None},
         )
         self._save_index()
 
@@ -371,6 +371,29 @@ class SessionsOperations:
             ) from error
 
 
+    def _is_uncreated_draft(
+        self,
+        session_id: str,
+        meta: dict[str, shared.Any],
+        *,
+        idx: shared.Any = None,
+        session_log: shared.Any = None,
+    ) -> bool:
+        """True while ``session_id`` holds only pre-creation draft settings."""
+        if meta.get("id") or meta.get("created_at") is not None or meta.get("updated_at") is not None:
+            return False
+        with self._index_lock:
+            existing = self._index.get(session_id)
+            if isinstance(existing, dict) and (
+                existing.get("created_at") is not None or existing.get("updated_at") is not None
+            ):
+                return False
+        if idx is not None:
+            return not bool(idx.nodes_by_id)
+        if session_log is not None:
+            return not bool(session_log.list_history())
+        return True
+
     def is_created(self, session_id: str) -> bool:
         """True once ``create_session`` has written this conversation.
 
@@ -440,10 +463,12 @@ class SessionsOperations:
                     if live is not None:
                         live_log, live_idx = live
                         self._store_meta(live_log, live_idx, meta)
+                        is_draft = self._is_uncreated_draft(session_id, meta, idx=live_idx)
                     else:
                         session_log.write_meta(meta)
+                        is_draft = self._is_uncreated_draft(session_id, meta, session_log=session_log)
                 index_fields = {k: v for k, v in clean.items() if k in self._INDEX_FIELDS}
-                if index_fields:
+                if index_fields and not is_draft:
                     self._update_index_entry(session_id, **index_fields)
                     self._keep_index(index_fields)
                 return
@@ -463,10 +488,11 @@ class SessionsOperations:
             if any(key in clean for key in BRANCH_CONFIG_FIELDS):
                 sync_active_config(meta, session_id)
             self._store_meta(session_log, idx, meta)
-        # Sync registry.
+            is_draft = self._is_uncreated_draft(session_id, meta, idx=idx)
+        # Sync registry only once the session is actually created / has turns.
         index_fields = {k: v for k, v in clean.items()
                         if k in self._INDEX_FIELDS}
-        if index_fields:
+        if index_fields and not is_draft:
             self._update_index_entry(session_id, **index_fields)
             self._keep_index(index_fields)
 
@@ -508,7 +534,8 @@ class SessionsOperations:
             check_branch(meta, guards.get("expected_branch_id", BRANCH_UNSET))
             selected = write_branch_config(meta, session_id, branch_id, values)
             self._store_meta(session_log, idx, meta)
-        if selected:
+            is_draft = self._is_uncreated_draft(session_id, meta, idx=idx)
+        if selected and not is_draft:
             index_fields = {k: v for k, v in values.items() if k in self._INDEX_FIELDS and v is not None}
             if "harness" in values or "model_override" in values:
                 # The sidebar's agent mark: what the selected branch runs in now.
@@ -735,10 +762,25 @@ class SessionsOperations:
                     shared._log.warning("file history of %s not released", session_id,
                                         exc_info=True)
             with self._index_lock:
+                pruned = getattr(self, "_pruned_ids", None)
+                if pruned is not None:
+                    pruned.add(session_id)
                 if self._index.pop(session_id, None) is not None:
                     self._index_generation += 1
                     self._index_dirty = True
+            reg = getattr(self, "_pg_registry_store", None)
+            if reg is not None:
+                try:
+                    with reg.transaction():
+                        reg.execute(
+                            "DELETE FROM session_registry WHERE session_id = ?",
+                            (str(session_id),),
+                        )
+                except Exception as exc:
+                    shared._log.debug("session_registry delete mirror skipped: %s", exc)
             self._save_index()
+            if hasattr(self, "_publish_remote_invalidation"):
+                self._publish_remote_invalidation(session_id, kind="index")
             # 位置映射（配对 _record_location）。
             self._forget_location(session_id)
             # 从项目反向索引解绑（配对 bind_session），避免 session_ids 只增不减。
@@ -777,12 +819,18 @@ class SessionsOperations:
         if limit is None and agent_id is None and source is None and not hide_archived and not active_filters:
             # Snapshot under the lock, then let writers proceed during sorting.
             with self._index_lock:
-                rows = [row.copy() for row in self._index.values()]
+                rows = [
+                    row.copy()
+                    for row in self._index.values()
+                    if not (row.get("created_at") is None and row.get("updated_at") is None)
+                ]
             rows.sort(key=lambda row: row.get("updated_at") or 0, reverse=True)
             return rows[offset:] if offset else rows
         with self._index_lock:
             matched: list[tuple[float, int, dict[str, shared.Any]]] = []
             for idx, row in enumerate(self._index.values()):
+                if row.get("created_at") is None and row.get("updated_at") is None:
+                    continue
                 if agent_id is not None and row.get("agent_id") != agent_id:
                     continue
                 if source is not None and row.get("source") != source:
@@ -836,6 +884,8 @@ class SessionsOperations:
         with self._index_lock:
             total = 0
             for row in self._index.values():
+                if row.get("created_at") is None and row.get("updated_at") is None:
+                    continue
                 if agent_id is not None and row.get("agent_id") != agent_id:
                     continue
                 if source is not None and row.get("source") != source:

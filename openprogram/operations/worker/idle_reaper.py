@@ -207,7 +207,7 @@ class IdleResourceReaper:
 
                 if (
                     _sandbox_mgr._DEFAULT_MANAGER is not None
-                    or (get_state_dir() / "sandboxes.sqlite").exists()
+                    or (get_state_dir() / "sandboxes" / "sandboxes.sqlite").exists()
                     or configured_relational_dialect() == "postgres"
                 ):
                     res = _sandbox_mgr.get_sandbox_manager().reap_expired()

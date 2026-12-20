@@ -84,7 +84,10 @@ def tree_key(job: Job, load: Callable[[str, str], Optional[Job]]) -> tuple[str, 
     current, seen = job, {job.id}
     while current.parent_job_id and current.parent_job_id not in seen:
         seen.add(current.parent_job_id)
-        parent = load(current.parent_session_id, current.parent_job_id)
+        parent_sid = current.caller_session_id or current.parent_session_id
+        parent = load(parent_sid, current.parent_job_id)
+        if parent is None and parent_sid != current.parent_session_id:
+            parent = load(current.parent_session_id, current.parent_job_id)
         if parent is None:
             break
         current = parent
@@ -101,15 +104,21 @@ def tree_jobs(session_id: str, turn_id: str) -> list[Job]:
              and (j.caller_session_id or j.parent_session_id) == session_id
              and str(j.origin_turn_id or j.caller_msg_id or j.spawn_caller or j.id) == turn_id]
     found: dict[str, Job] = {j.id: j for j in roots}
-    sessions = {session_id} | {j.parent_session_id for j in roots}
-    frontier = list(found)
+    sessions = {session_id} | {j.parent_session_id for j in roots if j.parent_session_id}
+    frontier = set(found)
     while frontier:
-        children = [j for sid in sessions for j in list_jobs(sid)
-                    if j.parent_job_id in frontier and j.id not in found]
+        children: list[Job] = []
+        for sid in sorted(sessions):
+            for j in list_jobs(sid):
+                if j.parent_job_id in frontier and j.id not in found:
+                    found[j.id] = j
+                    children.append(j)
         for child in children:
-            found[child.id] = child
-            sessions.add(child.parent_session_id)
-        frontier = [c.id for c in children]
+            if child.parent_session_id:
+                sessions.add(child.parent_session_id)
+            if child.caller_session_id:
+                sessions.add(child.caller_session_id)
+        frontier = {c.id for c in children}
     return list(found.values())
 
 

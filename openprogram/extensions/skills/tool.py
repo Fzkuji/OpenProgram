@@ -12,11 +12,32 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import time
 from pathlib import Path
+import re
+import time
 from typing import Iterable
+import urllib.parse
 
 from .loader import get_skill, resolve
+
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _read_skill_text(skill) -> str:
+    raw_path = str(getattr(skill, "path", "") or "").strip()
+    if not raw_path:
+        return str(getattr(skill, "body", "") or "")
+    if _URI_SCHEME_RE.match(raw_path):
+        if raw_path.lower().startswith("file://"):
+            parsed = urllib.parse.urlparse(raw_path)
+            local_path = urllib.parse.unquote(parsed.path or "")
+            if os.name == "nt" and re.match(r"^/[A-Za-z]:", local_path):
+                local_path = local_path[1:]
+            p = Path(local_path)
+            if p.is_file():
+                return p.read_text(encoding="utf-8")
+        return str(getattr(skill, "body", "") or "")
+    return Path(raw_path).read_text(encoding="utf-8")
 
 
 def _log_path() -> Path:
@@ -42,7 +63,7 @@ def invoke(name: str, cwd: str | None = None) -> str:
     skill = get_skill(name, cwd=cwd) or resolve(name, cwd=cwd)
     if skill is None:
         raise KeyError(f"skill not found: {name}")
-    text = Path(skill.path).read_text(encoding="utf-8")
+    text = _read_skill_text(skill)
     full_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if skill.source in {"remote-cache", "project"} or skill.source.startswith("openprogram:"):
         from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store

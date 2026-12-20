@@ -234,6 +234,12 @@ class VisualSessionManager:
             )
 
     def _broadcast_event(self, visual_id: str, event: dict[str, Any]) -> None:
+        if event.get("type") == "frame":
+            if event.get("status") == "closed":
+                return
+            latest = self._st().get_session(visual_id)
+            if latest is not None and latest.get("status") == "closed":
+                return
         payload = {"worker_id": self.worker_id, **dict(event)}
         pub = self._pub()
         if pub is not None:
@@ -583,7 +589,7 @@ class VisualSessionManager:
         org_id: str | None = None,
     ) -> dict[str, Any]:
         st = self._st()
-        sess = st.get_session(visual_id, workspace_id=workspace_id)
+        sess = st.get_session(visual_id, workspace_id=workspace_id, now=self._clock())
         if sess is None:
             raise FileNotFoundError(f"visual session {visual_id!r} not found")
         if sess["status"] == "closed":
@@ -615,14 +621,27 @@ class VisualSessionManager:
             dom_text=snap.dom_text,
             a11y_tree=snap.a11y_tree,
         )
-        updated = st.update_session(
-            visual_id,
-            workspace_id=ws,
-            current_url=snap.url,
-            frame_seq=frame.seq,
-            last_frame_digest=frame.digest,
-            now=self._clock(),
-        ) or sess
+        closed_mid_flight = False
+        try:
+            updated = st.update_session(
+                visual_id,
+                workspace_id=ws,
+                current_url=snap.url,
+                frame_seq=frame.seq,
+                last_frame_digest=frame.digest,
+                now=self._clock(),
+            ) or sess
+        except ValueError:
+            latest = st.get_session(visual_id, workspace_id=ws, now=self._clock())
+            if latest is None or latest.get("status") != "closed":
+                raise
+            updated = latest
+            closed_mid_flight = True
+            with self._lock:
+                stale_drv = self._drivers.pop(visual_id, None)
+            if stale_drv is not None:
+                with contextlib.suppress(Exception):
+                    stale_drv.stop()
 
         raw_target = (args or {}).get("url") or (args or {}).get("ref") or (args or {}).get("text") or ""
         scrubbed_target = scrub_visual_text(str(raw_target), workspace_id=ws)[:240]
@@ -639,16 +658,17 @@ class VisualSessionManager:
             outcome="ok",
             now=self._clock(),
         )
-        self._broadcast_event(
-            visual_id,
-            {
-                "type": "frame",
-                "visual_id": visual_id,
-                "status": updated["status"],
-                "frame": frame.to_dict(),
-                "takeover_trigger": trigger.to_dict() if trigger.triggered else None,
-            },
-        )
+        if not closed_mid_flight and updated.get("status") != "closed":
+            self._broadcast_event(
+                visual_id,
+                {
+                    "type": "frame",
+                    "visual_id": visual_id,
+                    "status": updated["status"],
+                    "frame": frame.to_dict(),
+                    "takeover_trigger": trigger.to_dict() if trigger.triggered else None,
+                },
+            )
         return {
             "session": updated,
             "result": result,
@@ -668,7 +688,7 @@ class VisualSessionManager:
         actor_principal: str = "agent",
     ) -> dict[str, Any]:
         st = self._st()
-        sess = st.get_session(visual_id, workspace_id=workspace_id)
+        sess = st.get_session(visual_id, workspace_id=workspace_id, now=self._clock())
         if sess is None:
             raise FileNotFoundError(f"visual session {visual_id!r} not found")
         if sess["status"] == "closed":
@@ -695,14 +715,25 @@ class VisualSessionManager:
             dom_text=snap.dom_text,
             a11y_tree=snap.a11y_tree,
         )
-        updated = st.update_session(
-            visual_id,
-            workspace_id=ws,
-            current_url=snap.url,
-            frame_seq=snap.frame.seq,
-            last_frame_digest=snap.frame.digest,
-            now=self._clock(),
-        ) or sess
+        try:
+            updated = st.update_session(
+                visual_id,
+                workspace_id=ws,
+                current_url=snap.url,
+                frame_seq=snap.frame.seq,
+                last_frame_digest=snap.frame.digest,
+                now=self._clock(),
+            ) or sess
+        except ValueError:
+            latest = st.get_session(visual_id, workspace_id=ws, now=self._clock())
+            if latest is None or latest.get("status") != "closed":
+                raise
+            updated = latest
+            with self._lock:
+                stale_drv = self._drivers.pop(visual_id, None)
+            if stale_drv is not None:
+                with contextlib.suppress(Exception):
+                    stale_drv.stop()
         st.append_audit(
             visual_id=visual_id,
             workspace_id=ws,
@@ -739,7 +770,7 @@ class VisualSessionManager:
         actor_principal: str = "agent",
     ) -> dict[str, Any]:
         st = self._st()
-        sess = st.get_session(visual_id, workspace_id=workspace_id)
+        sess = st.get_session(visual_id, workspace_id=workspace_id, now=self._clock())
         if sess is None:
             raise FileNotFoundError(f"visual session {visual_id!r} not found")
         if sess["status"] == "closed":
@@ -879,7 +910,7 @@ class VisualSessionManager:
                 raise PermissionError("invalid_or_expired_takeover_token")
             return sess
         if owner_authenticated:
-            sess = st.get_session(visual_id, workspace_id=workspace_id)
+            sess = st.get_session(visual_id, workspace_id=workspace_id, now=self._clock())
             if sess is None:
                 raise FileNotFoundError(f"visual session {visual_id!r} not found")
             if sess["status"] == "closed":

@@ -142,8 +142,30 @@ BROWSERS: tuple[Browser, ...] = (
             executables={"darwin": ("/Applications/Safari.app/Contents/MacOS/Safari",)},
             bundles=("com.apple.Safari",), programs=("safari",)),
     Browser("firefox", "Firefox", "firefox",
-            executables={"darwin": _mac("Firefox", "firefox"), "win32": _win("Mozilla Firefox\\firefox.exe"),
-                         "linux": ("firefox", "firefox-esr", "/usr/lib/firefox/firefox", "/snap/bin/firefox")},
+            executables={
+                "darwin": (
+                    *_mac("Firefox", "firefox"),
+                    *_mac("Firefox", "firefox-bin"),
+                    *_mac("Firefox ESR", "firefox"),
+                    *_mac("Firefox ESR", "firefox-bin"),
+                ),
+                "win32": (
+                    *_win("Mozilla Firefox\\firefox.exe"),
+                    *_win("Mozilla Firefox\\firefox-esr.exe"),
+                    *_win("Mozilla Firefox ESR\\firefox.exe"),
+                    *_win("Mozilla Firefox ESR\\firefox-esr.exe"),
+                ),
+                "linux": (
+                    "firefox",
+                    "firefox-bin",
+                    "firefox-esr",
+                    "/usr/lib/firefox/firefox",
+                    "/usr/lib/firefox/firefox-bin",
+                    "/usr/lib/firefox-esr/firefox-esr",
+                    "/usr/lib/firefox-esr/firefox-bin",
+                    "/snap/bin/firefox",
+                ),
+            },
             bundles=("org.mozilla.firefox",), programs=("firefox", "firefox-bin", "firefox-esr")),
 )
 

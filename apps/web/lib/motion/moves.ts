@@ -1,0 +1,642 @@
+/**
+ * What stays, moves; it never goes and comes back.
+ *
+ * Before a change of form the places of the marked elements are noted, and
+ * after it each is drawn from where it was to where it is (FLIP). An element
+ * is known by its key, not by its node: a chat drawn as a row and then as a
+ * square is one thing that travels, and so is a link that stood in a column
+ * and now stands in a line. What has no counterpart fades, in or out, where
+ * it stands; what stays is never drawn in that as well.
+ *
+ *   data-flip="chat:ID"   the key. Nested ones are placed against each other:
+ *                         a card moves and its rows move in it.
+ *   data-flip-size        its width and height move too: a frame or a tint,
+ *                         never something with text in it. "scale": drawn so,
+ *                         which costs no layout. For a plain ground, whose
+ *                         corners may stretch on the way.
+ *   data-flip-end         inside a keyed element, what stands at its right
+ *                         edge, and stays at it while the width changes.
+ *   data-flip-mark="16"   px from the left to the point that meets the other
+ *                         form, when a key changes between one with a mark and
+ *                         one without (a row's state mark, a square). That
+ *                         point alone travels: the words beside it fade where
+ *                         they stand.
+ *   data-flip-point       in one with a mark, what is drawn there: it appears
+ *                         as the other form arrives.
+ *   data-flip-carry       travels as a copy over the list, from one clipped
+ *                         part to another; "over": over everything, from one
+ *                         fading part to another; "row": so too, from its left
+ *                         end, opened up to its width.
+ *   data-flip-wipe        what a section holds, in an element of its own. As
+ *                         the section opens or folds it does not fade: it is
+ *                         uncovered and covered by the section's lower edge.
+ *                         So is the end of it ("Show less"). Where a filter
+ *                         takes chats from between others, those fade: the
+ *                         edge would not pass over them all.
+ *   data-flip-remount     moves only when drawn anew (its own element moves
+ *                         by other means).
+ *   data-flip-edge        from out of view it comes in from just past the edge,
+ *                         not from where it was: only the end of a long way is seen.
+ *
+ * Everything moves by `translate`, which leaves `transform` to whoever uses
+ * it and costs the compositor only. A change during a move starts from where
+ * things are: what is still bound for the same place goes on at the speed it
+ * has, and only what is sent elsewhere sets out anew.
+ *
+ * Reading places costs a layout only when the page has changed since the last
+ * one. So the places after a change are read in the same frame once the
+ * browser has laid it out and before it paints (a ResizeObserver's turn).
+ * While things move they are not measured at all: where each is follows from
+ * its way and the time. What is in something out of view is not measured: it is taken
+ * to be where that is, and comes in from there. One that was in view is: it is
+ * seen leaving for its own place.
+ */
+export interface Pace { duration: number; easing: string }
+export const MOVE: Pace = { duration: 240, easing: "cubic-bezier(0.3, 0, 0.1, 1)" };
+/** One thing handed from a row to another by a press: short, and under way at once. */
+const PICK: Pace = { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" };
+/** Sent elsewhere on its way: it does not stop first. */
+const TURN_EASING = "cubic-bezier(0.1, 0.5, 0.1, 1)";
+const FADE_MS = 110;
+/** What is gone leaves faster than anything comes: others move through its place. */
+const LEAVE_MS = 70;
+const LATE_MS = 500;
+/** What is drawn this far past the edge of what is uncovered still shows: rings, highlights. */
+const WIPE_MARGIN = 8;
+
+export interface MovesConfig {
+  root: () => HTMLElement | null;
+  /** The scroller in the root: what is past its edges is not in view. */
+  view: string;
+  /** In the scroller, what copies are drawn in. */
+  list: string;
+  /** Marked elements that do not count in the root's present state. */
+  skip: (root: HTMLElement) => string;
+  /** An attribute the leaving elements' styles depend on. */
+  context: string;
+}
+
+interface Seen {
+  key: string;
+  el: HTMLElement;
+  rect: DOMRect;
+  within: Seen | null;
+  shown: boolean;
+  /** What it is in is out of view: `rect` is that one's. */
+  unseen: boolean;
+  inView: boolean;
+  /** How far it had faded in. */
+  opacity: number;
+  /** Its mark is still on its way: how far from its place in it. */
+  mark?: { x: number; y: number };
+  /** Its parent's classes: a leaving element is still styled by them. */
+  host: string;
+}
+interface Picture { seen: Map<string, Seen>; context: string | null; only?: string; ways: Map<string, Way> }
+interface Offset { x: number; y: number; enter: boolean }
+/** How far from its place in what it is in a thing set out, and how much larger. A copy is in nothing. */
+interface Way {
+  x: number; y: number; w: number; h: number;
+  copy: boolean;
+  /** How far its mark came, which went without it. */
+  mark?: { x: number; y: number };
+  /** Uncovered by the edge of what it is in, not by its own. */
+  within?: boolean;
+  pace: Pace;
+  /** One of its animations, whose progress is that of all of them. */
+  clock: Animation | null;
+  /** Taken up from an earlier change: how far along it was. */
+  time?: number;
+  left?: number;
+}
+/** The places after the last change, and the way of each thing to its own. */
+interface Course { seen: Map<string, Seen>; ways: Map<string, Way>; only?: string; skip: string; view: Span; whole: Span }
+interface Span { top: number; bottom: number }
+const STILL: Offset = { x: 0, y: 0, enter: false };
+const GHOSTS = "data-flip-ghosts";
+const LIFTED = "data-flip-lifted";
+
+export class Moves {
+  private before: Picture | null = null;
+  private pace = MOVE;
+  private running = new Set<Animation>();
+  private entering = new Map<Element, Animation>();
+  private undo: (() => void)[] = [];
+  private waiting: ResizeObserver | null = null;
+  private course: Course | null = null;
+  /** Where this change's copies are drawn. */
+  private layers = new Map<HTMLElement, HTMLElement>();
+  private origins = new Map<Element, { x: number; y: number }>();
+  private config: MovesConfig;
+  private turn = 0;
+  /** What is being covered, by the key of what it stood in. It ends by itself. */
+  private closing = new Map<string, { box: HTMLElement; going: Animation }>();
+
+  constructor(config: MovesConfig) { this.config = config; }
+
+  /** Notes where things are, before the change is in the page. */
+  capture(only?: string): void {
+    const root = this.config.root();
+    if (!root || typeof root.animate !== "function" || document.hidden) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    // What moves now is taken up by the next move, so that has all of it.
+    if ((this.running.size || this.closing.size) && this.course?.only !== only) only = undefined;
+    // Two parts of one change: the larger picture has what the smaller one needs.
+    if (this.before && (!this.before.only || this.before.only === only)) return;
+    const ways = new Map<string, Way>();
+    const going = this.underway(root, ways);
+    const seen = going && (!this.course!.only || only) ? going : this.look(root, only);
+    if (going && seen !== going) {
+      // Only some of what is wanted now was on its way; a copy is not found where its original stands.
+      for (const [key, { rect, opacity, shown, mark }] of going) {
+        const one = seen.get(key);
+        if (one) seen.set(key, { ...one, rect, opacity, shown, mark });
+      }
+    }
+    this.before = { ways, seen, context: root.querySelector(`[${this.config.context}]`)?.getAttribute(this.config.context) ?? null, only };
+  }
+
+  /** The change is in the page: moves everything, once this frame is laid out. */
+  play(pace: Pace = MOVE): void {
+    const root = this.config.root();
+    if (!this.before || !root) return;
+    this.pace = pace;
+    for (const animation of this.running) animation.cancel();
+    this.running.clear();
+    this.course = null;
+    this.entering.clear();
+    for (const undo of this.undo.splice(0)) undo();
+    if (this.waiting) return;
+    const since = performance.now();
+    this.waiting = new ResizeObserver(() => {
+      this.waiting?.disconnect();
+      this.waiting = null;
+      // A window hidden meanwhile draws no frames: it is too late then.
+      if (performance.now() - since > LATE_MS) this.before = null;
+      else this.run();
+    });
+    this.waiting.observe(root);
+    // A change made in another observer's turn is told in this frame only of
+    // what is deeper than what that one observed.
+    const deeper = root.querySelector(`${this.config.list} [data-flip]`);
+    if (deeper) this.waiting.observe(deeper);
+  }
+
+  /** Where everything is in the middle of a move; null when that has to be measured. */
+  private underway(root: HTMLElement, ways: Map<string, Way>): Map<string, Seen> | null {
+    const { course } = this;
+    if (!course || !(this.running.size || this.closing.size) || course.skip !== this.config.skip(root)) return null;
+    const seen = new Map<string, Seen>();
+    const at = new Map<Seen, Seen>();
+    const shift = new Map<Seen, { x: number; y: number }>();
+    for (const [key, one] of course.seen) {
+      const way = course.ways.get(key);
+      const left = way?.clock ? 1 - (way.clock.effect?.getComputedTiming().progress ?? 1) : 0;
+      const up = (way?.copy ? null : one.within && shift.get(one.within)) ?? STILL;
+      const by = { x: up.x + (way?.x ?? 0) * left, y: up.y + (way?.y ?? 0) * left };
+      shift.set(one, by);
+      if (way && left > 0) ways.set(key, { ...way, left, time: Number(way.clock!.currentTime ?? 0) });
+      const rect = new DOMRect(one.rect.left + by.x, one.rect.top + by.y, one.rect.width + (way?.w ?? 0) * left, one.rect.height + (way?.h ?? 0) * left);
+      const clip = one.inView ? course.view : course.whole;
+      const now = { ...one, rect, within: one.within && at.get(one.within)!, opacity: this.faded(one.el),
+        mark: way?.mark && left > 0 ? { x: way.mark.x * left, y: way.mark.y * left } : undefined,
+        shown: !one.unseen && rect.bottom > clip.top && rect.top < clip.bottom };
+      at.set(one, now);
+      seen.set(key, now);
+    }
+    return seen;
+  }
+
+  private faded(el: Element): number {
+    const entering = this.entering.get(el);
+    return entering ? entering.effect?.getComputedTiming().progress ?? 1 : 1;
+  }
+
+  /** `was`: what could be seen before the change. */
+  private look(root: HTMLElement, only?: string, was?: Map<string, Seen>): Map<string, Seen> {
+    const seen = new Map<string, Seen>();
+    const at = new Map<Element, Seen>();
+    const skip = [`[${GHOSTS}]`, this.config.skip(root)].filter(Boolean).join(", ");
+    const scroller = root.querySelector(this.config.view);
+    const whole = root.getBoundingClientRect();
+    const view = scroller?.getBoundingClientRect() ?? whole;
+    for (const el of root.querySelectorAll<HTMLElement>(only ?? "[data-flip]")) {
+      if (el.closest(skip)) continue;
+      const up = only ? null : el.parentElement?.closest("[data-flip]") ?? null;
+      const within = up ? at.get(up) ?? null : null;
+      if (up && !within) continue;
+      const unseen = !!within && !within.shown && !was?.get(el.dataset.flip!)?.shown;
+      const rect = unseen ? within.rect : el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const inView = !!scroller?.contains(el);
+      const clip = inView ? view : whole;
+      const one: Seen = {
+        key: el.dataset.flip!, el, rect, within, unseen, inView,
+        shown: !unseen && rect.bottom > clip.top && rect.top < clip.bottom,
+        opacity: this.faded(el),
+        host: el.parentElement?.className ?? "",
+      };
+      at.set(el, one);
+      seen.set(one.key, one);
+    }
+    return seen;
+  }
+
+  private run(): void {
+    const before = this.before;
+    const root = this.config.root();
+    this.before = null;
+    if (!before || !root) return;
+    const was = before.seen;
+    const now = this.look(root, before.only, was);
+    const reach = root.clientHeight;
+    const edges = (el: Element | null): Span => { const { top, bottom } = (el ?? root).getBoundingClientRect(); return { top, bottom }; };
+    const clips = { view: edges(root.querySelector(this.config.view)), whole: edges(root) };
+    const clipOf = (one: Seen) => one.inView ? clips.view : clips.whole;
+    const pace = before.only ? PICK : this.pace;
+    this.layers.clear();
+    const ways = new Map<string, Way>();
+    const offsets = new Map<Seen, Offset>();
+    const starts: (() => void)[] = [];
+    /** What chats came into or left for another place: covering it would cut them on their way. */
+    const crossed = new Set<string>();
+    /** These go from one thing into another: over all they pass, with what they are in ("host"). */
+    const lifted = new Map<HTMLElement, "" | "host">();
+    for (const one of now.values()) {
+      const from = was.get(one.key)?.within;
+      if (!was.has(one.key) || from?.key === one.within?.key) continue;
+      if (from) crossed.add(from.key);
+      if (one.within) crossed.add(one.within.key);
+      if (!from || !one.within || !(one.shown || was.get(one.key)!.shown)) continue;
+      lifted.set(one.el, "");
+      for (let host: Seen | null = one.within; host; host = host.within) if (!lifted.has(host.el)) lifted.set(host.el, "host");
+    }
+    if (lifted.size) starts.push(() => {
+      for (const [el, as] of lifted) { el.style.zIndex = "1"; el.setAttribute(LIFTED, as); }
+      this.undo.push(() => { for (const el of lifted.keys()) { el.style.zIndex = ""; el.removeAttribute(LIFTED); } });
+    });
+    /** The last one in each thing that stayed in it: what comes in right under that goes with it. */
+    const last = new Map<string, Seen>();
+    const uncovered = new Set<Seen>();
+    /** These clip to their box, or are not drawn at all out of view, while something moves across that. */
+    const opened = new Set<HTMLElement>();
+    /** In these what stayed has another place: more than their end changed. */
+    const shuffled = new Set<string>();
+    for (const one of now.values()) {
+      const old = was.get(one.key);
+      if (!old?.within || !one.within || old.within.key !== one.within.key || old.unseen || one.unseen) continue;
+      if (Math.abs(old.rect.left - old.within.rect.left - one.rect.left + one.within.rect.left) > 1
+        || Math.abs(old.rect.top - old.within.rect.top - one.rect.top + one.within.rect.top) > 1) shuffled.add(one.within.key);
+    }
+
+    for (const one of now.values()) {
+      const old = was.get(one.key);
+      const up = one.within ? offsets.get(one.within) ?? STILL : STILL;
+      const { el, rect } = one;
+      let at: Offset = up;
+      let enter = 1;
+      /** From where a square comes to be its mark. */
+      let comes: { x: number; y: number } | null = null;
+      const marked = el.dataset.flipMark;
+      const remarked = old && (old.el.dataset.flipMark === undefined) !== (marked === undefined);
+      if (old && (old.unseen || one.unseen) && old.within?.key === one.within?.key) {
+        // Its own place was not measured on one side, and it is in the same thing on both: goes with that.
+        enter = remarked ? 0 : old.opacity;
+      } else if (old && remarked && marked !== undefined) {
+        // A square that becomes a row's mark goes there by itself: words that went along would cross each other.
+        enter = 0;
+        if (old.shown && one.shown) comes = { x: mid(old.rect).x - rect.left - Number(marked), y: mid(old.rect).y - mid(rect).y };
+      } else if (old && !(el.dataset.flipRemount !== undefined && old.el === el)) {
+        const from = remarked ? { x: old.rect.left + Number(old.el.dataset.flipMark) + (old.mark?.x ?? 0), y: mid(old.rect).y + (old.mark?.y ?? 0) } : { x: old.rect.left, y: old.rect.top };
+        const to = remarked ? mid(rect) : { x: rect.left, y: rect.top };
+        const far = (value: number) => {
+          if (old.shown) return value;
+          const most = el.dataset.flipEdge === undefined ? reach : value < 0 ? rect.bottom - clipOf(one).top : clipOf(one).bottom - rect.top;
+          return Math.max(-most, Math.min(most, value));
+        };
+        at = { x: from.x - to.x, y: far(from.y - to.y), enter: up.enter };
+        enter = remarked ? 0 : old.opacity;
+      } else if (!old) {
+        enter = 0;
+        const above = one.within && last.get(one.within.key);
+        if (above && Math.abs(above.rect.left - rect.left) < 1 && Math.abs(above.rect.bottom - rect.top) < 4) at = offsets.get(above)!;
+      }
+      offsets.set(one, { ...at, ...(enter === 0 && !remarked ? { enter: true } : null) });
+      if (one.within && (!old || old.within?.key === one.within.key)) last.set(one.within.key, one);
+      if (!one.shown && !old?.shown) {
+        // It is not drawn on its way: what leaves the view for it goes all of its own.
+        offsets.set(one, { ...up, enter: offsets.get(one)!.enter });
+        continue;
+      }
+      if (!one.shown) for (let host = one.within; host && !host.shown; host = host.within) opened.add(host.el);
+
+      const prior = before.ways.get(one.key);
+      const opensUp = el.dataset.flipCarry === "row";
+      const sized = el.dataset.flipSize !== undefined || opensUp;
+      // One whose place was not measured has no size to come from either.
+      const sizes = !!old?.shown && !one.unseen;
+      const wider = sizes ? old!.rect.width - rect.width : 0;
+      const taller = sizes ? old!.rect.height - rect.height : 0;
+      if (old && el.dataset.flipCarry !== undefined && (old.el !== el || prior?.copy)) {
+        if (!one.shown) continue;
+        // From where it was, or in from the edge it is past.
+        const { top, bottom } = clipOf(one);
+        const y = old.shown ? old.rect.top : old.rect.top < top ? top : bottom - rect.height;
+        const way = this.way(prior, { x: old.rect.left - rect.left - (sized ? 0 : wider / -2), y: y - rect.top - (sized ? 0 : taller / -2), w: sized ? wider : 0, h: sized ? taller : 0 }, pace, true);
+        ways.set(one.key, way);
+        // What it looks like where it stands: the copy is drawn outside of that.
+        const { borderRadius } = getComputedStyle(el);
+        starts.push(() => this.carry(one, old.el, root, before, way, sized ? borderRadius : null));
+        continue;
+      }
+      const way = this.way(prior, { x: at.x - up.x, y: at.y - up.y, w: wider, h: taller }, pace, false);
+      ways.set(one.key, way);
+      if (comes) {
+        const mark = way.mark = comes;
+        // It has its own size from the start.
+        way.w = way.h = 0;
+        starts.push(() => {
+          way.clock = this.fly([old!], root, before, now, { x: -mark.x, y: -mark.y }, true);
+          const point = el.querySelector("[data-flip-point]");
+          if (point) this.animate(point, [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], { easing: "linear" });
+        });
+      }
+      const section = el.dataset.flipWipe !== undefined && !crossed.has(one.key) && !shuffled.has(one.key) ? one.within : null;
+      if (section) {
+        // New, its section's edge uncovers it. There before, it has an edge of its own: something may stand under it.
+        const opens = !old || prior?.within ? ways.get(section.key) : way;
+        if (opens && opens.h < -0.5) {
+          uncovered.add(one);
+          way.within = opens !== way;
+          const end = way.within ? rect.bottom - section.rect.bottom + inset(section.el) : 0;
+          starts.push(() => this.uncover(one, way, opens, { from: end - opens.h, to: end }));
+          continue;
+        }
+      }
+      if (Math.abs(way.x) > 0.5 || Math.abs(way.y) > 0.5) {
+        starts.push(() => this.follow(el, [{ translate: `${way.x}px ${way.y}px` }, { translate: "0px 0px" }], way));
+      }
+      if (enter < 1 && !up.enter && !(one.within && uncovered.has(one.within))) {
+        // New around something that was there before: that does not fade in with it.
+        const parts = lifted.get(el) === "host" ? around(el, lifted) : [el];
+        starts.push(() => {
+          for (const part of parts) {
+            const fade = this.animate(part, [{ opacity: enter }, { opacity: 1 }], { duration: FADE_MS * 1.5, easing: "ease-out" });
+            this.entering.set(part, fade);
+            void fade.finished.then(() => this.entering.delete(part), () => {});
+          }
+        });
+      }
+      if (sized && !opensUp && (Math.abs(way.w) > 0.5 || Math.abs(way.h) > 0.5)) {
+        starts.push(() => this.follow(el, el.dataset.flipSize === "scale"
+          ? [{ scale: `${(rect.width + way.w) / rect.width} ${(rect.height + way.h) / rect.height}` }, { scale: "1 1" }]
+          : [size(rect, way), size(rect)], way));
+      }
+      if (old && !remarked && Math.abs(way.w) > 0.5) {
+        const ends = [...el.querySelectorAll<HTMLElement>("[data-flip-end]")].filter((end) => end.closest("[data-flip]") === el);
+        if (ends.length) starts.push(() => { for (const end of ends) this.follow(end, [{ translate: `${way.w}px 0px` }, { translate: "0px 0px" }], way); });
+      }
+      opened.add(el);
+    }
+    for (const el of opened) {
+      if (getComputedStyle(el).contentVisibility !== "auto") continue;
+      starts.push(() => {
+        el.style.contentVisibility = "visible";
+        this.undo.push(() => { el.style.contentVisibility = ""; });
+      });
+    }
+
+    const covered = new Map<Seen, Seen[]>();
+    /** What fades, by what it goes with and what styles it: one copy for all of those. */
+    const fading = new Map<string, { gone: Seen[]; by: { x: number; y: number } }>();
+    for (const old of was.values()) {
+      // A row that becomes a square leaves its words.
+      const left = old.el.dataset.flipMark !== undefined && now.get(old.key)?.el.dataset.flipMark === undefined;
+      if (!old.shown || (now.has(old.key) && !left)) continue;
+      // Goes with what it is in, or is still there and only out of view.
+      if (old.within && !now.has(old.within.key)) continue;
+      if (old.el.isConnected && old.el.getBoundingClientRect().height >= 2) continue;
+      const home = old.within && now.get(old.within.key);
+      const along = home ? offsets.get(home) : undefined;
+      // All a section held, or some of it.
+      const held = old.el.dataset.flipWipe !== undefined ? old : old.within?.el.dataset.flipWipe !== undefined ? old.within : null;
+      const folds = held?.within && ways.get(held === old ? held.within.key : held.key);
+      const stays = held && now.get(held.key);
+      const atEnd = !stays || (!shuffled.has(held.key) && old.rect.top - held.rect.top > stays.rect.height - 2);
+      if (!now.has(old.key) && held?.shown && folds && folds.h > 0.5 && !crossed.has(held.key) && atEnd) {
+        covered.set(held, [...covered.get(held) ?? [], old]);
+        continue;
+      }
+      const group = [home ? old.within!.key : "", old.inView, old.host].join("\n");
+      const others = fading.get(group);
+      if (others) others.gone.push(old);
+      else fading.set(group, { gone: [old], by: { x: -(along?.x ?? 0), y: -(along?.y ?? 0) } });
+    }
+    for (const { gone, by } of fading.values()) starts.push(() => this.fly(gone, root, before, now, by, false));
+
+    for (const [held, gone] of covered) {
+      const stays = now.get(held.key);
+      const section = stays ?? now.get(held.within!.key)!;
+      const folds = ways.get(section.key)!;
+      const along = offsets.get(section) ?? STILL;
+      const end = held.rect.bottom - (stays ? held : held.within!).rect.top - section.rect.height + (stays ? 0 : inset(section.el));
+      starts.push(() => this.cover(held, gone, root, before, now, folds, along, { from: end - folds.h, to: end }));
+    }
+
+    // The last reads: from here on the page changes.
+    this.origins.clear();
+    for (const host of [root, root.querySelector(this.config.list)]) {
+      const at = host?.getBoundingClientRect();
+      if (host && at) this.origins.set(host, { x: at.left + host.clientLeft, y: at.top + host.clientTop });
+    }
+    const scroller = root.querySelector(this.config.view);
+    const course: Course = { seen: now, ways, only: before.only, skip: this.config.skip(root), ...clips };
+    for (const start of starts) start();
+    if (this.running.size || this.closing.size) {
+      this.course = course;
+      // Scrolled, everything is somewhere else.
+      scroller?.addEventListener("scroll", () => { if (this.course === course) this.course = null; }, { once: true, passive: true });
+    }
+    const all = [...this.running, ...[...this.closing.values()].map(({ going }) => going)];
+    const turn = ++this.turn;
+    void Promise.allSettled(all.map((animation) => animation.finished)).then(() => {
+      if (turn !== this.turn) return;
+      if (this.course === course) this.course = null;
+      for (const undo of this.undo.splice(0)) undo();
+    });
+  }
+
+  private animate(el: Element, frames: Keyframe[], options?: KeyframeAnimationOptions): Animation {
+    const animation = el.animate(frames, { ...this.pace, ...options });
+    this.running.add(animation);
+    animation.finished.then(() => this.running.delete(animation), () => {});
+    return animation;
+  }
+
+  /** The way from `at` to its place; the one it is on already when that ends there too. */
+  private way(prior: Way | undefined, at: { x: number; y: number; w: number; h: number }, pace: Pace, copy: boolean): Way {
+    if (!prior) return { ...at, copy, pace, clock: null };
+    const same = prior.copy === copy && (["x", "y", "w", "h"] as const).every((side) => Math.abs(prior[side] * prior.left! - at[side]) < 1);
+    return same ? { ...prior, clock: null } : { ...at, copy, pace: { ...pace, easing: TURN_EASING }, clock: null };
+  }
+
+  private follow(el: Element, frames: Keyframe[], way: Way, options?: KeyframeAnimationOptions): Animation {
+    const animation = this.animate(el, frames, { ...way.pace, ...options });
+    if (way.time) animation.currentTime = way.time;
+    way.clock ??= animation;
+    return animation;
+  }
+
+  /** A section opens: what it holds stays in its place behind an edge that goes
+   *  down with the section's. The edge is that of the element and goes by
+   *  `translate`, and its content goes the other way by as much: the
+   *  compositor draws all of it. */
+  private uncover(one: Seen, way: Way, opens: Way, rest: { from: number; to: number }): void {
+    const { el } = one;
+    this.closing.get(one.key)?.box.remove();
+    this.closing.delete(one.key);
+    clip(el);
+    this.undo.push(() => { el.style.overflow = el.style.overflowClipMargin = ""; });
+    const from = rest.from + WIPE_MARGIN;
+    const to = rest.to + WIPE_MARGIN;
+    this.follow(el, [{ translate: `${way.x}px ${way.y - from}px` }, { translate: `0px ${-to}px` }], opens);
+    for (const child of el.children) this.follow(child, [{ translate: `0px ${from}px` }, { translate: `0px ${to}px` }], opens);
+    way.clock ??= opens.clock;
+  }
+
+  /** The other way: what a section held stands where it stood until the edge has gone over it. */
+  private cover(held: Seen, gone: Seen[], root: HTMLElement, before: Picture, now: Map<string, Seen>, folds: Way, along: Offset, rest: { from: number; to: number }): void {
+    const layer = this.layer(root, held.inView, before);
+    const all = gone.includes(held);
+    const content = all ? double(held.el, now) : together(gone, held.rect, now);
+    const box = this.copy(content, held.rect, all ? held.host : "", layer);
+    clip(box);
+    // The section may be on its way already: where this would have set out with it.
+    const whole = folds.time ? 1 / folds.left! : 1;
+    const from = rest.from + WIPE_MARGIN;
+    const to = rest.to + WIPE_MARGIN;
+    const options = { ...folds.pace, fill: "forwards" as const };
+    // Not among what the next change cuts short.
+    const going = box.animate([
+      { translate: `${along.x * whole - along.x}px ${along.y * whole - along.y - from}px` },
+      { translate: `${-along.x}px ${-along.y - to}px` },
+    ], options);
+    const still = content.animate([{ translate: `0px ${from}px` }, { translate: `0px ${to}px` }], options);
+    if (folds.time) going.currentTime = still.currentTime = folds.time;
+    folds.clock ??= going;
+    this.closing.get(held.key)?.box.remove();
+    this.closing.set(held.key, { box, going });
+    const done = () => {
+      if (this.closing.get(held.key)?.box === box) this.closing.delete(held.key);
+      discard(box);
+    };
+    going.finished.then(done, done);
+  }
+
+  /** Where copies are drawn: in the list, scrolled and cut with it, or over everything. */
+  private layer(root: HTMLElement, inView: boolean, before: Picture): HTMLElement {
+    const host = (inView ? root.querySelector<HTMLElement>(this.config.list) : null) ?? root;
+    const made = this.layers.get(host);
+    if (made) return made;
+    const layer = document.createElement("div");
+    layer.setAttribute(GHOSTS, "");
+    layer.setAttribute("aria-hidden", "true");
+    layer.inert = true;
+    if (before.context !== null) layer.setAttribute(this.config.context, before.context);
+    layer.style.cssText = `position:absolute;inset:0;z-index:5;pointer-events:none`;
+    host.append(layer);
+    this.layers.set(host, layer);
+    return layer;
+  }
+
+  /** A copy of an element, standing at `rect`. */
+  private copy(node: HTMLElement, rect: DOMRect, host: string, layer: HTMLElement): HTMLElement {
+    const origin = this.origins.get(layer.parentElement!)!;
+    const box = document.createElement("div");
+    box.className = host;
+    box.style.cssText = `position:absolute;display:block;margin:0;padding:0;border:0;transform:none;background:none;box-shadow:none;`
+      + `left:${rect.left - origin.x}px;top:${rect.top - origin.y}px;width:${rect.width}px;height:${rect.height}px`;
+    node.style.margin = "0";
+    // The box stands where the element stood: no inset of its own on top of that.
+    node.style.inset = "0";
+    node.style.width = "100%";
+    node.style.height = "100%";
+    box.append(node);
+    layer.append(box);
+    return box;
+  }
+
+  /** What is gone from the page, all of it out of one thing: fades on its way. */
+  private fly(gone: Seen[], root: HTMLElement, before: Picture, now: Map<string, Seen>, by: { x: number; y: number }, travels: boolean): Animation {
+    const [old] = gone;
+    const layer = this.layer(root, old.inView, before);
+    const box = gone.length > 1 ? this.copy(together(gone, old.rect, now), old.rect, "", layer) : this.copy(double(old.el, now), old.rect, old.host, layer);
+    // What fades ends by itself: a change meanwhile does not cut it off. What travels is taken up by that.
+    const way = box.animate([{ translate: "0px 0px" }, { translate: `${by.x}px ${by.y}px` }], { ...this.pace, fill: "forwards" });
+    const fade = box.animate(travels ? [{ opacity: old.opacity }, { opacity: 1, offset: 0.5 }, { opacity: 0 }] : [{ opacity: old.opacity }, { opacity: 0 }],
+      { duration: travels ? this.pace.duration : LEAVE_MS, easing: travels ? "linear" : "ease-out", fill: "forwards" });
+    const done = () => discard(box);
+    fade.finished.then(done, done);
+    if (travels) this.undo.push(() => { if (box.isConnected) discard(box); });
+    return way;
+  }
+
+  /** Drawn elsewhere now: a copy makes the way, and the thing itself is there when it arrives. */
+  private carry(one: Seen, was: HTMLElement, root: HTMLElement, before: Picture, way: Way, corner: string | null): void {
+    const layer = this.layer(root, !one.el.dataset.flipCarry, before);
+    const node = double(one.el);
+    // What is carried on its own is not drawn in this as well.
+    for (const part of node.querySelectorAll<HTMLElement>("[data-flip-carry]")) part.style.visibility = "hidden";
+    const box = this.copy(node, one.rect, corner === null ? one.host : "", layer);
+    box.setAttribute("data-flip-carried", "");
+    // What held it may cut at its own, larger box: at this size that would cut the thing itself.
+    box.style.overflow = "visible";
+    if (corner !== null) node.style.borderRadius = corner;
+    const going = this.follow(box, [{ translate: `${way.x}px ${way.y}px` }, { translate: "0px 0px" }], way, { fill: "forwards" });
+    // Apart from its way, and only when there is a difference: with a size in
+    // it the page itself draws each frame, and stands still while it is busy.
+    if (Math.abs(way.w) > 0.5 || Math.abs(way.h) > 0.5) this.follow(box, [size(one.rect, way), size(one.rect)], way, { fill: "forwards" });
+    // Where it was may still be in the page, fading: it is not there any more either.
+    const hidden = [one.el, ...(was !== one.el && was.isConnected ? [was] : [])]
+      .map((el) => this.follow(el, [{ opacity: 0 }, { opacity: 0 }], way, { fill: "forwards" }));
+    // Both at once: one frame with the two of them, or with neither, is a flash.
+    const arrive = () => { for (const each of hidden) { this.running.delete(each); each.cancel(); } discard(box); };
+    this.undo.push(arrive);
+    going.finished.then(arrive, () => {});
+  }
+}
+
+const mid = (rect: DOMRect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+const size = (rect: DOMRect, by = { w: 0, h: 0 }) => ({ width: `${rect.width + by.w}px`, height: `${rect.height + by.h}px` });
+/** An element to draw in its place: itself, when it is out of the page, or a
+ *  copy that takes no id from it. What it held and is `still` in the page goes its own way. */
+function double(el: HTMLElement, still?: Map<string, Seen>): HTMLElement {
+  const node = el.isConnected ? el.cloneNode(true) as HTMLElement : el;
+  if (node !== el) for (const one of [node, ...node.querySelectorAll("[id]")]) one.removeAttribute("id");
+  if (still) for (const one of node.querySelectorAll<HTMLElement>("[data-flip]")) if (still.has(one.dataset.flip!)) one.style.visibility = "hidden";
+  return node;
+}
+/** Several in one box, side by side as they were in what held them: some of their styles ask which is the last. */
+function together(all: Seen[], from: DOMRect, still: Map<string, Seen>): HTMLElement {
+  const box = document.createElement("div");
+  box.className = all[0].host;
+  for (const { el, rect } of all) {
+    const part = double(el, still);
+    part.style.cssText += `;position:absolute;margin:0;left:${rect.left - from.left}px;top:${rect.top - from.top}px;width:${rect.width}px;height:${rect.height}px`;
+    box.append(part);
+  }
+  return box;
+}
+/** All in an element but what goes there from elsewhere. */
+function around(el: Element, lifted: Map<HTMLElement, "" | "host">): HTMLElement[] {
+  return ([...el.children] as HTMLElement[]).flatMap((part) => lifted.get(part) === "" ? []
+    : [...lifted.keys()].some((one) => part.contains(one)) ? around(part, lifted) : [part]);
+}
+const inset = (el: HTMLElement): number => parseFloat(getComputedStyle(el).paddingBottom) || 0;
+const clip = (el: HTMLElement): void => { el.style.overflow = "clip"; el.style.overflowClipMargin = `${WIPE_MARGIN}px`; };
+/** Takes a copy away, and its layer with the last one. */
+function discard(box: HTMLElement): void {
+  const layer = box.parentElement;
+  box.remove();
+  if (layer && !layer.firstElementChild) layer.remove();
+}

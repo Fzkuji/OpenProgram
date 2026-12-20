@@ -17,14 +17,7 @@ import { useEffect, useState } from "react";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { runtimeState } from "@/lib/runtime-bridge/state";
-import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
-
-/** Commands go out as they are; a `load_session` goes through the managed
- *  session read, since the transcript applies only the reply to a read it
- *  registered. */
-function wsSend(payload: unknown): void {
-  sendRuntimeCommand(payload);
-}
+import { openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 
 interface GraphRow {
   id: string;
@@ -36,13 +29,15 @@ interface GraphRow {
   caller?: string | null;
   created_at?: number;
   covers_ids?: unknown;
-  spawned_from?: { label?: string | null };
+  spawn_remote_session?: string | null;
+  spawned_from?: { label?: string | null; session_id?: string | null };
   branch_name?: string;
 }
 
 interface BannerInfo {
   name: string;
   backTarget: string;
+  callerSessionId?: string;
   /** The agent's first reply — the id the sub-agent timeline row carries. */
   firstReply: string;
   /** The reply that dispatched the spawn — the bubble the reload
@@ -59,9 +54,11 @@ function isConvRow(n: GraphRow): boolean {
 }
 
 interface SpawnedBranch {
-  root_id: string;
+  root_id?: string;
   caller_id: string;
-  back_target: string;
+  caller_head_id?: string | null;
+  caller_session_id?: string | null;
+  back_target?: string | null;
   first_reply?: string | null;
   label?: string | null;
 }
@@ -75,10 +72,21 @@ function computeBanner(sessionId: string | null): BannerInfo | null {
   // ships no graph to work it out from.
   const spawned = conv?.spawned_branch;
   if (spawned !== undefined) {
-    if (!spawned) return null;
+    if (!spawned || spawned.caller_id === "ROOT") return null;
+    const callerSessionId =
+      spawned.caller_session_id && spawned.caller_session_id !== sessionId
+        ? spawned.caller_session_id
+        : undefined;
+    const rawBack = spawned.back_target || spawned.caller_head_id || spawned.caller_id || "";
+    const backTarget = rawBack !== "ROOT" ? rawBack : "";
+    if (!backTarget && !callerSessionId) return null;
     return {
-      name: spawned.label?.trim() || spawned.root_id.slice(0, 8),
-      backTarget: spawned.back_target,
+      name:
+        spawned.label?.trim() ||
+        (spawned.root_id ? spawned.root_id.slice(0, 8) : "") ||
+        (spawned.caller_id ? spawned.caller_id.slice(0, 8) : ""),
+      backTarget,
+      callerSessionId,
       firstReply: spawned.first_reply || "",
       spawnCaller: spawned.caller_id,
     };
@@ -100,7 +108,22 @@ function computeBanner(sessionId: string | null): BannerInfo | null {
     seen.add(cur.id);
     cur = byId[cur.predecessor];
   }
-  if (!cur || cur.source !== "agent_spawn" || !cur.caller) return null;
+  if (!cur || cur.source !== "agent_spawn" || !cur.caller || cur.caller === "ROOT") return null;
+  const remoteSession = cur.spawned_from?.session_id || cur.spawn_remote_session;
+  if (remoteSession && remoteSession !== sessionId) {
+    const name =
+      rows.find((b) => b.head_msg_id === head)?.name?.trim()
+      || (cur.spawned_from?.label || "").trim()
+      || cur.branch_name?.trim()
+      || cur.id.slice(0, 8);
+    return {
+      name,
+      backTarget: cur.caller,
+      callerSessionId: remoteSession,
+      firstReply: "",
+      spawnCaller: cur.caller,
+    };
+  }
   // The way back: from the spawning turn, follow the newest
   // conversation child down to that branch's tip.
   let back = byId[cur.caller];
@@ -139,20 +162,19 @@ export function AgentBranchBanner({ sessionId: explicitSessionId }: { sessionId?
     return () => window.removeEventListener("branches-updated", refresh);
   }, [sessionId]);
   if (!info || !sessionId) return null;
-  const goBack = () => {
+  const goBack = (e: React.MouseEvent) => {
     // Reopen and highlight the original sub-agent timeline row after reload.
-    if (info.firstReply) {
+    if (!info.callerSessionId && info.firstReply) {
       runtimeState._pendingExpandAttach = {
         head: info.firstReply,
         anchor: info.spawnCaller,
       };
     }
-    wsSend({
-      action: "checkout_branch",
-      session_id: sessionId,
-      head_msg_id: info.backTarget,
+    const targetSid = info.callerSessionId || sessionId;
+    void openSessionAtBranch(targetSid, info.backTarget || undefined, {
+      currentSessionId: sessionId,
+      split: e.metaKey || e.ctrlKey,
     });
-    wsSend({ action: "load_session", session_id: sessionId });
   };
   return (
     <div className="agent-branch-banner">
@@ -163,7 +185,9 @@ export function AgentBranchBanner({ sessionId: explicitSessionId }: { sessionId?
       </span>
       <button type="button" className="agent-branch-banner-back"
         onClick={goBack}>
-        {text("Back to main conversation", "返回主对话")}
+        {info.callerSessionId
+          ? text("Back to source conversation", "返回源会话")
+          : text("Back to main conversation", "返回主对话")}
       </button>
     </div>
   );

@@ -2,6 +2,11 @@
 
 /** The list's non-message states: the pending-reply indicator, the
  *  loading skeleton. */
+import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
+import { Spinner } from "@/components/ui/spinner";
+import { useTranslation } from "@/lib/i18n";
+import { LOCAL_ID, findMachine, useMachines } from "@/lib/machines/store";
+import { useSessionStore } from "@/lib/session-store";
 import { OperationDivider, ThinkingStatus } from "../../execution/thinking-status";
 import { useLayoutEffect, useState } from "react";
 import { notePendingIndicator } from "@/lib/session-store/messages/message-arrivals";
@@ -81,12 +86,46 @@ export function OperationStatusIndicator({ label }: { label: string; timestamp?:
   );
 }
 
-/** claude.ai-style transcript skeleton — one user-bubble block top
- *  right, then progressively shorter grey bars. Shown while a session
- *  switch is waiting on the load_session reply (no full cache). */
-export function TranscriptSkeleton() {
+/** Stands in for a conversation whose messages are on their way: what is being
+ *  waited for, and the line of it the list already has, over a claude.ai-style
+ *  skeleton (a user bubble, then shorter and shorter bars). The words come in
+ *  after a moment (transcript.css), so a quick read shows none. */
+export function TranscriptSkeleton({ sessionId }: { sessionId: string | null }) {
   return (
-    <div className="transcript-skeleton" aria-hidden="true">
+    <div className="transcript-skeleton">
+      {sessionId ? <TranscriptOnItsWay sessionId={sessionId} /> : null}
+      <SkeletonBlocks />
+    </div>
+  );
+}
+
+function TranscriptOnItsWay({ sessionId }: { sessionId: string }) {
+  const { text } = useTranslation();
+  const nameOf = useMachineName();
+  const preview = useSessionStore((s) => s.conversations[sessionId]?.preview?.trim());
+  const machineId = useSessionStore((s) => s.conversations[sessionId]?.machine_id) || LOCAL_ID;
+  const failed = useSessionStore((s) => ["error", "disconnected"].includes(s.transcriptReadStatus[sessionId] ?? ""));
+  const machine = useMachines((s) => findMachine(s.items, machineId));
+  const from = machineId === LOCAL_ID ? "" : nameOf(machine, machineId);
+  return (
+    <div className="transcript-on-its-way" role="status">
+      <span>
+        {from ? <MachineIcon machine={machine} /> : null}
+        {failed
+          ? from ? text(`${from} has not answered. Trying again…`, `${from} 还没有回应，正在重试…`)
+            : text("The messages have not arrived. Trying again…", "消息还没有读到，正在重试…")
+          : from ? text(`Loading messages from ${from}…`, `正在从 ${from} 读取消息…`)
+            : text("Loading messages…", "正在读取消息…")}
+        <Spinner className="size-3" />
+      </span>
+      {preview ? <p>{preview}</p> : null}
+    </div>
+  );
+}
+
+function SkeletonBlocks() {
+  return (
+    <div className="skeleton-blocks" aria-hidden="true">
       <div className="skeleton-bubble" />
       <div className="skeleton-bar" style={{ width: "88%" }} />
       <div className="skeleton-bar" style={{ width: "95%" }} />

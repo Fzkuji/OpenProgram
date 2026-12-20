@@ -311,6 +311,10 @@
     "en": "Headless print runs",
     "zh": "无头 print 运行"
   },
+  "reference/design/cli/headless-cli-architecture.html": {
+    "en": "Headless CLI architecture",
+    "zh": "无头 CLI 架构"
+  },
   "reference/design/cli/slash-commands-references.html": {
     "en": "Command comparison",
     "zh": "命令对比"
@@ -494,6 +498,10 @@
   "reference/design/integrations/computer-use/computer-and-browser-use.html": {
     "en": "Computer and browser use",
     "zh": "操控电脑与浏览器"
+  },
+  "reference/design/integrations/computer-use/live-control.html": {
+    "en": "Live control",
+    "zh": "实时控制"
   },
   "reference/design/integrations/computer-use/approval.html": {
     "en": "Screen approval",
@@ -1270,6 +1278,10 @@
   "reference/design/ui/desktop/window-lifecycle.html": {
     "en": "Window lifecycle",
     "zh": "窗口生命周期"
+  },
+  "reference/design/ui/desktop/installable-app-architecture.html": {
+    "en": "Installable desktop App",
+    "zh": "可安装桌面端 App"
   },
   "reference/design/ui/desktop/window-state.html": {
     "en": "Window state",

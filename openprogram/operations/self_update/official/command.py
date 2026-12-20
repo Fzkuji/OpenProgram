@@ -5,6 +5,7 @@ same function, so the App reads one kind of answer from both.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -40,6 +41,7 @@ def _print_store_status(status: dict, *, as_json: bool, dry_run: bool) -> int:
 def run(
     directory: Optional[str], *, as_json: bool, check_only: bool = False, dry_run: bool = False,
     prepare: bool = False, apply_held: bool = False, rescue: bool = False, quiet: bool = False,
+    screen: Any = None,
 ) -> int:
     """An official update on a version-store install: fetched or from a local copy, then through a switch.
 
@@ -47,7 +49,9 @@ def run(
     restart; the next plain run switches to the held update. ``rescue`` is the
     new version installing itself (``official.rescue``), which a run from the
     command line turns to when the installed updater could not do it; ``quiet``
-    reports only a failure, for the first half of that.
+    reports only a failure, for the first half of that. ``screen`` shows the
+    update to a person: a context manager with ``phase(name, downloaded,
+    total)``, ``finish(ok)`` and ``tell(ok, text)``.
     """
     from openprogram.operations.self_update.control import official_update
     from openprogram.operations.self_update.official import fetch
@@ -64,6 +68,9 @@ def run(
     def say(ok: bool, reason: str, detail: str, **extra: Any) -> int:
         if quiet and ok:
             return 0
+        if screen is not None:
+            screen.tell(ok, detail)
+            return 0 if ok else 1
         print(json.dumps({"ok": ok, "reason": reason, "outcome": reason, "detail": detail, "shell_swap": swap,
                           **extra}) if as_json else detail)
         return 0 if ok else 1
@@ -101,7 +108,8 @@ def run(
             logging.getLogger(__name__).warning("the new version could not be started: %s", exc)
             return None
 
-    progress_cb = emit_progress if as_json else None
+    progress_cb = emit_progress if as_json else screen.phase if screen is not None else None
+    shown = screen if screen is not None else contextlib.nullcontext()
     about: dict = {}
     transport = None
     try:
@@ -113,14 +121,20 @@ def run(
                 status["prepared"] = prepared
             return _print_store_status(status, as_json=as_json, dry_run=dry_run)
         elif prepare:
-            result, about = official_update.prepare_update(
-                say=None if as_json or quiet else print, on_progress=progress_cb, transport=transport, rescue=rescue,
-            )
+            with shown:
+                result, about = official_update.prepare_update(
+                    say=None if as_json or quiet or screen else print, on_progress=progress_cb, transport=transport, rescue=rescue,
+                )
+                if screen is not None:
+                    screen.finish(result.outcome != ABORTED)
         else:
-            result, about = official_update.apply_update(
-                say=None if as_json else print, on_progress=progress_cb, transport=transport,
-                apply_held=apply_held,
-            )
+            with shown:
+                result, about = official_update.apply_update(
+                    say=None if as_json or screen else print, on_progress=progress_cb, transport=transport,
+                    apply_held=apply_held,
+                )
+                if screen is not None:
+                    screen.finish(result.outcome != ABORTED)
     except Unreachable as exc:
         return say(False, "release-refused", str(exc), prepared=False, applied=False)
     except Exception as exc:  # noqa: BLE001 - whatever stopped the installed updater, the new version may not have it.

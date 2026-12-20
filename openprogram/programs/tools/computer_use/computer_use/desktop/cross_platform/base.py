@@ -7,13 +7,13 @@ from pathlib import Path
 import time
 
 from . import audio
+from .protected_bundles import CREDENTIAL_BUNDLES
 from .tree import Node
 
 MAX_TEXT_CHARS = 5000
 MAX_COPY_CHARS = 20_000
 MAX_HOLD_SECONDS = 10.0
 HOVER_SECONDS = 0.8  # long enough for tooltips and hover menus to open
-CUE_LEAD_SECONDS = 0.15  # time for the App's agent cursor to reach a step's point
 # A window whose tree has fewer elements than this shows little beyond its
 # frame and title bar; its screenshot is read with OCR as well.
 OCR_SPARSE_NODES = 12
@@ -73,6 +73,9 @@ class Observation:
     app: str
     # The tree shows little of the window, so only a read with a screenshot lists its text.
     sparse: bool = False
+    window_id: int = 0
+    pid: int = 0
+    window_title: str = ""
 
 
 @dataclass
@@ -89,34 +92,47 @@ class AudioClip:
         return self.peak < audio.SILENCE_PEAK
 
 
+# macOS system security and credential stores must always be operated by the person directly,
+# regardless of permission mode (including bypass).
+ALWAYS_REFUSED_BUNDLES = CREDENTIAL_BUNDLES
+
+
 class RefusedApps:
     """Which applications this call may not touch.
 
-    The owner lists any in ``computer_use.refused_apps``. OpenProgram's own
-    windows (``own``) are refused in a mode that shows approval cards, where
+    The owner lists any in ``computer_use.refused_apps``. System credential and
+    security applications (``always``) are off limits in every mode. OpenProgram's
+    own windows (``own``) are refused in a mode that shows approval cards, where
     the Agent could answer its own card.
     """
 
-    def __init__(self, own: frozenset[str]) -> None:
+    def __init__(self, own: frozenset[str], always: frozenset[str] = ALWAYS_REFUSED_BUNDLES) -> None:
         from openprogram.runtime.agent.turns.request import get_turn_request
         from openprogram.state.user.config import read_config
         listed = (read_config().get("computer_use") or {}).get("refused_apps")
         self.listed = {str(item).strip().lower() for item in listed} if isinstance(listed, list) else set()
+        self.always = always
         self.own = own
         self.mode = getattr(get_turn_request(), "permission_mode", None)
 
     def _own(self, keys: set[str]) -> bool:
-        return bool(keys & self.own) and self.mode != "bypass"
+        if self.mode == "bypass":
+            return False
+        if keys & self.own:
+            return True
+        if "ai.openprogram.desktop" in self.own:
+            return any(key.startswith("ai.openprogram.") for key in keys)
+        return False
 
     def hits(self, *names: str) -> bool:
         keys = {str(name).lower() for name in names if name}
-        return bool(keys & self.listed) or self._own(keys)
+        return bool(keys & self.always) or bool(keys & self.listed) or self._own(keys)
 
     def refuse(self, label: str, *names: str) -> None:
         """Raise the standard refusal if any of ``names`` is off limits."""
         from openprogram.runtime.permissions import refusal
         keys = {str(name).lower() for name in names if name}
-        if keys & self.listed:
+        if keys & self.always or keys & self.listed:
             raise refusal.computer_use_refused_app(label)
         if self._own(keys):
             raise refusal.computer_use_own_window(self.mode or "this mode")

@@ -99,18 +99,24 @@ def with_piped_input(text: str, piped: str) -> str:
     return f"{text}\n\n<stdin>\n{body}</stdin>"
 
 
+#: Fast-path upper bound matching ``turn_input.MAX_USER_INPUT_CHARS`` so ordinary
+#: headless ``--print`` invocations skip importing ``openprogram.runtime.conversation``.
+_FAST_MAX_USER_INPUT_CHARS = 1 << 20
+
+
 def resolve_prompt(arg: str | None, stdin: IO | None = None, *,
                    schema_from_stdin: bool = False,
                    grace: float | None = None) -> str:
     """The instruction for ``--print ARG``, refused (:class:`PromptInputError`)
     when it is longer than one message may be
     (``turn_input.MAX_USER_INPUT_CHARS``)."""
-    from openprogram.runtime.conversation.turn_admission.turn_input import input_too_large
-
     text = _resolve_prompt(arg, stdin, schema_from_stdin=schema_from_stdin, grace=grace)
-    too_large = input_too_large(text)
-    if too_large:
-        raise PromptInputError(too_large)
+    if len(text) > _FAST_MAX_USER_INPUT_CHARS:
+        from openprogram.runtime.conversation.turn_admission.turn_input import input_too_large
+
+        too_large = input_too_large(text)
+        if too_large:
+            raise PromptInputError(too_large)
     return text
 
 

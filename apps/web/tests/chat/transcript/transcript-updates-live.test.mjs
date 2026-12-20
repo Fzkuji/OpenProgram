@@ -69,6 +69,18 @@ test("a socket that lost updates reads the view once", async () => {
   });
 });
 
+test("branches that came with the conversation are not asked for again", async () => {
+  const withBranches = stored.cold.map((frame) => frame.type !== "session_loaded" ? frame
+    : { ...frame, data: { ...frame.data, branches: { session_id: session, branches: [], active: null, trunk_head: null } } });
+  const { branches: _branches, ...without } = loaded.data;
+  const withNone = stored.cold.map((frame) => frame === loaded ? { ...frame, data: without } : frame);
+  for (const [cold, asks] of [[withBranches, false], [withNone, true]]) {
+    await withOpenChat(cold, async ({ sent }) => {
+      assert.equal(sent().some((message) => message.action === "list_branches"), asks);
+    });
+  }
+});
+
 test("the DAG panel's branches are asked for again after an attach", async () => {
   await withOpenChat(stored.cold, async ({ deliver, sent }) => {
     const asked = sent().filter((message) => message.action === "list_branches").length;

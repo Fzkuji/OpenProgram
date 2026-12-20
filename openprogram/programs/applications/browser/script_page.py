@@ -451,10 +451,13 @@ def chord(written: str) -> tuple[list[str], str]:
     """A key or chord in xdotool's names -> (modifiers, key) in DOM ``KeyboardEvent.key`` names."""
     from openprogram.programs.tools.computer_use.computer_use.actions.keynames import playwright
     spelled = playwright(written)
-    if spelled.endswith("++"):
-        parts, key = spelled[:-2].split("+"), "+"
+    if spelled == "+":
+        parts, key = [], "+"
+    elif spelled.endswith("++"):
+        parts, key = [part for part in spelled[:-2].split("+") if part], "+"
     else:
-        *parts, key = spelled.split("+")
+        tokens = [part for part in spelled.split("+") if part]
+        parts, key = (tokens[:-1], tokens[-1]) if tokens else ([], "")
     modifiers = []
     for part in parts:
         if part == "ControlOrMeta":
@@ -637,9 +640,7 @@ class ScriptPage:
 
     def _run(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
         if action == "create_tab":
-            url = str(args.get("url") or "").strip()
-            if not url:
-                raise pa.ActionError("url_required", "create_tab needs url")
+            url = pa.user_browser_url(args.get("url"), "create_tab")
             self._create(url, bool(args.get("visible")))
             return self._after(f"opened {url}")
         if action == "close_tab":
@@ -654,9 +655,7 @@ class ScriptPage:
             url, title, outline = self._outline()
             return {**self._result(self._header(url, title)), "found": pa.find_lines(outline, text, role)}
         if action == "navigate":
-            url = str(args.get("url") or "").strip()
-            if not url:
-                raise pa.ActionError("url_required", "navigate needs url")
+            url = pa.user_browser_url(args.get("url"), "navigate")
             self._navigate(url)
             return self._after(f"went to {url}")
         if action in ("back", "forward", "reload"):

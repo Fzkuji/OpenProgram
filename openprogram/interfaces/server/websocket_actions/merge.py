@@ -61,28 +61,43 @@ def _run(
     }
 
 
-def _normalize_peers(raw) -> list[dict]:
+def _normalize_peers_with_base(raw) -> tuple[list[dict], int | None]:
     """Accept ``[{session_id, head_id}]`` AND the shorthand string forms
-    ``"sid"`` / ``"sid:head"`` for convenience. Returns a flat list of
-    ``{session_id, head_id}`` dicts (head_id may be None)."""
+    ``"[*]sid"`` / ``"[*]sid:head"`` for convenience. Returns
+    ``(peers, detected_base_peer)``."""
     out: list[dict] = []
+    detected_base: int | None = None
     if not isinstance(raw, list):
-        return out
+        return out, None
     for item in raw:
         if isinstance(item, dict):
             sid = (item.get("session_id") or "").strip()
             if not sid:
                 continue
+            is_base = bool(item.get("is_base"))
+            if sid.startswith("*"):
+                is_base = True
+                sid = sid[1:].strip()
+                if not sid:
+                    continue
             head_id = item.get("head_id")
             if isinstance(head_id, str):
                 head_id = head_id.strip() or None
             else:
                 head_id = None
+            if is_base and detected_base is None:
+                detected_base = len(out)
             out.append({"session_id": sid, "head_id": head_id})
         elif isinstance(item, str):
             s = item.strip()
             if not s:
                 continue
+            is_base = False
+            if s.startswith("*"):
+                is_base = True
+                s = s[1:].strip()
+                if not s:
+                    continue
             if ":" in s:
                 sid, head_id = s.split(":", 1)
                 sid = sid.strip()
@@ -91,8 +106,14 @@ def _normalize_peers(raw) -> list[dict]:
                 sid = s
                 head_id = None
             if sid:
+                if is_base and detected_base is None:
+                    detected_base = len(out)
                 out.append({"session_id": sid, "head_id": head_id})
-    return out
+    return out, detected_base
+
+
+def _normalize_peers(raw) -> list[dict]:
+    return _normalize_peers_with_base(raw)[0]
 
 
 def _mirror_merge_head(_s, target_session_id: str, payload: dict) -> None:
@@ -104,11 +125,15 @@ def _mirror_merge_head(_s, target_session_id: str, payload: dict) -> None:
 
 async def handle_merge_branches(ws, cmd: dict) -> None:
     target_session_id = (cmd.get("session_id") or "").strip()
-    peers = _normalize_peers(cmd.get("peers"))
-    sub_sessions = cmd.get("sub_sessions") or []
-    if not isinstance(sub_sessions, list):
-        sub_sessions = []
-    sub_sessions = [s for s in (str(b).strip() for b in sub_sessions) if s]
+    peers, detected_base = _normalize_peers_with_base(cmd.get("peers"))
+    raw_sub = cmd.get("sub_sessions") or []
+    if not isinstance(raw_sub, list):
+        raw_sub = []
+    sub_peers, sub_base = _normalize_peers_with_base([str(b).strip() for b in raw_sub if str(b).strip()])
+    if sub_base is not None and detected_base is None:
+        detected_base = len(peers) + sub_base
+    peers = [*peers, *sub_peers]
+    sub_sessions: list[str] = []
     message = cmd.get("message") or ""
     agent_id = (cmd.get("agent_id") or "main").strip() or "main"
     base_peer = cmd.get("base_peer")
@@ -119,7 +144,7 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
     elif isinstance(base_peer, str) and base_peer.strip().lstrip("-").isdigit():
         base_peer = int(base_peer.strip())
     else:
-        base_peer = None
+        base_peer = detected_base
 
     from openprogram.interfaces.server import server as _s
 
@@ -192,6 +217,12 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
             # Peers see the merge on their next load.
             _log.warning(
                 "merge not announced for session %s", target_session_id, exc_info=True)
+        try:
+            from openprogram.runtime import interface_link
+            interface_link.branches_changed(target_session_id)
+        except Exception:
+            _log.debug(
+                "branches_changed broadcast skipped for session %s", target_session_id, exc_info=True)
     elif payload.get("failed"):
         # Defect 6: the result frame was the only failure signal and had
         # no consumer, so a failed merge was silent. Log server-side so

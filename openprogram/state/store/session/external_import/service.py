@@ -31,6 +31,15 @@ from .writer import node_prefix, reply_id, write_turns
 
 _log = logging.getLogger(__name__)
 
+# Receipt lines send_message and external-harness deliveries put before a
+# delivered message (interfaces/server/transcript/legacy.py parses them).
+_DELIVERY_RECEIPT_PREFIXES = (
+    "[task from ",
+    "[message from ",
+    "[steer from ",
+    "[From OpenProgram session ",
+)
+
 
 def _homes(homes: Optional[dict[str, Path]]) -> dict[str, Any]:
     """Where each agent keeps its transcripts: Claude Code's every config folder
@@ -282,6 +291,53 @@ class _Plan:
     predecessor: str = "ROOT"
 
 
+def _is_cross_session_turn_node(msg: dict[str, Any]) -> bool:
+    """True when ``msg`` was written by an agent, a job, a merge, or a
+    cross-session delivery rather than typed by a person in this session."""
+    if msg.get("origin") in ("agent_delivery", "agent"):
+        return True
+    if msg.get("source") in ("agent_spawn", "agent_delivery", "job_followup", "merge_turn"):
+        return True
+    if msg.get("spawned_from_session"):
+        return True
+    if str(msg.get("id") or "").startswith("j_"):
+        return True
+    content = msg.get("content")
+    if isinstance(content, str) and content.startswith(_DELIVERY_RECEIPT_PREFIXES):
+        return True
+    return False
+
+
+def _extended_by_cross_session_turns(
+    store,
+    session_id: str,
+    last_node_id: Optional[str],
+    head: Optional[str],
+    session_row: dict[str, Any],
+) -> bool:
+    """True when ``last_node_id`` is an ancestor of ``head`` and every subsequent
+    turn on ``head`` came from cross-session / agent / harness execution rather
+    than an unlinked manual human continuation."""
+    if not last_node_id or not head or last_node_id == head:
+        return False
+    if not callable(getattr(store, "get_branch", None)):
+        return False
+    try:
+        branch = store.get_branch(session_id, head) or []
+    except Exception:  # noqa: BLE001
+        return False
+    anchor_idx = next((i for i, m in enumerate(branch) if m.get("id") == last_node_id), -1)
+    if anchor_idx < 0:
+        return False
+    if session_row.get("harness_threads"):
+        return True
+    subsequent_users = [
+        m for m in branch[anchor_idx + 1:]
+        if isinstance(m, dict) and m.get("role") == "user"
+    ]
+    return bool(subsequent_users) and all(_is_cross_session_turn_node(m) for m in subsequent_users)
+
+
 def _plan(store, candidate: Candidate, home: Any, entry: Optional[dict[str, Any]]) -> _Plan:
     state = _state(candidate, entry, store)
     if state == "imported":
@@ -293,11 +349,12 @@ def _plan(store, candidate: Candidate, home: Any, entry: Optional[dict[str, Any]
     if not any(t.blocks for t in session.turns):
         return _Plan("empty", session=session)
 
-    if entry and store.get_session(entry.get("session_id") or ""):
+    session_row = store.get_session(entry.get("session_id") or "") if entry else None
+    if entry and session_row:
         done = int(entry.get("turns") or 0)
         same_prefix = (0 < done <= len(session.turns)
                        and session.turns[done - 1].fingerprint() == entry.get("last_fingerprint"))
-        head = (store.get_session(entry["session_id"]) or {}).get("head_id")
+        head = session_row.get("head_id")
         if same_prefix and head == entry.get("last_node_id"):
             if done == len(session.turns) and session.turns[-1].digest() == entry.get("last_digest"):
                 return _Plan("unchanged", session, entry["session_id"], start=done)
@@ -306,6 +363,12 @@ def _plan(store, candidate: Candidate, home: Any, entry: Optional[dict[str, Any]
             prefix = node_prefix(session.agent, session.source_id)
             return _Plan("appended", session, entry["session_id"], start=done - 1,
                          predecessor=reply_id(prefix, done - 2) if done >= 2 else "ROOT")
+        if same_prefix and _extended_by_cross_session_turns(
+            store, entry["session_id"], entry.get("last_node_id"), head, session_row
+        ):
+            if done == len(session.turns):
+                return _Plan("unchanged", session, entry["session_id"], start=done, predecessor=head)
+            return _Plan("appended", session, entry["session_id"], start=done, predecessor=head)
     return _Plan("created", session)
 
 

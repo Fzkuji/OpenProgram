@@ -51,7 +51,8 @@ def list_dir(path: str, show_hidden: bool = False) -> str:
     path, _outside = resolve_path(path)
     if not os.path.isabs(path):
         return f"Error: path must be absolute, got {path!r}"
-    from openprogram.host.sandbox import validate_read_path, read_denier
+    from openprogram.host.sandbox import validate_read_path
+    from ._read_denier import read_denier
     violation = validate_read_path(path)
     if violation:
         from openprogram.runtime.permissions import refusal

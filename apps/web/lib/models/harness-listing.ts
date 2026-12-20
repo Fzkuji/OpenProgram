@@ -6,12 +6,26 @@
  */
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { jsonFetch } from "@/lib/net/fetch-client";
+import { useSessionStore } from "@/lib/session-store";
 import type { Harness } from "./harnesses";
 
 export { harnessQueryKey } from "./harnesses";
 
+/** After the conversation's messages: looking for the harnesses keeps its
+ *  computer busy for a second or two, and the messages would wait for it. */
+function messagesFirst(sessionId: string): Promise<void> {
+  const reading = () => useSessionStore.getState().transcriptReadStatus[sessionId] === "loading";
+  if (!reading()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); stop(); resolve(); };
+    const timer = setTimeout(done, 5000);
+    const stop = useSessionStore.subscribe(() => { if (!reading()) done(); });
+  });
+}
+
 /** The harnesses on the machine `sessionId` runs on (this computer without one). */
 export async function listHarnesses(sessionId: string | null): Promise<Harness[]> {
+  if (sessionId) await messagesFirst(sessionId);
   const reply = await wsRequest<{ harnesses?: Harness[] }>(
     "list_harnesses", sessionId ? { session_id: sessionId } : {}, "harnesses_list",
     // Reading Codex starts its app-server once: allow it the seconds that take.

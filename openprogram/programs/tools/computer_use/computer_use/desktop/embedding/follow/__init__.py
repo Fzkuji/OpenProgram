@@ -131,7 +131,17 @@ def event_source(report: Report) -> Source:
     instance = embedder()
     if system == "Darwin":
         from .macos import MacWindowEvents
-        return MacWindowEvents(report, element_of=lambda window_id: (instance.attached.get(window_id) or {}).get("element"))
+
+        def _element_of(window_id: int):
+            if hasattr(instance, "element_of"):
+                return instance.element_of(window_id)
+            lock = getattr(instance, "_lock", None)
+            if lock is not None:
+                with lock:
+                    return (instance.attached.get(window_id) or {}).get("element")
+            return (instance.attached.get(window_id) or {}).get("element")
+
+        return MacWindowEvents(report, element_of=_element_of)
     if system == "Windows":
         from .windows import WinWindowEvents
         return WinWindowEvents(report)

@@ -36,7 +36,7 @@
 <tr><th scope="row">Archive, CLI</th><td><code translate="no">openprogram sessions archive &lt;id&gt;</code>, <code translate="no">openprogram sessions unarchive &lt;id&gt;</code></td></tr>
 <tr><th scope="row">Delete, WebSocket</th><td><code translate="no">{"action": "delete_session", "session_id": ...}</code></td></tr>
 <tr><th scope="row">Delete, REST</th><td><code translate="no">POST /api/sessions/delete</code>, body <code translate="no">{"session_id": ...}</code>; 404 for an unknown id</td></tr>
-<tr><th scope="row">Delete, CLI</th><td><code translate="no">openprogram sessions delete &lt;id&gt;</code>: through the REST call while a Worker runs, since a delete in another process is written back by the Worker's session index; in the CLI's process when none runs</td></tr>
+<tr><th scope="row">Delete, CLI</th><td><code translate="no">openprogram sessions delete &lt;id&gt;</code>: asks first on a terminal, needs <code translate="no">--yes</code> elsewhere; through the REST call while a Worker runs, since a delete in another process is written back by the Worker's session index; in the CLI's process when none runs</td></tr>
 <tr><th scope="row">Delete, on disk</th><td>Delete intent in <code translate="no">.deleted/</code>; session directory and recorded other location destroyed; run tables forgotten; <code translate="no">.file-recovery/&lt;id&gt;</code> removed; file history released; lock files removed. See <a href="#after-delete">after a delete</a></td></tr>
 </tbody>
 </table>

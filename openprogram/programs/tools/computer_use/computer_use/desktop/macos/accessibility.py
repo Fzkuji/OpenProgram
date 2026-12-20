@@ -113,20 +113,22 @@ class Accessibility:
         code, _ = ax.AXUIElementCopyAttributeValue(root, "AXRole", None)
         return not (code == _NOT_ANSWERED and time.monotonic() - started >= ANSWER_TIMEOUT * 0.9)
 
-    def _await_answer(self, app) -> None:
-        """Wait for ``app`` to answer again; NotAnswering once it has stayed silent for UNANSWERED_MAX seconds.
+    def _await_answer(self, app, seconds: float = UNANSWERED_MAX) -> None:
+        """Wait for ``app`` to answer again; NotAnswering once it has stayed silent for ``seconds``.
 
-        A busy app answers no read (its windows then look closed) and keeps a
-        step sent to it for later. Requests are handled in order, so the answer
-        to this one comes after the app has finished what it was sent before,
-        or while it shows the dialog or menu that step opened.
+        Reads wait UNANSWERED_MAX; a step that changes the app waits
+        UNANSWERED_ACT_MAX before it is sent. A busy app answers no read (its
+        windows then look closed) and keeps a step sent to it for later.
+        Requests are handled in order, so the answer to this one comes after
+        the app has finished what it was sent before, or while it shows the
+        dialog or menu that step opened.
         """
         pid = int(app.processIdentifier())
         started = time.monotonic()
         while not self._answers(pid):
             _check_cancelled()
             waited = time.monotonic() - started
-            if waited >= UNANSWERED_MAX:
+            if waited >= seconds:
                 raise NotAnswering(str(app.localizedName() or f"pid {pid}"), waited)
 
     def _node(self, element, depth: int):

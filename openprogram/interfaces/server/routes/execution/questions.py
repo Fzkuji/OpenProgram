@@ -19,9 +19,12 @@ def register(app):
         reconnecting client recover questions whose live frame it missed."""
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.waits import DurableWaitStore, question_frame_data
-        from openprogram.interfaces.server.routes.execution.lifecycle import _actor_and_session, _authorize_read
+        from openprogram.interfaces.server.routes.execution.lifecycle import (
+            _actor_and_bound_session,
+            _authorize_read,
+        )
 
-        actor, bound_session = _actor_and_session(request)
+        actor, bound_session = _actor_and_bound_session(request)
         if bound_session is not None:
             if session_id is not None and session_id != bound_session:
                 return JSONResponse(content={"questions": []}, status_code=404)
@@ -41,27 +44,38 @@ def register(app):
             if wait.kind != "system_access"
         ]
         if session_id is None:
+            allowed_sessions = {str(item) for item in scoped_sessions}
             waits = [
                 wait for wait in waits
                 if (
                     (execution := store.get_execution(wait.execution_id)) is not None
-                    and str(execution.session_id)
-                    in {str(item) for item in scoped_sessions}
+                    and (
+                        str(execution.session_id) in allowed_sessions
+                        or str((wait.request or {}).get("asked_in_session") or "") in allowed_sessions
+                    )
                 )
             ]
         visible = []
         versions = {}
         for wait in waits:
             execution = store.get_execution(wait.execution_id)
+            conv_scope = session_id or (
+                str((wait.request or {}).get("asked_in_session") or "") or None
+            )
             if execution is None or not _authorize_read(
-                actor, session_id, execution, "execution.snapshot"
+                actor,
+                bound_session,
+                execution,
+                "execution.snapshot",
+                conversation_session_id=conv_scope,
             ):
                 continue
             visible.append(wait)
             versions[wait.execution_id] = (execution.session_id, execution.status_version)
         return JSONResponse(content={"questions": [
             question_frame_data(
-                q, session_id=versions[q.execution_id][0],
+                q,
+                session_id=str((q.request or {}).get("asked_in_session") or versions[q.execution_id][0]),
                 expected_version=versions[q.execution_id][1],
             )
             for q in visible

@@ -493,8 +493,38 @@ def worker_service_backend() -> str | None:
     return None
 
 
+@_functools.cache
+def _source_checkout_version() -> str | None:
+    """Return ``[project].version`` when running directly from a source checkout."""
+    pkg_dir = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+    if _os.path.basename(pkg_dir) != "openprogram" or not _os.path.isfile(
+        _os.path.join(pkg_dir, "__init__.py")
+    ):
+        return None
+    pyproject_path = _os.path.join(_os.path.dirname(pkg_dir), "pyproject.toml")
+    if not _os.path.isfile(pyproject_path):
+        return None
+    try:
+        import tomllib
+
+        with open(pyproject_path, "rb") as stream:
+            data = tomllib.load(stream)
+    except Exception:  # noqa: BLE001 - fall back to installed package metadata
+        return None
+    project = data.get("project") if isinstance(data, dict) else None
+    if not isinstance(project, dict) or project.get("name") != "openprogram":
+        return None
+    raw_version = project.get("version")
+    if isinstance(raw_version, str) and raw_version.strip():
+        return raw_version.strip()
+    return None
+
+
 def package_version() -> str | None:
-    """The installed ``openprogram`` version, ``None`` from a bare checkout."""
+    """The active ``openprogram`` version (source checkout ``pyproject.toml`` first, else installed metadata)."""
+    checkout_ver = _source_checkout_version()
+    if checkout_ver is not None:
+        return checkout_ver
     from importlib.metadata import PackageNotFoundError, version
 
     try:

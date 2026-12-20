@@ -155,6 +155,7 @@ REGENERATED: tuple[str, ...] = (
     "worktrees", "system-access-grant.json", "ssh", "source",
     "runtime-bytecode.json",  # left by versions that kept this record here; it is in the base now
     "desktop-shell",  # the development App's shell, built again when it is missing
+    "deploy-checks",  # which checks this machine's development deploys leave out
     # live process files and secrets that are issued again
     "web", "web.lock", "web.bootstrap.lock", "mcp_server_token", "browser-cdp-port", "browser-cdp.lock",
     "sandbox_hook_cwd",

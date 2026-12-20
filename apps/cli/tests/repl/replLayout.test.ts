@@ -77,10 +77,8 @@ describe('REPL layout contract', () => {
   });
 
   it('loads the requested transcript for --resume on startup', () => {
-    const source = read('src/screens/REPL.tsx');
-
-    expect(source).toContain("if (initialConversation)");
-    expect(source).toContain("client.send({ action: 'load_session', session_id: initialConversation })");
+    // The load itself, once per connection: resumeHydration.test.tsx.
+    expect(read('src/screens/REPL.tsx')).toContain("useState<string | undefined>(initialConversation)");
   });
 
   it('keeps transcript scrolling out of PromptInput', () => {

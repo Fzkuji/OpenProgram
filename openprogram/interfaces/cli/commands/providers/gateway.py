@@ -226,5 +226,5 @@ def dispatch_gateway(args, parser) -> int:
         return _cmd_statusline(model=getattr(args, "model", None) or "", as_json=as_json)
     if verb == "restore-on-quit":
         return _cmd_restore_on_quit(getattr(args, "state", None), as_json=as_json)
-    parser.print_help()
+    parser.print_commands()
     return 2

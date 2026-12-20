@@ -163,7 +163,7 @@ test("FavoritesList renders mixed pinned apps and workflows, launches built-in a
               export const DropdownMenuSeparator = () => createElement("hr");
             `,
             "@/lib/i18n": "export const getLocale = () => 'en'; export const translateText = (en) => en; export const useTranslation = () => ({ locale: 'en', text: (en) => en, t: (k) => k });",
-            "../use-window-globals": `
+            "./use-window-globals": `
               import { useFunctions } from "@/lib/abilities/functions-store";
               export function useWindowGlobals() {
                 const functions = useFunctions((s) => s.functions);
@@ -226,6 +226,9 @@ test("FavoritesList renders mixed pinned apps and workflows, launches built-in a
         ["weekly_report", "workflow"],
       ],
     );
+    // One row of the nav each, as its links are, and known to what moves them.
+    for (const row of rows) assert.ok(row.classList.contains("rail-row"));
+    assert.deepEqual(rows.map((row) => row.dataset.flip), ["program:app:browser", "program:weekly_report"]);
     assert.match(rows[0].textContent, /Browser/);
     assert.doesNotMatch(rows[0].textContent, /\bApp\b/);
     assert.match(rows[1].textContent, /Weekly Report/);

@@ -20,9 +20,14 @@ def _docker_settings(settings: dict) -> dict:
 
 
 def _check_ssh(machine) -> tuple[bool, str]:
-    result = SshBackend(machine.connection.get("target"), machine.connection.get("workdir")).run("pwd", timeout=20)
+    backend = SshBackend(machine.connection.get("target"), machine.connection.get("workdir"))
+    result = backend.run("pwd; uname -s 2>/dev/null || true", timeout=20)
     if result.exit_code == 0:
         lines = result.stdout.strip().splitlines()
+        if len(lines) > 1 and (system := here.system_name(lines[-1])):
+            from openprogram.host.machines import note_host
+            note_host(machine.id, system=system)
+            lines.pop()
         return True, "Connected" + (f" · {lines[-1]}" if lines else "")
     return False, (result.stderr.strip() or f"ssh exited {result.exit_code}")[:500]
 

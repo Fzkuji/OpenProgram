@@ -23,8 +23,9 @@ def require_backend_endpoint():
     try:
         return resolve_backend_endpoint()
     except OwnerAuthError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        print("Start it with: openprogram worker start", file=sys.stderr)
+        from openprogram.interfaces.cli import terminal
+
+        terminal.say("failed", "OpenProgram is not running.", detail=str(exc), hint="openprogram restart", stream=sys.stderr)
         sys.exit(1)
 
 

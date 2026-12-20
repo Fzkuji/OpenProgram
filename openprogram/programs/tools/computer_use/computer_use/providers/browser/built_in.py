@@ -19,6 +19,7 @@ that names its tab also holds that tab's lock key across processes.
 """
 from __future__ import annotations
 
+import logging
 import sys
 from typing import Any
 
@@ -31,6 +32,7 @@ from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
 
 _CAPABILITIES = frozenset({"pixels", "tree", "pointer", "hover", "keyboard", "tabs", "script", "upload", "video"})
+_log = logging.getLogger(__name__)
 _UPLOAD = "Upload the selected local file to the website; this can transmit file contents immediately."
 _APP_PROGRAMS = ("openprogram", "openprogram dev")
 
@@ -39,10 +41,11 @@ _BAD = {"tab_not_found", "ambiguous_element", "target_required", "unsupported_ur
         "no_file_field", "invalid_modifiers", "invalid_mouse_button", "invalid_click_count", "invalid_amount",
         "invalid_direction", "invalid_point", "invalid_seconds", "invalid_value", "text_required",
         "invalid_format", "script_required", "script_too_long", "key_required", "value_required",
-        "invalid_argument", "unknown_action"}
+        "invalid_argument", "unknown_action", "file_path_required", "file_not_found", "file_too_large"}
 _CODES: dict[str, type[errors.CallError]] = {
     **{code: errors.BadArgument for code in _BAD},
     "tab_closed": errors.BadArgument,
+    "file_read_denied": errors.PermissionMissing,
     "element_gone": errors.ElementGone,
     "tab_busy": errors.ScreenBusy,
     # Raised only once input may have reached the page; a failure before that is element_gone.
@@ -203,10 +206,27 @@ class BuiltInBrowser(Provider):
         return any(action == "evaluate" for action, _ in steps)
 
     def lock(self, subject: dict, steps: Steps) -> locks.Locks:
-        """The tabs the call names; pages are driven in the background, so the machine is not held and a
-        ``screen`` call does not wait for them, nor they for it."""
-        return locks.Locks(exclusive=tuple(locks.tab_key("local", self.target, tab)
-                                           for tab in tabs_named(subject, steps)))
+        """The tabs the call names (and the agent's active tab when steps omit ``tab``), sorted deterministically."""
+        from ... import context as cu_context
+
+        tab_ids = set(tabs_named(subject, steps))
+        needs_active_tab = not str(subject.get("tab") or "").strip() and any(
+            action not in ("list_tabs", "create_tab", "list_panes", "start_video_recording", "stop_video_recording")
+            and not str(step.get("tab") or "").strip()
+            for action, step in steps
+        )
+        if needs_active_tab:
+            try:
+                drv = self.browser.tabs.driver()
+                current_fn = getattr(drv, "current_tab", None)
+                if callable(current_fn):
+                    session = cu_context._session_id()
+                    active = str(current_fn(session, cu_context.operator(session)) or "").strip()
+                    if active:
+                        tab_ids.add(active)
+            except Exception:
+                _log.debug("active tab lookup failed during lock planning", exc_info=True)
+        return locks.Locks(exclusive=tuple(locks.tab_key("local", self.target, tab) for tab in sorted(tab_ids)))
 
     # -- showing --------------------------------------------------------------
 
@@ -286,7 +306,8 @@ def render(result: dict[str, Any]) -> str:
             return "This conversation has no tabs open. create_tab(url) opens one." + others
         return "Tabs (the current one is used when tab is omitted):\n" + "\n".join(
             f"- {row['tab']}{' (current)' if row.get('current') else ''}: {row.get('title') or '(untitled)'} — "
-            f"{row.get('url') or ''} [{row.get('shown')}{', focused' if row.get('focused') else ''}]" for row in rows
+            f"{row.get('url') or ''} [{row.get('shown')}{', focused' if row.get('focused') else ''}]"
+            f"{' (asleep)' if row.get('asleep') else ''}" for row in rows
         ) + others
     else:
         lines = [result["done"]] if result.get("done") else []

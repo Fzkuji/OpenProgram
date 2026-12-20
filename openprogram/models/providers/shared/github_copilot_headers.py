@@ -15,19 +15,37 @@ if TYPE_CHECKING:
     from openprogram.models.providers.types import Message
 
 
+COPILOT_STATIC_HEADERS: dict[str, str] = {
+    "Copilot-Integration-Id": "vscode-chat",
+    "Editor-Version": "openprogram/1.0",
+    "Editor-Plugin-Version": "openprogram/1.0",
+}
+
+
+def build_copilot_static_headers() -> dict[str, str]:
+    """Return baseline headers required by GitHub Copilot inference endpoints."""
+    return dict(COPILOT_STATIC_HEADERS)
+
+
 def infer_copilot_initiator(messages: "list[Message]") -> str:
     """Return 'agent' if last message is not from user, else 'user'."""
     if not messages:
         return "user"
     last = messages[-1]
-    return "agent" if last.role != "user" else "user"
+    role = last.get("role") if isinstance(last, dict) else getattr(last, "role", None)
+    return "agent" if role != "user" else "user"
 
 
 def has_copilot_vision_input(messages: "list[Message]") -> bool:
     """Return True if any message contains an image content block."""
     for msg in messages:
-        if msg.role in ("user", "toolResult") and isinstance(msg.content, list):
-            if any(getattr(c, "type", None) == "image" for c in msg.content):
+        role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", None)
+        content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+        if role in ("user", "toolResult") and isinstance(content, list):
+            if any(
+                (c.get("type") if isinstance(c, dict) else getattr(c, "type", None)) == "image"
+                for c in content
+            ):
                 return True
     return False
 
@@ -35,6 +53,7 @@ def has_copilot_vision_input(messages: "list[Message]") -> bool:
 def build_copilot_dynamic_headers(messages: "list[Message]", has_images: bool) -> dict[str, str]:
     """Build Copilot-specific request headers."""
     headers: dict[str, str] = {
+        **COPILOT_STATIC_HEADERS,
         "X-Initiator": infer_copilot_initiator(messages),
         "Openai-Intent": "conversation-edits",
     }

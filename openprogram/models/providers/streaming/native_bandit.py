@@ -311,19 +311,30 @@ async def bandit_stream_simple(
 
             if is_last:
                 text_chunks: list[str] = []
+                seen_tool_calls: list[Any] = []
                 last_stream = deliver_fn(cand_model, context, opts)
                 last_exhausted = False
                 try:
                     async for ev in last_stream:
-                        if getattr(ev, "type", None) == "text_delta":
-                            delta = getattr(ev, "delta", "")
+                        ev_type = ev.get("type") if isinstance(ev, Mapping) else getattr(ev, "type", None)
+                        if ev_type == "retry" and (
+                            ev.get("restart") if isinstance(ev, Mapping) else getattr(ev, "restart", False)
+                        ):
+                            text_chunks.clear()
+                            seen_tool_calls.clear()
+                        elif ev_type == "text_delta":
+                            delta = ev.get("delta", "") if isinstance(ev, Mapping) else getattr(ev, "delta", "")
                             if isinstance(delta, str):
                                 text_chunks.append(delta)
-                        elif getattr(ev, "type", None) == "done":
-                            final_msg = getattr(ev, "message", None)
+                        elif ev_type == "toolcall_end":
+                            tc = ev.get("tool_call") if isinstance(ev, Mapping) else getattr(ev, "tool_call", None)
+                            if tc is not None:
+                                seen_tool_calls.append(tc)
+                        elif ev_type == "done":
+                            final_msg = ev.get("message") if isinstance(ev, Mapping) else getattr(ev, "message", None)
                             final_ok = True
-                        elif getattr(ev, "type", None) == "error":
-                            final_msg = getattr(ev, "error", None)
+                        elif ev_type == "error":
+                            final_msg = ev.get("error") if isinstance(ev, Mapping) else getattr(ev, "error", None)
                             final_ok = False
                         yield ev
                     last_exhausted = True
@@ -334,12 +345,20 @@ async def bandit_stream_simple(
                         await close_stream(last_stream)
                 total_cost += _extract_cost_usd(final_msg, arm, decision.est_tokens)
                 out_text = _extract_event_text(type("_W", (), {"message": final_msg})()) if final_msg else "".join(text_chunks)
+                last_stop = (
+                    final_msg.get("stop_reason")
+                    if isinstance(final_msg, Mapping)
+                    else getattr(final_msg, "stop_reason", None)
+                )
                 ver = verify_draft_response(
                     out_text,
                     complexity=decision.complexity,
                     ok=final_ok,
                     expect_json=getattr(opts, "response_format", None) is not None,
                     threshold=decision.confidence_threshold,
+                    tool_calls=seen_tool_calls,
+                    stop_reason=last_stop,
+                    payload=final_msg,
                 )
                 if idx == 0:
                     draft_conf = ver.confidence
@@ -349,6 +368,7 @@ async def bandit_stream_simple(
             # Draft arm with escalation backup: buffer bounded response to verify before emitting
             buffered: list[AssistantMessageEvent] = []
             text_chunks = []
+            seen_tool_calls = []
             char_total = 0
             draft_msg: AssistantMessage | None = None
             draft_ok = False
@@ -357,22 +377,37 @@ async def bandit_stream_simple(
             draft_exhausted = False
             try:
                 async for ev in draft_stream:
+                    ev_type = ev.get("type") if isinstance(ev, Mapping) else getattr(ev, "type", None)
+                    if ev_type == "retry" and (
+                        ev.get("restart") if isinstance(ev, Mapping) else getattr(ev, "restart", False)
+                    ):
+                        buffered = [
+                            b for b in buffered
+                            if (b.get("type") if isinstance(b, Mapping) else getattr(b, "type", None)) == "start"
+                        ][:1]
+                        text_chunks.clear()
+                        seen_tool_calls.clear()
+                        char_total = 0
                     if len(buffered) >= _MAX_DRAFT_BUFFER_EVENTS:
                         draft_ok = False
                         escalation_reason = "draft_buffer_event_limit"
                         break
                     buffered.append(ev)
-                    if getattr(ev, "type", None) == "text_delta":
-                        delta = getattr(ev, "delta", "")
+                    if ev_type == "text_delta":
+                        delta = ev.get("delta", "") if isinstance(ev, Mapping) else getattr(ev, "delta", "")
                         if isinstance(delta, str) and char_total < _MAX_DRAFT_BUFFER_CHARS:
                             take = delta[: _MAX_DRAFT_BUFFER_CHARS - char_total]
                             text_chunks.append(take)
                             char_total += len(take)
-                    elif getattr(ev, "type", None) == "done":
-                        draft_msg = getattr(ev, "message", None)
+                    elif ev_type == "toolcall_end":
+                        tc = ev.get("tool_call") if isinstance(ev, Mapping) else getattr(ev, "tool_call", None)
+                        if tc is not None:
+                            seen_tool_calls.append(tc)
+                    elif ev_type == "done":
+                        draft_msg = ev.get("message") if isinstance(ev, Mapping) else getattr(ev, "message", None)
                         draft_ok = True
-                    elif getattr(ev, "type", None) == "error":
-                        draft_msg = getattr(ev, "error", None)
+                    elif ev_type == "error":
+                        draft_msg = ev.get("error") if isinstance(ev, Mapping) else getattr(ev, "error", None)
                         draft_ok = False
                 else:
                     draft_exhausted = True
@@ -390,12 +425,20 @@ async def bandit_stream_simple(
             if not draft_text and draft_msg is not None:
                 draft_text = _message_text(draft_msg)
 
+            draft_stop = (
+                draft_msg.get("stop_reason")
+                if isinstance(draft_msg, Mapping)
+                else getattr(draft_msg, "stop_reason", None)
+            )
             ver = verify_draft_response(
                 draft_text,
                 complexity=decision.complexity,
                 ok=draft_ok and draft_exc is None,
                 expect_json=getattr(opts, "response_format", None) is not None,
                 threshold=decision.confidence_threshold,
+                tool_calls=seen_tool_calls,
+                stop_reason=draft_stop,
+                payload=draft_msg,
             )
             if idx == 0:
                 draft_conf = ver.confidence

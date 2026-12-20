@@ -9,21 +9,18 @@ import { activateOnKey } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BulkConvMenu, ConvMenu } from "./conv-menu";
 import { useSidebarMenu } from "../use-sidebar-menu";
-import { SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
+import { keyFocus, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
 import type { ChatRowProps } from "./use-chat-drag";
 import { type LegacyConv } from "./helpers";
+import { RowMachine } from "./row-machine";
 import { RunningGlow } from "./running-glow";
 import { StatusMarker } from "./status-marker";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import type { ActivityState } from "./activity";
-import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
-import { useQuery } from "@tanstack/react-query";
-import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/models/harnesses";
-import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
-import { formatRelativeTime } from "@/lib/format-utils/format";
+import { agentName } from "@/lib/models/harnesses";
 
 /** What an Activity row adds to the chat row: a second line with the
  *  project and the status word, and the time of its last activity on the
@@ -61,6 +58,7 @@ function ConvItem({
   onExport,
   onDelete,
   activity,
+  machineId,
 }: {
   conv: LegacyConv;
   label: string;
@@ -89,8 +87,10 @@ function ConvItem({
   onDelete: () => void;
   /** Set on Activity rows (the bell's list). */
   activity?: ConvRowActivity;
+  /** The other computer the chat is on, where the list does not already say it. */
+  machineId?: string;
 }) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   // What a screen reader hears for the row: the logo is decorative, so a
   // channel chat names its app in words ("WeChat: title").
   const spoken = conv.channel ? `${channelBrand(conv.channel)}: ${label}` : label;
@@ -111,18 +111,22 @@ function ConvItem({
   // carried onto another project, other rows ease aside to make room,
   // and all of them ease back if the drag is dropped.
   const base =
-    "ui-list-item group relative shrink-0 overflow-hidden select-none" +
+    "ui-list-item group relative isolate shrink-0 overflow-hidden select-none" +
     " leading-[20px] whitespace-nowrap " + styles.reflow +
     (dragProps?.["data-dragging"] ? " " + styles.chatDragging : "");
   // Selected row: a background highlight marks it; the text steps down
   // from pure white to the warm off-white (--text-primary) so it isn't
   // glaringly bright.
   const colorCls = selected ? "bg-bg-selected text-text-primary"
-    : active || menuOpen ? "bg-bg-hover text-text-primary" : "text-text-primary";
+    : active ? styles.lit + " text-text-primary"
+    : menuOpen ? "bg-bg-hover text-text-primary" : "text-text-primary";
   // 右缘渐隐的三个状态（静止约 8px / 悬停 70%→92% / 滚动中）都在
   // styles/base/list-row.css 的 .title-fade 里，过渡也在那儿——渐变值本身不可插值，
   // 靠注册过的 --fade-a / --fade-b 百分比属性做动画。
-  const maskHover = "title-fade";
+  // Where the row ends in something of its own, the ⋯ stands in that place and
+  // the title keeps its full width on hover.
+  const hasEnd = !!(conv.harness || machineId || activity);
+  const maskHover = hasEnd ? "title-fade title-fade-clear" : "title-fade";
 
   // running → finishing edge animation (unchanged from before).
   const prevRunning = useRef(running);
@@ -157,10 +161,10 @@ function ConvItem({
       if (!outer || !inner || outer.closest("[data-dragging]")) return;
       const w = outer.clientWidth;
       const sw = inner.scrollWidth;
-      // 右缘要给 ⋮ 按钮 + 渐隐留 36px：尾巴会撞进这个保留区的标题
+      // 行尾没有别的内容时，右缘要给 ⋮ 按钮 + 渐隐留 36px（有则只留渐隐）：尾巴会撞进这个保留区的标题
       // 都滚，滚到尾巴正好停在保留区左侧（不与按钮重叠，也不钻进
       // 渐隐），不再多滚。
-      const reserve = 36;
+      const reserve = hasEnd ? 10 : 36;
       const shift = sw - (w - reserve);
       if (shift <= 4) return;
       outer.classList.add(MASK_SCROLLING);
@@ -249,11 +253,12 @@ function ConvItem({
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={menu.onOpenChange} modal={false}>
-      <HoverTip side="right" disabled={!agent || renaming || !!activity}
-        label={agent ? <AgentCard conv={conv} agent={agent} zh={locale === "zh"} /> : null}>
       <div
         ref={rowRef}
         data-conv-row={conv.id}
+        data-flip={`chat:${conv.id}`}
+        // The middle of the state mark's slot in a card: 8px in, 16px wide.
+        data-flip-mark="16"
         className={`${base} ${colorCls} ${stateCls}`}
         // Two lines: the row grows to fit them.
         style={activity ? { height: "auto", alignItems: "flex-start" } : undefined}
@@ -269,6 +274,7 @@ function ConvItem({
         // list-row.css: the title fades early while the row's menu is open.
         data-menu-open={menuOpen ? "" : undefined}
         onKeyDown={renaming ? undefined : event => { if (event.target === event.currentTarget) activateOnKey(onClick)(event); }}
+        {...keyFocus}
         {...(renaming ? {} : dragProps)}
         onClick={renaming ? undefined : (event) => {
           // A release that ended a drag is not a click on the chat.
@@ -298,19 +304,23 @@ function ConvItem({
         /* 不给 title：悬停时标题自己滚动（measureMarquee 起的 marquee），
            原生 tooltip 会浮在相邻行上盖住列表，两者只留滚动这一种。 */
       >
+        {/* One highlight for the list: it goes from the chat left to the one opened (moves.tsx).
+            The open row has no hover tint of its own (.lit), so there is never a second one. */}
+        {active && !selected ? (
+          <i aria-hidden="true" data-flip="current" data-flip-size="" data-flip-carry=""
+            className="pointer-events-none absolute -inset-px -z-1 rounded-(--ui-list-radius) bg-bg-hover" />
+        ) : null}
         {running && active && <RunningGlow />}
         {/* Leading status marker (Claude-Code-style). Priority:
             needs_input → live running task → unread (red when the turn
-            failed) → pinned → idle.
-            A working row shows the arc even when pinned; waiting
-            for input retains the amber marker. Until the
+            failed) → idle. Pinned or not, a chat has the same mark: the
+            Pinned group says that it is. Until the
             server sends them, rows simply show working or idle.
             The marker's 16px-wide slot is the SAME width as the
             nav rows' icon slot (sidebarNavIconClass) — so with the row's
             12px gap the conversation title lines up at the exact same
             left indent as New chat / Functions / … above. */}
           {wrapMarker(!!activity, <StatusMarker
-            pinned={!!conv.pinned}
             state={
               // needs_input outranks working: a session waiting on the user
               // shows amber even while its run is technically still active.
@@ -323,7 +333,6 @@ function ConvItem({
                     : "idle"
             }
             labels={{
-              pinned: t("sidebar.pinned"),
               working: t("sidebar.running"),
               needsInput: t("sidebar.needs_input"),
               failed: t("sidebar.failed"),
@@ -365,21 +374,27 @@ function ConvItem({
                 {label}
               </span>
             </span>
-          </span>)
+          </span>, machineId)
         )}
+        {machineId && !activity && !renaming ? (
+          <RowMachine id={machineId} />
+        ) : null}
+        {/* The ⋯ takes the place of the agent's mark, so nothing beside it moves.
+            A row with a computer and no agent keeps that place free. */}
+        {machineId && !agent && !activity && !renaming ? <span aria-hidden="true" className="w-[14px] shrink-0" data-action-place="" /> : null}
         {agent && !activity ? (
           // The agent the chat runs in, by its own logo at the row's end
           // (T3 Code's provider mark); it steps aside for the ⋯ button on hover.
-          <span aria-hidden="true" className="flex shrink-0
-            transition-opacity duration-150 group-hover:opacity-0"
+          <span aria-hidden="true" data-flip-end="" className="flex shrink-0
+            transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
             style={menuOpen ? { opacity: 0 } : undefined}>
             <AgentMark harness={conv.harness} size={14} fit="contain" />
           </span>
         ) : null}
         {activity ? (
           // The time steps aside for the ⋯ button on hover.
-          <span className="shrink-0 self-center text-fs-xs leading-[16px] text-text-muted
-            transition-opacity duration-150 group-hover:opacity-0"
+          <span data-flip-end="" className="shrink-0 self-center text-fs-xs leading-[16px] text-text-muted
+            transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
             style={menuOpen ? { opacity: 0 } : undefined}>
             {activity.time}
           </span>
@@ -416,6 +431,7 @@ function ConvItem({
               items-center justify-center text-text-muted
               opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 ease-out
               group-hover:opacity-100 group-hover:pointer-events-auto
+              group-data-[key-focus]:opacity-100 group-data-[key-focus]:pointer-events-auto
               focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none
               data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
               data-[state=open]:bg-bg-selected data-[state=open]:text-text-bright
@@ -426,7 +442,6 @@ function ConvItem({
             <MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON} aria-hidden="true" />
           </button>
       </div>
-      </HoverTip>
 
         {bulk ? <BulkConvMenu {...bulk} groups={groups} onClose={menu.close} /> : <ConvMenu
           conv={conv}
@@ -447,45 +462,6 @@ function ConvItem({
   );
 }
 
-/** Where a synced conversation also lives, by its source. */
-const ALSO_IN: Record<string, string> = {
-  codex: "ChatGPT", "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness",
-  antigravity: "Antigravity", cursor: "Cursor", hermes: "Hermes",
-};
-
-/** What a chat running in an outside agent shows on hover: its model and
- *  agent, its project, and when it last moved. */
-function AgentCard({ conv, agent, zh }: { conv: LegacyConv; agent: string; zh: boolean }) {
-  // DeepSeek Harness names a model with its provider (`deepseek-official:deepseek-flash`).
-  const raw = conv.model ? gatewayModel(conv.model)?.model ?? conv.model : null;
-  const named = raw && conv.harness === "deepseek-harness" ? raw.split(":").pop() ?? raw : raw;
-  // Named as the model chip names it: the harness's own label for it (read when the card shows).
-  const { data: harnesses } = useQuery({
-    queryKey: harnessQueryKey(null), staleTime: 5 * 60_000,
-    initialData: () => readCachedLocalHarnesses(),
-    // Loaded with the card only when uncached: the listing reaches the Worker, which a sidebar row avoids when cached.
-    queryFn: async () => {
-      const listing = await import("@/lib/models/harness-listing");
-      const rows = await listing.listHarnesses(null);
-      writeCachedLocalHarnesses(rows);
-      return rows;
-    },
-  });
-  const listed = listedModel(harnesses?.find((h) => h.id === conv.harness), raw);
-  // The agent's own default model has no name to show.
-  const model = named && named.toLowerCase() !== "default" ? listed?.label ?? named : null;
-  const time = formatRelativeTime(conv.updated_at || conv.created_at || 0, zh ? "zh" : "en");
-  // A conversation synced from an app is that app's too, while it runs there.
-  const home = conv.source && conv.source === conv.harness ? ALSO_IN[conv.source] : undefined;
-  const also = home ? (zh ? `也在 ${home} 里` : `Also in ${home}`) : null;
-  return (
-    <TipBody
-      title={model ? `${model} · ${agent}` : agent}
-      detail={[conv.project, time, also].filter(Boolean).join(" · ")}
-    />
-  );
-}
-
 /** An Activity row's marker sits on the title line, not between the lines. */
 function wrapMarker(activity: boolean, marker: React.ReactNode) {
   return activity ? <span className="mt-[2px] flex shrink-0">{marker}</span> : marker;
@@ -499,7 +475,7 @@ const STATUS_TONE: Record<ActivityState, string> = {
 };
 
 /** The title, with an Activity row's project and status word under it. */
-function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNode) {
+function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNode, machineId?: string) {
   if (!activity) return title;
   const { project, status } = activity;
   return (
@@ -508,7 +484,8 @@ function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNod
       {/* Always there: the rows of a list are equally high (list-window.ts). */}
       <span className="min-h-[16px] truncate text-fs-xs leading-[16px] text-text-muted">
         {project}
-        {project && status ? " · " : null}
+        {machineId ? <>{project ? " · " : null}<RowMachine id={machineId} inline /></> : null}
+        {(project || machineId) && status ? " · " : null}
         {status ? <span className={STATUS_TONE[status.tone]}>{status.label}</span> : null}
       </span>
     </span>
@@ -527,8 +504,6 @@ type ConvItemProps = React.ComponentProps<typeof ConvItem>;
 /** The conversation fields a row and its menu draw. */
 const DRAWN_FIELDS = ["id", "title", "pinned", "archived", "group", "status", "unread", "channel",
   "harness", "model"] as const;
-/** What only the hover card of a chat run by an outside agent draws. */
-const CARD_FIELDS = ["project", "updated_at"] as const;
 
 const sameList = <T,>(a: readonly T[] | undefined, b: readonly T[] | undefined, same: (x: T, y: T) => boolean) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((item, index) => same(item, b[index])));
@@ -557,12 +532,11 @@ function sameDragProps(a: ChatRowProps | undefined, b: ChatRowProps | undefined)
  *  left out: a row's are the same for as long as it is there (session-row.tsx). */
 export function sameConvRow(a: ConvItemProps, b: ConvItemProps): boolean {
   return DRAWN_FIELDS.every((field) => a.conv[field] === b.conv[field])
-    && (!a.conv.harness || CARD_FIELDS.every((field) => a.conv[field] === b.conv[field]))
     && a.label === b.label && a.active === b.active && !!a.selected === !!b.selected && a.running === b.running
     && sameList(a.groups, b.groups, Object.is)
     && sameList(a.projects, b.projects, sameProject)
     && !a.onOpenInNewTab === !b.onOpenInNewTab && !a.onMoveToProject === !b.onMoveToProject
-    && sameActivity(a.activity, b.activity)
+    && sameActivity(a.activity, b.activity) && a.machineId === b.machineId
     && !a.bulk === !b.bulk
     && (!a.bulk || !b.bulk || (a.bulk.count === b.bulk.count && sameList(a.bulk.projects, b.bulk.projects, sameProject)))
     && sameDragProps(a.dragProps, b.dragProps);

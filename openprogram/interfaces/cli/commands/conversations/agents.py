@@ -172,5 +172,5 @@ def _dispatch_agents_verb(args, parser) -> None:
 
     # No subcommand — show the verb list + exit non-zero (uniform with
     # every other container verb; see cli._need_subcommand).
-    parser.print_help()
+    parser.print_commands()
     sys.exit(2)

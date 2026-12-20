@@ -62,6 +62,14 @@ export function buildWaitAnswer(
     }
     return answer;
   }
+  if (wait.kind === "human_takeover") {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error("Human takeover answers must be a JSON object.");
+    }
+    const record = value as Record<string, unknown>;
+    const action = typeof record.action === "string" && record.action.trim() ? record.action.trim() : "handback";
+    return { ...record, action };
+  }
   if (wait.request?.multi) {
     const values = stringList(value);
     if (!values || values.length === 0) throw new Error("Select at least one answer.");

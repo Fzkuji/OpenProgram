@@ -178,3 +178,14 @@ test("a ring whose window is unknown stays empty, with no made-up limit", async 
   const filled = Number(ring().querySelectorAll("circle")[1].getAttribute("stroke-dashoffset"));
   assert.ok(Math.abs(filled - C * (1 - 134_300 / 500_000)) < 1e-9, "a known window fills its share");
 });
+
+test("the ring asks for nothing while the conversation's messages are on their way", async () => {
+  const asked = [];
+  globalThis.fetch = async (url) => { asked.push(String(url)); return { json: async () => ({ total_used: 1, window: 10, tools: [] }) }; };
+  const { act } = await import("react");
+  useSessionStore.setState({ currentSessionId: "far", transcriptReadStatus: { far: "loading" } });
+  await mount("far");
+  assert.deepEqual(asked, []);
+  await act(async () => useSessionStore.setState({ transcriptReadStatus: { far: "ready" } }));
+  assert.deepEqual(asked, ["/api/sessions/far/context"], "nothing came with them");
+});

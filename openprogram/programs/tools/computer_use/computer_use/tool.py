@@ -32,6 +32,7 @@ import sys
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
+import math
 import time
 from typing import Any
 
@@ -50,6 +51,7 @@ from .context import NAME, operator
 from .type_guides import _provider_of, _register_guides, _target_guides
 from . import context
 from . import devices
+from . import trace
 
 
 MAX_STEPS = 20
@@ -176,6 +178,31 @@ def _text(value: Any) -> str:
     return "" if value is None or isinstance(value, bool) else str(value).strip()
 
 
+def _parse_timeout(raw: Any) -> float:
+    if raw is None:
+        return 60.0
+    if isinstance(raw, bool):
+        raise errors.BadArgument("timeout must be a positive number of seconds.")
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        raise errors.BadArgument("timeout must be a positive number of seconds.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise errors.BadArgument("timeout must be a positive number of seconds.")
+    return seconds
+
+
+def _distinct_window_apps(subject: dict, steps: Steps) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw in (subject.get("app"), *(step.get("app") for _, step in steps)):
+        name = " ".join(_text(raw).split())
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            found.append(name)
+    return found
+
+
 # What each type takes besides device; the rest is refused before anything runs.
 _TAKES = {"window": ("app", "title"), "screen": ("display",), "browser": ("app", "title", "tab")}
 
@@ -244,6 +271,11 @@ def facts(call: Any) -> Facts | None:
         return None
     action = str(call.get("action") or "").strip()
     code = bool(call.get("code"))
+    if "timeout" in call and call.get("timeout") is not None:
+        try:
+            _parse_timeout(call.get("timeout"))
+        except errors.CallError:
+            return Facts(provider, {}, [], code=code, runs=False)
     if action == "guide":
         return Facts(provider, {}, [], runs=False)
     if code and (action or call.get("actions")):
@@ -255,12 +287,19 @@ def facts(call: Any) -> Facts | None:
             steps = _steps(action, call_args, call.get("actions"))
         except errors.CallError:
             return Facts(provider, {}, [], code=code, runs=False)
+        if provider.family == "window":
+            if code and not _text(call_args.get("app")):
+                return Facts(provider, {}, [], code=True, runs=False)
+            if len(_distinct_window_apps(call_args, steps)) > 1:
+                return Facts(provider, {}, [], code=code, runs=False)
         return Facts(provider, call_args, steps or provider.opening(call_args), code=code)
     try:
         steps, subject = vocabulary.check(provider.surface(), _steps(action, call_args, call.get("actions")),
                                           call_args, listed=bool(call.get("actions")))
     except errors.CallError:
         return Facts(provider, {}, [], code=code, runs=False)
+    if code and provider.family == "window" and not _text(subject.get("app")):
+        return Facts(provider, {}, [], code=True, runs=False)
     if not steps:
         # The whole target is in play: its state on opening, or what code may do within the subject.
         steps = provider.opening(subject)
@@ -272,7 +311,10 @@ def approval(call: Any) -> Approval | None:
     found = facts(call)
     if found is None or not found.runs:
         return None
-    return found.provider.approval(found.subject, found.steps)
+    asked = found.provider.approval(found.subject, found.steps)
+    if asked is None and found.code:
+        return Approval("computer_use runs code in OpenProgram's browser", found.provider.target)
+    return asked
 
 
 def rule_key(call: Any) -> str | None:
@@ -297,7 +339,7 @@ def authority(call: Any) -> str:
 def page_surface(call: Any) -> bool:
     """Whether the call stays inside the conversation's own pages, which the Pages grant covers."""
     found = facts(call)
-    return found is not None and found.provider.authority(found.steps, False) == "browser.control"
+    return found is not None and found.runs and found.provider.authority(found.steps, found.code) == "browser.control"
 
 
 def page_surface_call() -> dict | None:
@@ -376,21 +418,42 @@ def computer_use(
 
 def run(call: dict, session: str) -> ToolReturn:
     """One call, as the tool takes it, for ``session``: the conversation, or a paired device that sent it."""
+    active = trace.Trace.from_call(call)
+    result: ToolReturn | None = None
+    with trace.using(active):
+        try:
+            result = _run(call, session, active)
+            return result
+        except BaseException:
+            if not active.has_failure():
+                active.fail("other", explicit=False)
+            raise
+        finally:
+            active.emit(result)
+
+
+def _run(call: dict, session: str, active: trace.Trace) -> ToolReturn:
     named = {key: call.get(key) for key in ("device", "type", "app", "display", "title", "tab", "args")}
     action, actions, code = call.get("action") or "", call.get("actions"), call.get("code") or ""
-    timeout = call.get("timeout") or 60
     try:
+        timeout = _parse_timeout(call.get("timeout"))
         _check_combination(named)
         provider = registry.resolve(named, session)
     except (errors.UnknownTarget, errors.BadArgument) as exc:
+        active.fail_error(exc)
         return refused(exc)
-    _register_guides(list(registry.providers(session).values()))
+    active.set_provider(provider)
+    _register_guides([*registry.providers(session).values(), provider])
     if provider.forwards:
+        if code and provider.family == "window" and not _text(_shared(provider, named).get("app")):
+            exc = errors.BadArgument('type="window" with code requires app (the application to operate).')
+            active.fail_error(exc)
+            return _headed(provider, refused(exc))
         return _forwarded(provider, {**call, "app": provider.app or call.get("app") or ""}, session)
     call_args = _shared(provider, named)
     action = str(action or "").strip()
     if action == "guide":
-        _register_guides(list(registry.providers(session).values()))
+        _register_guides([*registry.providers(session).values(), provider])
         return ToolReturn(text=guides.deliver(_target_guides(provider)))
     try:
         if code and (action or actions):
@@ -400,7 +463,10 @@ def run(call: dict, session: str) -> ToolReturn:
                                       "Send action + args or actions instead.")
         steps, subject = vocabulary.check(provider.surface(registry.elsewhere(provider, session)),
                                           _steps(action, call_args, actions), call_args, listed=bool(actions))
+        if code and provider.family == "window" and not _text(subject.get("app")):
+            raise errors.BadArgument('type="window" with code requires app (the application to operate).')
     except errors.CallError as exc:
+        active.fail_error(exc)
         return _headed(provider, refused(exc))
     agent = operator(session)
     # An action call ends within the time a release waits for running calls, so it never outlives one.
@@ -412,6 +478,7 @@ def run(call: dict, session: str) -> ToolReturn:
             # Refused when the machine was switched off or removed since the target was resolved.
             held.enter_context(registry.operating(provider, call))
         except errors.CallError as exc:
+            active.fail_error(exc)
             return _headed(provider, refused(exc))
         held.enter_context(_in_use(provider, subject))
         if code:
@@ -439,6 +506,8 @@ def code_target(named: dict, session: str) -> tuple[Provider, dict]:
                                   "its own.")
     _, subject = vocabulary.check(provider.surface(registry.elsewhere(provider, session)), [],
                                   _shared(provider, named), listed=True)
+    if provider.family == "window" and not _text(subject.get("app")):
+        raise errors.BadArgument('type="window" with code requires app (the application to operate).')
     return provider, subject
 
 
@@ -449,19 +518,87 @@ def _forwarded(provider: Provider, call: dict, session: str) -> ToolReturn:
         with registry.operating(provider, held):
             result = provider.forward(call, held)
     except errors.CallError as exc:
+        trace.fail_error(exc)
         result = refused(exc)
     return _headed(provider, result)
+
+
+def _execution_store() -> Any | None:
+    """Return the initialized ExecutionStore when the control service is active (or patched in tests)."""
+    try:
+        import openprogram.runtime.execution as runtime_execution
+        import openprogram.runtime.execution.control as exec_control
+        from openprogram.runtime.execution.control import shared as control_shared
+        from openprogram.state.paths import get_active_profile, get_run_state_path
+
+        for candidate in (
+            getattr(exec_control, "default_control_service", None),
+            getattr(control_shared, "default_control_service", None),
+            runtime_execution.__dict__.get("default_control_service"),
+        ):
+            if callable(candidate) and (
+                getattr(candidate, "__module__", "") != "openprogram.runtime.execution.control.shared"
+                or getattr(candidate, "__qualname__", "") != "default_control_service"
+            ):
+                service = candidate()
+                return getattr(service, "executions", None)
+
+        with control_shared._default_control_services_lock:
+            has_services = bool(control_shared._default_control_services)
+        if not has_services:
+            return None
+        service_key = f"{get_active_profile() or 'default'}:{get_run_state_path()}"
+        with control_shared._default_control_services_lock:
+            service = control_shared._default_control_services.get(service_key)
+        return getattr(service, "executions", None) if service is not None else None
+    except Exception:
+        return None
+
+
+def _is_child_job_execution(execution: str, store: Any | None = None) -> bool:
+    """Whether ``execution`` is a child subagent job rather than the conversation's own turn."""
+    store = _execution_store() if store is None else store
+    if store is None:
+        return False
+    try:
+        return store.get_job_agent_input(execution) is not None
+    except Exception:
+        return False
+
+
+def _has_active_conversation_turn(session: str, ending_execution: str, store: Any | None = None) -> bool:
+    """Whether another non-job conversation turn execution in ``session`` is still non-terminal."""
+    if store is None:
+        return False
+    try:
+        for record in store.list_nonterminal(session_id=session):
+            if record.execution_id != ending_execution and not _is_child_job_execution(record.execution_id, store):
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def run_ended(session: str, execution: str) -> None:
     """A run of a conversation ended: its code interpreter stops, and when it ran as an agent of its own
     (a job), what the providers kept for that agent is closed. The conversation's own turns share one
-    agent, which ends with the conversation."""
+    agent, which ends with the conversation, while its live window indicator ends with each turn."""
     if not session or not execution:
         return
     code_mode.close(code_mode.run_slot(session, execution))
-    registry.release(conversation=session, agent=f"{session}\n{execution}", wait=0)
+    released_job = registry.release(conversation=session, agent=f"{session}\n{execution}", wait=0)
     if sys.platform == "darwin":
+        store = _execution_store()
+        is_job = released_job > 0 or _is_child_job_execution(execution, store)
+        if (
+            not is_job
+            and not registry.agent_running(session, session)
+            and not _has_active_conversation_turn(session, execution, store)
+        ):
+            from .desktop.macos import computer as macos_computer
+            active = getattr(macos_computer, "_BACKEND", None)
+            if active is not None:
+                active.release_turn(session)
         # A Mac OpenProgram unlocked for this conversation's turn locks again.
         from .desktop.macos import locked_use
         locked_use.release(execution)

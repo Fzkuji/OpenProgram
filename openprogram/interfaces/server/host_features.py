@@ -57,6 +57,13 @@ def _workflow_recording() -> dict:
     return recorder.support()
 
 
+def _live_control() -> dict:
+    lc = _application("live_control")
+    if lc is None:
+        return {"available": False, "reason": "Live Control is not enabled."}
+    return lc.support()
+
+
 def _application_system_audio() -> dict:
     from openprogram.programs._host.ui import audio
     return audio.support()
@@ -136,6 +143,7 @@ FEATURES: tuple[tuple[str, str, str, str | None, Probe], ...] = (
      _computer_use_app),
     ("computer_use_code", "Computer use: code", "电脑操作：代码", None, _computer_use_code),
     ("workflow_recording", "Workflow recording", "工作流录制", None, _workflow_recording),
+    ("live_control", "Live control", "实时控制", None, _live_control),
     ("application_system_audio", "Applications: recording the computer's sound", "应用：录制电脑声音", None,
      _application_system_audio),
     ("keep_awake", "Prevent idle system sleep", "阻止空闲睡眠", "execution.prevent_idle_sleep", _keep_awake),
@@ -167,6 +175,6 @@ def _row(feature: tuple[str, str, str, str | None, Probe]) -> dict[str, Any]:
 
 def report() -> dict:
     """Every platform-dependent feature of this worker's computer, checked now."""
-    platform = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else \
-        "linux" if sys.platform.startswith("linux") else sys.platform
+    from openprogram.host.machines import here
+    platform = here.own_system() or sys.platform
     return {"schema": 1, "platform": platform, "features": [_row(feature) for feature in FEATURES]}

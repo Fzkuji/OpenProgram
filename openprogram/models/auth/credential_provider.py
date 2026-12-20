@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from typing import Awaitable, Callable, Optional
 
 from .store import AuthStore, get_store
 from .types import (
+    AuthError,
     AuthEvent,
     AuthEventType,
     AuthNeedsReauthError,
@@ -295,13 +297,19 @@ class CredentialProvider:
                     return fresh
                 raise
             except Exception as e:
-                if _is_permanent_refresh_failure(e):
+                permanent = _is_permanent_refresh_failure(e)
+                if permanent:
                     from .selection import mark
                     mark(cred.provider_id, cred.id, "needs_login", message=str(e)[:200])
                 self.store.emit(AuthEvent(type=AuthEventType.REFRESH_FAILED,
                                            provider_id=cred.provider_id, credential_id=cred.id,
                                            detail={"error": str(e)[:200]}))
-                raise
+                if isinstance(e, AuthError):
+                    raise
+                message = str(e) or f"{type(e).__name__} while refreshing {cred.provider_id} sign-in"
+                if permanent:
+                    raise AuthNeedsReauthError(message, provider_id=cred.provider_id) from e
+                raise AuthRefreshError(message, provider_id=cred.provider_id) from e
 
             def _save(row: Credential) -> None:
                 row.payload = refreshed.payload
@@ -355,35 +363,116 @@ def _run_sync(make_coro, thread_name: str):
     return box["value"]
 
 
+_TRANSIENT_REFRESH_EXC_NAMES = frozenset({
+    "TimeoutError",
+    "TimeoutException",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "ConnectionError",
+    "ConnectionResetError",
+    "ConnectionAbortedError",
+    "ConnectionRefusedError",
+    "ConnectError",
+    "NetworkError",
+    "ReadError",
+    "WriteError",
+    "RemoteProtocolError",
+    "ProtocolError",
+    "ProxyError",
+    "gaierror",
+})
+_TRANSIENT_STATUS_RE = re.compile(r"\b(?:429|500|502|503|504|529)\b")
+_PERMANENT_STATUS_RE = re.compile(r"\b(?:400|401|403)\b")
+
+
 def _is_permanent_refresh_failure(exc: Exception) -> bool:
     """Does this refresh exception mean the refresh_token is DEAD (re-auth
     required), as opposed to a transient hiccup we should retry?
 
     Permanent: the token endpoint rejected the refresh_token itself —
     ``invalid_grant`` / 400 / 401 / 403 / "refresh token not found or
-    invalid". Retrying these just re-fails and spams the logs, so we
-    persist ``needs_reauth`` and stop trying.
+    invalid", or the expired credential lacks a ``refresh_token``.
+    Retrying these just re-fails and spams the logs, so we persist
+    ``needs_login`` and stop trying.
 
     Transient (returns False — credential left untouched, retried next
-    call): network errors, timeouts, 5xx, and our own
+    call): network errors, timeouts, 429/5xx, and our own
     :class:`AuthRotationConsumedError` (which the caller already reloads +
     retries). This honours the design rule "5xx / network errors do NOT
     touch the credential"."""
     if isinstance(exc, AuthNeedsReauthError):
         return True
-    if isinstance(exc, AuthRotationConsumedError):
+    if isinstance(exc, AuthError):
         return False
+    if isinstance(exc, (TimeoutError, ConnectionError)) or type(exc).__name__ in _TRANSIENT_REFRESH_EXC_NAMES:
+        return False
+
+    resp = getattr(exc, "response", None)
+    status = (
+        getattr(resp, "status_code", None)
+        if resp is not None
+        else None
+    )
+    if not isinstance(status, int):
+        status = getattr(exc, "http_status", None)
+    if not isinstance(status, int):
+        status = getattr(exc, "status_code", None)
+
     text = str(exc).lower()
+    for missing_rt in (
+        "no refresh_token",
+        "no refresh token",
+        "missing refresh_token",
+        "missing refresh token",
+        "has no refresh",
+    ):
+        if missing_rt in text:
+            return True
+
+    if isinstance(status, int) and not isinstance(status, bool):
+        if status == 429 or status >= 500:
+            return False
+        if status in (400, 401, 403):
+            return True
+
     # Transport-level failures say nothing about token validity.
-    for transient in ("timeout", "timed out", "connection", "network",
-                      "temporarily", "503", "502", "500", "504"):
+    for transient in (
+        "timeout",
+        "timed out",
+        "connection",
+        "network",
+        "temporarily",
+        "rate limit",
+        "too many requests",
+        "overloaded",
+        "service unavailable",
+        "unreachable",
+        "name resolution",
+    ):
         if transient in text:
             return False
-    for permanent in ("invalid_grant", "invalid grant", "not found or invalid",
-                      "400", "401", "403", "unauthorized", "invalid_token",
-                      "revoked", "expired"):
+    if _TRANSIENT_STATUS_RE.search(text):
+        return False
+
+    for permanent in (
+        "invalid_grant",
+        "invalid grant",
+        "not found or invalid",
+        "unauthorized",
+        "invalid_token",
+        "invalid token",
+        "refresh_token_reused",
+        "access_denied",
+        "revoked",
+        "expired",
+        "sign in again",
+    ):
         if permanent in text:
             return True
+    if _PERMANENT_STATUS_RE.search(text):
+        return True
     return False
 
 
@@ -391,6 +480,8 @@ def _oauth_stale(cred: Credential, skew_seconds: int) -> bool:
     """Return True iff ``cred``'s access token is past (or close to)
     expiry. Applies to OAuth + device_code payloads; other kinds return
     False (they never expire)."""
+    if cred.payload.data.get("non_expiring") is True:
+        return False
     if cred.payload.kind not in ("oauth", "device_code") and cred.payload.data.get("expires_at_ms") is None:
         return False
     expires = cred.payload.data.get("expires_at_ms", 0)

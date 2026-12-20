@@ -17,6 +17,9 @@ export function useSectionFolds(view: RecentsView, o: {
   newestOld: string | null;
   /** The section the open chat is in, when it is an old one. */
   activeOld: string | null;
+  /** A section that starts folded: a computer that cannot be reached. Opened
+   *  once, it stays open. */
+  startsFolded?: (key: string) => boolean;
 }) {
   const [closedNewest, setClosedNewest] = useState<string[]>([]);
   const [closedActive, setClosedActive] = useState<{ sessionId: string | null; keys: string[] }>({ sessionId: null, keys: [] });
@@ -25,7 +28,9 @@ export function useSectionFolds(view: RecentsView, o: {
   const withKey = (keys: string[], key: string) => (keys.includes(key) ? keys : [...keys, key]);
 
   const folded = (key: string): boolean => {
-    if (!isOldBucketKey(key)) return view.collapsedGroups.includes(key);
+    if (!isOldBucketKey(key)) {
+      return view.collapsedGroups.includes(key) || (!!o.startsFolded?.(key) && !view.openedOldBuckets.includes(key));
+    }
     if (view.openedOldBuckets.includes(key)) return false;
     if (key === o.newestOld && !closedNewest.includes(key)) return false;
     return !(key === o.activeOld && !closedActiveKeys.includes(key));
@@ -33,7 +38,10 @@ export function useSectionFolds(view: RecentsView, o: {
   const toggle = (key: string): void => {
     if (!isOldBucketKey(key)) {
       setRecentsView({
-        collapsedGroups: view.collapsedGroups.includes(key) ? without(view.collapsedGroups, key) : [...view.collapsedGroups, key],
+        collapsedGroups: folded(key) ? without(view.collapsedGroups, key) : withKey(view.collapsedGroups, key),
+        ...(o.startsFolded?.(key) ? {
+          openedOldBuckets: folded(key) ? withKey(view.openedOldBuckets, key) : without(view.openedOldBuckets, key),
+        } : null),
       });
     } else if (folded(key)) {
       setClosedNewest((keys) => without(keys, key));

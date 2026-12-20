@@ -10,15 +10,20 @@ from typing import Any
 import logging
 
 from ..cross_platform import ocr
-from ..cross_platform.base import ComputerUseError, PermissionMissing, NotDispatched
+from ..cross_platform.base import ALWAYS_REFUSED_BUNDLES, ComputerUseError, PermissionMissing, NotDispatched
 from ..cross_platform.tree import Node, Snapshot
 
 
 _log = logging.getLogger(__name__)
 
 
-# OpenProgram's own windows, refused where they could show an approval card.
-OWN_BUNDLES = frozenset({"ai.openprogram.desktop", "ai.openprogram.runtime"})
+# OpenProgram's own windows (Stable and Dev), refused where they could show an approval card.
+OWN_BUNDLES = frozenset({
+    "ai.openprogram.desktop",
+    "ai.openprogram.desktop.dev",
+    "ai.openprogram.runtime",
+    "ai.openprogram.runtime.dev",
+})
 
 # The system Open and Save dialogs (NSOpenPanel / NSSavePanel). A sandboxed
 # app's dialog is drawn by the openAndSavePanelService process: Accessibility
@@ -73,10 +78,13 @@ QUICK_NODES = 400
 # done. A request that changes the app (an action, a new value) waits
 # ACTION_TIMEOUT seconds for that answer, one check of whether the app
 # answers at all waits ANSWER_TIMEOUT, and a call waits up to UNANSWERED_MAX
-# seconds for an app that does not answer before it gives up.
+# seconds for an app that does not answer before it gives up. A step that
+# changes the app waits longer, UNANSWERED_ACT_MAX, before anything is sent:
+# a busy app often answers again a few seconds after a read would give up.
 ACTION_TIMEOUT = 1.0
 ANSWER_TIMEOUT = 0.5
 UNANSWERED_MAX = 10.0
+UNANSWERED_ACT_MAX = 30.0
 _BUSY_ROLES = frozenset({"AXBusyIndicator", "AXProgressIndicator"})
 # Wheel notches per page: ten notches of three lines cover about one window.
 TICKS_PER_PAGE = 10

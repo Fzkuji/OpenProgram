@@ -11,9 +11,65 @@ from openprogram.runtime.permissions.state import permission_state
 from openprogram.state.worktree.context import current_worktree_path
 
 
+def _merge_helper_rules(base_rules, *live_sets, own_allow=None):
+    """Combine live session/project rules with a foreground helper's frozen Agent bounds."""
+    from openprogram.runtime.permissions.modes import PermissionRules
+    allow: list[str] = []
+    deny: list[str] = list(getattr(base_rules, "deny", None) or (
+        base_rules.get("deny") if isinstance(base_rules, dict) else ()
+    ) or ())
+    ask: list[str] = list(getattr(base_rules, "ask", None) or (
+        base_rules.get("ask") if isinstance(base_rules, dict) else ()
+    ) or ())
+    for rules in live_sets:
+        if rules is None:
+            continue
+        for r in getattr(rules, "allow", None) or ():
+            if r and r not in allow:
+                allow.append(r)
+        for r in getattr(rules, "deny", None) or ():
+            if r and r not in deny:
+                deny.append(r)
+        for r in getattr(rules, "ask", None) or ():
+            if r and r not in ask:
+                ask.append(r)
+    if own_allow is not None:
+        wanted = set(own_allow)
+        allow = [r for r in allow if r in wanted]
+    return PermissionRules(allow=allow, deny=deny, ask=ask)
+
+
 def current_permission_request(request):
     """Snapshot the live override only for its authenticated local owner."""
+    from openprogram.runtime.permissions.policy import asks_through_caller
+    from openprogram.runtime.permissions.rule import load_merged_rules
+
     req = copy.copy(request)
+    if asks_through_caller(req) and getattr(req, "authority_tier", None) == "owner":
+        route = getattr(req, "asks_through", None) or {}
+        caller_sid = str(route.get("session_id") or "").strip()
+        if not caller_sid:
+            return req
+        state = permission_state(caller_sid)
+        if state.get("principal_id") == getattr(req, "principal_id", None):
+            turn_settings = getattr(req, "turn_settings", None)
+            sources = turn_settings.get("sources") if isinstance(turn_settings, dict) else None
+            if isinstance(sources, dict) and sources.get("permission_mode") == "agent":
+                from openprogram.runtime.permissions.delegation import stricter_mode
+                req.permission_mode = stricter_mode(state["mode"], req.permission_mode) or state["mode"]
+            else:
+                req.permission_mode = state["mode"]
+            req._permission_version = state["version"]
+        caller_rules = load_merged_rules(caller_sid)
+        target_sid = getattr(req, "session_id", None)
+        target_rules = load_merged_rules(target_sid) if target_sid and target_sid != caller_sid else None
+        profile = getattr(req, "profile_snapshot", None)
+        own_perms = profile.get("permissions") if isinstance(profile, dict) and isinstance(profile.get("permissions"), dict) else None
+        own_allow = own_perms.get("allow") if isinstance(own_perms, dict) and "allow" in own_perms else None
+        req.permission_rules = copy.deepcopy(
+            _merge_helper_rules(getattr(req, "permission_rules", None), caller_rules, target_rules, own_allow=own_allow)
+        )
+        return req
     if req.source not in {"web", "tui", "acp"} or req.authority_tier != "owner" or req.interaction != "interactive":
         return req
     branch = getattr(req, "branch_id", None)
@@ -24,7 +80,6 @@ def current_permission_request(request):
         req._permission_version = state["version"]
     # Project rule edits apply at the next operation boundary, including
     # revocations made in History while this owner turn is running.
-    from openprogram.runtime.permissions.rule import load_merged_rules
     req.permission_rules = load_merged_rules(req.session_id, **branch_args)
     req.permission_rules = copy.deepcopy(req.permission_rules)
     return req
@@ -299,12 +354,26 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
         if wait.kind != "approval":
             continue
         execution = store.get_execution(wait.execution_id)
-        if execution is None or store.get_agent_turn_input(wait.execution_id) is None:
+        if execution is None:
             continue
-        if facts().turn_running(session_id, wait.execution_id):
+        turn_input = store.get_agent_turn_input(wait.execution_id)
+        job_input = None if turn_input is not None else store.get_job_agent_input(wait.execution_id)
+        if turn_input is None and job_input is None:
+            continue
+        if facts().turn_running(execution.session_id, wait.execution_id):
             # The driver repeats reconciliation after its old frame exits.
             continue
-        request = facts().turn_request_for(store, execution)
+        if turn_input is not None:
+            request = facts().turn_request_for(store, execution)
+        else:
+            from openprogram.runtime.permissions.modes import as_permission_rules
+            req_values = copy.deepcopy(dict(job_input.get("turn_request") or {}))
+            if isinstance(req_values.get("permission_rules"), dict):
+                req_values["permission_rules"] = as_permission_rules(req_values["permission_rules"])
+            asked_in = wait.request.get("asked_in_session")
+            if asked_in and not isinstance(req_values.get("asks_through"), dict):
+                req_values["asks_through"] = {"session_id": str(asked_in)}
+            request = SimpleNamespace(**req_values)
         current = current_permission_request(request)
         version = getattr(current, "_permission_version", 0)
         if wait.request.get("approval_reason") == "PLAN_EXIT":

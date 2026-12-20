@@ -38,4 +38,11 @@ export function subscribeQuickEntry(bridge: DesktopBridge): void {
     queueComposerPrompt(draftId, { text, autoSend });
     showCenterSurface();
   });
+
+  bridge.liveControl?.onOpenSession?.((payload) => {
+    const sid = (payload?.sessionId || "").trim();
+    if (!sid) return;
+    openSession(sid);
+    showCenterSurface();
+  });
 }

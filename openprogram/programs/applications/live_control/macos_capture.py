@@ -1,0 +1,276 @@
+"""macOS continuous change-gated screen capture for Live Control.
+
+Excludes OpenProgram's own windows, system credential prompts, and password
+managers, reusing ``MacScreen`` and ``_Frameworks`` from ``computer_use``.
+"""
+from __future__ import annotations
+
+import importlib.util
+import logging
+import platform
+import threading
+import time
+from typing import Any, Callable
+
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
+    SENSITIVE_BUNDLES,
+    hidden_from_capture,
+)
+
+from .frames import Frame, FrameRing, diff_box
+
+_log = logging.getLogger(__name__)
+
+MAX_CAPTURE_LONG_EDGE = 1568
+_REQUIRED_SPECS = ("AppKit", "ApplicationServices", "Quartz", "ScreenCaptureKit")
+
+DROPPED_BUNDLES = SENSITIVE_BUNDLES
+
+
+def read_refused_apps() -> frozenset[str]:
+    """Snapshot ``computer_use.refused_apps`` as lower-cased names and bundle IDs."""
+    try:
+        from openprogram.state.user.config import read_config
+
+        listed = (read_config().get("computer_use") or {}).get("refused_apps")
+    except Exception:
+        _log.debug("failed to read computer_use.refused_apps", exc_info=True)
+        return frozenset()
+    if not isinstance(listed, list):
+        return frozenset()
+    return frozenset(str(item).strip().lower() for item in listed if str(item).strip())
+
+
+def support(system: str | None = None) -> dict[str, Any]:
+    """Check whether this host supports Live Control without touching NSApplication or TCC."""
+    if (system or platform.system()) != "Darwin":
+        return {"available": False, "reason": "Live Control is only available on macOS."}
+    missing = [name for name in _REQUIRED_SPECS if importlib.util.find_spec(name) is None]
+    if missing:
+        return {"available": False, "reason": "missing PyObjC frameworks: " + ", ".join(missing)}
+    return {"available": True, "reason": ""}
+
+
+def check_access() -> dict[str, Any]:
+    """Check whether macOS Accessibility and Screen Recording grants are present."""
+    sup = support()
+    if not sup["available"]:
+        return {"available": False, "reason": sup["reason"], "capability": None}
+    try:
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _Frameworks
+        _, ax, cg, _ = _Frameworks.get()
+    except Exception as exc:
+        return {"available": False, "reason": f"macOS frameworks unavailable: {exc}", "capability": None}
+    if not cg.CGPreflightScreenCaptureAccess():
+        return {
+            "available": False,
+            "reason": (
+                "OpenProgram needs Screen Recording access. Grant it in System Settings > "
+                "Privacy & Security > Screen & System Audio Recording."
+            ),
+            "capability": "screen_recording",
+        }
+    if not ax.AXIsProcessTrusted():
+        return {
+            "available": False,
+            "reason": (
+                "OpenProgram needs Accessibility access. Grant it in System Settings > "
+                "Privacy & Security > Accessibility."
+            ),
+            "capability": "accessibility",
+        }
+    return {"available": True, "reason": "", "capability": None}
+
+
+def _png_to_jpeg(png_bytes: bytes, quality: float = 0.8) -> tuple[bytes, int, int]:
+    import AppKit
+
+    nsdata = AppKit.NSData.dataWithBytes_length_(png_bytes, len(png_bytes))
+    rep = AppKit.NSBitmapImageRep.imageRepWithData_(nsdata)
+    if rep is None:
+        raise ValueError("Unable to decode PNG screenshot")
+    data = rep.representationUsingType_properties_(
+        AppKit.NSBitmapImageFileTypeJPEG,
+        {AppKit.NSImageCompressionFactor: quality},
+    )
+    if data is None:
+        raise ValueError("Unable to encode screenshot as JPEG")
+    return bytes(data), int(rep.pixelsWide()), int(rep.pixelsHigh())
+
+
+def _window_rows() -> list[dict[str, Any]]:
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _Frameworks
+
+    _, _, cg, _ = _Frameworks.get()
+    return list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
+
+
+def _resolve_target_app_pid(target_app: str) -> int | None:
+    try:
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
+
+        app = mac_backend().resolve_app(target_app, launch=False)
+        return int(app.processIdentifier()) if app is not None else None
+    except Exception:
+        return None
+
+
+def _select_display(displays: list[Any], display_id: int | None = None, target_app: str | None = None) -> Any:
+    if display_id is not None:
+        matched = next((d for d in displays if d.id == display_id), None)
+        if matched is not None:
+            return matched
+    if target_app:
+        needle = target_app.strip().lower()
+        target_pid: int | None = None
+        try:
+            rows = _window_rows()
+        except Exception:
+            rows = []
+        for row in rows:
+            if int(row.get("kCGWindowLayer", 0) or 0) != 0:
+                continue
+            bounds = row.get("kCGWindowBounds") or {}
+            bw, bh = float(bounds.get("Width", 0) or 0), float(bounds.get("Height", 0) or 0)
+            if bw <= 0 or bh <= 0:
+                continue
+            owner_name = str(row.get("kCGWindowOwnerName") or "").strip().lower()
+            owner_pid = int(row.get("kCGWindowOwnerPID", -1))
+            matched_row = bool(needle and (owner_name == needle or needle in owner_name))
+            if not matched_row:
+                if target_pid is None:
+                    target_pid = _resolve_target_app_pid(target_app)
+                matched_row = target_pid is not None and owner_pid == target_pid
+            if matched_row:
+                center = (float(bounds.get("X", 0) or 0) + bw / 2.0, float(bounds.get("Y", 0) or 0) + bh / 2.0)
+                for disp in displays:
+                    if disp.contains(center):
+                        return disp
+                break
+    return next((d for d in displays if d.main), displays[0])
+
+
+def _default_capture(
+    display_id: int | None = None,
+    *,
+    target_app: str | None = None,
+    refused: frozenset[str] | None = None,
+) -> tuple[bytes, int, int, int, tuple[float, float], float] | None:
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import capture as mac_capture
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen, backend as screen_backend
+
+    screen = screen_backend()
+    displays = screen.displays()
+    if not displays:
+        return None
+    target = _select_display(displays, display_id=display_id, target_app=target_app)
+    phys_long_edge = max(1.0, target.size[0] * target.backing, target.size[1] * target.backing)
+    scale = min(1.0, float(MAX_CAPTURE_LONG_EDGE) / phys_long_edge) * target.backing
+    effective_refused = read_refused_apps() if refused is None else refused
+
+    def hidden(owner: Any) -> bool:
+        return owner.own or hidden_from_capture(owner.bundle, owner.name, refused=effective_refused)
+
+    if type(screen) is MacScreen:
+        image = mac_capture.display_image(
+            target.id,
+            target.size,
+            scale,
+            hidden=hidden,
+            cursor=False,
+        )
+        jpeg, w, h = mac_capture.jpeg_with_size(image, quality=0.8)
+    else:
+        png_bytes = screen.capture(target, scale, hidden=hidden)
+        jpeg, w, h = _png_to_jpeg(png_bytes)
+    effective_scale = w / max(1.0, target.size[0])
+    return jpeg, w, h, target.id, target.origin, effective_scale
+
+
+class ScreenStream:
+    """Background capture loop pushing change-gated frames into a ``FrameRing``."""
+
+    def __init__(
+        self,
+        ring: FrameRing,
+        *,
+        active_fps: float = 2.0,
+        idle_fps: float = 0.5,
+        display_id: int | None = None,
+        target_app: str | None = None,
+        refused: frozenset[str] | None = None,
+        capture_fn: Callable[[], tuple[bytes, int, int, int, tuple[float, float], float] | None] | None = None,
+        on_frame: Callable[[Frame], None] | None = None,
+    ) -> None:
+        self.ring = ring
+        self.active_fps = max(0.2, active_fps)
+        self.idle_fps = max(0.1, idle_fps)
+        self.display_id = display_id
+        self.target_app = target_app
+        self.refused: frozenset[str] = read_refused_apps() if refused is None else frozenset(refused)
+        self._capture_fn = capture_fn or (
+            lambda: _default_capture(self.display_id, target_app=self.target_app, refused=self.refused)
+        )
+        self._on_frame = on_frame
+        self._stop = threading.Event()
+        self._busy_until = 0.0
+        self._thread: threading.Thread | None = None
+        self._prev_jpeg: bytes | None = None
+        self.last_error: str | None = None
+
+    def mark_active(self, hold_s: float = 4.0) -> None:
+        self._busy_until = max(self._busy_until, time.monotonic() + hold_s)
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="live-control-capture", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+        self._prev_jpeg = None
+
+    def step_once(self) -> Frame | None:
+        """Capture one frame and push it only if changed (or first frame)."""
+        captured = self._capture_fn()
+        if captured is None:
+            return None
+        jpeg, width, height, did, origin, scale = captured
+        frac, rect = diff_box(self._prev_jpeg, jpeg)
+        if self._prev_jpeg is not None and rect is None:
+            return None
+        self._prev_jpeg = jpeg
+        logical_size = (width / scale, height / scale) if scale > 0 else None
+        frame = self.ring.push(
+            jpeg=jpeg,
+            width=width,
+            height=height,
+            display_id=did,
+            origin=origin,
+            scale=scale,
+            logical_size=logical_size,
+            changed=True,
+            changed_rect=rect,
+            changed_fraction=frac,
+        )
+        if self._on_frame is not None:
+            try:
+                self._on_frame(frame)
+            except Exception:
+                _log.debug("ScreenStream on_frame callback failed", exc_info=True)
+        return frame
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.step_once()
+                self.last_error = None
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"[:240]
+            fps = self.active_fps if time.monotonic() < self._busy_until else self.idle_fps
+            self._stop.wait(timeout=1.0 / fps)

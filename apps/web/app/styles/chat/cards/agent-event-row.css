@@ -8,10 +8,20 @@
   animation: none;
   opacity: 1;
 }
+.steering-input .message.agent-event {
+  margin: 0;
+}
+.agent-event-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
 .agent-event-head {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
   padding: 0;
   border: 0;
@@ -25,7 +35,9 @@
 button.agent-event-head { cursor: pointer; }
 button.agent-event-head:hover,
 button.agent-event-head[aria-expanded="true"] { color: var(--text-primary); }
-.agent-event[data-failed="1"] .agent-event-head > span:first-child { color: var(--accent-red, currentColor); }
+.agent-event[data-failed="1"] .agent-event-head > span:first-child { color: var(--accent-red); }
+.agent-event[data-tone="warn"] .agent-event-head > span:first-child { color: var(--accent-yellow); }
+.agent-event[data-tone="muted"] .agent-event-head { color: var(--text-muted); }
 .agent-event-label {
   min-width: 0;
   overflow: hidden;

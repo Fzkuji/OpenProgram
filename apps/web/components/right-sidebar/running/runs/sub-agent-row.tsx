@@ -78,7 +78,7 @@ export function SubAgentRow({ id, event, events, context, axis, runStart, indent
         {wait.question ? <ActivityRow id={`${id}:waiting`} title={wait.question} status={text("Waiting for your answer", "等你回答")} tone="warn" indent={inner} /> : null}
         {wait.answerLabel ? <ActivityActionRow icon={MessageSquareText} label={wait.answerLabel} note={text("Goes to its card in the chat", "转到聊天里的卡片")} indent={inner} onClick={() => context.answerInChat(snapshot!)} /> : null}
       </> : null}
-      {event.conversation && event.job_id ? <ActivityActionRow icon={MessageSquareText} label={text("Open its conversation", "打开它的对话")} note={text("Replaces the chat in the middle", "替换中间的聊天")} indent={inner} onClick={() => context.openAgentConversation(event.job_id!, event.conversation!.head_id)} /> : null}
+      {event.conversation && event.job_id ? <ActivityActionRow icon={MessageSquareText} label={text("Open its conversation", "打开它的对话")} note={text("Replaces the chat in the middle", "替换中间的聊天")} indent={inner} onClick={() => (context.openAgentConversation as (jobId: string, headId?: string | null, targetSessionId?: string | null) => void)(event.job_id!, event.conversation!.head_id, event.conversation!.session_id)} /> : null}
       {snapshot
         ? <SubAgentControls id={id} snapshot={snapshot} context={context} indent={inner} facts={facts} />
         : hasFacts ? <ActivityRow id={`${id}:technical`} status={text("Technical details", "技术详情")} indent={inner}>{() => <ActivityDetail indent={inner}>{facts}</ActivityDetail>}</ActivityRow> : null}

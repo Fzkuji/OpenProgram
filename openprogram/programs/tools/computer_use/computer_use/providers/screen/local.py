@@ -69,9 +69,10 @@ GRANTS = {
 }
 
 
-def needs(missing: list[str]) -> str:
+def needs(missing: list[str], grants: dict[str, str] | None = None) -> str:
     """Grants this computer lacks, in the words every target of it uses ("" for none)."""
-    named = [GRANTS[name] for name in GRANTS if name in missing]
+    descriptions = grants if grants is not None else GRANTS
+    named = [descriptions[name] for name in descriptions if name in missing]
     return "OpenProgram needs " + " and ".join(named) + "." if named else ""
 
 
@@ -79,7 +80,13 @@ _NOTE_SHORTCUTS = {
     "macOS": ("super+space opens Spotlight, super+Tab switches applications, ctrl+Up shows Mission Control, "
               "super+w closes the front window, super+q quits the front application, super+c and super+v copy "
               "and paste."),
+    "Windows": ("super opens the Start menu, alt+Tab switches windows, super+d shows the desktop, alt+F4 closes "
+                "the front window, ctrl+c and ctrl+v copy and paste."),
+    "Linux": ("alt+Tab switches windows, ctrl+alt+t opens a terminal on most desktops, alt+F4 closes the front "
+              "window, ctrl+c and ctrl+v copy and paste."),
 }
+# What the super modifier is on each system's keyboard.
+_SUPER_KEY = {"macOS": "the Command key", "Windows": "the Windows key", "Linux": "the Super (Windows) key"}
 
 
 class LocalScreen(Provider):
@@ -109,7 +116,8 @@ class LocalScreen(Provider):
             granted = self.driver.grants()
         except Exception:
             return Described(line)
-        return Described(line, needs([name for name in GRANTS if not granted.get(name, True)]))
+        descriptions = getattr(self.driver, "grant_hints", None) or GRANTS
+        return Described(line, needs([name for name in descriptions if not granted.get(name, True)], descriptions))
 
     def note(self) -> str:
         system = getattr(self.driver, "system", platform.system())
@@ -128,8 +136,8 @@ class LocalScreen(Provider):
                 "display, and every acting call returns a new one. Without display it is the main display; "
                 "list_displays lists the others. Applications the owner refused and OpenProgram's own windows are "
                 "left out of screenshots, and a step on them is refused (OpenProgram's are allowed in Bypass mode). "
-                "Keys use xdotool names (Return, Escape, Tab, BackSpace, Page_Up, F5); super is the Command key. "
-                + shortcuts).strip()
+                "Keys use xdotool names (Return, Escape, Tab, BackSpace, Page_Up, F5); super is "
+                f"{_SUPER_KEY.get(system, 'the Super key')}. " + shortcuts).strip()
 
     def extra_actions(self) -> tuple[str, ...]:
         return _EXTRAS
@@ -168,12 +176,30 @@ class LocalScreen(Provider):
         """Stop before anything is read or sent when a grant is missing or the screen is locked."""
         driver = self.driver
         granted = driver.grants()
-        missing = needs([name for name in GRANTS if not granted.get(name, True)])
+        descriptions = getattr(driver, "grant_hints", None) or GRANTS
+        missing = needs([name for name in descriptions if not granted.get(name, True)], descriptions)
         if missing:
             raise errors.PermissionMissing(f"{missing} Ask the user to grant it, then try again. Nothing was sent.")
+        system = getattr(driver, "system", "") or platform.system()
+        is_macos = system in ("macOS", "Darwin")
         if driver.locked():
+            if is_macos:
+                from ...desktop.macos import locked_use
+                why = locked_use.unlock()
+                if not why:
+                    return
+                raise _Stopped("The screen is locked; nothing can be read or operated until the user unlocks it. "
+                               f"It stays locked: {why}. Nothing was sent.")
             raise _Stopped("The screen is locked; nothing can be read or operated until the user unlocks it. "
                            "Nothing was sent.")
+        # The system can hold an unlocked screen too (for example, a Windows UAC secure desktop).
+        held = getattr(driver, "busy", None)
+        reason = held() if callable(held) else ""
+        if reason:
+            raise _Stopped(f"{reason} Nothing was sent.")
+        if is_macos:
+            from ...desktop.macos import locked_use
+            locked_use.touch()
 
     def _displays(self) -> list:
         from ...desktop.cross_platform.base import ComputerUseError
@@ -353,7 +379,10 @@ class LocalScreen(Provider):
                 return "dragged"
             direction, pages, pixels = _scroll(step)
             self._check_point(at, policy)
-            driver.scroll(point, direction, pages, pixels)
+            if shot is not None and getattr(driver, "_takes_scroll_scale", False):
+                driver.scroll(point, direction, pages, pixels, scale=shot.scale)
+            else:
+                driver.scroll(point, direction, pages, pixels)
             return f"scrolled {direction}"
         if action == "press_key":
             key = str(step.get("key") or "").strip()

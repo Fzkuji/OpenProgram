@@ -9,10 +9,17 @@ import { useEffect, type RefObject } from "react";
  * scroller keeps its scrollTop and a blank spacer at the end stands in for
  * the lost height. The spacer only ever shrinks to what is still on screen
  * as the reader scrolls up, so it leaves without moving anything.
+ *
+ * Closed, the sidebar draws none of its rows: that is no row deleted, and its
+ * icons stand at the start.
+ *
+ * The room kept at the end for what lies over the list's foot (`roomRef`) is
+ * not content: when it shrinks, the rows come down to the new end.
  */
 export function useStableScrollEnd(
   scrollerRef: RefObject<HTMLElement | null>,
   spacerRef: RefObject<HTMLElement | null>,
+  roomRef?: RefObject<HTMLElement | null>,
 ) {
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -25,15 +32,17 @@ export function useStableScrollEnd(
       spacer.style.height = spare ? `${spare}px` : "";
     };
     const contentHeight = () => scroller.scrollHeight - spare;
-    let lastContent = contentHeight();
+    const rowsHeight = () => contentHeight() - (roomRef?.current?.offsetHeight ?? 0);
+    let lastRows = rowsHeight();
 
     // Runs on every scroll and content resize. The clamp's own scroll event
     // can arrive before the resize, so either one may be first to see it.
     const settle = () => {
       const content = contentHeight();
+      const rows = rowsHeight();
       const top = scroller.scrollTop;
       const atEnd = top >= scroller.scrollHeight - scroller.clientHeight - 1;
-      if (content < lastContent && top < lastTop && atEnd) {
+      if (rows < lastRows && top < lastTop && atEnd && !scroller.closest(".collapsed")) {
         // The content shrank and the browser pulled the reader back:
         // hold them where they were.
         setSpare(spare + lastTop - top);
@@ -45,7 +54,7 @@ export function useStableScrollEnd(
         const onScreen = top + scroller.clientHeight - content;
         if (spare && onScreen < spare - 1) setSpare(onScreen);
       }
-      lastContent = content;
+      lastRows = rows;
     };
 
     const content = new ResizeObserver(settle);
@@ -64,7 +73,7 @@ export function useStableScrollEnd(
       if (firstViewport) { firstViewport = false; return; }
       setSpare(0);
       lastTop = scroller.scrollTop;
-      lastContent = contentHeight();
+      lastRows = rowsHeight();
     });
     viewport.observe(scroller);
     scroller.addEventListener("scroll", settle, { passive: true });
@@ -75,5 +84,5 @@ export function useStableScrollEnd(
       scroller.removeEventListener("scroll", settle);
       setSpare(0);
     };
-  }, [scrollerRef, spacerRef]);
+  }, [scrollerRef, spacerRef, roomRef]);
 }

@@ -175,9 +175,12 @@ def test_the_subject_the_call_names_holds_for_every_step(interpreter, targets):
 
 
 def test_a_step_outside_what_was_approved_is_refused_with_the_rule_keys(interpreter, targets):
-    # The call named no application, so it was approved for nothing an application asks.
+    # type="window" with code requires app; and calling validator on an unscoped binding still refuses with rule keys.
     result = _run("window", "await cu.click(app='Finder', element=2)")
-    assert result.is_error and "window finder" in result.text and "not approved" in result.text
+    assert result.is_error and 'BAD_ARGUMENT: type="window" with code requires app' in result.text
+    validate = code_mode._validator(targets.app, targets.app.surface(), {}, None)
+    with pytest.raises(Exception, match="window finder"):
+        validate("click", {"app": "Finder", "element": 2}, None)
     assert targets.app.calls == []
 
 
@@ -231,11 +234,10 @@ def test_in_bypass_each_step_is_judged_as_the_action_call_it_is(monkeypatch, int
 
     monkeypatch.setattr(code_mode, "_unrestricted", lambda tool_args: True)
     monkeypatch.setattr(code_mode, "_as_action_calls", lambda provider: judge)
-    # The call names no application, so its own rule key is none; the step's own is.
-    result = _run("window", "await cu.click(app='Terminal', element=1)")
+    result = _run("window", "await cu.click(element=1)", app="Terminal")
     assert result.is_error and "the owner's rules refuse it or ask about it" in result.text
     assert targets.app.calls == []
-    result = _run("window", "await cu.click(app='Numbers', element=1)")
+    result = _run("window", "await cu.click(element=1)", app="Numbers")
     assert not result.is_error and targets.app.calls == [("act", {"app": "Numbers"}, [("click", {"element": 1})])]
     assert ("click", {"app": "Terminal"}, {"element": 1}) in judged
 
@@ -307,8 +309,380 @@ def test_code_mode_browser_supports_close_tab_with_title_and_use_with_tab(monkey
                            approval=lambda subject, steps: None)
     app = FakeProvider("window", extras=("list_apps",), approval=lambda subject, steps: None)
     install_machines(monkeypatch, [local()], {"local": [app, browser]})
-    monkeypatch.setattr(code_mode, "_allowed_now", lambda other, named: True)
+    monkeypatch.setattr(code_mode, "_allowed_now", lambda other, named, subject=None: True)
     result = _run("window", "other = await cu.use(type='browser', tab='tiir3')\nawait other.close_tab(title='tiir3')",
                   app="Numbers")
     assert not result.is_error
     assert browser.calls == [("act", {"tab": "tiir3"}, [("close_tab", {})])]
+
+
+# -- Work Order B5: positional arguments, progress reporting, and variable preservation --
+
+def test_positional_arguments_cover_all_window_and_browser_forms(monkeypatch, interpreter):
+    app = FakeProvider("window", extras=("paste", "menu", "open_file"), approval=app_approval,
+                       locks=lambda subject, steps: Locks(exclusive=(MACHINE,)))
+    browser = FakeProvider("browser", extras=("navigate", "create_tab", "evaluate", "close_tab"),
+                           authority="browser.control", page_scripts=("evaluate",),
+                           approval=lambda subject, steps: None)
+    install_machines(monkeypatch, [local()], {"local": [app, browser]})
+
+    win_code = "\n".join([
+        "await cu.click(3)",
+        "await cu.hover(4)",
+        "await cu.click(100, 200)",
+        "await cu.hover(150, 250)",
+        "await cu.type_text('hello')",
+        "await cu.paste('clip')",
+        "await cu.find('Save')",
+        "await cu.press_key('Return')",
+        "await cu.set_value(5, 'Ada')",
+        "await cu.wait(2)",
+        "await cu.wait('Ready')",
+        "await cu.scroll('down')",
+        "await cu.menu('File > Save')",
+        "await cu.open_file('/tmp/a.txt')",
+    ])
+    res_win = _run("window", win_code, app="Numbers")
+    assert not res_win.is_error, res_win.text
+    assert [call[2][0] for call in app.calls] == [
+        ("click", {"element": 3}),
+        ("hover", {"element": 4}),
+        ("click", {"x": 100, "y": 200}),
+        ("hover", {"x": 150, "y": 250}),
+        ("type_text", {"text": "hello"}),
+        ("paste", {"text": "clip"}),
+        ("find", {"text": "Save"}),
+        ("press_key", {"key": "Return"}),
+        ("set_value", {"element": 5, "value": "Ada"}),
+        ("wait", {"seconds": 2}),
+        ("wait", {"text": "Ready"}),
+        ("scroll", {"direction": "down"}),
+        ("menu", {"menu_path": "File > Save"}),
+        ("open_file", {"path": "/tmp/a.txt"}),
+    ]
+
+    # Also verify carried-over action names accept positional arguments cleanly.
+    carried_code = "\n".join([
+        "await cu.left_click(10, 20)",
+        "await cu.double_click(7)",
+        "await cu.type('yo')",
+        "await cu.hotkey(['cmd', 'a'])",
+        "await cu.sleep(0.5)",
+    ])
+    app.calls.clear()
+    res_carried = _run("window", carried_code, app="Numbers")
+    assert not res_carried.is_error, res_carried.text
+    assert [call[2][0] for call in app.calls] == [
+        ("click", {"x": 10, "y": 20}),
+        ("click", {"element": 7, "click_count": 2}),
+        ("type_text", {"text": "yo"}),
+        ("press_key", {"key": "super+a"}),
+        ("wait", {"seconds": 0.5}),
+    ]
+
+    browser_code = "\n".join([
+        "await cu.navigate('https://example.com')",
+        "await cu.create_tab('https://example.org')",
+        "await cu.evaluate('1 + 1')",
+        "await cu.close_tab('t1')",
+    ])
+    res_browser = _run("browser", browser_code)
+    assert not res_browser.is_error, res_browser.text
+    assert [(call[1], call[2][0]) for call in browser.calls] == [
+        ({}, ("navigate", {"url": "https://example.com"})),
+        ({}, ("create_tab", {"url": "https://example.org"})),
+        ({}, ("evaluate", {"script": "1 + 1"})),
+        ({"tab": "t1"}, ("close_tab", {})),
+    ]
+
+
+def test_positional_duplicate_or_invalid_arity_fails_without_dispatching(interpreter, targets):
+    dup = _run("window", "await cu.click(3, element=4)", app="Numbers")
+    assert dup.is_error and "BAD_ARGUMENT:" in dup.text and "click(" in dup.text
+    bad_arity = _run("window", "await cu.click(1, 2, 3)", app="Numbers")
+    assert bad_arity.is_error and "BAD_ARGUMENT:" in bad_arity.text and "click(" in bad_arity.text
+    assert targets.app.calls == []
+
+
+def test_positional_arguments_enforce_validator_and_permissions(monkeypatch, interpreter, targets):
+    # Cross-app attempt with positional args is refused without dispatching.
+    other = _run("window", "await cu.click(3, app='Finder')", app="Numbers")
+    assert other.is_error and "BAD_ARGUMENT: this code call operates app='Numbers'" in other.text
+    # Unscoped validator refuses positional click on unapproved app with rule key.
+    validate = code_mode._validator(targets.app, targets.app.surface(), {}, None)
+    with pytest.raises(Exception, match="window finder"):
+        validate("click", {"_positional": [3], "app": "Finder"}, None)
+    # Bypass judge sees resolved coordinates, not raw _positional.
+    judged = []
+
+    def judge(action, subject, step):
+        judged.append((action, subject, step))
+        return "deny"
+
+    monkeypatch.setattr(code_mode, "_unrestricted", lambda tool_args: True)
+    monkeypatch.setattr(code_mode, "_as_action_calls", lambda provider: judge)
+    denied = _run("window", "await cu.click(100, 200)", app="Terminal")
+    assert denied.is_error and "the owner's rules refuse it or ask about it" in denied.text
+    assert ("click", {"app": "Terminal"}, {"x": 100, "y": 200}) in judged
+    # Page scripts refused even when called positionally.
+    monkeypatch.setattr(code_mode, "_unrestricted", lambda tool_args: False)
+    monkeypatch.setattr(code_mode, "_no_scripts", lambda: True)
+    script = _run("browser", "await cu.evaluate('document.cookie')")
+    assert script.is_error and "page scripts run only in work the owner started" in script.text
+    assert targets.app.calls == [] and targets.browser.calls == []
+
+
+def test_single_step_error_preserves_variables_and_avoids_empty_adapter_error(monkeypatch, interpreter):
+    def act(subject, steps, call):
+        if steps[0][0] == "click":
+            return ToolReturn(text="", is_error=True)
+        return ToolReturn(text="ok")
+
+    app = FakeProvider("window", approval=app_approval, act=act,
+                       locks=lambda subject, steps: Locks(exclusive=(MACHINE,)))
+    install_machines(monkeypatch, [local()], {"local": [app]})
+
+    first = _run("window", "x = 41\nawait cu.click(3)", app="Numbers")
+    assert first.is_error
+    assert "GUI adapter failed" not in first.text
+    assert "click failed" in first.text
+    assert "RuntimeError: RuntimeError:" not in first.text
+
+    second = _run("window", "print(x + 1)", app="Numbers")
+    assert not second.is_error and second.text == "42"
+
+
+def test_timeout_reports_partial_step_progress_up_to_twenty(monkeypatch, interpreter):
+    from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.runner import GuiRunnerError
+
+    def execute_timeout(code, timeout):
+        if "class _Cu:" in code:
+            return interpreter.runner._orig_execute(code, timeout)
+        interpreter.runner._orig_execute(
+            "for i in range(25):\n    await cu.click(i)\nprint('before timeout')", timeout
+        )
+        raise GuiRunnerError("execution deadline exceeded", stdout="before timeout\n")
+
+    app = FakeProvider("window", approval=app_approval,
+                       locks=lambda subject, steps: Locks(exclusive=(MACHINE,)))
+    install_machines(monkeypatch, [local()], {"local": [app]})
+    interpreter.runner._orig_execute = interpreter.runner.execute
+    monkeypatch.setattr(interpreter.runner, "execute", execute_timeout)
+
+    result = _run("window", "await cu.click(1)", app="Numbers")
+    assert result.is_error
+    assert "25" in result.text
+    step_lines = [line for line in result.text.splitlines() if line.strip().startswith(tuple(f"{n}. " for n in range(1, 26)))]
+    assert len(step_lines) == 20
+    assert all("click" in line and "done" in line for line in step_lines)
+
+
+def _real_interpreter(tmp_path, monkeypatch, answers):
+    """Real sandboxed GuiPythonRunner + GuiBroker for end-to-end timeout / SIGINT tests."""
+    from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.broker import GuiBroker
+    from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.runner import GuiPythonRunner
+    from openprogram.runtime.execution.attempts import AttemptStore
+    from openprogram.runtime.execution.model import CapabilitySet
+    from openprogram.runtime.execution.recovery.effects import EffectStore
+    from openprogram.runtime.execution.store import ExecutionStore
+
+    executions = ExecutionStore(tmp_path / "effects.db")
+    revision = executions.create_revision(manifest={"entrypoint": "b5-test"})
+    execution = executions.create_execution(execution_id="exec", run_id="run", session_id="session",
+                                            revision_id=revision.revision_id, capabilities=CapabilitySet())
+    attempts = AttemptStore(executions)
+    leased, reserved = attempts.lease("exec", expected_version=execution.status_version,
+                                      owner_id="worker", attempt_id="attempt")
+    active, _ = attempts.activate("attempt", generation=leased.generation,
+                                  expected_execution_version=reserved.status_version)
+    effects = EffectStore(executions)
+    broker = GuiBroker(effects=effects, execution_id="exec", attempt_id="attempt",
+                       generation=active.generation, invocation_id="call-1")
+    runner = GuiPythonRunner(broker=broker).__enter__()
+
+    state = {"broker": broker, "runner": runner}
+
+    def get_runner(session, operator):
+        if state["runner"]._closed:
+            b = GuiBroker(effects=effects, execution_id="exec", attempt_id="attempt",
+                          generation=active.generation, invocation_id="call-2")
+            r = GuiPythonRunner(broker=b).__enter__()
+            state["broker"], state["runner"] = b, r
+        return state["broker"], state["runner"], session
+
+    def close_slot(slot):
+        state["runner"].close()
+
+    monkeypatch.setattr(code_mode, "_runner", get_runner)
+    monkeypatch.setattr(code_mode, "close", close_slot)
+    monkeypatch.setattr(code_mode, "_no_scripts", lambda: False)
+    monkeypatch.setattr(code_mode, "_unrestricted", lambda tool_args: False)
+
+    def act(subject, steps, call):
+        if "act" in answers:
+            return answers["act"](subject, steps, call)
+        return ToolReturn(text=f"did {steps[0][0]}")
+
+    app = FakeProvider("window", approval=app_approval, act=act)
+    return app, state, effects
+
+
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="strict macOS sandbox")
+def test_real_timeout_preserves_variables_on_wait_loop_and_inflight_step(tmp_path, monkeypatch):
+    import threading
+
+    answers = {}
+    app, state, effects = _real_interpreter(tmp_path, monkeypatch, answers)
+    try:
+        # 1. Timeout during await asyncio.sleep preserves variables & reports completed steps.
+        r1 = code_mode.run("import asyncio\nx = 10\nawait cu.click(1)\nawait asyncio.sleep(10)",
+                           app, {"app": "Numbers"}, "s", timeout=0.4)
+        assert r1.is_error and "ran longer than" in r1.text
+        assert "kept for the next code call" in r1.text
+        assert "click" in r1.text
+        assert not state["runner"]._closed
+        check1 = code_mode.run("print(x)", app, {"app": "Numbers"}, "s")
+        assert not check1.is_error and check1.text == "10"
+
+        # 2. Timeout during CPU infinite loop preserves variables.
+        r2 = code_mode.run("x = 20\nwhile True:\n    pass", app, {"app": "Numbers"}, "s", timeout=0.4)
+        assert r2.is_error and "kept for the next code call" in r2.text
+        assert not state["runner"]._closed
+        check2 = code_mode.run("print(x)", app, {"app": "Numbers"}, "s")
+        assert not check2.is_error and check2.text == "20"
+
+        # 3. Timeout while waiting for an in-flight step that returns within 5s preserves variables
+        #    and still settles the uncertain step.
+        gate = threading.Event()
+
+        def slow_step(subject, steps, call):
+            gate.wait(0.7)
+            return ToolReturn(text="late")
+
+        answers["act"] = slow_step
+        r3 = code_mode.run("x = 30\nawait cu.click(2)", app, {"app": "Numbers"}, "s", timeout=0.3)
+        assert r3.is_error and "kept for the next code call" in r3.text
+        assert "may or may not have been applied" in r3.text
+        assert "Steps before stopping" in r3.text and "1. click: outcome unknown" in r3.text
+        assert effects.list_unresolved("exec") == []
+        assert not state["runner"]._closed
+        answers.clear()
+        check3 = code_mode.run("print(x)", app, {"app": "Numbers"}, "s")
+        assert not check3.is_error and check3.text == "30"
+
+        # 3b. Positional read action (find) that fails is recognized as a read (no uncertain effect).
+        answers["act"] = lambda subject, steps, call: ToolReturn(text="Error: not found", is_error=True)
+        r_read = code_mode.run("await cu.find('Missing')", app, {"app": "Numbers"}, "s")
+        assert r_read.is_error and "not found" in r_read.text
+        assert "may or may not have been applied" not in r_read.text
+        assert effects.list_unresolved("exec") == []
+        answers.clear()
+
+        # 4. Exceeding 100 actions stops cleanly and preserves variables.
+        r4 = code_mode.run("x = 40\nfor i in range(105):\n    await cu.click(1)",
+                           app, {"app": "Numbers"}, "s", timeout=15)
+        assert r4.is_error and "more than 100 actions" in r4.text
+        assert "kept for the next code call" in r4.text
+        assert not state["runner"]._closed
+        check4 = code_mode.run("print(x)", app, {"app": "Numbers"}, "s")
+        assert not check4.is_error and check4.text == "40"
+
+        # 5. Swallowing BaseException forces teardown after 2s and reports variables lost.
+        r5 = code_mode.run(
+            "import threading\nx = 50\nev = threading.Event()\nwhile True:\n"
+            "    try:\n        ev.wait(10)\n    except BaseException:\n        pass",
+            app, {"app": "Numbers"}, "s", timeout=0.3,
+        )
+        assert r5.is_error and "starts again" in r5.text and "without the variables" in r5.text
+        assert state["runner"]._closed
+        check5 = code_mode.run("print('x' in globals())", app, {"app": "Numbers"}, "s")
+        assert not check5.is_error and check5.text == "False"
+    finally:
+        state["runner"].close()
+
+
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="strict macOS sandbox")
+def test_real_runner_strips_duplicate_runtime_error_prefix(tmp_path, monkeypatch):
+    answers = {"act": lambda subject, steps, call: ToolReturn(text="", is_error=True)}
+    app, state, _ = _real_interpreter(tmp_path, monkeypatch, answers)
+    try:
+        res = code_mode.run("await cu.click(3)", app, {"app": "Numbers"}, "s")
+        assert res.is_error
+        assert "RuntimeError: RuntimeError:" not in res.text
+        assert "GUI adapter failed" not in res.text
+        assert "click failed" in res.text
+    finally:
+        state["runner"].close()
+
+
+def test_allow_any_app_lets_cu_use_switch_to_ordinary_app_but_refuses_keychain_and_browsers(monkeypatch, interpreter):
+    from openprogram.host import machines, system_access
+    from openprogram.programs.tools.computer_use.computer_use.desktop import backends
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base as cu_base
+    from openprogram.programs.tools.computer_use.computer_use.providers.window import (
+        agents as window_agents,
+        provider as window_provider,
+    )
+    from openprogram.runtime.agent.turns import request as turn_request
+    from openprogram.runtime.permissions import identity, policy, tool_authority
+    from openprogram.state.user import config as user_config
+
+    dispatched = []
+
+    class _FakeDesktop:
+        def app_name(self, query):
+            return ""
+
+        def app_key(self, query):
+            return query.lower()
+
+        def act(self, agent, action, args):
+            dispatched.append((action, dict(args)))
+            return f"did {action}"
+
+        def settle(self, agent, app):
+            return 0.0
+
+        def get_state(self, agent, app, **kwargs):
+            return cu_base.Observation(f"state of {app}", None, app)
+
+    monkeypatch.setattr(backends, "backend", lambda: _FakeDesktop())
+    monkeypatch.setattr(window_provider, "_rule_names", {})
+    for name in ("_acted", "_seen"):
+        monkeypatch.setattr(window_agents, name, {})
+    cfg = {"allow_any_app": True, "refused_apps": ["SecretApp"]}
+    monkeypatch.setattr(user_config, "read_config_value", lambda key, default=None: cfg if key == "computer_use" else default)
+    monkeypatch.setattr(user_config, "read_config", lambda: {"computer_use": cfg})
+    monkeypatch.setattr(identity, "scope_violation", lambda *a, **k: None)
+    monkeypatch.setattr(policy, "can_approve", lambda req: True)
+    monkeypatch.setattr(tool_authority, "decide_tool_authority",
+                        lambda *a, **k: SimpleNamespace(allowed=True, reason_code="", capability=""))
+    monkeypatch.setattr(system_access, "missing_access_error", lambda *a, **k: None)
+
+    real_window = window_provider.AppProvider(machines.local_machine({}), "s", system="Darwin")
+    install_machines(monkeypatch, [local()], {"local": [real_window]})
+
+    req = SimpleNamespace(
+        permission_mode="default",
+        permission_rules=SimpleNamespace(allow=[], ask=[], deny=[]),
+        session_id="s",
+        source="web",
+        surface_context=None,
+        authority_tier="owner",
+        principal_id="owner",
+        automation=None,
+        goal_trigger=False,
+    )
+    tok = turn_request.set_turn_request(req)
+    try:
+        ok = _run("window", "other = await cu.use(app='Notes')\nawait other.click(1)", app="Numbers")
+        assert not ok.is_error, ok.text
+        assert ("click", {"app": "Notes", "element": 1}) in dispatched
+
+        dispatched.clear()
+        for blocked in ("Keychain Access", "com.apple.keychainaccess", "SecretApp", "OpenProgram", "Google Chrome"):
+            denied = _run("window", f"other = await cu.use(app={blocked!r})\nawait other.click(1)", app="Numbers")
+            assert denied.is_error, f"{blocked} should have been refused"
+        assert dispatched == []
+    finally:
+        turn_request.reset_turn_request(tok)

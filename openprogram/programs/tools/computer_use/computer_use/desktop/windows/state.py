@@ -90,7 +90,7 @@ class WindowReading:
             user32.ReleaseDC(0, screen)
 
     def get_state(self, session: str, query: str, *, window=None, window_id=None, full=False,
-                  as_diff=True, include: str = "all", claim=None) -> Observation:
+                  as_diff=True, include: str = "all", claim=None, launch: bool = True) -> Observation:
         """Read one window: its tree, its screenshot, or both (``include``). ``claim`` (see
         :func:`base.claimed`) names a target that operates the window's content itself; that content is left
         out of the tree."""
@@ -99,15 +99,16 @@ class WindowReading:
             raise BadArgument("include must be all, tree or screenshot")
         with self._lock:
             automation, _ = win32._uia()
-            app = self.resolve_app(query)
+            app = self.resolve_app(query, launch=launch)
             key = (session, app.pid)
             previous = self._states.get(key)
             win = self._pick(app, window, window_id, previous.window_id if previous else 0)
             title, wid = (win.title, win.hwnd) if win else ("", 0)
             same_window = bool(previous) and previous.window_id == wid
+            promoted_tree = False
             if include == "screenshot" and not same_window:
-                raise BadArgument("Read this window with include=all first; a screenshot-only read keeps the "
-                                  "tree of the window the model already has.")
+                include = "all"
+                promoted_tree = True
             image, scale = (None, 1.0)
             if include != "tree" and win is not None:
                 image, scale = self._capture(win)
@@ -139,7 +140,8 @@ class WindowReading:
                 previous.text_boxes = _read_text(image) if previous.sparse else []
                 lines += ["", "Tree not read (include=screenshot); element indices are those of the last tree."]
                 lines.extend(_text_section(previous.text_boxes))
-                return Observation(text="\n".join(lines), image=image, app=app.name, sparse=previous.sparse)
+                return Observation(text="\n".join(lines), image=image, app=app.name, sparse=previous.sparse,
+                                   window_id=wid, pid=app.pid, window_title=title)
             root = self._safe(lambda: automation.ElementFromHandle(wid)) if wid else None
             nodes, elements, complete = self._read_tree(root)
             left_out = _CLAIMED_ROLES if owner is not None else frozenset()
@@ -163,11 +165,14 @@ class WindowReading:
             self._states[key] = state
             if not complete:
                 lines.append(f"The tree was cut at {MAX_NODES} elements.")
+            if promoted_tree:
+                lines.append("Read the element tree as well (include=all): this window had no previous state.")
             lines.append("")
             lines.append("Accessibility tree changes since the last state:" if is_diff else "Accessibility tree:")
             lines.append(body or "(empty)")
             lines.extend(_text_section(state.text_boxes))
-            return Observation(text="\n".join(lines), image=image, app=app.name, sparse=state.sparse)
+            return Observation(text="\n".join(lines), image=image, app=app.name, sparse=state.sparse,
+                               window_id=wid, pid=app.pid, window_title=title)
 
     def _state_for(self, session: str, query: str) -> tuple[App, WindowState]:
         app = self.resolve_app(query, launch=False)

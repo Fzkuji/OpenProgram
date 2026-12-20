@@ -37,10 +37,19 @@ import secrets
 import time
 from typing import Any
 
-from fastapi import Body
+from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.rbac import require_owner_route
+
 _log = logging.getLogger(__name__)
+
+
+def _require_owner(request: Request | None) -> JSONResponse | None:
+    if request is None:
+        return None
+    _, auth_err = require_owner_route(request, "system:reload")
+    return auth_err
 
 # session_id -> _LoginSession
 _SESSIONS: dict[str, "_LoginSession"] = {}
@@ -160,7 +169,10 @@ def _reap() -> None:
 
 def register(app):
     @app.get("/api/providers/{name}/login/methods")
-    async def login_methods_list(name: str):
+    async def login_methods_list(name: str, request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.auth.login.login_method_registry import login_method_payload
         methods = login_method_payload(name)
         return JSONResponse(content={
@@ -169,7 +181,10 @@ def register(app):
         })
 
     @app.post("/api/providers/{name}/login/start")
-    async def login_start(name: str, body: Any = Body(default=None)):
+    async def login_start(name: str, body: Any = Body(default=None), request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         _reap()
         # Resolve aliases (e.g. "codex" -> "openai-codex") so the driver gets a
         # canonical id, mirroring the CLI. Best-effort.
@@ -283,7 +298,11 @@ def register(app):
 
     @app.get("/api/providers/{name}/login/poll")
     async def login_poll(name: str, session: str = "", cursor: int = 0,
-                         version: int | None = None, wait: float = 0.0):
+                         version: int | None = None, wait: float = 0.0,
+                         request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         _reap()
         sess = _SESSIONS.get(session)
         if not sess:
@@ -314,7 +333,10 @@ def register(app):
         })
 
     @app.post("/api/providers/{name}/login/submit")
-    async def login_submit(name: str, body: dict = None):
+    async def login_submit(name: str, body: dict = None, request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         b = body or {}
         sess = _SESSIONS.get((b.get("session") or "").strip())
         if not sess or not sess.pending:
@@ -327,7 +349,10 @@ def register(app):
         return JSONResponse(content={"ok": accepted})
 
     @app.post("/api/providers/{name}/login/cancel")
-    async def login_cancel(name: str, body: dict = None):
+    async def login_cancel(name: str, body: dict = None, request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         b = body or {}
         sid = (b.get("session") or "").strip()
         sess = _SESSIONS.pop(sid, None)

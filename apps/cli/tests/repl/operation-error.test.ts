@@ -33,6 +33,19 @@ describe('operation_error dispatch', () => {
     expect(finishTurn).not.toHaveBeenCalled();
   });
 
+  it('says so when the conversation does not exist', () => {
+    let turns: Array<{ text: string }> = [];
+    handleOperationErrorEnvelope({
+      type: 'operation_error',
+      data: { action: 'load_session', code: 'session_not_found', session_id: 'gone' },
+    }, {
+      conversationId: 'gone',
+      setCommitted: (next: unknown) => { turns = (next as (previous: never[]) => never[])(turns as never); },
+      finishTurn: vi.fn(),
+    });
+    expect(turns.map((turn) => turn.text)).toEqual(['This conversation no longer exists.']);
+  });
+
   it('rejects unsafe action metadata and ignores unrelated frames', () => {
     let turns: Array<{ text: string }> = [];
     const ctx = {

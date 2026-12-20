@@ -89,7 +89,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: var(--ui-button-h-xs);
   padding: 0 10px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
@@ -115,12 +115,13 @@
   margin-left: 6px;
   color: var(--text-secondary);
 }
-.attach-card-open {
+.attach-card-open,
+.attach-card-split {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: var(--ui-button-h-xs);
   padding: 0 10px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
@@ -129,8 +130,16 @@
   font-size: var(--fs-xs);
   cursor: pointer;
 }
-.attach-card-open:hover { background: var(--bg-hover); }
-.attach-card-open svg { width: 12px; height: 12px; }
+.attach-card-split {
+  color: var(--text-secondary);
+}
+.attach-card-open:hover,
+.attach-card-split:hover {
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+.attach-card-open svg,
+.attach-card-split svg { width: 12px; height: 12px; }
 /* Drop-in replacement when the chat is already on the branch this
    card points at — same slot as the Switch button, neutral colour
    so it reads as a passive tag, not an action. */
@@ -138,7 +147,7 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  height: 26px;
+  height: var(--ui-button-h-xs);
   padding: 0 10px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);

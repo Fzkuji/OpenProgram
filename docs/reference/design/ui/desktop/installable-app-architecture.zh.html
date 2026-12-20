@@ -1,0 +1,199 @@
+<title>可安装桌面端 App 架构</title>
+<meta name="description" content="可安装桌面端 App 的端到端架构：薄外壳加载器、窗口内 App UI 表面层级与设计 token、60/120fps 实时流式显示、确定性状态转换、原生 IPC 隔离、Worker 无缝交接与跨平台性能预算。">
+<h1>可安装桌面端 App 架构</h1>
+
+<p>可安装桌面端 App 将原生 Electron 外壳、窗口内受设计 token 约束的 App UI 界面以及本地 profile Worker 整合为跨 macOS、Windows 与 Linux 的统一桌面产品。</p>
+
+<h2 id="topology">系统拓扑与运行时平面</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 214" role="img" aria-label="可安装桌面端 App 的四个运行时平面：1. 薄外壳加载器选择 developer、embedded 或 managed 模式；2. Electron 主进程负责单主窗口生命周期、原生标题栏、发送方隔离的 IPC 与子 WebContentsView；3. App 渲染进程绘制三卡片 AppShell 与帧合并实时转录；4. 本地 profile Worker 持有文件锁、路由、会话与轮次执行。">
+  <defs><marker id="da-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="2" y="18" width="148" height="92" rx="8"/>
+  <text class="t-big mid" x="76" y="48">1. 薄外壳</text>
+  <text class="t-cmd mid" translate="no" x="76" y="72">shell/loader.js</text>
+  <text class="t-soft mid" x="76" y="94">封存版本准入</text>
+  <line class="ln" x1="150" y1="64" x2="174" y2="64" marker-end="url(#da-a)"/>
+  <rect class="tile" x="178" y="18" width="152" height="92" rx="8"/>
+  <text class="t-big mid" x="254" y="48">2. 主进程</text>
+  <text class="t-cmd mid" translate="no" x="254" y="72">apps/desktop/main.js</text>
+  <text class="t-soft mid" x="254" y="94">IPC 与 WebContentsView</text>
+  <line class="ln" x1="330" y1="64" x2="354" y2="64" marker-end="url(#da-a)"/>
+  <rect class="tile" x="358" y="18" width="148" height="92" rx="8"/>
+  <text class="t-big mid" x="432" y="48">3. App 界面</text>
+  <text class="t-cmd mid" translate="no" x="432" y="72">apps/web/</text>
+  <text class="t-soft mid" x="432" y="94">60/120fps 表面</text>
+  <line class="ln" x1="506" y1="64" x2="530" y2="64" marker-end="url(#da-a)"/>
+  <rect class="tile" x="534" y="18" width="144" height="92" rx="8"/>
+  <text class="t-big mid" x="606" y="48">4. 本地 Worker</text>
+  <text class="t-cmd mid" translate="no" x="606" y="72">worker/runner.py</text>
+  <text class="t-soft mid" x="606" y="94">HTTP、WS 与存储</text>
+  <rect class="tile" x="178" y="136" width="328" height="58" rx="8"/>
+  <text class="t-big mid" x="342" y="162">非受信子视图</text>
+  <text class="t-soft mid" x="342" y="182">persist:webtabs 与主文档 App IPC 严格隔离</text>
+  <line class="ln-faint" x1="254" y1="110" x2="254" y2="136"/>
+  <line class="ln-faint" x1="432" y1="110" x2="432" y2="136"/>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>薄外壳</strong><small translate="no">apps/desktop/shell/loader.js</small></li>
+  <li><strong>Electron 主进程</strong><small>单主窗口、IPC 守卫、子视图管理</small></li>
+  <li><strong>App UI 渲染层</strong><small>受 token 约束的表面与帧合并流式渲染</small></li>
+  <li class="flow-end"><strong>本地 profile Worker</strong><small>环回 HTTP/WS、轮次运行时、持久化存储</small></li>
+</ol>
+</figure>
+<p class="note">独立远程浏览器部署与终端 TUI 排版不在本规范范围内；下文所有契约均针对可安装桌面端安装包及其常驻本地 Worker。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">平面</th><th scope="col">职责归属与边界</th></tr></thead>
+<tbody>
+<tr><th scope="row">薄外壳加载器</th><td><code translate="no">apps/desktop/shell/loader.js</code> 依据 <code translate="no">apps/desktop/shell/compat.json</code> 选择 <code translate="no">developer</code>、<code translate="no">embedded</code> 或 <code translate="no">managed</code> 启动模式，在激活更新前执行隐藏的 <code translate="no">desktop-trial</code> 冒烟校验，并在候选版本超过启动时限（POSIX 45 秒，Windows 90 秒）时进入恢复页。</td></tr>
+<tr><th scope="row">主进程</th><td><code translate="no">apps/desktop/main.js</code> 与 <code translate="no">apps/desktop/main/</code> 负责单实例单主窗口门控（<code translate="no">apps/desktop/main/windows/window-lifecycle.js</code> 中的 <code translate="no">ensureMainWindow</code>）、原生标题栏几何同步、owner 认证引导、子 <code translate="no">WebContentsView</code> 生命周期（<code translate="no">apps/desktop/main/web-views/web-views.js</code>）以及操作系统窗口嵌入。</td></tr>
+<tr><th scope="row">App UI 渲染层</th><td><code translate="no">apps/web/</code> 在宿主 <code translate="no">BrowserWindow</code> 内以 <code translate="no">UI_ORIGIN</code> 渲染，组合 <code translate="no">radix-nova</code> 共享原语（<code translate="no">apps/web/components/ui/</code>）、按帧合并的 WebSocket 分发（<code translate="no">apps/web/lib/net/ws/use-ws.ts</code>）与局部行级更新。</td></tr>
+<tr><th scope="row">常驻 Worker</th><td><code translate="no">openprogram/operations/worker/runner.py</code> 与 <code translate="no">openprogram/operations/worker/lifecycle.py</code> 持有 <code translate="no">worker.lock</code>，监听当前 profile 的环回端口，驱动 <code translate="no">TurnBindings</code> 与 <code translate="no">SessionStore</code>，并在不发生端口漂移的前提下向预导入模块的后继进程交接。</td></tr>
+</tbody>
+</table>
+
+<h3 id="instances">本地安装实例与 profile 隔离</h3>
+<table class="stack even">
+<thead><tr><th scope="col">实例</th><th scope="col">应用包与端口</th><th scope="col">Profile 数据目录</th><th scope="col">更新边界</th></tr></thead>
+<tbody>
+<tr><th scope="row">稳定正式版</th><td><code translate="no">/Applications/OpenProgram.app</code>（macOS）、签名 NSIS 安装包（Windows）；环回端口 <code translate="no">18100</code></td><td><code translate="no">~/.openprogram</code>（默认 profile）</td><td>仅通过应用内后台分层下载、trial 校验与重启更新演进；禁止从本地源码检出覆盖构建</td></tr>
+<tr><th scope="row">开发版 App</th><td><code translate="no">/Applications/OpenProgram Dev.app</code>；环回端口 <code translate="no">18200</code></td><td><code translate="no">~/.openprogram-dev</code>（<code translate="no">dev</code> profile）</td><td>提交后通过 <code translate="no">openprogram dev deploy</code> 或 <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code> 更新；前端热更新代理使用 <code translate="no">openprogram dev live start</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="visual-system">视觉体系、表面层级与设计 token</h2>
+<p>App 窗口内的所有界面严格遵循两套材质语境（<a href="../visual-system/surface-system.zh.html">界面表面体系</a>）与固定档位 token（<a href="../visual-system/design-tokens.zh.html">设计 token</a>），由静态检查脚本在提交前强制拦截违规手写值。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">表面或材质</th><th scope="col">几何尺寸、token 与绘制契约</th></tr></thead>
+<tbody>
+<tr><th scope="row">深层窗口底板</th><td><code translate="no">--bg-secondary</code> 铺满卡片背后的窗口底面；左右侧栏与中央卡片距窗口边缘保留 7px 间距，无外边框与 1px 描边环。</td></tr>
+<tr><th scope="row">悬浮左右侧栏</th><td><code translate="no">--bg-input</code> 配合 <code translate="no">--radius-lg</code>（12px 卡片内嵌 10px 列表行）与 <code translate="no">--composer-shadow</code>；折叠宽度为 <code translate="no">--rail-collapsed-w</code>（62px），由 <code translate="no">apps/web/components/layout/use-resizable-rail.ts</code> 统一驱动。列表行（<code translate="no">.ui-list-item</code>，高度 30px <code translate="no">--ui-list-h</code>）静止态透明，悬停与选中态使用 <code translate="no">--bg-hover</code> 或 <code translate="no">--bg-selected</code>，禁止在深层导航表面铺设品牌色块。</td></tr>
+<tr><th scope="row">中央卡片与分屏窗格</th><td><code translate="no">--bg-primary</code> 配合 <code translate="no">--composer-shadow</code>。为避免 <code translate="no">overflow: hidden</code> 圆角裁剪遮罩在每次流式追加文字时触发整卡离屏 GPU 合成，卡片由 <code translate="no">.center-col::after</code> 直接用 <code translate="no">--bg-secondary</code> 覆盖四角（<code translate="no">apps/web/app/styles/base/layout.css</code>）。在 <code translate="no">.center-col[data-split]</code> 分屏模式下，每个分屏独立成卡并保留 8px 间距。</td></tr>
+<tr><th scope="row">面板（face）与凹槽（groove）</th><td>交互控件只由两种材质构成：凸起的<strong>面板</strong>（<code translate="no">--bg-input</code>、<code translate="no">--shadow-raised</code>、<code translate="no">--radius-md</code> 8px）用于按钮、触发器、菜单与输入框；内凹的<strong>凹槽</strong>（<code translate="no">bg-groove</code>、<code translate="no">--shadow-groove</code>、<code translate="no">--radius-groove</code> 11px）承载滑动的 <code translate="no">SlidingThumb</code> 面板，专用于互斥单选切换。</td></tr>
+<tr><th scope="row">桌面窗口标题栏</th><td><code translate="no">.tabsFlow</code> 保持 <code translate="no">-webkit-app-region: no-drag</code>，防止系统标题栏命中测试吞掉标签页边缘点击；Windows 隐藏多余的 DOM 缩放边缘，并随窗口缩放比例同步调整 <code translate="no">titleBarOverlay</code> 高度与 <code translate="no">titlebar-area-width</code> 避让区（<code translate="no">apps/desktop/main/windows/window-chrome.js</code>）。</td></tr>
+</tbody>
+</table>
+
+<h3 id="token-tiers">设计 token 档位与自动化 UI 守卫</h3>
+<table class="stack">
+<thead><tr><th scope="col">维度</th><th scope="col">标准档位（<code translate="no">apps/web/app/styles/design/</code>）</th><th scope="col">守卫规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">控件高度</th><td><code translate="no">--ui-control-inline</code> 20px、<code translate="no">--ui-button-h-xs</code> 24px、<code translate="no">--ui-choice-h</code> 26px、<code translate="no">--ui-button-h-sm</code> 28px、<code translate="no">--ui-button-h</code> / <code translate="no">--ui-list-h</code> 30px、<code translate="no">--ui-button-h-lg</code> 32px</td><td><code translate="no">apps/web/tests/ui/ui-kit-is-nova.test.mjs</code> 拒绝手写像素高度与同一工具栏内高低错位的相邻控件</td></tr>
+<tr><th scope="row">字号与字重</th><td><code translate="no">--fs-2xs</code> 11px、<code translate="no">--fs-xs</code> 12px、<code translate="no">--fs-sm</code> 13px、<code translate="no">--fs-base</code> 14px、<code translate="no">--fs-chat</code> 15px/24px、<code translate="no">--fs-md</code> 16px、<code translate="no">--fs-title</code> 18px、<code translate="no">--fs-lg</code> 20px、<code translate="no">--fs-display</code> 30px；字重 400（<code translate="no">--fw-chat</code> 430）、500、600、700</td><td><code translate="no">apps/web/scripts/ui/check-design-tokens.mjs</code> 拦截原生 <code translate="no">text-xs</code>–<code translate="no">text-2xl</code>、<code translate="no">rem</code> 字面量与任意值 <code translate="no">text-[…]</code></td></tr>
+<tr><th scope="row">间距、圆角与图标</th><td>4px 间距基准；圆角 <code translate="no">2xs</code> 2px、<code translate="no">xs</code> 4px、<code translate="no">sm</code> 6px、<code translate="no">md</code> 8px、<code translate="no">lg</code> 10px、<code translate="no">groove</code> 11px、<code translate="no">xl</code> 12px、<code translate="no">2xl</code> 16px、<code translate="no">full</code> 9999px；Solar Bold Duotone 图标档位 <code translate="no">12</code>、<code translate="no">14</code>、<code translate="no">16</code>、<code translate="no">20</code>、<code translate="no">24</code> px</td><td>偏离档位的图标尺寸（例如 <code translate="no">apps/web/components/sidebar/sessions/row-machine.tsx</code> 中的 <code translate="no">11</code>）与手写 <code translate="no">rounded-[…]</code> 会使 <code translate="no">npm run check</code> 失败</td></tr>
+<tr><th scope="row">文本墨色与状态色</th><td>墨色：<code translate="no">--text-bright</code>、<code translate="no">--text-primary</code>、<code translate="no">--text-secondary</code>、<code translate="no">--text-muted</code>。会话状态：<code translate="no">--status-working</code>、<code translate="no">--status-needs-input</code>、<code translate="no">--status-failed</code>、<code translate="no">--status-unread</code>、<code translate="no">--status-refresh-done</code>。权限档位：<code translate="no">--permission-deny</code>、<code translate="no">--permission-ask</code>、<code translate="no">--permission-allow</code></td><td>禁止在 <code translate="no">themes/</code> 与 <code translate="no">design/</code> 之外书写 <code translate="no">#hex</code>、<code translate="no">rgb()</code> 或 <code translate="no">hsl()</code> 颜色字面量</td></tr>
+<tr><th scope="row">动效与层叠顺序</th><td><code translate="no">--motion-fast</code> 120ms、<code translate="no">--motion-medium</code> 160ms、<code translate="no">--motion-slow</code> 240ms；双轨道 WAAPI 折叠抽屉 <code translate="no">--motion-disclosure-open</code> 360ms 与 <code translate="no">--motion-disclosure-close</code> 340ms 配合 <code translate="no">--ease-disclosure</code>（<code translate="no">apps/web/components/ui/disclosure-motion.tsx</code> 中的 <code translate="no">MotionDrawer</code>、<code translate="no">MorphLabel</code>）；层叠 <code translate="no">--z-sticky</code> 20 至 <code translate="no">--z-drag</code> 100000</td><td><code translate="no" data-claim="example">apps/web/scripts/ui/check-component-reuse.mjs</code> 与 <code translate="no">apps/web/scripts/ui/check-menu-rows.mjs</code> 强制复用 <code translate="no">radix-nova</code> 原语与 <code translate="no">MenuRow</code> 菜单行结构（<a href="../visual-system/surface-system.zh.html">表面体系</a>）</td></tr>
+</tbody>
+</table>
+
+<h2 id="streaming-display">60/120fps 实时流式显示与帧预算合并</h2>
+<p>实时输出从模型服务商适配器直至浏览器合成器全程锁定 O(1) 单帧工作量，使长对话在 60 Hz（16.6 ms）与 120 Hz ProMotion（8.3 ms）下均不掉帧（<a href="../performance-architecture.zh.html">性能体系</a>、<a href="../transcript-model/live.zh.html">转录实时更新</a>）。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">阶段</th><th scope="col">机制与 O(1) 不变量</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. 上游重试流重置</th><td>当服务商流在已发出任何块起始或推理增量（<code translate="no">EventThinkingStart</code>、<code translate="no">EventThinkingDelta</code>、<code translate="no">*_start</code>）后发生重试时，<code translate="no">openprogram/models/providers/streams/stream_retry.py</code> 与各适配器发出带 <code translate="no">restart=True</code> 的 <code translate="no">EventRetry</code>，使 <code translate="no">stream_tap</code> 清空未完成的分块，绝不拼接重复的推理或回复文本。</td></tr>
+<tr><th scope="row">2. 静默增量落盘</th><td><code translate="no">stream_tap</code> 通过不刷盘阻塞的静默路径（<code translate="no">durable=False</code>）追加增量 <code translate="no">node.stream</code> 记录，并发出携带 <code translate="no">row_id</code>、<code translate="no">item_id</code>、<code translate="no">item_index</code> 与 <code translate="no">offset</code> 的 <code translate="no">stream_event</code>。非文本变更由单一发布线程按 50 ms 前沿节拍合并推送；状态跳变立即发出，超过 512 KiB 的单次更新转为 <code translate="no">transcript_gap</code> 触发锚点读取修复。</td></tr>
+<tr><th scope="row">3. WebSocket 突发帧合并</th><td><code translate="no">apps/web/lib/net/ws/use-ws.ts</code> 与 <code translate="no">apps/web/lib/net/ws/text-frames.ts</code> 按消息行缓冲高频到达的文本与推理增量，在每次 <code translate="no">requestAnimationFrame</code> 中一次性提交，不在消息分发冷热路径做同步全量 store 克隆。任何带编号的 <code translate="no">transcript_update</code>、历史读取或连接关闭都会先冲刷待处理文本帧，保证因果顺序不倒置。</td></tr>
+<tr><th scope="row">4. 局部行与分块渲染</th><td><code translate="no">writeRowText</code>（<code translate="no">apps/web/lib/session-store/row-text.ts</code>）仅原地更新当前回复的末尾分块，保持行映射表、顺序数组与其余消息行引用不变。<code translate="no">MarkdownChunks</code>（<code translate="no">apps/web/lib/chat/markdown/streaming-blocks.ts</code>）冻结已结束段落，仅重新解析末尾活动块；<code translate="no">markdown-text.tsx</code> 每约 40 个块切分为一个 <code translate="no">content-visibility</code> 分段，使 200 KB 末尾追加一个词的开销与 2 KB 相同。</td></tr>
+<tr><th scope="row">5. 合成器与后台帧纪律</th><td><code translate="no">apps/web/lib/motion/while-seen.ts</code> 将运行指示器、<code translate="no">shimmer-text.tsx</code> 24 切片盒裁剪流光与 <code translate="no">step-orbit.tsx</code> 轨道统一对齐到每秒 30 步的 Web Animation 网格上，只改变 <code translate="no">transform</code> 与 <code translate="no">opacity</code>，离屏即暂停。头像预热（<code translate="no">apps/web/components/avatar/bot/warm.ts</code>）按空闲帧预算分片让出主线程并跳过隐藏文档，杜绝后台画布预热产生超过 50 ms 的长动画帧。</td></tr>
+<tr><th scope="row">6. 原生子视图预算</th><td>每个窗口最多保持 8 个活动 <code translate="no">WebContentsView</code> 网页标签，超出的最久空闲标签自动休眠并保留地址、图标与滚动位置。<code translate="no">DesktopWebTabPane</code> 在 <code translate="no">requestAnimationFrame</code> 上合并遮挡物几何测量，<code translate="no">apps/desktop/main/windows/web-corners.js</code> 跳过未变化的边界与圆角提交；概览缩略图仅在隐藏或空闲 15 秒时抓取，不在失焦或 DOM 变更时回读 GPU。</td></tr>
+</tbody>
+</table>
+
+<h2 id="state-machines">确定性实时状态转换</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="Worker 与 App UI 共用的确定性轮次状态机：发送时从 idle 进入 admitting，收到 chat_ack 进入 running，在安全点分支到 waiting_approval 或 paused 并经由 resuming 恢复，任何活动状态最终都收敛到 completed、error 或 cancelled，不留下卡在 running 的会话。">
+  <defs><marker id="sm-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="4" y="64" width="76" height="48" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="42" y="92">idle</text>
+  <line class="ln" x1="80" y1="88" x2="104" y2="88" marker-end="url(#sm-a)"/>
+  <rect class="tile" x="108" y="64" width="102" height="48" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="159" y="92">admitting</text>
+  <line class="ln" x1="210" y1="88" x2="236" y2="88" marker-end="url(#sm-a)"/>
+  <rect class="tile" x="240" y="64" width="104" height="48" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="292" y="92">running</text>
+  <rect class="tile" x="376" y="12" width="152" height="44" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="452" y="38">waiting_approval</text>
+  <rect class="tile" x="376" y="124" width="152" height="44" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="452" y="150">paused / resuming</text>
+  <path class="ln" d="M316 64V34H372" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M452 56V76H348" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M316 112V146H372" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M452 124V100H348" marker-end="url(#sm-a)"/>
+  <rect class="tile" x="562" y="18" width="114" height="42" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="619" y="43">completed</text>
+  <rect class="tile" x="562" y="72" width="114" height="42" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="619" y="97">error</text>
+  <rect class="tile" x="562" y="126" width="114" height="42" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="619" y="151">cancelled</text>
+  <path class="ln-acc" d="M344 80H558" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M344 88H542V93H558" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M344 96H532V147H558" marker-end="url(#sm-a)"/>
+  <text class="t-soft" x="108" y="196">进入主循环前、续跑、stop-hook（M1→M2）与死循环守卫异常均强制收敛至终态</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong><code translate="no">idle</code> → <code translate="no">admitting</code></strong><small>插入带 <code translate="no">clientRequestId</code> 的本地乐观行；收到 ACK 前保留草稿</small></li>
+  <li><strong><code translate="no">running</code></strong><small><code translate="no">chat_ack</code> 绑定 <code translate="no">execution_id</code> 与 <code translate="no">TurnBindings</code></small></li>
+  <li><strong><code translate="no">waiting_approval</code> / <code translate="no">paused</code> → <code translate="no">resuming</code></strong><small>持久化检查点与单次认领审批等待</small></li>
+  <li class="flow-end"><strong><code translate="no">completed</code> | <code translate="no">error</code> | <code translate="no">cancelled</code></strong><small>存储状态、<code translate="no">turn.end</code>/<code translate="no">turn.failed</code> 与界面消息行同步收敛</small></li>
+</ol>
+</figure>
+
+<h3 id="turn-transitions">轮次、续跑与停止的终态收敛</h3>
+<table class="stack">
+<thead><tr><th scope="col">状态转换</th><th scope="col">运行时不变量（<code translate="no">openprogram/runtime/conversation/</code>）</th><th scope="col">App UI 行为（<code translate="no">apps/web/</code>）</th></tr></thead>
+<tbody>
+<tr><th scope="row">发送（<code translate="no">idle</code> → <code translate="no">admitting</code>）</th><td><code translate="no">turn_input.build_turn_request</code> 校验用户输入（单条文本上限 1,048,576 字符）并在调用模型前写入用户 DAG 节点。ack 前的 <code translate="no">AgentDriverError</code> 返回明确分类的 <code translate="no">code</code> 与 <code translate="no">kind</code>。</td><td><code translate="no">appendLocalUserTurn</code> 以 <code translate="no">clientRequestId</code> 为键挂载固定高度气泡。ack 前报错或断线（<code translate="no">settleSendsOnDisconnect</code>、<code translate="no">releaseChatOperationError</code>）标记 <code translate="no">NotSent</code> 并把草稿与附件退回输入框。</td></tr>
+<tr><th scope="row">绑定与运行（<code translate="no">admitting</code> → <code translate="no">running</code>）</th><td><code translate="no">_run_turn_once</code> 将会话 <code translate="no">status="running"</code>、<code translate="no">TurnBindings.bind</code> 与占位节点创建纳入同一个受保护的 <code translate="no">try/finally</code>，确保早期异常必定释放 ContextVars 并执行 <code translate="no">handle_turn_error</code>。</td><td><code translate="no">wsHandleChatAck</code> 原地替换已挂载消息行的服务端 ID，不卸载节点也不重播入场动画；侧栏指示点切换为 <code translate="no">--status-working</code>。</td></tr>
+<tr><th scope="row">审批与暂停（<code translate="no">running</code> ↔ <code translate="no">waiting_approval</code> / <code translate="no">paused</code>）</th><td>安全点（<code translate="no">production_driver/safe_points.py</code>）校验 execution 存活（缺失时抛出 <code translate="no">stale_owner</code>），写入 <code translate="no">AgentContinuation</code> 检查点并发出 <code translate="no">question.asked</code>。stop-hook 校验续跑（<code translate="no">stop_hook.py</code> 中的 <code translate="no">M1</code> → <code translate="no">M2</code>）先冲刷延后关闭状态，并在 <code translate="no">M2</code> 暂停等待工具审批时兼容检查点日志中的续跑锚点。</td><td>消息行更新为 <code translate="no">status: paused</code> 与 <code translate="no">pause_reason</code>，渲染审批或提问卡片（<code translate="no">--status-needs-input</code>），与生成中动画明确区分；旧轮次代际的过期回答一律拒绝。</td></tr>
+<tr><th scope="row">续跑与循环守卫</th><td><code translate="no">execute_continuation</code> 执行完整轮后收尾（对非当前选中分支使用 <code translate="no">beside_conversation</code> 保护主会话状态、触发记忆检查点、排空 <code translate="no">send_message</code> 收件箱、发出 <code translate="no">turn.end</code>），任何异常均交由 <code translate="no">handle_turn_error</code> 收敛。<code translate="no">ToolLoopGuard</code> 触发熔断时（<code translate="no">agent/loop/runner.py</code>），在 <code translate="no">AgentEventAgentEnd</code> 之前先推入带提示的 <code translate="no">AgentEventTurnEnd</code>。</td><td>熔断提示与续跑错误折叠进助手占位行并标记 <code translate="no">--status-failed</code>，绝不把空回复误标为已完成，也不让会话永久卡在 <code translate="no">running</code>。</td></tr>
+<tr><th scope="row">停止（<code translate="no">*</code> → <code translate="no">cancelled</code>）</th><td><code translate="no">execution.command</code> 取消按当前版本生效；外部 harness（<code translate="no">cursor</code>、<code translate="no">deepseek</code>）在外部引擎尚未接收用户提示前取消时不推进 <code translate="no">seen</code> 游标。<code translate="no">event_effects</code> 将终态 <code translate="no">cancelled</code> 写入仍打开的锚点行。</td><td>点击停止立即设置 <code translate="no">stopOverlay</code>（<code translate="no">until_terminal</code> 与 <code translate="no">until_command_rejected</code>），屏蔽该 execution 的非终态行补丁；若拒绝帧携带快照证明更新版本仍在运行，则撤销遮罩并恢复运行槽位。</td></tr>
+</tbody>
+</table>
+
+<h3 id="session-and-connection-states">会话列表、连接恢复与 Worker 重启状态转换</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">领域</th><th scope="col">状态转换规则（<a href="../turn-lifecycle/conversation-lifecycle.zh.html">对话生命周期</a>）</th></tr></thead>
+<tbody>
+<tr><th scope="row">草稿洁净度与缓存过渡</th><td>尚未正式创建的草稿桩（<code translate="no">created_at=None</code>）不写入 <code translate="no">.chats-index.json</code>，也不进入 <code translate="no">list_sessions()</code>，杜绝空白无标题行。<code translate="no">ConvSummary</code>（<code translate="no">apps/web/lib/session-store/types.ts</code>）、<code translate="no">toSummary</code>（<code translate="no">conv-store-mirror.ts</code>）、<code translate="no">mergeSessionRow</code>（<code translate="no">chat-handlers.ts</code>）、<code translate="no">LIST_FIELDS</code>（<code translate="no">sections.ts</code>）与 <code translate="no">toCacheSummary</code>（<code translate="no">session-list-cache.ts</code>）端到端保留 <code translate="no">origin</code>、<code translate="no">machine_id</code> 与实时 <code translate="no">status</code>，消除冷缓存切换到实时流时的徽标闪烁。</td></tr>
+<tr><th scope="row">项目筛选与空状态区分</th><td><code translate="no">inProject</code>（<code translate="no">apps/web/lib/projects/project-groups.ts</code>）同时解析项目 ID 与显示名称，在项目登记表尚未加载完成或所选项目被移除时安全回退而不清空活动会话。<code translate="no">apps/web/components/sidebar/sessions/sessions-list.tsx</code> 在 <code translate="no">loadingMoreSessions</code> 拉取期间（含 <code translate="no">archived</code> 视图）显示骨架屏，并在 <code translate="no">none</code>、<code translate="no">state</code> 与 <code translate="no">flat</code> 分组下明确区分无任何对话（<code translate="no">"No conversations yet"</code>）与筛选无结果（<code translate="no">"No matches"</code>）。</td></tr>
+<tr><th scope="row">重连恢复顺序</th><td>WebSocket 连通后，<code translate="no">useWS</code> 优先请求当前可见对话的转录（15 秒超时、请求 ID 关联、刷新期间保留已缓存消息），随后再发起有界的仅快照 execution 恢复（<code translate="no">createExecutionRecovery</code>，单次 SQLite 事务读取记录与游标，不搬运可达 200 MB 的事件体）。</td></tr>
+<tr><th scope="row">Worker 无感重启与认证刷新</th><td>Worker 重启（部署、<code translate="no">openprogram restart</code>、应用自更新）期间，<code translate="no">/api/auth/session</code> 在 <code translate="no">workerRestartSettled()</code> 或 <code translate="no">workerVersionSettled()</code> 尚未稳定前会短暂返回 <code translate="no">401</code>。<code translate="no">owner-auth:refresh</code>（<code translate="no">apps/desktop/main.js</code>）、<code translate="no">recoverOwnerAuth</code>（<code translate="no">apps/web/lib/net/auth/owner-auth-recovery.ts</code>）与 <code translate="no">use-ws.ts</code> 在稳定窗口内执行有界异步重试并将连接状态保持在 <code translate="no">reconnecting</code>，仅当超过稳定预算仍无法恢复凭据时才弹出过期提示。</td></tr>
+</tbody>
+</table>
+
+<h2 id="security-handover">原生 IPC 隔离、路由 RBAC 与零漂移交接</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">安全与运维边界</th><th scope="col">执行契约</th></tr></thead>
+<tbody>
+<tr><th scope="row">主文档 IPC 发送方校验</th><td>由于挂载在 <code translate="no">win.contentView</code> 下的非受信子视图 <code translate="no">WebContentsView</code>（<code translate="no">persist:webtabs</code>）调用 <code translate="no">BrowserWindow.fromWebContents(event.sender)</code> 时同样会返回宿主窗口，<code translate="no">apps/desktop/main.js</code> 与 <code translate="no">apps/desktop/main/windows/pane-recording.js</code> 中的高权限 IPC 必须同时核验三项条件：<code translate="no">event.sender === ctx.win.webContents</code>、<code translate="no">event.senderFrame === event.sender.mainFrame</code>，且已加载页面的源等于 <code translate="no">UI_ORIGIN</code>。该校验覆盖 <code translate="no">contextForSender</code>、<code translate="no">theme:set-chrome</code>、<code translate="no">owner-auth:refresh</code>、<code translate="no">pane-recording:open</code>、自更新、内置浏览器控制、浏览器导入/历史、下载与系统权限接口。<code translate="no">owner-auth:refresh</code> 另外接受 Live Control 控制条窗口的主框架（<code translate="no">liveControlBar.ownsSender(event)</code>），并同样核验主框架与 <code translate="no">UI_ORIGIN</code>。</td></tr>
+<tr><th scope="row">Preload 隔离与零同步 IPC</th><td><code translate="no">apps/desktop/main/preload.js</code> 通过 <code translate="no">contextBridge</code> 仅暴露最小化的 <code translate="no">window.openprogramDesktop</code> 接口，全程零同步 IPC：系统深浅色外观在建窗时由 <code translate="no">--openprogram-system-dark</code> 注入，标签拖拽使用本地 <code translate="no">crypto.getRandomValues</code> 生成转移令牌，拖入文件仅通过 <code translate="no">webUtils.getPathForFile</code> 解析路径，多订阅频道共用单一 <code translate="no">fanOut</code> 监听器。</td></tr>
+<tr><th scope="row">服务端路由 RBAC 与租户隔离</th><td><code translate="no">openprogram/interfaces/server/routes/chat_branches.py</code> 中的全部分支修改与切换端点强制校验 <code translate="no">require_route_scope(request, "chat:write")</code> 与 <code translate="no">authorize_session_tenant</code>。<code translate="no">openprogram/interfaces/server/routes/identity/provider_login.py</code> 的所有登录端点及 <code translate="no">openprogram/interfaces/server/routes/identity/providers.py</code> 的变更与全局配置端点均强制执行 <code translate="no">require_owner_route</code>。</td></tr>
+<tr><th scope="row">零端口漂移 Worker 交接</th><td>替换运行中的 Worker（<code translate="no">openprogram/operations/worker/handover.py</code>）时，后继进程在旧进程继续服务期间先行完成服务端模块导入，随后等待 <code translate="no">worker.lock</code>。旧进程停机时（<code translate="no">runner.py</code>、<code translate="no">lifecycle.py</code>）先触发更新看门狗停止事件，在对齐的宽限预算内并行汇合后台守护线程（避免 5 秒被过早 <code translate="no">SIGKILL</code>），冲刷 <code translate="no">SessionStore</code> 索引与异步 <code translate="no">event_log</code>，并等待 uvicorn 完全关闭监听套接字后才调用 <code translate="no">lock.release()</code>，确保后继进程原位绑定 <code translate="no">18100</code>/<code translate="no">18200</code> 而绝不退出或漂移到 <code translate="no">18101</code>。</td></tr>
+</tbody>
+</table>
+
+<h2 id="cross-platform-budgets">跨平台性能预算与运行时不变量</h2>
+<table class="stack even">
+<thead><tr><th scope="col">子系统</th><th scope="col">macOS</th><th scope="col">Windows</th><th scope="col">Linux</th></tr></thead>
+<tbody>
+<tr><th scope="row">启动与端口探测</th><td><code translate="no">osascript</code> AppKit 修饰键检查；单连接 <code translate="no">probeLocalHealth</code>（500 ms）；<code translate="no">launchd</code> 双任务平滑交接</td><td>内置 <code translate="no">openprogram-launcher.exe --shift-held</code>（零 <code translate="no">powershell.exe</code> 派生）；无存活 PID 时单次 250 ms、存活时 450 ms 探测；异步 Authenticode 验签</td><td>直接启动 Electron；单次 500 ms 环回探测；<code translate="no">systemd</code> 单元重启管理</td></tr>
+<tr><th scope="row">事件循环与 GC 调度</th><td>0.5 ms <code translate="no">thread_switch_interval</code>；启动后 <code translate="no">gc.freeze</code> + 每 5 分钟低负载空闲全量 GC（<code translate="no">collection_pauses.py</code>）；<code translate="no">async def</code> 内零阻塞调用</td><td>1 ms 系统定时器（<code translate="no">host/_platform/timer_resolution.py</code> 中的 <code translate="no">timeBeginPeriod</code>）+ 1 ms 线程切换间隔（消除 0 ms 忙等与 15.6 ms 唤醒延迟）；空闲优先级字节码预编译</td><td>0.5 ms <code translate="no">thread_switch_interval</code>；<code translate="no">gc.freeze</code> + 定时全量 GC；DNS 解析、凭据文件锁与缓存的 Bedrock 客户端全部卸载出事件循环</td></tr>
+<tr><th scope="row">文件锁、持久化与搜索</th><td>POSIX <code translate="no">fcntl.flock</code>；APFS <code translate="no">clonefile</code> 写时复制；原子 <code translate="no">os.replace</code> + 父目录 <code translate="no">sync_directory</code>；<code translate="no">state/files/private.py</code> 强制 <code translate="no">expected_revision</code> 乐观并发</td><td><code translate="no">msvcrt.locking</code> 在 <code translate="no">0x7FFFFFFE</code> 偏移处锁单字节（保持锁文件可读）；<code translate="no">O_BINARY</code> 描述符；<code translate="no">\\?\</code> 长路径；<code translate="no">replace_file</code> 1 秒 <code translate="no">retry_sharing_violation</code> 重试；目录刷盘安全空操作</td><td>POSIX <code translate="no">fcntl.flock</code>；Btrfs/XFS <code translate="no">FICLONE</code>；原子 <code translate="no">os.replace</code> + 父目录 <code translate="no">sync_directory</code>；SQLite FTS5 字母数字词元预过滤（<code translate="no">search_index.py</code>）保障带标点查询低于 10 ms</td></tr>
+<tr><th scope="row">窗口嵌入与帧预算</th><td>ScreenCaptureKit 捕获 + SkyLight 输入投递；导航单任务 &lt;50 ms（1&times;）、&lt;200 ms（4&times; 节流），50 次切换后堆内存 &lt;400 MB</td><td>原生 <code translate="no">SetParent</code>（<code translate="no">WS_CHILD</code>）+ 后台 <code translate="no">PostMessage</code>；随缩放同步的 <code translate="no">titleBarOverlay</code>；由 <code translate="no">apps/desktop/tests/check-desktop-performance-contracts.js</code> 守卫</td><td>X11 <code translate="no">XReparentWindow</code>（<code translate="no">StructureNotifyMask</code>）；Wayland 明确报告不可用；共享相同的 React Profiler 渲染计数与包体积预算</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">领域</th><th scope="col">当前状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">薄外壳、视觉 token 体系与 60/120fps 转录流式渲染</th><td>已在 macOS 与 Windows 安装包及 Linux 源码运行中启用；由 <code translate="no">check-design-tokens.mjs</code>、<code translate="no">check-component-reuse.mjs</code>、<code translate="no">check-desktop-performance-contracts.js</code> 与 50 场景 <code translate="no">scripts.testing.perf</code> 门控持续守卫。</td></tr>
+<tr><th scope="row">主文档 IPC 发送方隔离、owner 认证稳定期重试与路由 RBAC</th><td>已在 <code translate="no">apps/desktop/main.js</code>、<code translate="no">pane-recording.js</code>、<code translate="no">owner-auth-recovery.ts</code>、<code translate="no">use-ws.ts</code>、<code translate="no">warm.ts</code>、会话列表投影模块以及 <code translate="no">chat_branches.py</code> / <code translate="no">provider_login.py</code> / <code translate="no">providers.py</code> 中统一定义与接线。</td></tr>
+<tr><th scope="row">轮次运行时终态收敛、零漂移交接与 FTS5 预过滤搜索</th><td>已在 <code translate="no">turn_runtime/</code>、<code translate="no">stop_hook.py</code>、<code translate="no">agent/loop/runner.py</code>、<code translate="no">state/files/private.py</code>、<code translate="no">reading/search_index.py</code> 与 <code translate="no">operations/worker/</code> 中统一定义与接线。</td></tr>
+<tr><th scope="row">Linux 桌面端正式发布安装包</th><td>源码 Electron 运行与 X11 窗口嵌入已就绪；公开 Linux 安装包产物仍待完整打包入口验收通过后发布。</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="../../cli/headless-cli-architecture.zh.html">无头 CLI 架构</a> · <a href="../performance-architecture.zh.html">性能体系</a></p>

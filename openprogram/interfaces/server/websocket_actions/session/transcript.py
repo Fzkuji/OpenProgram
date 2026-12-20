@@ -6,39 +6,59 @@ import json
 from openprogram.interfaces.server.transcript.legacy import parsed_extra
 
 
-def _annotate_spawn_origin(graph: list[dict], messages: list[dict] | None = None) -> None:
+def _lookup_session_title(session_id: str, db=None) -> str | None:
+    if not session_id:
+        return None
+    try:
+        if db is None:
+            from openprogram.runtime.context.session_database import default_db
+
+            db = default_db()
+        get_meta = getattr(db, "get_session_meta", None)
+        meta = get_meta(session_id) if callable(get_meta) else db.get_session(session_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(meta, dict):
+        return None
+    title = meta.get("title")
+    return title.strip() if isinstance(title, str) and title.strip() else None
+
+
+def _infer_session_id(session_id: str | None, *collections: list[dict] | None) -> str | None:
+    if isinstance(session_id, str) and session_id:
+        return session_id
+    for rows in collections:
+        for row in rows or ():
+            if isinstance(row, dict):
+                sid = row.get("session_id")
+                if isinstance(sid, str) and sid:
+                    return sid
+    return None
+
+
+def _annotate_spawn_origin(
+    graph: list[dict],
+    messages: list[dict] | None = None,
+    *,
+    session_id: str | None = None,
+    db=None,
+) -> None:
     """Attach ``spawned_from`` to each ``source=agent_spawn`` user msg
     that's the root of a sub-branch.
 
-    The field is a dict ``{caller_id, caller_branch, caller_session_id,
-    label}`` pointing at the main-lane turn that produced the sub
-    branch (so the frontend can render a "Spawned from" card with a
-    Switch button mirroring the main-lane AttachCard).
-
-    Discovery: scan attach pointer nodes for ``attach_ref`` → sub
-    branch tip. Walk predecessor back from the tip to reach the
-    sub-branch root. The attach node's own ``predecessor`` (= the main
-    LLM reply that ran the task() tool) is the caller id we record.
-
-    A sub-branch root that no pointer reaches this way (a Job spawn's
-    pointer names no head, and the graph carries no pointer rows) still
-    records its spawning reply as ``caller``; that is the way back. Its
-    label comes from the Job's spawn card in ``messages``: the Job's
-    admission id ``<job_id>_user`` is the root.
+    The field is a dict ``{caller_id, session_id?, label}`` pointing at
+    the turn (local or cross-session) that produced the branch so the
+    frontend can render a "Spawned from" card with a navigation button.
     """
+    eff_sid = _infer_session_id(session_id, messages, graph)
     by_id = {n.get("id"): n for n in graph if n.get("id")}
-    # Build conv_children from predecessor
-    conv_children: dict[str, list[str]] = {}
-    for n in graph:
-        p = n.get("predecessor")
-        if p:
-            conv_children.setdefault(p, []).append(n.get("id") or "")
+    raw_by_id = {m.get("id"): m for m in (messages or ()) if isinstance(m, dict) and m.get("id")}
     for attach in graph:
         if attach.get("function") != "attach":
             continue
         tip = attach.get("attach_ref")
         caller = attach.get("predecessor") or attach.get("caller")
-        if not tip or tip not in by_id or not caller:
+        if not tip or tip not in by_id or not caller or caller == "ROOT":
             continue
         # Walk predecessor up from the tip to the sub-branch's
         # ``source=agent_spawn`` root.
@@ -75,12 +95,48 @@ def _annotate_spawn_origin(graph: list[dict], messages: list[dict] | None = None
             label = _extract_attach_label(m)
             if job_id and label:
                 labels[f"{job_id}_user"] = label
+    remote_titles: dict[str, str | None] = {}
     for n in graph:
-        if (n.get("spawned_from") or n.get("source") != "agent_spawn"
-                or n.get("role") != "user" or n.get("predecessor")):
+        if n.get("source") != "agent_spawn" or n.get("role") != "user":
+            continue
+        raw_msg = raw_by_id.get(n.get("id")) or {}
+        remote_sid = (
+            n.get("spawn_remote_session")
+            or n.get("spawned_from_session")
+            or raw_msg.get("spawned_from_session")
+        )
+        is_cross_session = bool(n.get("spawn_remote")) or (
+            isinstance(remote_sid, str)
+            and bool(remote_sid)
+            and (not eff_sid or remote_sid != eff_sid)
+        )
+        if is_cross_session and isinstance(remote_sid, str) and remote_sid:
+            raw_caller_id = (
+                n.get("spawn_remote_id")
+                or raw_msg.get("caller")
+                or (n.get("caller") if n.get("caller") and n.get("caller") != "ROOT" else None)
+                or remote_sid
+            )
+            if remote_sid not in remote_titles:
+                remote_titles[remote_sid] = _lookup_session_title(remote_sid, db=db)
+            remote_label = (
+                remote_titles[remote_sid]
+                or labels.get(n.get("id") or "")
+                or (n.get("branch_name") or raw_msg.get("branch_name") or "").strip()
+                or None
+            )
+            n["spawned_from"] = {
+                "caller_id": str(raw_caller_id),
+                "session_id": remote_sid,
+                "label": remote_label,
+            }
+            continue
+        if n.get("spawned_from") or n.get("predecessor"):
             continue
         caller = n.get("caller")
-        if caller and caller in by_id:
+        if not caller or caller == "ROOT":
+            continue
+        if caller in by_id:
             n["spawned_from"] = {
                 "caller_id": caller,
                 "label": labels.get(n.get("id") or "")
@@ -115,7 +171,13 @@ def _spawning_call_description(root: dict, caller: str, messages: list[dict]) ->
     return description.strip() if isinstance(description, str) and description.strip() else None
 
 
-def _spawned_branch(head: str | None, messages: list[dict]) -> dict | None:
+def _spawned_branch(
+    head: str | None,
+    messages: list[dict],
+    *,
+    session_id: str | None = None,
+    db=None,
+) -> dict | None:
     """Where a sub-agent branch came from, when the head is on one.
 
     The transcript's way back (the sub-agent banner) needs the branch's
@@ -124,6 +186,7 @@ def _spawned_branch(head: str | None, messages: list[dict]) -> dict | None:
     newest conversation tip below the spawning reply, the main view the
     user left.
     """
+    eff_sid = _infer_session_id(session_id, messages)
     by_id = {m.get("id"): m for m in messages if m.get("id")}
 
     def conversational(m: dict) -> bool:
@@ -137,21 +200,51 @@ def _spawned_branch(head: str | None, messages: list[dict]) -> dict | None:
             and not isinstance(m.get("covers_ids"), list)
         )
 
+    def is_remote_spawn_root(m: dict | None) -> bool:
+        if not isinstance(m, dict) or m.get("source") != "agent_spawn" or m.get("role") != "user":
+            return False
+        rsid = m.get("spawned_from_session") or m.get("spawn_remote_session")
+        return bool(m.get("spawn_remote")) or (
+            isinstance(rsid, str) and bool(rsid) and (not eff_sid or rsid != eff_sid)
+        )
+
     root, seen = by_id.get(head), set()
-    while root is not None and root.get("predecessor") in by_id and root.get("id") not in seen:
+    while (
+        root is not None
+        and not is_remote_spawn_root(root)
+        and root.get("predecessor") in by_id
+        and root.get("id") not in seen
+    ):
         seen.add(root.get("id"))
         root = by_id[root["predecessor"]]
-    caller = (root or {}).get("caller")
-    if (
-        root is None or root.get("source") != "agent_spawn"
-        or root.get("role") != "user" or caller not in by_id
-    ):
+    if root is None or root.get("source") != "agent_spawn" or root.get("role") != "user":
         return None
     children: dict[str, list[dict]] = {}
     for m in messages:
         parent = m.get("predecessor")
         if parent and conversational(m):
             children.setdefault(parent, []).append(m)
+    first_reply = next(
+        (m["id"] for m in children.get(root["id"], []) if m.get("role") == "assistant"),
+        None,
+    )
+    remote_sid = root.get("spawned_from_session") or root.get("spawn_remote_session")
+    if isinstance(remote_sid, str) and remote_sid and (not eff_sid or remote_sid != eff_sid):
+        raw_caller = root.get("spawn_remote_id") or root.get("caller")
+        caller = str(raw_caller) if isinstance(raw_caller, str) and raw_caller and raw_caller != "ROOT" else ""
+        remote_title = _lookup_session_title(remote_sid, db=db)
+        return {
+            "root_id": root["id"],
+            "caller_id": caller,
+            "caller_head_id": caller,
+            "caller_session_id": remote_sid,
+            "back_target": caller or remote_sid,
+            "first_reply": first_reply,
+            "label": remote_title or (root.get("branch_name") or "").strip() or None,
+        }
+    caller = root.get("caller")
+    if not caller or caller == "ROOT" or caller not in by_id:
+        return None
 
     def stamp(m: dict) -> float:
         value = m.get("created_at") or m.get("timestamp") or 0
@@ -161,10 +254,6 @@ def _spawned_branch(head: str | None, messages: list[dict]) -> dict | None:
     while back in children and back not in hops:
         hops.add(back)
         back = max(children[back], key=stamp)["id"]
-    first_reply = next(
-        (m["id"] for m in children.get(root["id"], []) if m.get("role") == "assistant"),
-        None,
-    )
     label = None
     from openprogram.state.store.session.graph.branches import (
         _extract_attach_job_id,

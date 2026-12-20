@@ -105,6 +105,8 @@ class Machine:
     enabled: bool = True
     # Found without configuration (a booted simulator), never stored.
     discovered: bool = False
+    # The system it runs (``windows``, ``macos``, ``linux``), kept from when it last said so; "" unknown.
+    system: str = ""
 
     @property
     def method(self) -> str:
@@ -180,6 +182,8 @@ class Machine:
             data["connection"] = {**raw, "label": kind.label if kind else self.connection.kind,
                                   "label_zh": (kind.label_zh or kind.label) if kind else self.connection.kind,
                                   "where": self.where(), "known": kind is not None}
+        if self.system:
+            data["system"] = self.system
         if self.discovered:
             data["discovered"] = True
         return data
@@ -209,7 +213,7 @@ def _connection(raw: Any) -> Optional[Connection]:
 
 
 def _local() -> Machine:
-    return Machine(LOCAL_ID, "This computer", Connection("local"))
+    return Machine(LOCAL_ID, "This computer", Connection("local"), system=here.own_system())
 
 
 def _from_item(raw: Any) -> Optional[Machine]:
@@ -222,7 +226,7 @@ def _from_item(raw: Any) -> Optional[Machine]:
     if connection is None:
         return None
     return Machine(machine_id, str(raw.get("name") or machine_id).strip() or machine_id, connection,
-                   enabled=raw.get("enabled") is not False)
+                   enabled=raw.get("enabled") is not False, system=here.system_name(raw.get("system")))
 
 
 def list_machines(cfg: Optional[dict[str, Any]] = None) -> list[Machine]:
@@ -394,6 +398,8 @@ def _normalize_payload(payload: dict[str, Any], held: dict[str, str],
     if not isinstance(raw, dict):
         raise MachineError("connection must be an object with a kind")
     item["connection"], secrets = _normalize_connection(raw, stored.get("connection"), held)
+    if stored.get("system") and item["connection"].get("kind") == (stored.get("connection") or {}).get("kind"):
+        item["system"] = stored["system"]
     return item, secrets
 
 
@@ -513,6 +519,24 @@ def save_machine(payload: dict[str, Any]) -> Machine:
     if not machine.enabled:
         _remove_instances_later(machine.id)
     return machine
+
+
+def note_host(machine_id: str, *, name: str = "", system: str = "") -> bool:
+    """Keep what a machine said about itself, so it shows while it is away too. Its name replaces the stored
+    one only where the caller found that nobody chose it. True when something changed."""
+    system = here.system_name(system)
+    stored = _stored_item(machine_id)
+    fresh = {key: value for key, value in (("name", name.strip()), ("system", system)) if value}
+    if not stored or all(stored.get(key) == value for key, value in fresh.items()):
+        return False
+
+    def mutate(cfg: dict[str, Any]) -> None:
+        for raw in _writable(cfg)["items"]:
+            if isinstance(raw, dict) and raw.get("id") == machine_id:
+                raw.update(fresh)
+
+    user_config.update_config(mutate)
+    return True
 
 
 def _discovered_safely() -> list[Machine]:

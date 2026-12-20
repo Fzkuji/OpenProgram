@@ -26,6 +26,9 @@ PDF_MAX_CHARS = 100_000
 _MAX_IMAGE_BYTES = (5 * 1024 * 1024 * 3) // 4
 FIFO_READ_TIMEOUT_S = 20.0
 FIFO_MAX_BYTES = 5 * 1024 * 1024
+_MAX_BASELINE_BYTES = 64 * 1024 * 1024
+_MAX_TAIL_COUNT_CHARS = 64 * 1024 * 1024
+_STREAM_READ_CHUNK_CHARS = 65536
 _BINARY_EXTENSIONS = {".docx", ".docm", ".pptx", ".pptm", ".xlsx", ".xlsm", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
 
 _DESCRIPTION = (
@@ -399,17 +402,15 @@ def execute(file_path: str,
                 _log.debug("image multimodal read failed for %s: %s", file_path, exc)
         return out
 
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
-    except Exception as e:
-        return f"Error reading {file_path}: {type(e).__name__}: {e}"
-
-    _mark_read_baseline(file_path)
-
-    return numbered_page(
-        [line.rstrip("\n") for line in lines], offset, limit,
-        shown=file_path, path=file_path, warning=outside_warning)
+    return _read_text_streamed(
+        file_path,
+        offset,
+        limit,
+        file_size=st.st_size,
+        shown=file_path,
+        path=file_path,
+        warning=outside_warning,
+    )
 
 
 def _page_quarters() -> int:
@@ -422,11 +423,127 @@ def _page_quarters() -> int:
     return spill.result_cap() * 4
 
 
-def _continue_note(shown_end: int, end: int, total: int, path: str) -> str:
+def _continue_note(shown_end: int, end: int, total: int | str, path: str) -> str:
     return (f"\n\n…[page ends at line {shown_end} of {total}: lines {shown_end + 1}-{end} "
             f"are not shown, to keep one read within its length — use "
             f'offset={shown_end + 1} to continue: read("{path}", offset={shown_end + 1}, '
             f"limit={end - shown_end})]")
+
+
+def _iter_bounded_lines(stream: Any, keep_chars: int = MAX_LINE_LENGTH + 1):
+    """Yield logical lines from *stream* keeping at most *keep_chars* per line.
+
+    Reads fixed-size chunks via ``stream.readline(...)`` so multi-GB files or
+    single-line minified dumps never allocate unbounded strings in memory.
+    Yields ``(truncated_line_without_newline, raw_chars_read)``.
+    """
+    buf: list[str] = []
+    kept = 0
+    line_chars = 0
+    while True:
+        chunk = stream.readline(_STREAM_READ_CHUNK_CHARS)
+        if not chunk:
+            if buf or line_chars > 0:
+                yield "".join(buf), line_chars
+            break
+        line_chars += len(chunk)
+        ended = chunk.endswith("\n")
+        if ended:
+            chunk = chunk[:-1]
+        if kept < keep_chars and chunk:
+            take = chunk[: keep_chars - kept]
+            buf.append(take)
+            kept += len(take)
+        if ended:
+            yield "".join(buf), line_chars
+            buf.clear()
+            kept = 0
+            line_chars = 0
+
+
+def _read_text_streamed(
+    file_path: str,
+    offset: int,
+    limit: int,
+    *,
+    file_size: int,
+    shown: str,
+    path: str,
+    warning: str | None = None,
+) -> str:
+    """Stream text file line-by-line with bounded memory while preserving ``numbered_page`` output."""
+    from openprogram.state.store.session.weight import quarters
+
+    start = max(1, offset) - 1
+    want = max(1, limit)
+    max_page_q = _page_quarters()
+
+    window: list[str] = []
+    approx_q = 0
+    total = 0
+    tail_chars = 0
+    total_exact = True
+
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            for line_idx, (line_text, raw_chars) in enumerate(_iter_bounded_lines(f, MAX_LINE_LENGTH + 1)):
+                total = line_idx + 1
+                if line_idx < start:
+                    continue
+                if len(window) < want and (not window or approx_q <= max_page_q):
+                    window.append(line_text)
+                    approx_q += quarters(f"{line_idx + 1:>6}\t{line_text[:MAX_LINE_LENGTH]}") + 1
+                    continue
+                tail_chars += raw_chars
+                if tail_chars > _MAX_TAIL_COUNT_CHARS:
+                    # Check whether any unread data remains before marking total as lower-bounded.
+                    probe = f.read(1)
+                    if probe:
+                        total_exact = False
+                    break
+    except Exception as e:
+        return f"Error reading {file_path}: {type(e).__name__}: {e}"
+
+    # Record the full-file baseline whenever the file is within the bounded fingerprint size
+    # (or was read in full without hitting the multi-GB tail cap).
+    if file_size <= _MAX_BASELINE_BYTES or (total_exact and start == 0 and total <= want):
+        _mark_read_baseline(file_path)
+
+    total_display: int | str = total if total_exact else f"{total}+"
+    end = min(total, start + want) if total_exact else (start + want)
+    wide_total = total if total_exact else max(total, end)
+
+    fixed = (quarters(f"# {shown} (lines {wide_total}-{wide_total} of {total_display})\n")
+             + (quarters(warning) + 1 if warning else 0)
+             + quarters(_continue_note(wide_total, wide_total, total_display, path)))
+    budget = max_page_q - fixed
+    line_cap = max(80, min(MAX_LINE_LENGTH, (budget - quarters(f"{wide_total:>6}\t…[truncated]")) // 4))
+
+    rows: list[str] = []
+    used = 0
+    for idx_offset, text in enumerate(window):
+        i = start + idx_offset
+        if i >= end:
+            break
+        if len(text) > line_cap:
+            text = text[:line_cap] + "…[truncated]"
+        row = f"{i + 1:>6}\t{text}"
+        weight = quarters(row) + 1
+        if rows and used + weight > budget:
+            break
+        rows.append(row)
+        used += weight
+
+    shown_end = start + len(rows) if rows else (total if total_exact else start)
+    header = f"# {shown} (lines {start + 1}-{shown_end} of {total_display})"
+    if warning:
+        header = f"{warning}\n{header}"
+    if not rows:
+        return header + "\n(empty range)"
+    body = header + "\n" + "\n".join(rows)
+    if shown_end < end:
+        body += _continue_note(shown_end, end, total_display, path)
+    return body
 
 
 def numbered_page(lines: list[str], offset: int, limit: int, *, shown: str,

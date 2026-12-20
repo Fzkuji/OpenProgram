@@ -18,14 +18,16 @@ class FakeWindow {
     this.sent = [];
     this.onTop = false;
     this.above = [];
+    this.orderOps = [];
     this.webContents = { send: (channel, payload) => this.sent.push([channel, payload]) };
     windows.push(this);
   }
   setIgnoreMouseEvents(value) { this.ignoresMouse = value; }
-  setAlwaysOnTop(value) { this.onTop = value; }
+  setAlwaysOnTop(value) { this.onTop = value; this.orderOps.push(`top:${value}`); }
   moveAbove(source) {
     if (FakeWindow.refuse) throw new Error("Invalid media source id");
     this.above.push(source);
+    this.orderOps.push(`above:${source}`);
   }
   on() {}
   loadURL(url) { this.url = url; return Promise.resolve(); }
@@ -88,13 +90,15 @@ assert.deepEqual(win.above.at(-1), "window:7:0", "each report orders it again, a
 assert.ok(win.above.length >= 2);
 
 // A window the server will not order against: the overlay floats instead,
-// and goes back into the stack once it can.
+// and resets setAlwaysOnTop(false) BEFORE moveAbove when going back into the stack.
 FakeWindow.refuse = true;
 control.showControl({ ...report, frame: [150, 220, 400, 300] });
 assert.equal(win.onTop, true);
+win.orderOps.length = 0;
 FakeWindow.refuse = false;
 control.showControl({ ...report, frame: [150, 220, 400, 300] });
 assert.equal(win.onTop, false);
+assert.deepEqual(win.orderOps, ["top:false", "above:window:7:0"], "setAlwaysOnTop(false) runs before moveAbove");
 
 // Minimized: hidden until it is back.
 control.showControl({ ...report, frame: null });
@@ -102,19 +106,62 @@ assert.equal(win.visible, false);
 control.showControl(report);
 assert.equal(win.visible, true);
 
-// Control ends: the page fades, then the window closes.
+// Control ends: the page fades, late showAction cues do NOT reopen it, then the window closes.
 control.showControl({ ...report, active: false, frame: null });
+assert.equal(win.sent.at(-1)[1].ending, true);
+assert.equal(control.showAction({ session_id: "s", x: 310, y: 270, sequence: 99, at: 50, action: "click" }), false,
+  "a late action cue during fade must not reopen a closing/ended overlay");
 assert.equal(win.sent.at(-1)[1].ending, true);
 timers.filter((timer) => !timer.cleared).at(-1).fn();
 assert.equal(win.destroyed, true);
+
+// Even AFTER the 360ms fade destroys the overlay window (or when active:false ran before any window existed),
+// late native.action cues must NOT spawn a leaked BrowserWindow; a subsequent active:true turn clears endedSessions.
+const countAfterDestroy = windows.length;
+assert.equal(control.showAction({ session_id: "s", x: 320, y: 280, sequence: 100, at: 60, action: "click" }), false,
+  "a late action cue after FADE_MS destroy must not spawn a new overlay window");
+assert.equal(windows.length, countAfterDestroy);
+
+assert.equal(control.showControl({ session_id: "ended-early", window_id: 0, active: false, frame: null }), true);
+assert.equal(control.showAction({ session_id: "ended-early", x: 100, y: 100, sequence: 1, at: 70, action: "click" }), false,
+  "a late action cue after active:false without prior window must not spawn a new overlay window");
+assert.equal(windows.length, countAfterDestroy);
+
+// Starting a new turn on "s" clears endedSessions and creates/drives a fresh overlay normally:
+assert.equal(control.showControl({ ...report, session_id: "s", active: true }), true);
+const reopened = windows.at(-1);
+assert.notEqual(reopened, win);
+control.markReady({ sender: reopened.webContents });
+assert.equal(control.showAction({ session_id: "s", x: 250, y: 250, sequence: 101, at: 80, action: "click" }), true);
+assert.deepEqual(reopened.sent.at(-1)[1].cursor, { x: 150, y: 50, screen: null, action: "click", seq: 101 });
+control.showControl({ ...report, session_id: "s", active: false, frame: null });
+timers.filter((timer) => !timer.cleared).at(-1).fn();
 
 // A step that arrives before the window's place is kept until it is known.
 control.showAction({ session_id: "t", x: 520, y: 330, sequence: 1, at: 11, action: "type_text" });
 const second = windows.at(-1);
 assert.notEqual(second, win);
 control.markReady({ sender: second.webContents });
-control.showControl({ ...report, session_id: "t", frame: [500, 300, 200, 100] });
+control.showControl({
+  ...report,
+  session_id: "t",
+  frame: [500, 300, 200, 100],
+  glow: false,
+  companionState: "error",
+  annotations: [
+    { id: "a1", x: 540, y: 320, width: 60, height: 24, label: "Search", kind: "box" },
+    { id: "a2", x: Number.NaN, y: 10, width: 0, height: 0, label: "drop" },
+  ],
+});
 assert.deepEqual(second.sent.at(-1)[1].cursor, { x: 20, y: 30, screen: null, action: "type_text", seq: 1 });
+assert.equal(second.sent.at(-1)[1].companionState, "error");
+assert.equal(second.sent.at(-1)[1].glow, false);
+assert.deepEqual(second.sent.at(-1)[1].annotations, [
+  { id: "a1", x: 40 + MARGIN, y: 20 + MARGIN, width: 60, height: 24, label: "Search", kind: "box" },
+]);
+control.showControl({ ...report, session_id: "t", frame: [500, 300, 200, 100], glow: true, companionState: "stopped" });
+assert.equal(second.sent.at(-1)[1].companionState, "stopped");
+assert.equal(second.sent.at(-1)[1].glow, true);
 
 // A theme change paints App windows only: a background colour on this
 // transparent window would draw the overlay on an opaque tile.

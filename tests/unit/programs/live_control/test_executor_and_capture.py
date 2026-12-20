@@ -1,0 +1,1046 @@
+"""Unit tests for LiveExecutor (background, drive, synthetic tags, hold/release), capture, and support()."""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from openprogram.programs.applications.live_control import macos_capture
+from openprogram.programs.applications.live_control.commands import Command, parse_line
+from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
+from openprogram.programs.applications.live_control.frames import Frame
+from openprogram.programs.applications.live_control.service import LiveControlService
+
+
+@pytest.fixture(autouse=True)
+def _isolate_locks(monkeypatch, tmp_path):
+    from openprogram.programs.tools.computer_use.computer_use.routing import locks
+
+    monkeypatch.setattr(locks, "_root", lambda: tmp_path / "locks")
+
+
+def test_support_checks_specs_without_touching_frameworks_or_tcc(monkeypatch):
+    def forbidden_get():
+        raise AssertionError("support() must not call _Frameworks.get() or touch NSApplication/TCC")
+
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as mac_fw
+
+    monkeypatch.setattr(mac_fw._Frameworks, "get", staticmethod(forbidden_get))
+    sup = LiveControlService.support()
+    assert isinstance(sup, dict)
+    assert "available" in sup and "reason" in sup
+    assert "capability" not in sup
+
+
+def test_background_executor_window_state_multi_window_focus_and_protections(monkeypatch):
+    from openprogram.host._platform import front
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        computer as comp_mod,
+        frameworks as fw_mod,
+        screen as screen_mod,
+        skylight as sky_mod,
+    )
+
+    focused_calls: list[tuple[int, int]] = []
+    clicked_states: list[tuple[object, tuple[float, float], int]] = []
+    dragged_calls: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    posted_chords: list[tuple[int, object]] = []
+    secure_field = [False]
+    target_bundle = ["com.apple.Safari"]
+
+    fake_sky = SimpleNamespace(
+        available=True,
+        focus_without_raise=lambda pid, wid: focused_calls.append((pid, wid)) or True,
+    )
+    monkeypatch.setattr(sky_mod, "skylight", lambda: fake_sky)
+
+    window_rows = [
+        {
+            "kCGWindowOwnerPID": 4242,
+            "kCGWindowLayer": 0,
+            "kCGWindowNumber": 101,
+            "kCGWindowName": "Window One",
+            "kCGWindowAlpha": 1.0,
+            "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 400},
+        },
+        {
+            "kCGWindowOwnerPID": 4242,
+            "kCGWindowLayer": 0,
+            "kCGWindowNumber": 202,
+            "kCGWindowName": "Window Two",
+            "kCGWindowAlpha": 1.0,
+            "kCGWindowBounds": {"X": 600, "Y": 0, "Width": 500, "Height": 400},
+        },
+    ]
+    fake_cg = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda _opt, _wid: window_rows,
+    )
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, None, fake_cg, None))
+
+    def owner_at(pt):
+        if pt[0] >= 1200:
+            return screen_mod.Owner(999, "com.1password.1password", "1Password")
+        return screen_mod.Owner(4242, target_bundle[0], "Safari")
+
+    fake_screen = SimpleNamespace(
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=owner_at,
+        _owner=lambda pid, name="": screen_mod.Owner(pid, target_bundle[0], name or "Safari"),
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    class FakeApp:
+        def processIdentifier(self):
+            return 4242
+
+        def bundleIdentifier(self):
+            return target_bundle[0]
+
+    class FakeComp(comp_mod.MacComputer):
+        def __init__(self):
+            import threading
+
+            self._lock = threading.RLock()
+
+        def resolve_app(self, _name, launch=False):
+            return FakeApp()
+
+        def _refuse_secure_input(self):
+            return None
+
+        def _focused_element(self, _pid):
+            return "el" if secure_field[0] else "normal_el"
+
+        def _attr(self, el, attr):
+            if el == "el" and attr == "AXRole":
+                return "AXSecureTextField"
+            return "AXTextField"
+
+        def _insert(self, _pid, _text):
+            return True
+
+        def _post_text(self, _pid, _text):
+            return None
+
+        def _post_chord(self, pid, chord):
+            posted_chords.append((pid, chord))
+
+        def _background_click(self, state, _pid, point, _button, _count, flags):
+            clicked_states.append((state, point, flags))
+
+        def _background_drag(self, _state, _pid, start, end):
+            dragged_calls.append((start, end))
+
+        def _background_scroll(self, _state, _pid, _point, _dir, _pages, _px):
+            raise ComputerUseError("window closed mid-scroll")
+
+    monkeypatch.setattr(comp_mod, "backend", lambda: FakeComp())
+    monkeypatch.setattr(front, "desktop", lambda: None)
+
+    frame = Frame(jpeg=b"x", width=1400, height=800, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+    ex = LiveExecutor(mode="background", target_app="Safari")
+
+    async def scenario():
+        # Click inside second window (x=750, y=120) must pick window_id=202 without WindowState crash
+        await ex.execute(parse_line("hold shift"), frame)
+        res = await ex.execute(parse_line("click 750 120"), frame)
+        assert res.ok is True
+        assert res.observed.get("window_id") == 202
+        st, pt, flags = clicked_states[-1]
+        assert st.window_id == 202 and st.window_title == "Window Two"
+        assert pt == (750.0, 120.0)
+        assert flags != 0  # shift merged into background click
+
+        # Press merges held shift and calls focus_without_raise before keystrokes
+        res_key = await ex.execute(parse_line("press a"), frame)
+        assert res_key.ok is True
+        assert (4242, 202) in focused_calls or (4242, 101) in focused_calls
+        assert posted_chords[-1][1].flags != 0
+        await ex.execute(parse_line("release all"), frame)
+
+        # Drag destination landing on protected 1Password window is blocked
+        res_drag = await ex.execute(parse_line("drag 100 100 1250 100"), frame)
+        assert res_drag.ok is False and "protected" in (res_drag.error or "")
+        assert not dragged_calls
+
+        # Focused AXSecureTextField in background app blocks typing
+        secure_field[0] = True
+        res_sec = await ex.execute(parse_line('type "hunter2"'), frame)
+        assert res_sec.ok is False and "AXSecureTextField" in (res_sec.error or "")
+        secure_field[0] = False
+
+        # Protected target_app bundle is rejected
+        target_bundle[0] = "com.apple.keychainaccess"
+        res_prot = await ex.execute(parse_line('type "secret"'), frame)
+        assert res_prot.ok is False and "protected" in (res_prot.error or "")
+        target_bundle[0] = "com.apple.Safari"
+
+        # ComputerUseError is caught and returned as ExecResult(ok=False)
+        res_err = await ex.execute(parse_line("scroll 100 100 0 80"), frame)
+        assert res_err.ok is False and "window closed" in (res_err.error or "")
+
+    asyncio.run(scenario())
+
+
+def test_drive_executor_tags_synthetic_events_holds_releases_and_blocks_protected_front(monkeypatch):
+    from openprogram.programs.applications.live_control import executor as exec_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
+
+    assert getattr(exec_mod, "LIVE_CONTROL_EVENT_TAG", None) == 0x4F504C43
+
+    posted_events: list[dict] = []
+    front_owner = [screen_mod.Owner(500, "com.apple.Safari", "Safari")]
+
+    class FakeCG:
+        kCGEventSourceStateHIDSystemState = 1
+        kCGHIDEventTap = 0
+        kCGEventMouseMoved = 5
+        kCGEventLeftMouseDown = 1
+        kCGEventLeftMouseUp = 2
+        kCGEventRightMouseDown = 3
+        kCGEventRightMouseUp = 4
+        kCGEventOtherMouseDown = 25
+        kCGEventOtherMouseUp = 26
+        kCGEventLeftMouseDragged = 6
+        kCGMouseButtonLeft = 0
+        kCGMouseButtonRight = 1
+        kCGMouseButtonCenter = 2
+        kCGMouseEventClickState = 1
+        kCGEventSourceUserData = 42
+        kCGScrollEventUnitPixel = 0
+        kCGScrollEventUnitLine = 1
+
+        def CGEventSourceCreate(self, _state):
+            return {"user_data": 0}
+
+        def CGEventSourceSetUserData(self, source, tag):
+            source["user_data"] = tag
+
+        def CGEventCreateMouseEvent(self, source, kind, point, button):
+            return {"kind": "mouse", "etype": kind, "point": point, "button": button, "tag": source["user_data"], "flags": 0}
+
+        def CGEventCreateKeyboardEvent(self, source, keycode, down):
+            return {"kind": "key", "keycode": keycode, "down": down, "tag": source["user_data"], "flags": 0, "text": ""}
+
+        def CGEventCreateScrollWheelEvent(self, source, unit, count, dy, dx):
+            return {"kind": "scroll", "unit": unit, "dy": dy, "dx": dx, "tag": source["user_data"]}
+
+        def CGEventSetFlags(self, event, flags):
+            event["flags"] = flags
+
+        def CGEventSetIntegerValueField(self, event, field, val):
+            if field == self.kCGEventSourceUserData:
+                event["tag"] = val
+            else:
+                event[f"field_{field}"] = val
+
+        def CGEventKeyboardSetUnicodeString(self, event, _length, text):
+            event["text"] = text
+
+        def CGEventPost(self, _tap, event):
+            posted_events.append(event)
+
+    fake_cg = FakeCG()
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_cg, raising=False)
+
+    import threading
+    fake_screen = SimpleNamespace(
+        _lock=threading.Lock(),
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: front_owner[0],
+        front=lambda: front_owner[0],
+        pointer=lambda: (220.0, 140.0),
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    frame = Frame(jpeg=b"x", width=800, height=600, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+    ex = LiveExecutor(mode="drive", drive_consent=True)
+
+    async def scenario():
+        # Protected front app blocks keyboard input even when cursor is None
+        front_owner[0] = screen_mod.Owner(777, "ai.openprogram.desktop", "OpenProgram")
+        blocked = await ex.execute(parse_line('type "hello"'), frame)
+        assert blocked.ok is False and blocked.error == "protected_target_window"
+        assert not posted_events
+
+        # Normal front app posts tagged HID events
+        front_owner[0] = screen_mod.Owner(500, "com.apple.Safari", "Safari")
+        assert (await ex.execute(parse_line("click 100 120"), frame)).ok is True
+        assert posted_events and all(e["tag"] == 0x4F504C43 for e in posted_events)
+
+        # OS-level hold cmd + hold mouse -> release_all() posts physical MouseUp and KeyUp
+        posted_events.clear()
+        assert (await ex.execute(parse_line("hold cmd"), frame)).ok is True
+        assert (await ex.execute(parse_line("hold mouse"), frame)).ok is True
+        assert any(e["kind"] == "key" and e["down"] is True for e in posted_events)
+        assert any(e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseDown for e in posted_events)
+
+        posted_events.clear()
+        ex.release_all()
+        assert not ex.held
+        assert any(e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseUp and e["tag"] == 0x4F504C43 for e in posted_events)
+        assert any(e["kind"] == "key" and e["down"] is False and e["tag"] == 0x4F504C43 for e in posted_events)
+
+    asyncio.run(scenario())
+
+
+def test_macos_capture_caps_long_edge_to_1568_and_selects_target_app_display(monkeypatch):
+    AppKit = pytest.importorskip("AppKit")
+    Quartz = pytest.importorskip("Quartz")
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
+
+    displays = [
+        screen_mod.Display(id=1, origin=(0.0, 0.0), size=(1728.0, 1117.0), backing=2.0, main=True),
+        screen_mod.Display(id=2, origin=(1728.0, 0.0), size=(2560.0, 1440.0), backing=2.0, main=False),
+    ]
+    captured_scales: list[tuple[int, float]] = []
+
+    def fake_png(w: int, h: int) -> bytes:
+        cs = Quartz.CGColorSpaceCreateDeviceRGB()
+        ctx = Quartz.CGBitmapContextCreate(None, w, h, 8, w * 4, cs, Quartz.kCGImageAlphaPremultipliedLast)
+        Quartz.CGContextFillRect(ctx, Quartz.CGRectMake(0, 0, w, h))
+        cg_img = Quartz.CGBitmapContextCreateImage(ctx)
+        rep = AppKit.NSBitmapImageRep.alloc().initWithCGImage_(cg_img)
+        return bytes(rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {}))
+
+    class FakeScreen:
+        def displays(self):
+            return displays
+
+        def capture(self, disp, scale, *, hidden=None, region=None):
+            captured_scales.append((disp.id, scale))
+            w = max(1, round(disp.size[0] * scale))
+            h = max(1, round(disp.size[1] * scale))
+            return fake_png(w, h)
+
+    monkeypatch.setattr(screen_mod, "backend", lambda: FakeScreen())
+    monkeypatch.setattr(
+        macos_capture,
+        "_window_rows",
+        lambda: [
+            {
+                "kCGWindowOwnerName": "Finder",
+                "kCGWindowLayer": 0,
+                "kCGWindowBounds": {"X": 2000, "Y": 100, "Width": 800, "Height": 600},
+            }
+        ],
+        raising=False,
+    )
+
+    cap = macos_capture._default_capture(display_id=None, target_app="Finder")
+    assert cap is not None
+    jpeg, w, h, did, origin, eff_scale = cap
+    assert did == 2
+    assert origin == (1728.0, 0.0)
+    assert max(w, h) <= 1568
+    frame = Frame(jpeg=jpeg, width=w, height=h, ts=1.0, seq=1, display_id=did, origin=origin, scale=eff_scale)
+    sx, sy = frame.to_screen_point(w / 2, h / 2)
+    assert abs(sx - (1728.0 + 1280.0)) <= 2.0
+    assert abs(sy - 720.0) <= 2.0
+
+
+def _make_fake_cg(posted_events: list[dict], *, on_post=None):
+    class FakeCG:
+        kCGEventSourceStateHIDSystemState = 1
+        kCGHIDEventTap = 0
+        kCGEventMouseMoved = 5
+        kCGEventLeftMouseDown = 1
+        kCGEventLeftMouseUp = 2
+        kCGEventRightMouseDown = 3
+        kCGEventRightMouseUp = 4
+        kCGEventOtherMouseDown = 25
+        kCGEventOtherMouseUp = 26
+        kCGEventLeftMouseDragged = 6
+        kCGMouseButtonLeft = 0
+        kCGMouseButtonRight = 1
+        kCGMouseButtonCenter = 2
+        kCGMouseEventClickState = 1
+        kCGEventSourceUserData = 42
+        kCGScrollEventUnitPixel = 0
+        kCGScrollEventUnitLine = 1
+
+        def CGEventSourceCreate(self, _state):
+            return {"user_data": 0}
+
+        def CGEventSourceSetUserData(self, source, tag):
+            source["user_data"] = tag
+
+        def CGEventCreateMouseEvent(self, source, kind, point, button):
+            return {"kind": "mouse", "etype": kind, "point": point, "button": button, "tag": source["user_data"], "flags": 0}
+
+        def CGEventCreateKeyboardEvent(self, source, keycode, down):
+            return {"kind": "key", "keycode": keycode, "down": down, "tag": source["user_data"], "flags": 0, "text": ""}
+
+        def CGEventCreateScrollWheelEvent(self, source, unit, count, dy, dx):
+            return {"kind": "scroll", "unit": unit, "dy": dy, "dx": dx, "tag": source["user_data"]}
+
+        def CGEventSetFlags(self, event, flags):
+            event["flags"] = flags
+
+        def CGEventSetIntegerValueField(self, event, field, val):
+            if field == self.kCGEventSourceUserData:
+                event["tag"] = val
+            else:
+                event[f"field_{field}"] = val
+
+        def CGEventKeyboardSetUnicodeString(self, event, _length, text):
+            event["text"] = text
+
+        def CGEventPost(self, _tap, event):
+            posted_events.append(event)
+            if on_post is not None:
+                on_post(event)
+
+    return FakeCG()
+
+
+def test_background_lock_busy_parity_and_clipboard(monkeypatch, tmp_path):
+    import threading
+    from openprogram.host._platform import front
+    from openprogram.host.machines import Machine
+    from openprogram.programs.applications.live_control import executor as exec_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        computer as comp_mod,
+        frameworks as fw_mod,
+        screen as screen_mod,
+        skylight as sky_mod,
+    )
+    from openprogram.programs.tools.computer_use.computer_use.providers.window.provider import AppProvider
+    from openprogram.programs.tools.computer_use.computer_use.routing import locks
+
+    assert exec_mod.LOCK_WAIT_SECONDS == 3.0
+    monkeypatch.setattr(locks, "_root", lambda: tmp_path / "locks")
+    monkeypatch.setattr(exec_mod, "LOCK_WAIT_SECONDS", 0.15)
+
+    clicked: list[tuple] = []
+    chords: list[tuple] = []
+    app_key_val = ["com.apple.Safari"]
+
+    fake_sky = SimpleNamespace(available=True, focus_without_raise=lambda pid, wid: True)
+    monkeypatch.setattr(sky_mod, "skylight", lambda: fake_sky)
+    window_rows = [
+        {
+            "kCGWindowOwnerPID": 4242,
+            "kCGWindowLayer": 0,
+            "kCGWindowNumber": 101,
+            "kCGWindowName": "Window One",
+            "kCGWindowAlpha": 1.0,
+            "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 400},
+        }
+    ]
+    fake_cg = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda _opt, _wid: window_rows,
+    )
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, None, fake_cg, None))
+
+    fake_screen = SimpleNamespace(
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: screen_mod.Owner(4242, "com.apple.Safari", "Safari"),
+        _owner=lambda pid, name="": screen_mod.Owner(pid, "com.apple.Safari", name or "Safari"),
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    class FakeApp:
+        def processIdentifier(self):
+            return 4242
+
+        def bundleIdentifier(self):
+            return "com.apple.Safari"
+
+    class FakeComp(comp_mod.MacComputer):
+        def __init__(self):
+            self._inner = threading.RLock()
+            self.lock_order: list[str] = []
+
+            class _TrackingCompLock:
+                def __enter__(_self):
+                    self._inner.acquire()
+                    with pytest.raises(locks.Busy):
+                        with locks.held(locks.Locks(exclusive=(locks.application_key("local", "com.apple.safari"),)), seconds=0.01):
+                            pass
+                    self.lock_order.append("comp_lock_after_file_lock")
+                    return _self
+
+                def __exit__(_self, *args):
+                    self._inner.release()
+
+            self._lock = _TrackingCompLock()
+
+        def app_key(self, _query):
+            return app_key_val[0]
+
+        def resolve_app(self, _name, launch=False):
+            return FakeApp()
+
+        def _refuse_secure_input(self):
+            return None
+
+        def _focused_element(self, _pid):
+            return None
+
+        def _attr(self, _el, _attr):
+            return ""
+
+        def _post_chord(self, pid, chord):
+            chords.append((pid, chord))
+
+        def _background_click(self, state, pid, point, button, count, flags):
+            clicked.append((state.window_id, pid, point))
+
+    fake_comp = FakeComp()
+    monkeypatch.setattr(comp_mod, "backend", lambda: fake_comp)
+    monkeypatch.setattr(front, "desktop", lambda: None)
+
+    # Confirm exact lock key parity with AppProvider.lock()
+    provider = AppProvider(Machine("local", "This computer"), "conv")
+    monkeypatch.setattr(provider, "_computer", lambda: fake_comp)
+    provider.system = "Darwin"
+    expected_app_locks = provider.lock({"app": "Safari"}, [("click", {})])
+    assert expected_app_locks == locks.Locks(
+        shared=(locks.machine_key("local"),),
+        exclusive=(locks.application_key("local", "com.apple.safari"),),
+    )
+
+    frame = Frame(jpeg=b"x", width=800, height=600, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+    ex = LiveExecutor(mode="background", target_app="Safari")
+
+    # 1. Another holder holds application_key -> background click returns screen_busy and sends nothing
+    with locks.held(expected_app_locks):
+        res = asyncio.run(ex.execute(parse_line("click 100 100"), frame))
+    assert res.ok is False
+    assert res.error == "screen_busy: another agent is operating this; nothing was sent"
+    assert not clicked
+
+    # 2. Clipboard lock blocks Cmd+C / X / V in background mode, but not plain key press
+    with locks.held(locks.Locks(exclusive=("local:clipboard",))):
+        for cmd_text in ("press cmd+c", "press cmd+x", "press cmd+v"):
+            res = asyncio.run(ex.execute(parse_line(cmd_text), frame))
+            assert res.ok is False
+            assert res.error and res.error.startswith("screen_busy:")
+        assert not chords
+        # Held cmd + press v also needs clipboard lock
+        assert asyncio.run(ex.execute(parse_line("hold cmd"), frame)).ok is True
+        res_held_paste = asyncio.run(ex.execute(parse_line("press v"), frame))
+        assert res_held_paste.ok is False and (res_held_paste.error or "").startswith("screen_busy:")
+        assert asyncio.run(ex.execute(parse_line("release all"), frame)).ok is True
+        # Non-clipboard key succeeds while clipboard lock is held
+        res_plain = asyncio.run(ex.execute(parse_line("press a"), frame))
+        assert res_plain.ok is True
+        assert len(chords) == 1
+        assert "comp_lock_after_file_lock" in fake_comp.lock_order
+
+    # 3. Fallback key pid:<pid> when comp.app_key returns ""
+    app_key_val[0] = ""
+    with locks.held(locks.Locks(exclusive=(locks.application_key("local", "pid:4242"),))):
+        res_pid = asyncio.run(ex.execute(parse_line("click 100 100"), frame))
+    assert res_pid.ok is False
+    assert res_pid.error and res_pid.error.startswith("screen_busy:")
+    assert not clicked
+
+
+def test_background_target_changed_while_waiting_for_lock(monkeypatch, tmp_path):
+    from contextlib import ExitStack
+    from openprogram.host._platform import front
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        computer as comp_mod,
+        frameworks as fw_mod,
+        screen as screen_mod,
+        skylight as sky_mod,
+    )
+    from openprogram.programs.tools.computer_use.computer_use.routing import locks
+
+    monkeypatch.setattr(locks, "_root", lambda: tmp_path / "locks")
+    clicked: list[tuple] = []
+    owner_now = [screen_mod.Owner(4242, "com.apple.Safari", "Safari")]
+
+    monkeypatch.setattr(sky_mod, "skylight", lambda: SimpleNamespace(available=True, focus_without_raise=lambda p, w: True))
+    fake_cg = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda _opt, _wid: [
+            {
+                "kCGWindowOwnerPID": 4242,
+                "kCGWindowLayer": 0,
+                "kCGWindowNumber": 101,
+                "kCGWindowName": "Safari",
+                "kCGWindowAlpha": 1.0,
+                "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 400},
+            }
+        ],
+    )
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, None, fake_cg, None))
+    fake_screen = SimpleNamespace(
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: owner_now[0],
+        _owner=lambda pid, name="": owner_now[0],
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    class FakeComp(comp_mod.MacComputer):
+        def __init__(self):
+            import threading
+
+            self._lock = threading.RLock()
+
+        def app_key(self, _q):
+            return "com.apple.Safari"
+
+        def _background_click(self, *args):
+            clicked.append(args)
+
+    monkeypatch.setattr(comp_mod, "backend", lambda: FakeComp())
+    monkeypatch.setattr(front, "desktop", lambda: None)
+
+    frame = Frame(jpeg=b"x", width=800, height=600, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+    ex = LiveExecutor(mode="background")
+
+    async def scenario():
+        stack = ExitStack()
+        stack.enter_context(locks.held(locks.Locks(exclusive=(locks.application_key("local", "com.apple.safari"),))))
+        loop = asyncio.get_running_loop()
+
+        def swap_and_release():
+            owner_now[0] = screen_mod.Owner(7777, "com.apple.Notes", "Notes")
+            stack.close()
+
+        loop.call_later(0.06, swap_and_release)
+        try:
+            return await ex.execute(parse_line("click 100 100"), frame)
+        finally:
+            stack.close()
+
+    res = asyncio.run(scenario())
+    assert res.ok is False
+    assert res.error == "target_changed"
+    assert not clicked
+
+
+def test_drive_mode_locks_out_app_provider_and_releases_after(monkeypatch, tmp_path):
+    import threading
+    from openprogram.host.machines import Machine
+    from openprogram.programs.applications.live_control import executor as exec_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
+    from openprogram.programs.tools.computer_use.computer_use.providers.window.provider import AppProvider
+    from openprogram.programs.tools.computer_use.computer_use.routing import locks
+
+    monkeypatch.setattr(locks, "_root", lambda: tmp_path / "locks")
+    posted: list[dict] = []
+    lock_order: list[str] = []
+    provider_busy_checked = [False]
+
+    provider = AppProvider(Machine("local", "This computer"), "conv")
+    monkeypatch.setattr(provider, "_computer", lambda: SimpleNamespace(app_key=lambda _a: "com.apple.Safari"))
+    provider.system = "Darwin"
+    app_locks = provider.lock({"app": "Safari"}, [("click", {})])
+
+    class TrackingLock:
+        def __init__(self):
+            self._inner = threading.Lock()
+
+        def __enter__(self):
+            self._inner.acquire()
+            # Verify file lock is ALREADY held when screen._lock is acquired
+            with pytest.raises(locks.Busy):
+                with locks.held(locks.Locks(shared=(locks.machine_key("local"),)), seconds=0.01):
+                    pass
+            lock_order.append("screen_lock_after_file_lock")
+            return self
+
+        def __exit__(self, *args):
+            self._inner.release()
+
+    def on_post(ev):
+        if ev["kind"] == "mouse" and ev["etype"] == fake_cg.kCGEventLeftMouseDown:
+            # While drive is executing, same-machine AppProvider.lock() cannot be acquired
+            with pytest.raises(locks.Busy):
+                with locks.held(app_locks, seconds=0.05):
+                    pass
+            provider_busy_checked[0] = True
+
+    fake_cg = _make_fake_cg(posted, on_post=on_post)
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_cg, raising=False)
+    owner = screen_mod.Owner(500, "com.apple.Safari", "Safari")
+    fake_screen = SimpleNamespace(
+        _lock=TrackingLock(),
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: owner,
+        front=lambda: owner,
+        pointer=lambda: (100.0, 100.0),
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    frame = Frame(jpeg=b"x", width=800, height=600, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+    ex = LiveExecutor(mode="drive", drive_consent=True)
+    res = asyncio.run(ex.execute(parse_line("click 100 120"), frame))
+
+    assert res.ok is True
+    assert provider_busy_checked[0] is True
+    assert lock_order == ["screen_lock_after_file_lock"]
+    # After drive finishes, AppProvider.lock() acquires cleanly
+    with locks.held(app_locks, seconds=0.5):
+        pass
+
+
+def test_drive_hold_retains_lock_killswitch_releases_and_epoch_guard(monkeypatch, tmp_path):
+    import threading
+    import time
+    from openprogram.programs.applications.live_control import executor as exec_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
+    from openprogram.programs.tools.computer_use.computer_use.routing import locks
+
+    monkeypatch.setattr(locks, "_root", lambda: tmp_path / "locks")
+    posted: list[dict] = []
+    fake_cg = _make_fake_cg(posted)
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_cg, raising=False)
+
+    screen_lock = threading.Lock()
+    owner = screen_mod.Owner(500, "com.apple.Safari", "Safari")
+    fake_screen = SimpleNamespace(
+        _lock=screen_lock,
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: owner,
+        front=lambda: owner,
+        pointer=lambda: (220.0, 140.0),
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    frame = Frame(jpeg=b"x", width=800, height=600, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+    ex = LiveExecutor(mode="drive", drive_consent=True)
+
+    # Hold mouse -> lock stays held across subsequent move without deadlocking
+    assert asyncio.run(ex.execute(parse_line("hold mouse"), frame)).ok is True
+    with pytest.raises(locks.Busy):
+        with locks.held(locks.Locks(exclusive=(locks.machine_key("local"),)), seconds=0.05):
+            pass
+    assert asyncio.run(ex.execute(parse_line("move 240 160"), frame)).ok is True
+
+    # Even while screen._lock is held, release_all() must NOT block, must post MouseUp, and release file lock
+    posted.clear()
+    with screen_lock:
+        t0 = time.monotonic()
+        ex.release_all()
+        elapsed = time.monotonic() - t0
+    assert elapsed < 0.2
+    assert any(e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseUp for e in posted)
+    t_acq = time.monotonic()
+    with locks.held(locks.Locks(exclusive=(locks.machine_key("local"),)), seconds=3.0):
+        pass
+    assert time.monotonic() - t_acq < 0.5
+
+    # Epoch race: release_all() fires mid-hold (during MouseDown) -> hold immediately releases MouseUp and returns lock
+    posted.clear()
+    raced = [False]
+
+    def race_on_down(ev):
+        if not raced[0] and ev["kind"] == "mouse" and ev["etype"] == fake_cg.kCGEventLeftMouseDown:
+            raced[0] = True
+            ex.release_all()
+
+    fake_cg_race = _make_fake_cg(posted, on_post=race_on_down)
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_cg_race, raising=False)
+    res_race = asyncio.run(ex.execute(parse_line("hold mouse"), frame))
+    assert res_race.ok is False and res_race.error == "stopped"
+    assert any(e["kind"] == "mouse" and e["etype"] == fake_cg_race.kCGEventLeftMouseUp for e in posted)
+    assert not ex.held
+    with locks.held(locks.Locks(exclusive=(locks.machine_key("local"),)), seconds=0.5):
+        pass
+
+    # Modifier hold -> release cmd releases file lock; hold -> set_mode releases file lock
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_cg, raising=False)
+    assert asyncio.run(ex.execute(parse_line("hold cmd"), frame)).ok is True
+    with pytest.raises(locks.Busy):
+        with locks.held(locks.Locks(exclusive=(locks.machine_key("local"),)), seconds=0.05):
+            pass
+    assert asyncio.run(ex.execute(parse_line("release cmd"), frame)).ok is True
+    with locks.held(locks.Locks(exclusive=(locks.machine_key("local"),)), seconds=0.5):
+        pass
+
+    assert asyncio.run(ex.execute(parse_line("hold shift"), frame)).ok is True
+    ex.set_mode("background")
+    with locks.held(locks.Locks(exclusive=(locks.machine_key("local"),)), seconds=0.5):
+        pass
+
+
+def test_killswitch_cancels_lock_wait_within_200ms_and_dry_run_skips_locks(monkeypatch, tmp_path):
+    import threading
+    import time
+    from openprogram.programs.applications.live_control import executor as exec_mod
+    from openprogram.programs.applications.live_control.session import LiveControlSession
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
+    from openprogram.programs.tools.computer_use.computer_use.routing import locks
+
+    monkeypatch.setattr(locks, "_root", lambda: tmp_path / "locks")
+    posted: list[dict] = []
+    fake_cg = _make_fake_cg(posted)
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_cg, raising=False)
+    owner = screen_mod.Owner(500, "com.apple.Safari", "Safari")
+    fake_screen = SimpleNamespace(
+        _lock=threading.Lock(),
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: owner,
+        front=lambda: owner,
+        pointer=lambda: (100.0, 100.0),
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    frame = Frame(jpeg=b"x", width=800, height=600, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+
+    with locks.held(locks.Locks(exclusive=(locks.machine_key("local"),))):
+        # dry-run never acquires locks, even while machine lock is exclusively held
+        dry_ex = LiveExecutor(mode="dry-run")
+        dry_res = asyncio.run(dry_ex.execute(parse_line("click 100 100"), frame))
+        assert dry_res.ok is True and dry_res.via == "dry-run"
+
+        # Session wires should_stop; tripping killswitch while waiting for lock returns stopped within 0.2s
+        session = LiveControlSession(
+            mode="drive",
+            drive_consent=True,
+            start_capture=False,
+            start_input_tap=False,
+        )
+        tripped_at = [0.0]
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+
+            def trip_now():
+                tripped_at[0] = time.monotonic()
+                session.killswitch.trip("double_esc")
+
+            loop.call_later(0.04, trip_now)
+            res = await session.executor.execute(parse_line("click 100 100"), frame)
+            return res, time.monotonic()
+
+        res, finished_at = asyncio.run(scenario())
+
+    assert res.ok is False
+    assert res.error == "stopped"
+    assert tripped_at[0] > 0
+    assert (finished_at - tripped_at[0]) < 0.2
+    assert not posted
+
+
+def test_scroll_scaling_matches_between_drive_and_background_and_supports_norm1000(monkeypatch):
+    import threading
+    from openprogram.host._platform import front
+    from openprogram.programs.applications.live_control import executor as exec_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        computer as comp_mod,
+        frameworks as fw_mod,
+        pointer as ptr_mod,
+        screen as screen_mod,
+        skylight as sky_mod,
+    )
+
+    drive_events: list[dict] = []
+    bg_scroll_events: list[dict] = []
+    bg_scroll_args: list[tuple[float, float]] = []
+
+    fake_drive_cg = _make_fake_cg(drive_events)
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_drive_cg, raising=False)
+
+    class FakeBgCG:
+        kCGWindowListOptionOnScreenOnly = 1
+        kCGNullWindowID = 0
+        kCGEventSourceStateHIDSystemState = 1
+        kCGEventMouseMoved = 5
+        kCGMouseButtonLeft = 0
+        kCGScrollEventUnitPixel = 0
+        kCGScrollEventUnitLine = 1
+
+        def CGWindowListCopyWindowInfo(self, _opt, _wid):
+            return [
+                {
+                    "kCGWindowOwnerPID": 500,
+                    "kCGWindowLayer": 0,
+                    "kCGWindowNumber": 101,
+                    "kCGWindowName": "Browser",
+                    "kCGWindowAlpha": 1.0,
+                    "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 2560, "Height": 1440},
+                }
+            ]
+
+        def CGEventSourceCreate(self, _state):
+            return object()
+
+        def CGEventCreateMouseEvent(self, _src, _kind, _pt, _btn):
+            return {"kind": "move"}
+
+        def CGEventCreateScrollWheelEvent(self, _src, unit, _count, dy, dx):
+            return {"kind": "scroll", "unit": unit, "dy": dy, "dx": dx}
+
+        def CGEventSetLocation(self, _ev, _pt):
+            return None
+
+    fake_bg_cg = FakeBgCG()
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, None, fake_bg_cg, None))
+    fake_sky = SimpleNamespace(
+        available=True,
+        focus_without_raise=lambda p, w: True,
+        next_group=lambda: 1,
+        stamp_mouse=lambda *a, **kw: None,
+        post=lambda _pid, ev: bg_scroll_events.append(ev) if ev.get("kind") == "scroll" else None,
+    )
+    monkeypatch.setattr(sky_mod, "skylight", lambda: fake_sky)
+    monkeypatch.setattr(ptr_mod.skylight, "skylight", lambda: fake_sky)
+
+    owner = screen_mod.Owner(500, "com.apple.Safari", "Safari")
+    fake_screen = SimpleNamespace(
+        _lock=threading.Lock(),
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: owner,
+        front=lambda: owner,
+        pointer=lambda: (100.0, 100.0),
+        _owner=lambda pid, name="": owner,
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    class FakeComp(comp_mod.MacComputer):
+        def __init__(self):
+            self._lock = threading.RLock()
+
+        def app_key(self, _q):
+            return "com.apple.Safari"
+
+        def _background_scroll(self, state, pid, point, direction, pages, pixels=0.0):
+            bg_scroll_args.append((state.scale, pixels))
+            return super()._background_scroll(state, pid, point, direction, pages, pixels)
+
+    monkeypatch.setattr(comp_mod, "backend", lambda: FakeComp())
+    monkeypatch.setattr(front, "desktop", lambda: None)
+
+    # 2560x1440 screen capped to 1568x882 -> scale ~= 0.613
+    frame = Frame(jpeg=b"x", width=1568, height=882, ts=1.0, seq=1, scale=0.613, origin=(0.0, 0.0))
+
+    # 1. Pixel space: drive and background must produce identical total scroll distance (~165 for 100 px at 0.613)
+    ex_drive = LiveExecutor(mode="drive", drive_consent=True, space="pixels")
+    ex_bg = LiveExecutor(mode="background", space="pixels")
+
+    assert asyncio.run(ex_drive.execute(parse_line("scroll 500 400 0 100"), frame)).ok is True
+    assert asyncio.run(ex_bg.execute(parse_line("scroll 500 400 0 100"), frame)).ok is True
+
+    drive_scrolls = [e for e in drive_events if e["kind"] == "scroll"]
+    drive_total = sum(e["dy"] for e in drive_scrolls)
+    bg_total = sum(e["dy"] for e in bg_scroll_events)
+    assert drive_total == bg_total == -165
+    # Background must pass frame pixels (100.0) without double-dividing by scale
+    assert bg_scroll_args[-1] == (pytest.approx(0.613), pytest.approx(100.0))
+
+    # 2. norm1000 space: dy=500 equals half of frame height (441 frame pixels), scaled consistently in both modes
+    drive_events.clear()
+    bg_scroll_events.clear()
+    bg_scroll_args.clear()
+    ex_drive_norm = LiveExecutor(mode="drive", drive_consent=True, space="norm1000")
+    ex_bg_norm = LiveExecutor(mode="background", space="norm1000")
+
+    assert asyncio.run(ex_drive_norm.execute(parse_line("scroll 500 500 0 500"), frame)).ok is True
+    assert asyncio.run(ex_bg_norm.execute(parse_line("scroll 500 500 0 500"), frame)).ok is True
+
+    drive_norm_scrolls = [e for e in drive_events if e["kind"] == "scroll"]
+    expected_ticks, expected_dy, _, _ = screen_mod.scroll_ticks("down", 0.0, frame.height / 2.0, scale=frame.scale)
+    expected_total = expected_ticks * expected_dy
+    assert sum(e["dy"] for e in drive_norm_scrolls) == expected_total
+    assert sum(e["dy"] for e in bg_scroll_events) == expected_total
+    assert bg_scroll_args[-1] == (pytest.approx(0.613), pytest.approx(frame.height / 2.0))
+
+    # 3. frame=None falls back to scale=1.0 cleanly in drive mode
+    drive_events.clear()
+    assert asyncio.run(ex_drive.execute(parse_line("scroll 500 400 0 100"), None)).ok is True
+    drive_none_scrolls = [e for e in drive_events if e["kind"] == "scroll"]
+    ticks_1, dy_1, _, _ = screen_mod.scroll_ticks("down", 0.0, 100.0, scale=1.0)
+    assert sum(e["dy"] for e in drive_none_scrolls) == ticks_1 * dy_1
+
+
+def test_executor_has_no_private_computer_calls_or_raw_cgevent_create():
+    from pathlib import Path
+    from openprogram.programs.applications.live_control import executor as exec_mod
+
+    source = Path(exec_mod.__file__).read_text(encoding="utf-8")
+    assert "comp._" not in source
+    assert "CGEventCreate" not in source
+
+
+def test_drive_executor_delegates_layout_double_space_shift_drag_and_mid_drag_stop(monkeypatch):
+    import threading
+    from openprogram.programs.applications.live_control import executor as exec_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        keyboard as kb_mod,
+        screen as screen_mod,
+    )
+
+    posted: list[dict] = []
+    on_post_cb = [None]
+    fake_cg = _make_fake_cg(posted, on_post=lambda ev: on_post_cb[0](ev) if on_post_cb[0] else None)
+    fake_cg.CGEventSetTimestamp = lambda ev, ts: ev.__setitem__("ts", ts)
+    monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_cg, raising=False)
+
+    owner = screen_mod.Owner(500, "com.apple.Safari", "Safari")
+    fake_screen = SimpleNamespace(
+        _lock=threading.Lock(),
+        secure_input=lambda: False,
+        focus_is_password=lambda: False,
+        owner_at=lambda _pt: owner,
+        front=lambda: owner,
+        pointer=lambda: (120.0, 120.0),
+    )
+    monkeypatch.setattr(screen_mod, "backend", lambda: fake_screen)
+
+    frame = Frame(jpeg=b"x", width=800, height=600, ts=1.0, seq=1, scale=1.0, origin=(0.0, 0.0))
+    ex = LiveExecutor(mode="drive", drive_consent=True)
+
+    # 1. Chinese / non-US layout typing ASCII letters goes through character_key (not hardcoded keycode 0)
+    monkeypatch.setattr(kb_mod, "_layout_table", lambda: {"a": (0, 0), "b": (11, 0), "z": (6, 0)})
+    assert asyncio.run(ex.execute(parse_line('type "bz"'), frame)).ok is True
+    downs = [e for e in posted if e["kind"] == "key" and e["down"]]
+    assert [(e["keycode"], e["text"], e["tag"]) for e in downs] == [
+        (11, "b", 0x4F504C43),
+        (6, "z", 0x4F504C43),
+    ]
+
+    # 2. Consecutive spaces guard uses UNMAPPED_KEYCODE and +1s timestamp jump
+    posted.clear()
+    assert asyncio.run(ex.execute(parse_line('type "a  b"'), frame)).ok is True
+    space_downs = [e for e in posted if e["kind"] == "key" and e["down"] and e["text"] == " "]
+    assert len(space_downs) == 2
+    assert space_downs[0]["keycode"] == 49
+    assert space_downs[1]["keycode"] == kb_mod.UNMAPPED_KEYCODE
+    assert space_downs[1]["ts"] - space_downs[0]["ts"] >= 1_000_000_000
+
+    # 3. Hold Shift + drag carries SHIFT flag on every drag event
+    posted.clear()
+    assert asyncio.run(ex.execute(parse_line("hold shift"), frame)).ok is True
+    assert asyncio.run(ex.execute(parse_line("drag 10 10 100 10"), frame)).ok is True
+    drag_mouse = [e for e in posted if e["kind"] == "mouse"]
+    assert drag_mouse and all((e["flags"] & keymap.SHIFT) != 0 for e in drag_mouse)
+    assert asyncio.run(ex.execute(parse_line("release shift"), frame)).ok is True
+
+    # 4. Emergency stop mid-drag aborts remaining steps immediately and posts MouseUp
+    posted.clear()
+    drag_seen = [0]
+
+    def stop_mid_drag(ev):
+        if ev["kind"] == "mouse" and ev["etype"] == fake_cg.kCGEventLeftMouseDragged:
+            drag_seen[0] += 1
+            if drag_seen[0] == 1:
+                ex.release_all()
+
+    on_post_cb[0] = stop_mid_drag
+    assert asyncio.run(ex.execute(parse_line("drag 0 0 400 0"), frame)).ok is True
+    on_post_cb[0] = None
+    assert len([e for e in posted if e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseDragged]) == 1
+    assert len([e for e in posted if e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseUp]) == 1

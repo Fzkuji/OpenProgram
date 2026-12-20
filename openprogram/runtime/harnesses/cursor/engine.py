@@ -395,13 +395,14 @@ class CursorTurn:
             key = self.thread_key
             before = set(self.before)
             ran = [t for t in self._turn_ids() if t not in before]
+            accepted = bool(self.taken or ran or self.blocks or self.tool_calls)
             record = handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}
             own = list(record.get("own_turns") or []) if record.get("thread_id") == self.chat_id else []
             own = (own + [t for t in ran if t not in own])[-_OWN_TURNS_KEPT:]
             update: dict = {"thread_id": self.chat_id, "cwd": self.cwd, "own_turns": own}
-            if seen:
+            if seen and (not self.cancel_event.is_set() or accepted):
                 update.update(seen=self.assistant_msg_id, at=time.time())
-            elif self.taken or ran:
+            elif not seen and (self.taken or ran):
                 update.update(handoff.held_record(self.history, getattr(self.req, "user_msg_id", None),
                                                   getattr(self.req, "user_text", None)))
             handoff.write_record(db, self.req.session_id, PROVIDER, key, update)

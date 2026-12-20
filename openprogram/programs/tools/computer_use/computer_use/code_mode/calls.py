@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
 import threading
 import time
@@ -30,7 +31,7 @@ from typing import Any, Callable
 
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
-from .. import errors
+from .. import errors, trace
 from ..actions import vocabulary
 from ..contract import Approval, Call, Provider, refused
 from ..routing.dispatch import run_steps
@@ -52,7 +53,7 @@ class _Cu:
     def __dir__(self):
         return sorted([*self._docs, "use"])
 
-    async def use(self, type, app="", title="", tab="", device="", display=""):
+    async def use(self, type="", app="", title="", tab="", device="", display=""):
         # Another target for the rest of this call, when it is already approved: its own cu.
         arguments = {"type": type, "app": app, "title": title, "tab": tab, "device": device, "display": display}
         value = (await ui.call(self._handle, "use", {k: v for k, v in arguments.items() if v}))["value"]
@@ -73,7 +74,11 @@ class _Cu:
                                  f"Actions: {', '.join(sorted(self._docs))}.")
         handle = self._handle
 
-        async def call(**arguments):
+        async def call(*values, **arguments):
+            if values:
+                if "_positional" in arguments:
+                    raise TypeError(f"{name}() got multiple values for '_positional'")
+                arguments = {**arguments, "_positional": list(values)}
             return (await ui.call(handle, name, arguments))["value"]
         call.__name__ = name
         call.__doc__ = self._docs.get(name)
@@ -218,24 +223,96 @@ def _split(surface: vocabulary.Surface, subject: dict, step: dict) -> tuple[dict
     return {key: value for key, value in step.items() if key not in shared}, {**subject, **own}
 
 
+def _step_of(surface: vocabulary.Surface, method: str, arguments: dict, subject: dict) -> tuple[str, dict, dict]:
+    """Resolve positional arguments, check the step, and split its arguments from the call's subject."""
+    resolved = vocabulary.resolve_positional(surface, method, arguments)
+    action, step = vocabulary.check_step(surface, method, resolved)
+    step, step_subject = _split(surface, subject, step)
+    return action, step, step_subject
+
+
+def _short_line(text: str, limit: int = 120) -> str:
+    line = next((part.strip() for part in (text or "").splitlines() if part.strip()), "")
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+class _StepTracker:
+    """Thread-safe record of steps attempted during one code call."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: list[dict[str, str]] = []
+
+    def record(self, action: str, status: str, detail: str = "") -> dict[str, str]:
+        entry = {"action": action, "status": status, "detail": detail}
+        with self._lock:
+            self._entries.append(entry)
+        return entry
+
+    def finish(self, entry: dict[str, str], status: str, detail: str = "") -> None:
+        with self._lock:
+            entry["status"] = status
+            entry["detail"] = detail
+
+    def snapshot(self) -> list[dict[str, str]]:
+        with self._lock:
+            return [dict(item) for item in self._entries]
+
+
 def _adapter(provider: Provider, surface: vocabulary.Surface, method: str, subject: dict, session: str,
-             operator: str) -> Callable:
+             operator: str, active_trace: trace.Trace | None = None,
+             tracker: _StepTracker | None = None) -> Callable:
     """One method of ``cu``: the action call of the same name, as one step with its own locks."""
     def run(arguments: dict, observation, context) -> ToolReturn:
-        try:
-            action, step = vocabulary.check_step(surface, method, dict(arguments))
-            step, step_subject = _split(surface, subject, step)
-        except errors.CallError as exc:
-            return refused(exc)
-        if action == "get_state" and "tree" in provider.capabilities:
-            # Code parses what it reads, so a read is the whole tree, not the change since the last one.
-            step.setdefault("full", True)
-            step.setdefault("include", "tree")
-        call = Call(conversation=session, agent=operator, deadline=context.deadline, check_cancelled=context.check,
-                    images=False)
-        result = run_steps(provider, step_subject, [(action, step)], call)
-        # Code reads text and data; screenshots come back to a model through action calls.
-        return ToolReturn(text=result.text, json_data=result.json_data, is_error=result.is_error)
+        active = active_trace if active_trace is not None else trace.current()
+        with trace.using(active):
+            try:
+                action, step, step_subject = _step_of(surface, method, arguments, subject)
+            except errors.CallError as exc:
+                if active is not None:
+                    active.note_step(method)
+                    active.fail_error(exc)
+                if tracker is not None:
+                    tracker.record(method, "failed", _short_line(exc.text()))
+                return refused(exc)
+            if action == "get_state" and "tree" in provider.capabilities:
+                # Code parses what it reads, so a read is the whole tree, not the change since the last one.
+                step.setdefault("full", True)
+                step.setdefault("include", "tree")
+            call = Call(conversation=session, agent=operator, deadline=context.deadline, check_cancelled=context.check,
+                        images=False)
+            before = active.step_count if active is not None else 0
+            entry = tracker.record(action, "running") if tracker is not None else None
+            try:
+                result = run_steps(provider, step_subject, [(action, step)], call)
+            except BaseException as exc:
+                if entry is not None:
+                    status = ("failed" if action in vocabulary.READS or getattr(exc, "action_dispatched", None) is False
+                              else "unknown")
+                    tracker.finish(entry, status, _short_line(str(exc)))
+                raise
+            text = result.text
+            if result.is_error and not (text or "").strip():
+                text = f"Error: {action} failed"
+            if active is not None:
+                if active.step_count == before:
+                    active.note_step(action)
+                    if result.is_error:
+                        active.observe_result(result)
+                if not result.is_error:
+                    active.step_succeeded()
+            if entry is not None:
+                if not result.is_error:
+                    if action not in vocabulary.READS and time.monotonic() >= context.deadline:
+                        tracker.finish(entry, "unknown")
+                    else:
+                        tracker.finish(entry, "done")
+                elif "OUTCOME_UNKNOWN" in text:
+                    tracker.finish(entry, "unknown", _short_line(text))
+                else:
+                    tracker.finish(entry, "failed", _short_line(text))
+            # Code reads text and data; screenshots come back to a model through action calls.
+            return ToolReturn(text=text, json_data=result.json_data, is_error=result.is_error)
     return run
 
 
@@ -278,13 +355,16 @@ def _as_action_calls(provider: Provider) -> Judge:
     request, tool = get_turn_request(), _computer_use_tool()
 
     def judge(action: str, step_subject: dict, step: dict) -> str:
+        if request is None or tool is None:
+            return "deny"
         return permission_decision(tool, request, {**provider.addressed(), "action": action,
                                                    "args": {**step_subject, **step}}).outcome
     return judge
 
 
 def _validator(provider: Provider, surface: vocabulary.Surface, subject: dict, granted: Approval | None,
-               no_scripts: bool = False, judge: Judge | None = None) -> Callable:
+               no_scripts: bool = False, judge: Judge | None = None,
+               rule_judge: Judge | None = None) -> Callable:
     """Keep code inside what its call was granted.
 
     ``granted`` is what the call itself was approved for. A step that would
@@ -292,14 +372,16 @@ def _validator(provider: Provider, surface: vocabulary.Surface, subject: dict, g
     approved alone) is refused: code cannot wait for an answer. The step is
     judged in our names, after the names of other tools are rewritten. In
     Bypass (``judge``) there is no grant to stay inside, and a step runs
-    exactly when the same step as an action call would be allowed.
+    exactly when the same step as an action call would be allowed. When a
+    window step asks nothing (``shown`` is None) while keeping a rule key
+    (such as ``computer_use.allow_any_app``), it is still checked against the
+    owner's deny and ask rules via ``_as_action_calls``.
     """
     from openprogram.runtime.permissions import refusal
 
     def validate(method: str, arguments: dict, observation) -> None:
         try:
-            action, step = vocabulary.check_step(surface, method, dict(arguments))
-            step, step_subject = _split(surface, subject, step)
+            action, step, step_subject = _step_of(surface, method, arguments, subject)
         except errors.CallError:
             # Nothing runs: the adapter answers with what is wrong.
             return
@@ -319,15 +401,24 @@ def _validator(provider: Provider, surface: vocabulary.Surface, subject: dict, g
                 if needed.rule != held:
                     raise refusal.code_scope(action, f"this code call is approved for {held}; "
                                                      f"{action} asks for {needed.rule}")
+            elif needed is not None and needed.rule and provider.family == "window":
+                check_rule = rule_judge if rule_judge is not None else _as_action_calls(provider)
+                if check_rule(action, step_subject, step) != "allow":
+                    raise refusal.code_scope(action, f"{action} is not allowed here as an action call; the owner's "
+                                                     "rules refuse it or ask about it")
         if no_scripts and provider.runs_page_script([(action, step)]):
             raise refusal.page_script(action)
     return validate
 
 
-def _reads(family: str) -> Callable[[str, dict], bool]:
+def _reads(surface: vocabulary.Surface, subject: dict) -> Callable[[str, dict], bool]:
     """Which methods only read, so a failed one applied nothing."""
     def reads(method: str, arguments: dict) -> bool:
-        return vocabulary.canonical(family, method)[0] in vocabulary.READS
+        try:
+            action, _, _ = _step_of(surface, method, arguments, subject)
+        except errors.CallError:
+            return vocabulary.canonical(surface.family, method)[0] in vocabulary.READS
+        return action in vocabulary.READS
     return reads
 
 
@@ -366,34 +457,93 @@ def _others(provider: Provider, session: str) -> dict[str, list[str]]:
 
 
 def _binding(broker, provider: Provider, subject: dict, session: str, operator: str, *, no_scripts: bool,
-             judge: Judge | None, opener: Callable | None) -> list:
+             judge: Judge | None, opener: Callable | None, active_trace: trace.Trace | None = None,
+             tracker: _StepTracker | None = None, rule_judge: Judge | None = None) -> list:
     """Register ``provider`` with the broker for one call; what the interpreter builds a ``cu`` from."""
     from ..type_guides import _family_text
     surface = provider.surface()
     granted = provider.approval(subject, provider.opening(subject))
     names = [*surface.actions(), *vocabulary.carried(provider.family)]
-    methods = {name: _adapter(provider, surface, name, subject, session, operator) for name in names}
-    reads = _reads(provider.family)
+    methods = {name: _adapter(provider, surface, name, subject, session, operator, active_trace=active_trace,
+                              tracker=tracker)
+               for name in names}
+    reads = _reads(surface, subject)
     if opener is not None:
         methods["use"] = opener
     handle = broker.register(target=provider.target, methods=methods,
-                             validate=_validator(provider, surface, subject, granted, no_scripts, judge),
+                             validate=_validator(provider, surface, subject, granted, no_scripts, judge,
+                                                 rule_judge=rule_judge),
                              reads=lambda method, arguments: method == "use" or reads(method, arguments))
     own = sorted({provider.family, *_ALIASES.get(provider.family, ())})
     return [handle, provider.address(), _docs(surface, _family_text(provider.family)), names, own,
             _others(provider, session)]
 
 
-def _allowed_now(provider: Provider, named: dict) -> bool:
+def _allowed_now(provider: Provider, named: dict, subject: dict | None = None) -> bool:
     """Whether an action call to this target would run now without asking: its approval is held, or the turn
-    is Bypass and the owner's rules allow it. Code cannot wait for an answer."""
+    is Bypass and the owner's rules allow it, and required OS system access is granted. Code cannot wait."""
+    from openprogram.host.system_access import missing_access_error
     from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.policy import permission_decision
+    from .. import tool as tool_mod
+
     request, tool = get_turn_request(), _computer_use_tool()
     if request is None or tool is None:
         return False
-    args = {key: value for key, value in named.items() if key != "type" and value not in (None, "")}
-    return permission_decision(tool, request, {**provider.addressed(), "args": args}).outcome == "allow"
+    candidate: dict[str, Any] = {**provider.addressed()}
+    subj = subject or {}
+    if provider.family == "window":
+        app = str(named.get("app") or subj.get("app") or "").strip()
+        if not app:
+            return False
+        from ..providers.window import provider as window_provider
+        if window_provider._is_refused_app(app):
+            return False
+        candidate["app"] = app
+        title = str(named.get("title") or subj.get("window") or subj.get("window_id") or "").strip()
+        if title:
+            candidate["title"] = title
+    elif provider.family == "screen":
+        display = str(named.get("display") or subj.get("display") or "").strip()
+        if display:
+            candidate["display"] = display
+    elif provider.family == "browser":
+        title = str(named.get("title") or "").strip()
+        tab = str(named.get("tab") or subj.get("tab") or "").strip()
+        if title:
+            candidate["title"] = title
+        if tab:
+            candidate["tab"] = tab
+    found = tool_mod.facts(candidate)
+    if found is None or not found.runs:
+        return False
+    if permission_decision(tool, request, candidate).outcome != "allow":
+        return False
+    if missing_access_error("computer_use", candidate) is not None:
+        return False
+    return True
+
+
+def _check_cancelled() -> None:
+    try:
+        from openprogram.runtime.conversation.run_control import check_cancelled
+    except ImportError:
+        return
+    check_cancelled()
+
+
+def _parse_timeout(raw: Any) -> float:
+    if raw is None:
+        return 60.0
+    if isinstance(raw, bool):
+        raise errors.BadArgument("timeout must be a positive number of seconds.")
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        raise errors.BadArgument("timeout must be a positive number of seconds.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise errors.BadArgument("timeout must be a positive number of seconds.")
+    return seconds
 
 
 def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: float = 60, operator: str = "",
@@ -408,11 +558,17 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
     from openprogram.host.sandbox import SandboxUnavailable
     from ..routing import registry
 
-    timeout = max(1.0, min(float(timeout or 60), MAX_TIMEOUT))
+    timeout = min(_parse_timeout(timeout), float(MAX_TIMEOUT))
     operator = operator or session
+    active_trace = trace.current()
     try:
         broker, runner, slot = _runner(session, operator)
     except (CodeError, SandboxUnavailable, PermissionError) as exc:
+        if active_trace is not None:
+            if isinstance(exc, PermissionError):
+                active_trace.fail("permission", code="PERMISSION_MISSING", sent=False, explicit=False)
+            else:
+                active_trace.fail("code", sent=False, explicit=False)
         return ToolReturn(text=f"Error: code is unavailable here: {exc}", is_error=True)
     handles: list[str] = []
     stopped, result, unreported = None, None, 0
@@ -421,34 +577,59 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
     unrestricted = _unrestricted(tool_args or {**provider.addressed(), "args": subject, "code": code})
     judge = _as_action_calls(provider) if unrestricted else None
     held = ExitStack()
+    tracker = _StepTracker()
+
+    def _same_subject(first: dict, second: dict) -> bool:
+        left = {k: str(v).strip().lower() for k, v in first.items() if v not in (None, "")}
+        right = {k: str(v).strip().lower() for k, v in second.items() if v not in (None, "")}
+        return left == right
 
     def opener(arguments: dict, observation, context) -> ToolReturn:
         from .. import tool as tool_module
         named = {key: arguments.get(key) for key in ("device", "type", "app", "display", "title", "tab")}
+        if not named.get("type") and any(named.get(key) for key in ("app", "display", "title", "tab")):
+            named["type"] = provider.family
         try:
             other, other_subject = tool_module.code_target(named, session)
-            if other.target == provider.target:
+            if other.target == provider.target and _same_subject(other_subject, subject):
                 raise errors.BadArgument("cu is already that target; cu.use names another one.")
-            if not _allowed_now(other, named):
+            if not _allowed_now(other, named, other_subject):
                 raise errors.PermissionMissing(
                     f"{other.address()} is not approved for this conversation yet, and code cannot ask: call it "
                     "once as an action call (computer_use(..., action=\"get_state\")), then use it here.")
-            held.enter_context(registry.operating(other, Call(conversation=session, agent=operator)))
+            held.enter_context(registry.operating(other, Call(conversation=session, agent=operator,
+                                                              check_cancelled=_check_cancelled)))
+            other_action_judge = _as_action_calls(other)
             binding = _binding(broker, other, other_subject, session, operator, no_scripts=no_scripts,
-                               judge=_as_action_calls(other) if unrestricted else None, opener=None)
+                               judge=other_action_judge if unrestricted else None, opener=None,
+                               active_trace=active_trace, tracker=tracker, rule_judge=other_action_judge)
         except errors.CallError as exc:
+            if active_trace is not None:
+                active_trace.fail_error(exc)
             return refused(exc)
         handles.append(binding[0])
         return ToolReturn(text=f"cu.use bound {other.address()}", json_data={"binding": binding})
 
+    def _exec(src: str, limit: float, *, interrupt_on_limit: bool = False):
+        import inspect
+        params = inspect.signature(runner.execute).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs: dict[str, Any] = {"timeout": limit}
+        if "check_cancelled" in params or has_var_kw:
+            kwargs["check_cancelled"] = _check_cancelled
+        if "interrupt_on_limit" in params or has_var_kw:
+            kwargs["interrupt_on_limit"] = interrupt_on_limit
+        return runner.execute(src, **kwargs)
+
     try:
+        rule_judge = _as_action_calls(provider) if judge is None else None
         binding = _binding(broker, provider, subject, session, operator, no_scripts=no_scripts, judge=judge,
-                           opener=opener)
+                           opener=opener, active_trace=active_trace, tracker=tracker, rule_judge=rule_judge)
         handles.append(binding[0])
-        prelude = runner.execute(_PRELUDE.replace("{binding}", repr(json.loads(json.dumps(binding)))), timeout=10)
+        prelude = _exec(_PRELUDE.replace("{binding}", repr(json.loads(json.dumps(binding)))), 10)
         if prelude.error:
             raise GuiRunnerError(prelude.error)
-        result = runner.execute(code, timeout=timeout)
+        result = _exec(code, timeout, interrupt_on_limit=True)
     except (GuiRunnerError, ValueError, PermissionError) as exc:
         close(slot)
         stopped = exc
@@ -463,7 +644,25 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
             _log.warning("could not settle the steps of a code call", exc_info=True)
         _done(slot)
     if stopped is not None:
-        return ToolReturn(text=_stopped_text(stopped, timeout, unreported), is_error=True)
+        if active_trace is not None:
+            if str(stopped) == "execution deadline exceeded":
+                active_trace.fail("timeout", code="TIMEOUT", sent=bool(unreported))
+            elif isinstance(stopped, PermissionError):
+                active_trace.fail("permission", code="PERMISSION_MISSING", sent=bool(unreported))
+            elif not active_trace.has_failure():
+                active_trace.fail("code", sent=bool(unreported))
+            elif unreported:
+                active_trace.mark_sent()
+        return ToolReturn(text=_stopped_text(stopped, timeout, unreported, tracker.snapshot()), is_error=True)
+    if getattr(result, "stopped_reason", None):
+        if active_trace is not None:
+            if result.stopped_reason == "execution deadline exceeded":
+                active_trace.fail("timeout", code="TIMEOUT", sent=bool(unreported))
+            elif not active_trace.has_failure():
+                active_trace.fail("code", sent=bool(unreported))
+            elif unreported:
+                active_trace.mark_sent()
+        return ToolReturn(text=_soft_stopped_text(result, timeout, unreported, tracker.snapshot()), is_error=True)
     parts = []
     if result.stdout:
         parts.append(result.stdout.rstrip("\n"))
@@ -473,6 +672,11 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
         parts.append("(printed text past 256 KB was dropped; print less)")
     if result.error:
         parts.append(f"Error: {result.error}")
+        if active_trace is not None:
+            if not active_trace.has_failure():
+                active_trace.fail("code", sent=bool(unreported))
+            elif unreported:
+                active_trace.mark_sent()
     if unreported:
         parts.append(_UNREPORTED)
     return ToolReturn(text="\n".join(parts) or "Done (nothing printed).", is_error=result.error is not None)
@@ -488,7 +692,37 @@ _REASONS = {
 }
 
 
-def _stopped_text(exc: Exception, timeout: float, unreported: int) -> str:
+def _format_steps(entries: list[dict[str, str]], limit: int = 20) -> str:
+    """Summarize up to ``limit`` steps attempted before a call stopped."""
+    if not entries:
+        return ""
+    total = len(entries)
+    if total > limit:
+        shown = entries[-limit:]
+        start = total - limit + 1
+        header = f"Steps before stopping (last {limit} of {total}):"
+    else:
+        shown = entries
+        start = 1
+        header = f"Steps before stopping ({total}):"
+    lines = [header]
+    for index, item in enumerate(shown, start):
+        status = item["status"]
+        detail = item.get("detail", "")
+        if status == "done":
+            label = "done"
+        elif status == "failed":
+            label = f"failed ({detail})" if detail else "failed"
+        elif status == "running":
+            label = "outcome unknown (still running when stopped)"
+        else:
+            label = f"outcome unknown ({detail})" if detail else "outcome unknown"
+        lines.append(f"{index}. {item['action']}: {label}")
+    return "\n".join(lines)
+
+
+def _stopped_text(exc: Exception, timeout: float, unreported: int,
+                  steps: list[dict[str, str]] | None = None) -> str:
     """What the model reads when the interpreter had to stop: why, what is unknown, what is lost."""
     known = _REASONS.get(str(exc))
     reason = known.format(timeout=timeout) if known else str(exc)
@@ -498,9 +732,35 @@ def _stopped_text(exc: Exception, timeout: float, unreported: int) -> str:
                      "repeating it.")
     lines.append("The interpreter starts again on the next code call, without the variables of this one.")
     text = " ".join(lines)
+    progress = _format_steps(steps or [])
+    if progress:
+        text += "\n\n" + progress
     partial = getattr(exc, "stdout", "").strip()
     if partial:
         text += "\n\nOutput collected before stopping:\n" + partial
+    return text
+
+
+def _soft_stopped_text(result, timeout: float, unreported: int,
+                       steps: list[dict[str, str]] | None = None) -> str:
+    """What the model reads when a call hit its time or action limit and stopped cleanly, keeping variables."""
+    known = _REASONS.get(result.stopped_reason)
+    reason = known.format(timeout=timeout) if known else str(result.stopped_reason)
+    lines = [f"Error: the code was stopped: {reason}. The steps it had already made stay made."]
+    if unreported:
+        lines.append("The step that was running may or may not have been applied: read the current state before "
+                     "repeating it.")
+    lines.append("The interpreter and its variables are kept for the next code call.")
+    text = " ".join(lines)
+    progress = _format_steps(steps or [])
+    if progress:
+        text += "\n\n" + progress
+    if result.stdout and result.stdout.strip():
+        text += "\n\nOutput collected before stopping:\n" + result.stdout.rstrip("\n")
+    if result.stderr and result.stderr.strip():
+        text += "\n\nstderr:\n" + result.stderr.rstrip("\n")
+    if result.truncated:
+        text += "\n(printed text past 256 KB was dropped; print less)"
     return text
 
 

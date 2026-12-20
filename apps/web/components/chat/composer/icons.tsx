@@ -50,6 +50,12 @@ export const RecordIcon = forwardRef<AnimatedNavIconHandle, IconProps>(
   },
 );
 
+export const LiveControlIcon = forwardRef<AnimatedNavIconHandle, IconProps>(
+  function LiveControlIcon({ size = 16 }, ref) {
+    return <SolarIcon ref={ref} fit="fill" name="monitor" size={size} />;
+  },
+);
+
 export const ScreenshotIcon = forwardRef<AnimatedNavIconHandle, IconProps>(
   function ScreenshotIcon({ size = 16 }, ref) {
     return <SolarIcon ref={ref} fit="fill" name="crop" size={size} />;

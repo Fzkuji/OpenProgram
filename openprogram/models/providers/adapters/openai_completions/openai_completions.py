@@ -365,6 +365,17 @@ async def stream_simple(
         base_url = CLI_CHAT_PROXY_BASE_URL
         extra_headers.update(grok_cli_headers(model.id))
 
+    if model.provider == "github-copilot" or "copilot" in (base_url or "").lower():
+        from openprogram.models.providers.shared.github_copilot_headers import (
+            build_copilot_dynamic_headers,
+            has_copilot_vision_input,
+        )
+        extra_headers.update(
+            build_copilot_dynamic_headers(
+                context.messages, has_copilot_vision_input(context.messages)
+            )
+        )
+
     request_headers = {}
     from ...catalog.local import is_local_provider
     if is_local_provider(model.provider):
@@ -822,6 +833,12 @@ async def stream_simple(
                         )
                     else:
                         transport_reserved += 1
+                had_emitted = (
+                    bool(content_blocks)
+                    or thinking_index >= 0
+                    or text_index >= 0
+                    or bool(tool_indices)
+                )
                 if network_wait is not None:
                     sleep_s = network_wait_delay(network_wait["started"], int(network_wait["probes"]))
                     if sleep_s is None:
@@ -832,6 +849,7 @@ async def stream_simple(
                         attempt=int(network_wait["probes"]), max_attempts=None,
                         reason="network_wait", delay_ms=round(sleep_s * 1000),
                         error=retry_error_text(e),
+                        restart=True if had_emitted else None,
                     )
                 else:
                     sleep_s = stream_backoff_seconds(_attempt, retry_after)
@@ -846,6 +864,7 @@ async def stream_simple(
                         attempt=_attempt + 2, max_attempts=attempts,
                         reason="transport", delay_ms=round(sleep_s * 1000),
                         error=retry_error_text(e),
+                        restart=True if had_emitted else None,
                     )
                     _log.info(
                         "stream retry: attempt %s/%s after %.1fs — %s",

@@ -86,6 +86,8 @@ _TRACK = "openprogram"
 _VIEWER: contextvars.ContextVar[str] = contextvars.ContextVar("browser_tab_viewer", default="")
 # The tab locks a list of actions holds until it ends; None outside a list.
 _HELD: contextvars.ContextVar[list | None] = contextvars.ContextVar("browser_tab_held", default=None)
+# Tabs woken from sleep during the current dispatch; None outside _dispatch.
+_WOKEN: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("browser_tab_woken", default=None)
 TAB_WAIT_SECONDS = 60.0
 # The window id of tabs in the driver's own browser, which no App window holds.
 OWN_WINDOW = "background"
@@ -97,6 +99,10 @@ _ROOM_NOTE = ("closed {count} tab(s) this conversation opened earlier and used l
               f"a conversation keeps {TABS_PER_CONVERSATION} of its own open")
 _OWN_NOTE = ("no OpenProgram App window is available to this turn, so this page is in a background browser with "
              "none of the App's sign-ins; a page that needs the user's sign-in has to wait for the App")
+_WAKE_NOTE = ("this tab was asleep and reloaded when woken; any input filled before it slept and not submitted "
+              "is gone — re-read the page before acting on it.")
+_WAKE_STALE_ERROR = ("this tab was asleep and reloaded when woken; any unsaved input and prior element refs or "
+                     "coordinates are gone, so nothing was sent — read the reloaded page below and retry.")
 _LOG_LIMIT = 300
 # "- button "Next" [ref=e12]" -> role, name, ref.
 _REF_LINE = re.compile(r'^\s*- (?:<changed> )?([\w-]+)(?: "((?:[^"\\]|\\.)*)")?[^\n]*?\[ref=(\w+)\]', re.M)
@@ -252,7 +258,7 @@ class BrowserError(Exception):
         self.extra = extra
 
     def result(self) -> dict[str, Any]:
-        return {"ok": False, "reason_code": self.reason_code, "error": str(self), **self.extra}
+        return {**self.extra, "ok": False, "reason_code": self.reason_code, "error": str(self)}
 
 
 @dataclass
@@ -270,6 +276,7 @@ class Tab:
     origin: str = ""
     visible: bool = False
     focused: bool = False
+    asleep: bool = False
     # ref -> (role, name) from the latest snapshot, to find an element again.
     roles: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Per agent, its last screenshot: CSS pixels per image pixel, the last write before it, url, scroll
@@ -298,7 +305,9 @@ class Tab:
 
     def row(self, url: str = "") -> dict[str, Any]:
         return {"tab": self.id, "title": self.title, "url": url or self.origin,
-                "shown": "visible" if self.visible else "background", **({"focused": True} if self.focused else {})}
+                "shown": "visible" if self.visible else "background",
+                **({"focused": True} if self.focused else {}),
+                **({"asleep": True} if self.asleep else {})}
 
 
 @dataclass
@@ -334,14 +343,14 @@ def _tab_name(window_id: str, tab_id: str, taken: set[str]) -> str:
 
 @contextmanager
 def batch():
-    """A list of actions: each tab it touches stays held until the list ends."""
-    held: list[threading.Lock] = []
+    """A list of actions: each tab it touches stays held until the list ends, ordered by tab id."""
+    held: list[tuple[str, threading.Lock]] = []
     token = _HELD.set(held)
     try:
         yield
     finally:
         _HELD.reset(token)
-        for lock in reversed(held):
+        for _, lock in reversed(held):
             lock.release()
 
 
@@ -598,12 +607,71 @@ def _may_navigate(source: str) -> bool:
 
 
 def _http_url(url: Any) -> str:
-    text = str(url or "").strip()
-    if text and "://" not in text and not text.startswith(("about:", "data:")):
-        text = "https://" + text
-    if urlparse(text).scheme not in {"http", "https", "file"}:
+    from pathlib import Path
+    from urllib.request import url2pathname
+    from openprogram.host.sandbox import validate_read_path
+
+    text = str(url or "").strip() if url is not None and not isinstance(url, bool) else ""
+    if text and "://" not in text:
+        scheme_match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", text)
+        # Only prepend https:// for bare hostnames or host:port(/...), never scheme:... like javascript: or about:
+        if scheme_match is None or (
+            scheme_match.group(1).lower() not in {"about", "data", "javascript", "vbscript", "file", "blob", "chrome"}
+            and scheme_match.group(2).split("/", 1)[0].isdigit()
+        ):
+            text = "https://" + text
+    parsed = urlparse(text)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https", "file"}:
         raise BrowserError("unsupported_url", f"cannot open {text or 'an empty url'}; give an http(s) address")
+    if scheme == "file":
+        if text[:7].lower() != "file://":
+            raise BrowserError("unsupported_url", f"cannot open non-canonical file url {text}")
+        if os.name != "nt" and "\\" in text:
+            raise BrowserError("unsupported_url", f"cannot open file url containing backslashes: {text}")
+        if parsed.netloc.lower() not in ("", "localhost"):
+            raise BrowserError("unsupported_url", f"cannot open remote file url {text}")
+        local_path = url2pathname(parsed.path or "")
+        if not local_path or "\x00" in local_path or (os.name != "nt" and "\\" in local_path):
+            raise BrowserError("unsupported_url", f"cannot open {text}; invalid file path")
+        path_obj = Path(local_path)
+        if not path_obj.is_absolute():
+            raise BrowserError("unsupported_url", f"cannot open relative file url {text}")
+        resolved = path_obj.resolve()
+        violation = validate_read_path(str(resolved)) or (
+            validate_read_path(str(path_obj)) if path_obj != resolved else None
+        )
+        if violation:
+            raise BrowserError("unsupported_url", f"cannot open {text}: {violation}")
+        canonical = resolved.as_uri()
+        if parsed.query:
+            canonical += f"?{parsed.query}"
+        if parsed.fragment:
+            canonical += f"#{parsed.fragment}"
+        return canonical
     return text
+
+
+def _depends_on_old_page(action: str, args: dict[str, Any]) -> bool:
+    """Whether an action relies on refs, coordinates, or focus from before a sleeping tab reloaded."""
+    if action in ("get_state", "navigate", "reload", "back", "forward",
+                  "find", "wait", "read_console_messages", "read_network_requests",
+                  "close_tab"):
+        return False
+    if action == "evaluate":
+        return bool(args.get("element") or args.get("role"))
+    return True
+
+
+def _with_wake_note(result: dict[str, Any]) -> dict[str, Any]:
+    """Prepend the sleep-reload notice to a successful result's note."""
+    if result.get("ok") is False:
+        return result
+    existing = str(result.get("note") or "")
+    if _WAKE_NOTE in existing:
+        return result
+    note = f"{_WAKE_NOTE} {existing}".strip() if existing else _WAKE_NOTE
+    return {**result, "note": note}
 
 
 class Driver:
@@ -611,6 +679,7 @@ class Driver:
         self._owner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser-tabs")
         self._lock = threading.Lock()
         self._tabs: dict[tuple[str, str], Tab] = {}
+        self._last_inventory: dict[str, set[tuple[str, str]]] = {}
         self._last: dict[str, str] = {}
         self._used_at: dict[tuple[str, str], float] = {}
         self._playwright = None
@@ -647,20 +716,36 @@ class Driver:
         finally:
             _VIEWER.reset(token)
 
+    def _acquire_tab_lock(self, tab_id: str, lock: threading.Lock, deadline: float) -> None:
+        while not lock.acquire(timeout=0.25):
+            _check_cancelled()
+            if time.monotonic() >= deadline:
+                raise BrowserError("tab_busy", f"another agent has been acting on tab {tab_id} for "
+                                   f"{TAB_WAIT_SECONDS:g}s; try again, or create a tab of your own")
+
     def _hold(self, tab: Tab) -> bool:
         """Hold the tab for this action; True when the caller releases it (outside a list)."""
         held = _HELD.get()
-        if held is not None and tab.lock in held:
+        if held is not None and any(lock is tab.lock for _, lock in held):
             return False
         deadline = time.monotonic() + TAB_WAIT_SECONDS
-        while not tab.lock.acquire(timeout=0.25):
-            _check_cancelled()
-            if time.monotonic() >= deadline:
-                raise BrowserError("tab_busy", f"another agent has been acting on tab {tab.id} for "
-                                   f"{TAB_WAIT_SECONDS:g}s; try again, or create a tab of your own")
         if held is not None:
-            held.append(tab.lock)
+            if tab.lock.acquire(blocking=False):
+                held.append((tab.id, tab.lock))
+                held.sort(key=lambda item: item[0])
+                return False
+            # Contended inside a multi-tab batch: enforce strict ascending tab-id lock acquisition
+            # by releasing any held higher-id locks first, then acquiring in ascending order.
+            higher = [(tid, lck) for tid, lck in held if tid > tab.id]
+            for item in reversed(higher):
+                held.remove(item)
+                item[1].release()
+            for tid, lck in [(tab.id, tab.lock), *sorted(higher, key=lambda item: item[0])]:
+                self._acquire_tab_lock(tid, lck, deadline)
+                held.append((tid, lck))
+            held.sort(key=lambda item: item[0])
             return False
+        self._acquire_tab_lock(tab.id, tab.lock, deadline)
         return True
 
     def _run(self, action: str, args: dict[str, Any], session: str) -> dict[str, Any]:
@@ -701,11 +786,23 @@ class Driver:
         raise AssertionError("unreachable")
 
     def _dispatch(self, tab: Tab, action: str, args: dict[str, Any]) -> dict[str, Any]:
+        woken: list[str] = []
+        token = _WOKEN.set(woken)
+        try:
+            return self._dispatch_inner(tab, action, args, woken)
+        finally:
+            _WOKEN.reset(token)
+
+    def _dispatch_inner(self, tab: Tab, action: str, args: dict[str, Any], woken: list[str]) -> dict[str, Any]:
         if action == "close_tab":
+            if tab.asleep:
+                self._wake(tab)
             return self._close(tab)
         if action in _LOOKS:
             include = str(args.get("include") or "tree") if action == "get_state" else ""
             if include == "screenshot":
+                if tab.asleep:
+                    self._wake(tab)
                 result = self._screenshot(tab)
             elif action == "wait":
                 result = self._wait(tab, args)
@@ -713,6 +810,8 @@ class Driver:
                 result = self._on_owner(self._operate, tab, action, args)
                 if include == "all" and result.get("ok") is not False:
                     result = {**result, "_images": self._screenshot(tab)["_images"]}
+            if tab.id in woken:
+                result = _with_wake_note(result)
             self._publish(tab, result)
             self._report_look(tab, action, result)
             return result
@@ -735,6 +834,8 @@ class Driver:
             if caught.get("chooser") is not None and action != "upload_file" and result.get("ok", True):
                 tab.chooser = caught["chooser"]
                 result["file_chooser"] = caught["detail"]
+            if tab.id in woken:
+                result = _with_wake_note(result)
             self._publish(tab, result)
             outcome = result
             return result
@@ -851,6 +952,33 @@ class Driver:
             time.sleep(0.05)
             _, busy = self._on_owner(self._activity, tab, acted.pending)
 
+    def _inventory_scope(self, session: str = "") -> str:
+        return _conversation(session) or (_VIEWER.get() or "").split("/", 1)[0]
+
+    def _apply_captured(
+        self,
+        captured: dict[str, Any],
+        own: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+        *,
+        record_scope: bool = True,
+    ) -> list[Tab]:
+        live_tabs = [
+            self._remember(surface)
+            for surface in [*(captured.get("surfaces") or []), *own]
+            if isinstance(surface, dict) and surface.get("window_id") and surface.get("tab_id")
+        ]
+        sleeping_tabs = [
+            self._remember(surface, asleep=True)
+            for surface in (captured.get("sleeping_pages") or [])
+            if isinstance(surface, dict) and surface.get("window_id") and surface.get("tab_id")
+        ]
+        result = [*live_tabs, *sleeping_tabs]
+        if record_scope:
+            scope = self._inventory_scope()
+            with self._lock:
+                self._last_inventory[scope] = {(tab.window_id, tab.tab_id) for tab in result}
+        return result
+
     def _refresh(self, *, every_window: bool = False) -> list[Tab]:
         """The tabs there are now: the App's, and the driver's own. No App is no tabs of its, not a failure."""
         from openprogram.host.resources import background_browser
@@ -870,19 +998,57 @@ class Driver:
         with self._lock:
             for key in [key for key in self._tabs if key[0] == OWN_WINDOW and key[1] not in alive]:
                 self._tabs.pop(key, None)
-        return [self._remember(surface) for surface in [*(captured.get("surfaces") or []), *own]
-                if isinstance(surface, dict) and surface.get("window_id") and surface.get("tab_id")]
+        return self._apply_captured(captured, own, record_scope=not every_window)
+
+    def _wake(self, tab: Tab) -> None:
+        """Wake one sleeping App tab that was visible to this conversation in its last inventory."""
+        from openprogram.runtime.conversation import surface_context
+
+        scope = self._inventory_scope()
+        key = (tab.window_id, tab.tab_id)
+        with self._lock:
+            allowed = self._last_inventory.get(scope)
+        if allowed is None:
+            wait = self._app_may_come_back()
+            try:
+                captured = surface_context.capture_pages_for_listing(surface_context.current(), wait=wait)
+            except surface_context.DesktopUnavailableError as exc:
+                raise BrowserError("app_unavailable", str(exc) or "the OpenProgram App is not connected") from None
+            self._apply_captured(captured)
+            with self._lock:
+                allowed = self._last_inventory.get(scope) or set()
+        if key not in allowed:
+            raise BrowserError("tab_not_found", f"there is no tab {tab.id} in this conversation's tab list")
+        wait = self._app_may_come_back()
+        wake_context = surface_context.current() or surface_context.window_context(tab.window_id)
+        try:
+            captured = surface_context.capture_pages_for_listing(
+                wake_context, wait=wait, wake_tab_id=tab.tab_id,
+            )
+        except surface_context.DesktopUnavailableError as exc:
+            raise BrowserError("app_unavailable", str(exc) or "the OpenProgram App is not connected") from None
+        self._apply_captured(captured)
+        if tab.asleep or not tab.target_id:
+            raise BrowserError("tab_gone", "the sleeping tab could not be woken")
+        from openprogram.programs.tools.computer_use.computer_use import trace
+        trace.recovered("wake_page")
+        woken = _WOKEN.get()
+        if woken is not None and tab.id not in woken:
+            woken.append(tab.id)
 
     def _app_may_come_back(self) -> bool:
         """Whether a listing waits for the App: it is running, so a missing window is a restart or a reconnect."""
         if os.environ.get("OPENPROGRAM_IN_AGENTIC_SUBPROCESS") == "1":
             return True
+        from openprogram.host.resources import desktop_link
+        if desktop_link.current() is None:
+            return False
         from openprogram.programs.applications.browser.app_endpoint import desktop_app_ws_url
         return bool(desktop_app_ws_url())
 
-    def _remember(self, surface: dict[str, Any]) -> Tab:
+    def _remember(self, surface: dict[str, Any], *, asleep: bool = False) -> Tab:
         key = (str(surface["window_id"]), str(surface["tab_id"]))
-        target = str(surface.get("target_id") or "")
+        target = "" if asleep else str(surface.get("target_id") or "")
         with self._lock:
             tab = self._tabs.get(key)
             if tab is None:
@@ -895,7 +1061,26 @@ class Driver:
                     tab = self._tabs[key] = moved
                 else:
                     taken = {item.id for item in self._tabs.values()}
-                    tab = self._tabs[key] = Tab(id=_tab_name(*key, taken), window_id=key[0], tab_id=key[1])
+                    tab = self._tabs[key] = Tab(
+                        id=_tab_name(*key, taken), window_id=key[0], tab_id=key[1], asleep=asleep,
+                    )
+        if asleep:
+            if tab.binding_id:
+                from openprogram.host.resources.desktop_link import release_binding
+                release_binding(tab.binding_id)
+            tab.binding_id = ""
+            tab.target_id = ""
+            tab.page_key = ""
+            tab.asleep = True
+            tab.visible = False
+            tab.focused = False
+            tab.opener_tab_id = str(surface.get("opener_tab_id") or tab.opener_tab_id)
+            tab.title = str(surface.get("title") or "")
+            tab.origin = str(surface.get("origin") or "")
+            tab.forget_page()
+            return tab
+        was_asleep = tab.asleep
+        tab.asleep = False
         binding = str(surface.get("binding_id") or "")
         if binding and tab.binding_id and binding != tab.binding_id:
             # Each listing binds the page again; the binding it replaces is not used any more.
@@ -904,7 +1089,7 @@ class Driver:
         tab.binding_id = binding or tab.binding_id
         tab.page_key = str(surface.get("page_key") or tab.page_key)
         tab.connection_generation = int(surface.get("connection_generation") or tab.connection_generation or 0)
-        if target and tab.target_id and target != tab.target_id:
+        if was_asleep or (target and tab.target_id and target != tab.target_id):
             tab.forget_page()
         tab.target_id = target or tab.target_id
         tab.opener_tab_id = str(surface.get("opener_tab_id") or tab.opener_tab_id)
@@ -933,6 +1118,11 @@ class Driver:
     def _current(self, session: str) -> str:
         """The tab this agent used last, else the one its conversation used last."""
         return self._last.get(_VIEWER.get(), "") or self._last.get(session, "")
+
+    def current_tab(self, session: str = "", agent: str = "") -> str:
+        """The active tab id remembered for ``agent`` or ``session``, without refreshing the App."""
+        with self._lock:
+            return (self._last.get(agent, "") if agent else "") or (self._last.get(session, "") if session else "")
 
     def _use(self, tab: Tab, session: str) -> None:
         self._used_at[(tab.window_id, tab.tab_id)] = time.time()
@@ -964,15 +1154,24 @@ class Driver:
 
         detached = detached_from_window(get_turn_request())
         wanted = str(name or "").strip()
+        scope = self._inventory_scope(session)
         tab = self._find(wanted or self._current(session))
+        if tab is not None and tab.asleep:
+            with self._lock:
+                allowed = self._last_inventory.get(scope)
+            if allowed is None or (tab.window_id, tab.tab_id) not in allowed:
+                tab = None
         if tab is None:
             listed = self._refresh()
-            tab = self._find(wanted) if wanted else (
+            listed_keys = {(item.window_id, item.tab_id) for item in listed}
+            candidate = self._find(wanted) if wanted else (
                 self._find(self._current(session))
                 or (None if detached else (
                     next((item for item in listed if item.focused), None)
                     or next((item for item in listed if item.visible), None)
+                    or next((item for item in listed if not item.asleep), None)
                     or (listed[0] if listed else None))))
+            tab = candidate if (candidate is not None and (candidate.window_id, candidate.tab_id) in listed_keys) else None
             if tab is None:
                 message = (f"there is no tab {wanted}" if wanted else
                            "the tab in front is the user's and this turn has none of its own; create_tab(url) opens "
@@ -1376,6 +1575,8 @@ class Driver:
     def _page(self, tab: Tab):
         if tab.window_id == OWN_WINDOW:
             return self._own_page(tab)
+        if tab.asleep:
+            self._wake(tab)
         self._connect()
         page = self._pages.get(tab.target_id)
         if page is None or page.is_closed():
@@ -1438,6 +1639,8 @@ class Driver:
     def _urls(self, tabs: list[Tab]) -> dict[str, str]:
         urls = {}
         for tab in tabs:
+            if tab.asleep:
+                continue
             try:
                 urls[tab.id] = self._page(tab).url
             except BrowserError:
@@ -1564,7 +1767,18 @@ class Driver:
 
     def _operate(self, tab: Tab, action: str, args: dict[str, Any]) -> dict[str, Any] | _Acted:
         """A read, or an action done; the caller waits for an action to settle, then reports."""
+        was_asleep = tab.asleep
         page = self._page(tab)
+        woken = _WOKEN.get()
+        just_woke = was_asleep or (woken is not None and tab.id in woken)
+        if just_woke:
+            if action not in ("navigate", "reload"):
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=ACTION_TIMEOUT_MS)
+                except Exception:
+                    _log.debug("load wait ended after waking sleeping tab=%s", tab.id, exc_info=True)
+            if _depends_on_old_page(action, args):
+                raise BrowserError("element_gone", _WAKE_STALE_ERROR, **self._state(page, tab, full=True))
         watch = self._watches[tab.target_id]
         if action == "get_state":
             if args.get("wait_for_load"):
@@ -1816,7 +2030,12 @@ class Driver:
                 return f"pressed {written} on {label}"
             locator.focus()
         if hold:
-            parts = key.split("+") if key != "+" else [key]
+            if key == "+":
+                parts = ["+"]
+            elif key.endswith("++"):
+                parts = [part for part in key[:-2].split("+") if part] + ["+"]
+            else:
+                parts = [part for part in key.split("+") if part]
             for part in parts:
                 page.keyboard.down(part)
             page.wait_for_timeout(hold * 1000)

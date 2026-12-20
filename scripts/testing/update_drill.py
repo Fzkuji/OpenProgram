@@ -292,11 +292,20 @@ class Drill:
         clone_tree(self.root / "snapshot", self.home)
 
     def processes(self) -> list[int]:
-        listing = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True,
+        """What names the drill's home, and everything those processes started: the browser an
+        update checks the page with does not name it, and outlives whoever started it."""
+        listing = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True,
                                  encoding="utf-8", errors="replace").stdout
         mine = (str(self.home), os.path.realpath(self.home))
-        return [int(line.split(None, 1)[0]) for line in listing.splitlines()
-                if any(path in line for path in mine) and int(line.split(None, 1)[0]) != os.getpid()]
+        found, children = [], {}
+        for line in listing.splitlines():
+            pid, parent = (int(number) for number in line.split(None, 2)[:2])
+            children.setdefault(parent, []).append(pid)
+            if any(path in line for path in mine) and pid != os.getpid():
+                found.append(pid)
+        for pid in found:  # grows while it is read
+            found += [child for child in children.get(pid, ()) if child not in found]
+        return found
 
     def stop_everything(self) -> None:
         if sys.platform == "darwin":

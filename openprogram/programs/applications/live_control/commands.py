@@ -1,0 +1,333 @@
+"""Streaming command DSL parser and coordinate mapping for Live Control.
+
+The planner emits one command per line. ``LineParser`` buffers partial token
+chunks and yields complete ``Command`` or ``Rejected`` objects immediately so
+earlier lines execute while later lines are still streaming.
+"""
+from __future__ import annotations
+
+import re
+import shlex
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+CoordinateSpace = Literal["pixels", "norm1000"]
+
+MUTATING = frozenset({
+    "move",
+    "click",
+    "double",
+    "drag",
+    "scroll",
+    "type",
+    "press",
+    "hold",
+    "release",
+})
+
+_BUTTONS = frozenset({"left", "right", "middle"})
+_MODIFIERS = frozenset({
+    "cmd", "command", "super",
+    "ctrl", "control",
+    "opt", "option", "alt",
+    "shift",
+})
+_KEY_ALIASES = {
+    "command": "cmd",
+    "super": "cmd",
+    "control": "ctrl",
+    "option": "opt",
+    "alt": "opt",
+    "enter": "return",
+    "esc": "escape",
+    "del": "delete",
+    "pgup": "page_up",
+    "pgdn": "page_down",
+    "pageup": "page_up",
+    "pagedown": "page_down",
+}
+_COUNT_RE = re.compile(r"^x([1-9]\d*)$", re.I)
+_FENCE_RE = re.compile(r"^```")
+_ELEMENT_REF_RE = re.compile(r"^(#[0-9]+|[Tt][1-9][0-9]*)$")
+
+
+def parse_element_ref(token: str) -> str | None:
+    """Parse an element reference token (``#12`` or ``T1``) into its canonical form, else ``None``."""
+    raw = str(token or "").strip()
+    if not _ELEMENT_REF_RE.match(raw):
+        return None
+    if raw[0] in ("t", "T"):
+        return "T" + raw[1:]
+    return raw
+
+
+@dataclass(frozen=True)
+class Command:
+    """A validated command parsed from one planner output line."""
+
+    verb: str
+    args: dict[str, Any] = field(default_factory=dict)
+    raw: str = ""
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """A line that could not be parsed into a valid command."""
+
+    line: str
+    reason: str
+
+
+def _num(token: str, *, integer: bool = False) -> int | float:
+    value = float(token)
+    if integer:
+        return int(round(value))
+    return int(value) if value.is_integer() else value
+
+
+def _normalize_key(part: str) -> str:
+    key = part.strip().lower()
+    if not key:
+        raise ValueError("empty key name")
+    return _KEY_ALIASES.get(key, key)
+
+
+def _split_chord(token: str) -> list[str]:
+    parts = [_normalize_key(p) for p in token.split("+")]
+    if not parts or any(not p for p in parts):
+        raise ValueError(f"invalid key chord {token!r}")
+    return parts
+
+
+def _decode_escapes(text: str) -> str:
+    return (
+        text.replace("\\\\", "\x00")
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .replace("\\r", "\r")
+        .replace("\x00", "\\")
+    )
+
+
+def _parse_tokens(raw: str) -> list[str]:
+    lex = shlex.shlex(raw, posix=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    return list(lex)
+
+
+def parse_line(line: str) -> Command | Rejected | None:
+    """Parse one line into a ``Command``, ``Rejected``, or ``None`` if blank/comment."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or _FENCE_RE.match(stripped):
+        return None
+    try:
+        tokens = _parse_tokens(stripped)
+    except ValueError as exc:
+        return Rejected(stripped, f"syntax error: {exc}")
+    if not tokens:
+        return None
+    verb = tokens[0].lower()
+    rest = tokens[1:]
+
+    try:
+        if verb == "move":
+            if len(rest) != 2:
+                return Rejected(stripped, "move requires X Y")
+            return Command(verb, {"x": _num(rest[0]), "y": _num(rest[1])}, stripped)
+
+        if verb == "double":
+            if len(rest) == 1 and (ref := parse_element_ref(rest[0])):
+                return Command("double", {"ref": ref}, stripped)
+            if len(rest) != 2:
+                return Rejected(stripped, "double requires X Y or #ID")
+            return Command("double", {"x": _num(rest[0]), "y": _num(rest[1])}, stripped)
+
+        if verb == "click":
+            if rest and (ref := parse_element_ref(rest[0])):
+                if len(rest) > 3:
+                    return Rejected(stripped, "click #ID accepts optional [left|right|middle] [xN]")
+                button = "left"
+                count = 1
+                for extra in rest[1:]:
+                    low = extra.lower()
+                    if low in _BUTTONS:
+                        button = low
+                    elif (m := _COUNT_RE.match(low)):
+                        count = min(5, int(m.group(1)))
+                    else:
+                        return Rejected(stripped, f"unexpected click option {extra!r}")
+                return Command("click", {"ref": ref, "button": button, "count": count}, stripped)
+            if len(rest) < 2 or len(rest) > 4:
+                return Rejected(stripped, "click requires X Y [left|right|middle] [xN]")
+            x, y = _num(rest[0]), _num(rest[1])
+            button = "left"
+            count = 1
+            for extra in rest[2:]:
+                low = extra.lower()
+                if low in _BUTTONS:
+                    button = low
+                elif (m := _COUNT_RE.match(low)):
+                    count = min(5, int(m.group(1)))
+                else:
+                    return Rejected(stripped, f"unexpected click option {extra!r}")
+            return Command("click", {"x": x, "y": y, "button": button, "count": count}, stripped)
+
+        if verb == "drag":
+            if len(rest) != 4:
+                return Rejected(stripped, "drag requires X1 Y1 X2 Y2")
+            return Command(
+                "drag",
+                {"x1": _num(rest[0]), "y1": _num(rest[1]), "x2": _num(rest[2]), "y2": _num(rest[3])},
+                stripped,
+            )
+
+        if verb == "scroll":
+            if len(rest) == 3 and (ref := parse_element_ref(rest[0])):
+                return Command(
+                    "scroll",
+                    {"ref": ref, "dx": _num(rest[1]), "dy": _num(rest[2])},
+                    stripped,
+                )
+            if len(rest) != 4:
+                return Rejected(stripped, "scroll requires X Y DX DY or #ID DX DY")
+            return Command(
+                "scroll",
+                {"x": _num(rest[0]), "y": _num(rest[1]), "dx": _num(rest[2]), "dy": _num(rest[3])},
+                stripped,
+            )
+
+        if verb == "type":
+            if len(rest) != 1:
+                return Rejected(stripped, 'type requires one quoted "text" argument')
+            return Command("type", {"text": _decode_escapes(rest[0])}, stripped)
+
+        if verb == "press":
+            if len(rest) != 1:
+                return Rejected(stripped, "press requires KEY[+KEY]")
+            return Command("press", {"keys": _split_chord(rest[0])}, stripped)
+
+        if verb == "hold":
+            if not rest or len(rest) > 2:
+                return Rejected(stripped, "hold requires KEY or mouse [button]")
+            target = _normalize_key(rest[0])
+            if target == "mouse":
+                button = rest[1].lower() if len(rest) == 2 else "left"
+                if button not in _BUTTONS:
+                    return Rejected(stripped, f"invalid mouse button {button!r}")
+                return Command("hold", {"key": "mouse", "button": button}, stripped)
+            if len(rest) != 1 or target not in _MODIFIERS:
+                return Rejected(stripped, f"hold only supports modifier keys or mouse, got {rest[0]!r}")
+            return Command("hold", {"key": target}, stripped)
+
+        if verb == "release":
+            if not rest or len(rest) > 2:
+                return Rejected(stripped, "release requires KEY, mouse, or all")
+            target = _normalize_key(rest[0])
+            if target == "mouse" and len(rest) == 2:
+                button = rest[1].lower()
+                if button not in _BUTTONS:
+                    return Rejected(stripped, f"invalid mouse button {button!r}")
+                return Command("release", {"key": "mouse", "button": button}, stripped)
+            if len(rest) != 1:
+                return Rejected(stripped, "unexpected arguments for release")
+            return Command("release", {"key": target}, stripped)
+
+        if verb == "wait":
+            if len(rest) != 1:
+                return Rejected(stripped, "wait requires MS")
+            ms = max(0, min(10_000, int(_num(rest[0], integer=True))))
+            return Command("wait", {"ms": ms}, stripped)
+
+        if verb == "inspect":
+            if len(rest) != 4:
+                return Rejected(stripped, "inspect requires X Y W H")
+            return Command(
+                "inspect",
+                {"x": _num(rest[0]), "y": _num(rest[1]), "w": _num(rest[2]), "h": _num(rest[3])},
+                stripped,
+            )
+
+        if verb == "annotate":
+            if len(rest) == 2 and (ref := parse_element_ref(rest[0])):
+                return Command(
+                    "annotate",
+                    {"ref": ref, "label": rest[1]},
+                    stripped,
+                )
+            if len(rest) == 3:
+                return Command(
+                    "annotate",
+                    {"x": _num(rest[0]), "y": _num(rest[1]), "w": 0, "h": 0, "label": rest[2]},
+                    stripped,
+                )
+            if len(rest) == 5:
+                return Command(
+                    "annotate",
+                    {
+                        "x": _num(rest[0]),
+                        "y": _num(rest[1]),
+                        "w": max(0, _num(rest[2])),
+                        "h": max(0, _num(rest[3])),
+                        "label": rest[4],
+                    },
+                    stripped,
+                )
+            return Rejected(stripped, 'annotate requires X Y [W H] "label" or #ID "label"')
+
+        if verb in ("say", "done", "note"):
+            if len(rest) != 1:
+                return Rejected(stripped, f'{verb} requires one quoted "text" argument')
+            return Command(verb, {"text": rest[0]}, stripped)
+
+        if verb == "handoff":
+            if len(rest) != 1 or not rest[0].strip():
+                return Rejected(stripped, 'handoff requires one non-empty quoted "task" argument')
+            return Command("handoff", {"task": rest[0].strip()}, stripped)
+
+        return Rejected(stripped, f"unknown command {verb!r}")
+    except ValueError as exc:
+        return Rejected(stripped, f"invalid argument: {exc}")
+
+
+class LineParser:
+    """Incrementally parses streamed text deltas into complete command lines."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def feed(self, chunk: str) -> list[Command | Rejected]:
+        """Consume a text delta and return every complete parsed line."""
+        if not chunk:
+            return []
+        self._buf += chunk
+        out: list[Command | Rejected] = []
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            parsed = parse_line(line)
+            if parsed is not None:
+                out.append(parsed)
+        return out
+
+    def flush(self) -> list[Command | Rejected]:
+        """Flush any trailing buffered text at end of stream."""
+        if not self._buf.strip():
+            self._buf = ""
+            return []
+        line = self._buf
+        self._buf = ""
+        parsed = parse_line(line)
+        return [parsed] if parsed is not None else []
+
+
+def to_frame_pixels(
+    x: float,
+    y: float,
+    width: int,
+    height: int,
+    space: CoordinateSpace = "pixels",
+) -> tuple[float, float]:
+    """Convert model coordinates (pixels or 0..1000 norm1000) into frame pixels."""
+    if space == "norm1000":
+        return (x / 1000.0) * max(1, width), (y / 1000.0) * max(1, height)
+    return float(x), float(y)

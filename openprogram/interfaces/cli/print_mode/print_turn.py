@@ -114,6 +114,8 @@ class PrintRun:
     output_format: str = "text"
     # ``--no-web``: the turn had no web tool and no provider-side search.
     no_web: bool = False
+    # What a person at a terminal sees of the run (``print_progress.Progress``).
+    progress: Any = None
 
 
 def parse_model(value: str) -> tuple[str, str]:
@@ -187,8 +189,8 @@ def chosen_model(agent_id: str, model: str | None) -> str | None:
     return None
 
 
-#: Told to the model beside the instruction (see ``runtime.conversation.turn_admission.run_note``).
-from openprogram.runtime.conversation.turn_admission.run_note import RUN_NOTE  # noqa: E402
+# Lazily resolved via ``__getattr__`` so Worker-routed ``--print`` and
+# ``--model`` argument parsing do not import ``openprogram.runtime.conversation``.
 
 
 def non_interactive_owner() -> dict[str, Any]:
@@ -273,6 +275,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
                    no_web: bool = False,
                    on_event: Any = None,
                    on_admitted: Any = None,
+                   on_stop: Any = None,
                    starts_goal: bool = False) -> PrintRun:
     """Run one turn of ``session_id`` in this process and wait for its end.
 
@@ -283,7 +286,8 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     new conversation out of ``cwd``; ``no_web`` (``--no-web``) gives the
     turn no web tool and no provider search. ``on_event`` receives the turn's
     frames as the Worker would broadcast them; ``on_admitted`` is called
-    with the run once its execution is admitted. ``starts_goal`` marks the
+    with the run once its execution is admitted; ``on_stop`` when a signal
+    begins to stop it. ``starts_goal`` marks the
     message as the one that sets a Goal (``/goal <objective>``). Returns the run with
     ``ended`` set; a failed turn is returned, not raised. Raises
     :class:`PrintTurnError` when the turn could not be admitted or started.
@@ -364,6 +368,8 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     except KeyboardInterrupt:
         run.ended = ENDED_CANCELLED
         noted = hold_signals()
+        if on_stop is not None:
+            on_stop()
         while True:
             try:
                 _stop_run(adapter, admission, finished, outcome, run)
@@ -828,14 +834,6 @@ def write_transcript_records(path: str | os.PathLike | None,
 EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
-# What one request carried: the model, effort, ``include``, ``store``, tools
-# by name and digests (``models/providers/recording/wire_facts.py``).
-from openprogram.models.providers.recording.wire_facts import (  # noqa: E402
-    wire_effort,
-    wire_facts,
-)
-
-
 @contextmanager
 def recording_requests(run: PrintRun):
     """Within the block, note in ``run.sent`` what every model request of
@@ -844,6 +842,7 @@ def recording_requests(run: PrintRun):
     so it is what went out, not what a profile asked for. A turn run by
     the Worker is not seen here."""
     from openprogram.models.providers.recording import capture
+    from openprogram.models.providers.recording.wire_facts import wire_facts as _wire_facts
     from openprogram.models.usage.context import call_context
 
     def _note(request) -> None:
@@ -852,7 +851,7 @@ def recording_requests(run: PrintRun):
         context = call_context()
         run.sent.append({
             "time": time.time(), "call_kind": context.call_kind,
-            "execution_id": context.execution_id, **wire_facts(request),
+            "execution_id": context.execution_id, **_wire_facts(request),
         })
 
     with capture.observing(_note):
@@ -889,14 +888,11 @@ def run_header(run: PrintRun) -> dict[str, Any]:
     text; ``web_tools`` are the tools whose name says web). The wire
     fields are ``None`` for a run whose requests this process did not see
     (one the Worker ran, or one that made none)."""
-    from importlib.metadata import PackageNotFoundError, version
-
+    from openprogram.host._platform.environment import package_version
     from openprogram.interfaces.cli.build_info import build_info
+    from openprogram.runtime.conversation.turn_admission.run_note import RUN_NOTE as _run_note
 
-    try:
-        installed = version("openprogram")
-    except PackageNotFoundError:
-        installed = None
+    installed = package_version()
     first = next(iter(_sent_by_turn(run)), None) or {}
     tools = first.get("tools")
     built = build_info()
@@ -914,7 +910,7 @@ def run_header(run: PrintRun) -> dict[str, Any]:
         "tool_output_weight": _tool_output_weight(run.model),
         "effort_requested": run.effort,
         "permission_mode": run.permission_mode,
-        "run_note_sha256": text_digest(RUN_NOTE),
+        "run_note_sha256": text_digest(_run_note),
         "requests_seen": len(run.sent),
         "sent_model": first.get("model"),
         "sent_effort": first.get("effort"),
@@ -966,6 +962,24 @@ def write_transcript_file(path: str | os.PathLike, run: PrintRun,
         for record in records:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
     replace_file(temporary, target)
+
+
+_LAZY_EXPORTS = {
+    "RUN_NOTE": ("openprogram.runtime.conversation.turn_admission.run_note", "RUN_NOTE"),
+    "wire_effort": ("openprogram.models.providers.recording.wire_facts", "wire_effort"),
+    "wire_facts": ("openprogram.models.providers.recording.wire_facts", "wire_facts"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    value = getattr(importlib.import_module(target[0]), target[1])
+    globals()[name] = value
+    return value
 
 
 __all__ = [

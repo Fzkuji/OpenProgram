@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   AppWindow, BookOpen, Bot, Briefcase, Calculator, Calendar, ChartColumn, CircleDot, Code, Database,
   FilePen, FileSearch, FileText, FlaskConical, Globe, Image, Languages, ListChecks, Mail, Map,
-  MessageSquare, Mic, Music, NotebookPen, Palette, PenTool, Sigma, Sparkles, Table, Telescope, Terminal, Video,
+  MessageSquare, Mic, Music, NotebookPen, Palette, PenTool, Radio, Sigma, Sparkles, Table, Telescope, Terminal, Video,
 } from "lucide-react";
 import { applicationRequest, type ApplicationDefinition } from "@/lib/net/applications";
 
@@ -18,7 +18,7 @@ const glyphs = {
   code: Code, terminal: Terminal, mail: Mail, "message-square": MessageSquare,
   "list-checks": ListChecks, languages: Languages, "pen-tool": PenTool, palette: Palette,
   sigma: Sigma, "flask-conical": FlaskConical, briefcase: Briefcase, bot: Bot, sparkles: Sparkles,
-  browser: Globe, office: FilePen, recording: CircleDot, meeting: Mic,
+  browser: Globe, office: FilePen, recording: CircleDot, meeting: Mic, "live-control": Radio,
 } as const;
 
 export function ApplicationGlyph({ icon, size }: { icon?: string; size: number }) {

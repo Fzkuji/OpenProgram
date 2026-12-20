@@ -6,6 +6,9 @@ construction and state.
 from __future__ import annotations
 
 
+from openprogram.runtime.conversation.peer_agents.merge_syntax import parse_merge_args
+
+
 def parse_chat_input(text: str) -> dict:
     """Parse user input to determine intent.
 
@@ -92,17 +95,13 @@ def parse_chat_input(text: str) -> dict:
             "raw": text,
         }
 
-    # /merge sid_a sid_b [...]: message
-    if lower.startswith("/merge"):
+    # /merge [*]sid_a[:head_a] [*]sid_b[:head_b] [-- | :] [message]
+    if lower == "/merge" or (
+        lower.startswith("/merge")
+        and text[len("/merge"):len("/merge") + 1] in (" ", "\t", "\n", "\r", ":")
+    ):
         rest = text[len("/merge"):].strip()
-        # Split ids from message on first `:`. Ids are whitespace-
-        # separated tokens; empty message is allowed.
-        message = ""
-        ids_blob = rest
-        if ":" in rest:
-            ids_blob, message = rest.split(":", 1)
-            message = message.strip()
-        sub_sessions = [s for s in ids_blob.split() if s]
+        sub_sessions, message = parse_merge_args(rest)
         return {
             "action": "merge",
             "sub_sessions": sub_sessions,

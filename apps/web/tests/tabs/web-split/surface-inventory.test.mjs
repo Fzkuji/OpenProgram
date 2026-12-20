@@ -505,6 +505,122 @@ export async function run(testContext) {
       ["destroy", cleanupId],
     ]);
   }
+
+  // Sleeping tabs: inspect returns target_id: null and asleep: true (or omits
+  // asleep on older shells); browserPageInventory must preserve both.
+  {
+    const savedState = testContext.plainTabs.getState();
+    try {
+      testContext.plainTabs.setState({
+        tabs: [
+          { id: "w:awake", kind: "web", title: "Awake", url: "https://awake.test/" },
+          { id: "w:asleep", kind: "web", title: "Asleep", url: "https://asleep.test/" },
+          { id: "w:legacy-sleep", kind: "web", title: "Legacy", url: "https://legacy.test/" },
+        ],
+        activeId: "w:awake",
+        groups: [],
+        splitWebTabId: null,
+        splitRatio: 0.5,
+      });
+      const sleepingBridge = {
+        windowId: "sleep-window",
+        webTab: {
+          inspect: async (id) => {
+            if (id === "w:awake") {
+              return { target_id: "target-awake", url: "https://awake.test/", title: "Awake" };
+            }
+            if (id === "w:asleep") {
+              return { target_id: null, url: "https://asleep.test/", title: "Asleep", asleep: true };
+            }
+            return { target_id: null, url: "https://legacy.test/", title: "Legacy" };
+          },
+        },
+      };
+      const inv = await testContext.bridgeModule.browserPageInventory(sleepingBridge);
+      const byId = Object.fromEntries(inv.pages.map((page) => [page.tab_id, page]));
+      testContext.assert.equal(inv.pages.length, 3);
+      testContext.assert.equal(byId["w:awake"].target_id, "target-awake");
+      testContext.assert.equal("asleep" in byId["w:awake"], false);
+      testContext.assert.equal(byId["w:asleep"].target_id, null);
+      testContext.assert.equal(byId["w:asleep"].asleep, true);
+      testContext.assert.equal(byId["w:asleep"].visible, false);
+      testContext.assert.equal(byId["w:asleep"].region, "background");
+      testContext.assert.equal(byId["w:legacy-sleep"].target_id, null);
+      testContext.assert.equal("asleep" in byId["w:legacy-sleep"], false);
+
+      // op: "resolve" must fall back to bridge.webTab.resolve() to wake a
+      // sleeping tab when inspect() reports target_id: null.
+      const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+      const sent = [];
+      const prevWebSocket = globalThis.WebSocket;
+      const prevDesktop = globalThis.window.openprogramDesktop;
+      const prevAddEventListener = globalThis.window.addEventListener;
+      const prevRemoveEventListener = globalThis.window.removeEventListener;
+      const menuListeners = new Map();
+      const resolvedIds = [];
+      globalThis.WebSocket = { OPEN: 1 };
+      globalThis.window.addEventListener = (type, handler) => {
+        menuListeners.set(type, handler);
+      };
+      globalThis.window.removeEventListener = (type) => {
+        menuListeners.delete(type);
+      };
+      globalThis.window.openprogramDesktop = {
+        isDesktop: true,
+        windowId: "sleep-window",
+        webTab: {
+          ensure: () => {},
+          destroy: () => {},
+          syncVisible: () => {},
+          onState: () => () => {},
+          inspect: async (id) => (id === "w:asleep"
+            ? { target_id: null, url: "https://asleep.test/", title: "Asleep", asleep: true }
+            : { target_id: "target-awake", input_scale: 0.25, url: "https://awake.test/", title: "Awake" }),
+          resolve: async (id) => {
+            resolvedIds.push(id);
+            return id === "w:asleep" ? "target-woken" : null;
+          },
+        },
+      };
+      setSocket({
+        readyState: 1,
+        send: (payload) => {
+          const msg = JSON.parse(payload);
+          if (msg.action === "webtab_result") sent.push(msg);
+        },
+      });
+      testContext.bridgeModule.installDesktopMenuHandlers();
+      try {
+        menuListeners.get("op:ws-message")({
+          detail: {
+            type: "webtab.command",
+            data: { op: "resolve", req_id: "wake-asleep", window_id: "sleep-window", tab_id: "w:asleep" },
+          },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        testContext.assert.deepEqual(resolvedIds, ["w:asleep"]);
+        testContext.assert.equal(sent.length, 1);
+        testContext.assert.equal(sent[0].ok, true);
+        testContext.assert.equal(sent[0].tab_id, "w:asleep");
+        testContext.assert.equal(sent[0].target_id, "target-woken");
+      } finally {
+        testContext.bridgeModule.destroyStaleWebViews(globalThis.window.openprogramDesktop, []);
+        setSocket(null);
+        globalThis.WebSocket = prevWebSocket;
+        globalThis.window.openprogramDesktop = prevDesktop;
+        globalThis.window.addEventListener = prevAddEventListener;
+        globalThis.window.removeEventListener = prevRemoveEventListener;
+      }
+    } finally {
+      testContext.plainTabs.setState({
+        tabs: savedState.tabs,
+        activeId: savedState.activeId,
+        groups: savedState.groups,
+        splitWebTabId: savedState.splitWebTabId,
+        splitRatio: savedState.splitRatio,
+      });
+    }
+  }
 }
 
 if (isEntry(import.meta.url)) {

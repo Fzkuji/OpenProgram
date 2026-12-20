@@ -66,9 +66,63 @@ def _add_headless_options(parser, *, suppress: bool) -> None:
              "without the provider's own web search")
 
 
+_BRANCH_SUBVERBS = frozenset({"list", "checkout", "rename", "delete", "fork"})
+
+
+def _normalize_sessions_branches_argv(argv: list[str]) -> list[str]:
+    """Rewrite ``sessions branches <target> ...`` to ``sessions branches list <target> ...``."""
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok == "--profile" and idx + 1 < len(argv):
+            idx += 2
+            continue
+        if tok.startswith("--profile="):
+            idx += 1
+            continue
+        break
+    if idx + 1 >= len(argv) or argv[idx] != "sessions" or argv[idx + 1] != "branches":
+        return argv
+    tail = argv[idx + 2:]
+    if any(tok in ("-h", "--help") for tok in tail):
+        return argv
+    first_pos = next((tok for tok in tail if not tok.startswith("-")), None)
+    if first_pos is not None and first_pos not in _BRANCH_SUBVERBS:
+        return [*argv[:idx + 2], "list", *tail]
+    return argv
+
+
+class _OpenProgramArgumentParser(argparse.ArgumentParser):
+    def parse_known_args(self, args=None, namespace=None):
+        import sys as _sys
+
+        raw = list(_sys.argv[1:] if args is None else args)
+        return super().parse_known_args(_normalize_sessions_branches_argv(raw), namespace)
+
+    def _check_value(self, action, value):
+        if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
+            from openprogram.interfaces.cli.usage import unknown_command
+
+            unknown_command(self, value)
+            self.exit(2)
+        super()._check_value(action, value)
+
+    def error(self, message):
+        from openprogram.interfaces.cli.usage import refuse
+
+        refuse(self, message)
+        self.exit(2)
+
+    def print_commands(self) -> None:
+        """The sub-commands in short, for a command typed without one."""
+        from openprogram.interfaces.cli.usage import print_commands
+
+        print_commands(self)
+
+
 def _create_root_parser() -> argparse.ArgumentParser:
     """Create the top-level parser with its epilog and chat-mode options."""
-    parser = argparse.ArgumentParser(
+    parser = _OpenProgramArgumentParser(
         prog="openprogram",
         description="OpenProgram — build, run, and chat with agentic programs.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -158,12 +212,9 @@ def _create_root_parser() -> argparse.ArgumentParser:
         help="One-shot prompt; send, print reply, exit. '-' or no value reads the "
              "prompt from stdin; text with piped stdin appends it as a <stdin> block")
     _add_headless_options(parser, suppress=False)
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        package_version = version("openprogram")
-    except PackageNotFoundError:
-        package_version = "unknown"
+    from openprogram.host._platform.environment import package_version as _resolve_package_version
     from openprogram.interfaces.cli.build_info import version_text
+    package_version = _resolve_package_version() or "unknown"
     parser.add_argument(
         "--version",
         action="version",
@@ -219,6 +270,13 @@ def _add_maintenance_commands(sub):
         help="Build a commit into the development instance and restart its worker")
     p_dev_deploy.add_argument("ref", nargs="?", default="dev",
         help="Commit or branch to deploy (default: dev)")
+    p_dev_checks = dev_sub.add_parser("checks",
+        help="Show which checks a deploy makes, or switch one on or off for this machine")
+    p_dev_checks.add_argument("check", nargs="?", choices=("performance", "docs", "uncommitted", "all"),
+        help="Check to switch; without it, list them all")
+    p_dev_checks.add_argument("state", nargs="?", choices=("on", "off"),
+        help="Whether later deploys make this check")
+    p_dev_checks.add_argument("--json", action="store_true", help="Emit JSON")
     p_dev_open = dev_sub.add_parser("open",
         help="Open the development instance in the default browser or desktop App, signed in")
     p_dev_open.add_argument("--app", action="store_true",
@@ -726,18 +784,48 @@ def _add_sessions_command(sub):
     """Add the ``sessions`` group."""
     # ---- sessions ---------------------------------------------------------
     p_sessions = sub.add_parser("sessions",
-        help="Manage chat sessions (list, create, send, branch, attach, ...)")
+        help="Manage chat sessions (list, create, send, read, watch, stop, update, merge, branch, ...)")
     sessions_sub = p_sessions.add_subparsers(dest="sessions_verb", metavar="verb")
     p_ss_list = sessions_sub.add_parser("list",
-        help="List every session across every agent")
+        help="List chat sessions across native and external harnesses")
     p_ss_list.add_argument("--chat", action="store_true",
-        help="List chat sessions from the session store instead of "
-             "waiting follow-up sessions")
-    p_ss_list.add_argument("--archived", action="store_true",
-        help="With --chat: list archived chat sessions instead of active ones")
-    p_ss_list.add_argument("--all", action="store_true", dest="all_scope",
-        help="With --chat: list archived and active chat sessions together")
+        help="List chat sessions from the session store (default)")
+    p_ss_list.add_argument("--follow-up", dest="follow_up", action="store_true",
+        help="List legacy waiting follow-up sessions instead of chat sessions")
+    scope_grp = p_ss_list.add_mutually_exclusive_group()
+    scope_grp.add_argument("--archived", action="store_true",
+        help="List archived chat sessions instead of active ones")
+    scope_grp.add_argument("--all", action="store_true", dest="all_scope",
+        help="List archived and active chat sessions together")
+    p_ss_list.add_argument("--harness", default=None,
+        help="Filter by execution harness (e.g. openprogram, codex, claude-code, antigravity, cursor, hermes)")
+    p_ss_list.add_argument("--status", choices=("busy", "idle"), default=None,
+        help="Filter by live session activity (busy or idle)")
+    list_show = p_ss_list.add_mutually_exclusive_group()
+    list_show.add_argument("--running", action="store_const", const="running", dest="show", default="all",
+        help="Only sessions that run now")
+    list_show.add_argument("--attention", action="store_const", const="attention", dest="show",
+        help="Only sessions that wait for you or failed unseen")
+    p_ss_list.add_argument("--limit", type=int, default=None, metavar="N",
+        help="Rows to print (default: the 10 most recent on a terminal, all in a pipe and in JSON; 0 prints all)")
+    p_ss_list.add_argument("--query", default=None,
+        help="Case-insensitive substring filter over id, title, workdir, harness, model, or branch name")
     p_ss_list.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_overview = sessions_sub.add_parser("overview",
+        help="Conversations by computer and project, with what each is doing now")
+    p_ss_overview.add_argument("--group", choices=("computer", "state", "date"), default="computer",
+        help="Group by computer and project (default), by state or by date")
+    overview_show = p_ss_overview.add_mutually_exclusive_group()
+    overview_show.add_argument("--running", action="store_const", const="running", dest="show", default="all",
+        help="Only conversations that run now")
+    overview_show.add_argument("--attention", action="store_const", const="attention", dest="show",
+        help="Only conversations that wait for you or failed unseen")
+    p_ss_overview.add_argument("--limit", type=int, default=5, metavar="N",
+        help="Rows per project or section (default 5; 0 lists all)")
+    p_ss_overview.add_argument("--watch", "-w", action="store_true",
+        help="Keep the list current until Ctrl+C; with --json, print one line per change")
+    p_ss_overview.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_ss_show = sessions_sub.add_parser("show", help="Show details and resolved settings for a session")
     p_ss_show.add_argument("session_id", help="Session id to inspect")
@@ -749,17 +837,98 @@ def _add_sessions_command(sub):
     p_ss_new.add_argument("--project", dest="project_id", default=None, help="Bind the session to this project id")
     p_ss_new.add_argument("--cwd", default=None, help="Bind the session to the project at this directory path")
     p_ss_new.add_argument("--harness", default=None, help="External execution harness override")
-    p_ss_new.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL")
+    p_ss_new.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL or MODEL")
+    p_ss_new.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None,
+        help="Initial permission mode for the session")
     p_ss_new.add_argument("--json", action="store_true", help="Emit JSON")
 
-    p_ss_send = sessions_sub.add_parser("send", help="Send a prompt into an existing session headlessly")
-    p_ss_send.add_argument("session_id", help="Target session id")
-    p_ss_send.add_argument("prompt", nargs="?", default=None, help="Prompt text (or '-' / piped stdin)")
-    p_ss_send.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL for this turn")
-    p_ss_send.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"), default=None, help="Reasoning effort override for this turn")
-    p_ss_send.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None, help="Permission mode override for this turn")
+    p_ss_send = sessions_sub.add_parser("send",
+        help="Send or mid-turn steer a message to any session, branch, title, or saved Agent")
+    p_ss_send.add_argument("session_id", metavar="to",
+        help="Target session ID, SID:HEAD, session title, branch name, or saved Agent")
+    p_ss_send.add_argument("prompt", metavar="message", nargs="?", default=None,
+        help="Message text (or '-' / piped stdin)")
+    p_ss_send.add_argument("--from", dest="from_session", default=None,
+        help="Caller session ID or title for cross-session attribution and reply notices")
+    wait_grp = p_ss_send.add_mutually_exclusive_group()
+    wait_grp.add_argument("--wait", dest="wait_reply", action="store_true", default=True,
+        help="Wait for the target's reply and output it (default)")
+    wait_grp.add_argument("--no-wait", dest="wait_reply", action="store_false",
+        help="Return immediately after admission/queueing with execution_id")
+    p_ss_send.add_argument("--steer", action="store_true",
+        help="Inject mid-turn into a busy steerable session instead of waiting in inbox")
+    p_ss_send.add_argument("--timeout", type=int, default=300,
+        help="Maximum seconds to wait when --wait is active (default: 300)")
+    p_ss_send.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL for standalone turns")
+    p_ss_send.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"), default=None, help="Reasoning effort override for standalone turns")
+    p_ss_send.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None, help="Permission mode override for standalone turns")
     p_ss_send.add_argument("--output-format", dest="send_output_format", choices=OUTPUT_FORMATS, default=None, help="Stdout output format (text, json, stream-json)")
     p_ss_send.add_argument("--standalone", dest="send_standalone", action="store_true", help="Run in this process instead of the running Worker")
+    p_ss_send.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_read = sessions_sub.add_parser("read",
+        help="Read any session transcript, SID:HEAD, title, or execution_id status and output")
+    p_ss_read.add_argument("target",
+        help="Session ID, SID:HEAD, session title, branch name, or execution_id")
+    p_ss_read.add_argument("--head", dest="head_id", default=None,
+        help="Specific branch tip message ID to read")
+    p_ss_read.add_argument("--start-turn", type=int, default=0,
+        help="1-based start turn (negative counts from the end)")
+    p_ss_read.add_argument("--end-turn", type=int, default=0,
+        help="1-based inclusive end turn (0 means through the last turn)")
+    p_ss_read.add_argument("--last", type=int, default=None,
+        help="Read only the last K turns")
+    p_ss_read.add_argument("--no-tools", action="store_true",
+        help="Omit tool and function call details from the transcript")
+    p_ss_read.add_argument("--max-chars", type=int, default=60000,
+        help="Maximum transcript character budget (default: 60000)")
+    p_ss_read.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_watch = sessions_sub.add_parser("watch",
+        help="Wait until a busy session, branch, or execution goes idle and output its latest reply; exit 3 at once when it needs your answer")
+    p_ss_watch.add_argument("target",
+        help="Session ID, SID:HEAD, session title, branch name, or execution_id")
+    p_ss_watch.add_argument("--timeout", type=int, default=300,
+        help="Maximum seconds to wait (default: 300)")
+    p_ss_watch.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_stop = sessions_sub.add_parser("stop",
+        help="Stop running work on a session, SID:HEAD, or execution_id")
+    p_ss_stop.add_argument("target",
+        help="Session ID, SID:HEAD, session title, branch name, or execution_id")
+    p_ss_stop.add_argument("--archive", action="store_true",
+        help="Also archive the stopped session or branch")
+    p_ss_stop.add_argument("--reason", default="",
+        help="Optional stop or archive reason")
+    p_ss_stop.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_upd = sessions_sub.add_parser("update",
+        help="Update session title, working directory, harness, model, agent, permissions, or archive state")
+    p_ss_upd.add_argument("target",
+        help="Session ID or exact session title")
+    p_ss_upd.add_argument("--title", default=None, help="New session title")
+    p_ss_upd.add_argument("--cwd", default=None, help="Bind session to the project at this working directory")
+    p_ss_upd.add_argument("--harness", default=None, help="Set execution harness (openprogram, codex, claude-code, ...)")
+    p_ss_upd.add_argument("--model", default=None, help="Set model override (PROVIDER/MODEL or MODEL)")
+    p_ss_upd.add_argument("--agent", default=None, help="Bind session agent persona ID")
+    p_ss_upd.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None,
+        help="Set permission mode")
+    arc_grp = p_ss_upd.add_mutually_exclusive_group()
+    arc_grp.add_argument("--archive", dest="archive_state", action="store_const", const=True, default=None,
+        help="Archive the session")
+    arc_grp.add_argument("--unarchive", dest="archive_state", action="store_const", const=False,
+        help="Unarchive the session")
+    p_ss_upd.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ss_merge = sessions_sub.add_parser("merge",
+        help="Merge one or more peer session branches into a target session")
+    p_ss_merge.add_argument("target", help="Target session ID or exact title")
+    p_ss_merge.add_argument("peers", nargs="+", help="Peer branches to merge (SID, SID:HEAD, branch name, or title)")
+    p_ss_merge.add_argument("-m", "--message", default="", help="Merge instruction for the merge turn")
+    p_ss_merge.add_argument("--base", default=None,
+        help="0-based peer index or peer address to continue directly as the merge base")
+    p_ss_merge.add_argument("--agent", default="main", help="Agent persona ID for the merge turn (default: main)")
+    p_ss_merge.add_argument("--json", action="store_true", help="Emit JSON")
 
     p_ss_rename = sessions_sub.add_parser("rename", help="Rename a chat session")
     p_ss_rename.add_argument("session_id", help="Session id to rename")
@@ -768,6 +937,8 @@ def _add_sessions_command(sub):
 
     p_ss_del = sessions_sub.add_parser("delete", help="Permanently delete a chat session")
     p_ss_del.add_argument("session_id", help="Session id to delete")
+    p_ss_del.add_argument("--yes", "-y", action="store_true",
+        help="Delete without asking; needed where nobody can answer (a script, --json)")
     p_ss_del.add_argument("--force", action="store_true", help="Delete even if a run appears active")
     p_ss_del.add_argument("--json", action="store_true", help="Emit JSON")
 
@@ -775,6 +946,7 @@ def _add_sessions_command(sub):
     p_ss_search.add_argument("query", help="Search query string")
     p_ss_search.add_argument("--session", dest="session_id", default=None, help="Restrict search to one session id")
     p_ss_search.add_argument("--agent", dest="agent_id", default=None, help="Filter by agent id")
+    p_ss_search.add_argument("--archived", action="store_true", help="Look at the titles of archived sessions too")
     p_ss_search.add_argument("--limit", type=int, default=20, help="Maximum results per section (default: 20)")
     p_ss_search.add_argument("--json", action="store_true", help="Emit JSON")
 
@@ -797,10 +969,14 @@ def _add_sessions_command(sub):
     p_ss_settings.add_argument("--fast", choices=("on", "off"), default=None, help="Enable or disable fast service tier")
     p_ss_settings.add_argument("--json", action="store_true", help="Emit JSON")
 
-    p_ss_branches = sessions_sub.add_parser("branches", help="List, checkout, rename, delete, or fork conversation branches")
+    p_ss_branches = sessions_sub.add_parser(
+        "branches",
+        help="List, checkout, rename, delete, or fork conversation branches",
+    )
     branches_sub = p_ss_branches.add_subparsers(dest="branches_verb", metavar="verb")
     p_br_list = branches_sub.add_parser("list", help="List branches in a session")
-    p_br_list.add_argument("session_id", help="Session id")
+    p_br_list.add_argument("session_id", help="Session id or exact title")
+    p_br_list.add_argument("--archived", action="store_true", help="List archived branches instead of active ones")
     p_br_list.add_argument("--json", action="store_true", help="Emit JSON")
     p_br_co = branches_sub.add_parser("checkout", help="Move session HEAD to a message id")
     p_br_co.add_argument("session_id", help="Session id")

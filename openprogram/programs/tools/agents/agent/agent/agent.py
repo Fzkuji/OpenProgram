@@ -417,18 +417,68 @@ def _create_standalone_session(
     title: str,
     working_dir: str,
     outside_model: str | None,
+    helper_model: str | None = None,
+    spec: Any = None,
 ) -> tuple[str | None, str | None]:
     """Create a standalone managed session on ``parent_sid``'s store, returning
     ``(new_session_id, error_text)``."""
+    import copy
     import os
     import uuid as _uuid
+    from openprogram.host import sandbox as _sandbox
     from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.harnesses import HARNESS_IDS, is_harness_provider, split_ref
+    from openprogram.runtime.permissions.delegation import _rules_dict, intersect
+    from openprogram.state.store.session.branch_config import BranchConfigConflict, config_for_branch
 
     db = default_db()
     parent_row = db.get_session(parent_sid) or {}
+    try:
+        parent_cfg = config_for_branch(parent_row, parent_row.get("active_branch_id"))
+    except BranchConfigConflict:
+        parent_cfg = dict(parent_row)
+
     session_fields: dict = {}
+
     if working_dir:
-        resolved = os.path.abspath(os.path.expanduser(working_dir))
+        base_cwd: str | None = None
+        try:
+            from openprogram.state.worktree.context import current_worktree_path
+            base_cwd = current_worktree_path()
+        except Exception:
+            base_cwd = None
+        if not base_cwd:
+            base_cwd = parent_row.get("work_dir")
+        if not base_cwd and parent_row.get("project_id"):
+            try:
+                from openprogram.state.store.project import project_store as _projects
+                proj = _projects.get_project(parent_row["project_id"])
+                if proj is not None and proj.path:
+                    base_cwd = proj.path
+            except Exception:
+                base_cwd = None
+        base_cwd = base_cwd or os.getcwd()
+
+        raw_target = os.path.abspath(os.path.expanduser(working_dir))
+        resolved = os.path.realpath(raw_target)
+        parent_sb = (
+            parent_cfg.get("sandbox_enabled")
+            if parent_cfg.get("sandbox_enabled") is not None
+            else parent_row.get("sandbox_enabled")
+        )
+        with _sandbox.turn_policy(session_enabled=parent_sb):
+            read_violation = _sandbox.validate_read_path(raw_target) or _sandbox.validate_read_path(resolved)
+            if read_violation:
+                return (
+                    None,
+                    f"[agent error] working_dir {working_dir!r} is denied by sandbox read policy: {read_violation}",
+                )
+            write_violation = _sandbox.validate_write_path(resolved, cwd=base_cwd)
+            if write_violation:
+                return (
+                    None,
+                    f"[agent error] working_dir {working_dir!r} is denied by sandbox write policy: {write_violation}",
+                )
         if not os.path.isdir(resolved):
             return None, f"[agent error] working_dir {working_dir!r} does not exist or is not a directory."
         session_fields["work_dir"] = resolved
@@ -438,6 +488,51 @@ def _create_standalone_session(
         if parent_row.get("project_id"):
             session_fields["project_id"] = parent_row["project_id"]
 
+    parent_perm_mode = (
+        (parent_cfg.get("permission_state") or {}).get("mode")
+        or parent_cfg.get("permission_mode")
+    )
+    if not parent_perm_mode:
+        try:
+            from openprogram.runtime.agent.turns.request import get_turn_request
+            from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
+            live_req = get_turn_request()
+            if live_req is not None and getattr(live_req, "session_id", None) == parent_sid:
+                parent_perm_mode = getattr(current_permission_request(live_req), "permission_mode", None)
+        except Exception:
+            parent_perm_mode = None
+    parent_perm_rules = parent_cfg.get("permission_rules")
+    parent_dirs = [str(p) for p in (parent_row.get("additional_working_dirs") or ()) if str(p)]
+    parent_sandbox = parent_cfg.get("sandbox_enabled")
+    own_perms = dict(getattr(spec, "permissions", None) or {})
+    if own_perms:
+        narrowed = intersect(
+            {
+                "permission_mode": parent_perm_mode,
+                "permission_rules": parent_perm_rules,
+                "additional_working_dirs": parent_dirs,
+                "sandbox_enabled": parent_sandbox,
+            },
+            own_perms,
+        )
+    else:
+        narrowed = {
+            "permission_mode": parent_perm_mode,
+            "permission_rules": _rules_dict(parent_perm_rules) if parent_perm_rules is not None else None,
+            "additional_working_dirs": parent_dirs,
+            "sandbox_enabled": parent_sandbox,
+        }
+    if narrowed["permission_mode"]:
+        session_fields["permission_mode"] = narrowed["permission_mode"]
+    if narrowed["permission_rules"] is not None and (
+        parent_perm_rules is not None or any(k in own_perms for k in ("allow", "deny", "ask"))
+    ):
+        session_fields["permission_rules"] = copy.deepcopy(narrowed["permission_rules"])
+    if isinstance(narrowed["sandbox_enabled"], bool):
+        session_fields["sandbox_enabled"] = narrowed["sandbox_enabled"]
+    if narrowed["additional_working_dirs"] or ("additional_directories" in own_perms and parent_dirs):
+        session_fields["additional_working_dirs"] = list(narrowed["additional_working_dirs"])
+
     new_sid = f"local_{_uuid.uuid4()}"
     db.create_session(
         new_sid,
@@ -446,14 +541,47 @@ def _create_standalone_session(
         source="web",
         **session_fields,
     )
+
+    values: dict = {}
     if outside_model:
-        from openprogram.runtime.harnesses import HARNESS_IDS, split_ref
         provider, _ = split_ref(outside_model)
         if provider:
-            values: dict = {"provider_override": provider}
+            values["provider_override"] = provider
             if HARNESS_IDS.get(provider):
                 values["harness"] = HARNESS_IDS[provider]
-            db.update_branch_config(new_sid, None, values)
+    else:
+        if helper_model:
+            h_prov, h_mod = split_ref(helper_model)
+            if h_prov:
+                values["provider_override"] = h_prov
+                values["model_override"] = h_mod or None
+                if HARNESS_IDS.get(h_prov):
+                    values["harness"] = HARNESS_IDS[h_prov]
+            else:
+                if parent_cfg.get("provider_override") and not is_harness_provider(parent_cfg.get("provider_override")):
+                    values["provider_override"] = parent_cfg["provider_override"]
+                values["model_override"] = helper_model
+        else:
+            if parent_cfg.get("provider_override"):
+                values["provider_override"] = parent_cfg["provider_override"]
+            if parent_cfg.get("model_override"):
+                values["model_override"] = parent_cfg["model_override"]
+            if parent_cfg.get("harness") and is_harness_provider(parent_cfg.get("provider_override")):
+                values["harness"] = parent_cfg["harness"]
+        if parent_cfg.get("thinking_effort"):
+            values["thinking_effort"] = parent_cfg["thinking_effort"]
+
+    if narrowed["permission_mode"]:
+        values["permission_mode"] = narrowed["permission_mode"]
+    if narrowed["permission_rules"] is not None and (
+        parent_perm_rules is not None or any(k in own_perms for k in ("allow", "deny", "ask"))
+    ):
+        values["permission_rules"] = narrowed["permission_rules"]
+    if isinstance(narrowed["sandbox_enabled"], bool):
+        values["sandbox_enabled"] = narrowed["sandbox_enabled"]
+    if values:
+        db.update_branch_config(new_sid, None, values)
+
     try:
         from openprogram.runtime import interface_link
         interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
@@ -538,9 +666,11 @@ def _agent_impl(
     # batch. A fresh helper at the limit has no agent tool at all; a
     # forked one keeps it for the shared cache and is refused here.
     from openprogram.runtime.jobs.chain_budgets import (
+        current_chain_ancestors,
         current_chain_generations,
         current_chain_messages,
         max_messages,
+        set_chain_ancestors,
         set_chain_generations,
         set_chain_messages,
     )
@@ -731,6 +861,8 @@ def _agent_impl(
             title=title,
             working_dir=(working_dir or "").strip(),
             outside_model=outside,
+            helper_model=helper_model,
+            spec=spec,
         )
         if create_error or not created_sid:
             release_fanout_slot(sid, aid)
@@ -782,6 +914,12 @@ def _agent_impl(
             "(default, only your prompt), 'fork' (a copy of this "
             "conversation) or 'SID:MSG_ID' (fork off that exact node)."
         )
+
+    chain_ancestors = (
+        [*current_chain_ancestors(), sid]
+        if run_session != sid
+        else [*current_chain_ancestors()]
+    )
 
     # Isolation: the call's own value, else the Agent's, else the default
     # rule (a background helper that edits files gets its own worktree).
@@ -918,12 +1056,18 @@ def _agent_impl(
                 # On the Job too, so a card rebuilt after a crash pairs
                 # with this call (jobs/handoff.ensure_attach_placeholder).
                 tool_call_id=tool_call_id,
+                chain_ancestors=chain_ancestors or None,
                 model_override=helper_model,
             )
             if bg_tracker is not None and ret_job_id and str(ret_job_id) != str(job_id):
                 bg_tracker.execution_id = str(ret_job_id)
                 register_envelope_tracker(str(ret_job_id), bg_tracker)
             job_id = ret_job_id
+            try:
+                from openprogram.runtime.conversation.peer_agents.dispatch import hold_for_relay
+                hold_for_relay(job_id)
+            except Exception:
+                _log.debug("relay hold for background agent %s skipped", job_id, exc_info=True)
         except Exception as e:  # noqa: BLE001
             if bg_tracker is not None:
                 bg_tracker.mark_finished()
@@ -1007,6 +1151,7 @@ def _agent_impl(
         _chain_tokens = [
             set_chain_messages(messages + 1),
             set_chain_generations(generations + 1),
+            set_chain_ancestors(chain_ancestors),
         ]
         try:
             caller_org = (
@@ -1057,6 +1202,7 @@ def _agent_impl(
                     job_id=isolated_job_id,
                     worktree_id=worktree.id if worktree is not None else None,
                     tool_call_id=_tool_call_id,
+                    chain_ancestors=chain_ancestors or None,
                     model_override=helper_model,
                 )
         finally:

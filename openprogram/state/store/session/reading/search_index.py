@@ -54,6 +54,8 @@ _WORD_OR_CJK_RE = re.compile(
     r"|[A-Za-z0-9]+"
 )
 _REGEX_META_RE = re.compile(r"[.*+?^${}()|\[\]\\]")
+_QUANT_BRACE_RE = re.compile(r"\{(\d+)(?:,(\d*))?\}[?+]?")
+_META_ESCAPE_CHARS = frozenset("dDwWsSbBAZ1234567890nrtfvaxuUNpP")
 
 
 def tokenize_for_fts(text: str) -> str:
@@ -92,6 +94,253 @@ def build_fts_query(query: str) -> tuple[Optional[str], bool]:
     if not parts:
         return None, False
     return " ".join(parts), False
+
+
+def _skip_char_class(pattern: str, start: int) -> int:
+    """Return index just past ``[...]`` starting at ``pattern[start] == '['``."""
+    n = len(pattern)
+    i = start + 1
+    if i < n and pattern[i] == "^":
+        i += 1
+    if i < n and pattern[i] == "]":
+        i += 1
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "]":
+            return i + 1
+        i += 1
+    return n
+
+
+def _find_group_end(pattern: str, start: int) -> int:
+    """Return index of matching ``)`` for ``pattern[start] == '('``, or ``-1``."""
+    n = len(pattern)
+    depth = 0
+    i = start
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            i = _skip_char_class(pattern, i)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _split_top_level_alternation(pattern: str) -> list[str]:
+    """Split ``pattern`` on top-level ``|`` outside ``[...]`` and ``(...)``."""
+    branches: list[str] = []
+    n = len(pattern)
+    depth = 0
+    last = 0
+    i = 0
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            i = _skip_char_class(pattern, i)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            branches.append(pattern[last:i])
+            last = i + 1
+        i += 1
+    if branches:
+        branches.append(pattern[last:])
+    return branches
+
+
+def _consume_following_quantifier(pattern: str, pos: int) -> tuple[bool, int]:
+    """Inspect quantifier at ``pattern[pos:]``; return ``(makes_optional, next_pos)``."""
+    n = len(pattern)
+    if pos >= n:
+        return False, pos
+    ch = pattern[pos]
+    if ch in ("?", "*"):
+        nxt = pos + 1
+        if nxt < n and pattern[nxt] in ("?", "+"):
+            nxt += 1
+        return True, nxt
+    if ch == "+":
+        nxt = pos + 1
+        if nxt < n and pattern[nxt] in ("?", "+"):
+            nxt += 1
+        return False, nxt
+    if ch == "{":
+        m = _QUANT_BRACE_RE.match(pattern, pos)
+        if m:
+            return int(m.group(1)) == 0, m.end()
+    return False, pos
+
+
+def extract_regex_fts_literals(query: str) -> tuple[Optional[str], list[str]]:
+    """Extract FTS5 token pre-filter expression and required lowercase substrings from a regex/punctuation query.
+
+    For filename and symbol queries like ``runner.py``, ``foo()``, or ``def\\s+run_foreground``,
+    returns an FTS5 ``MATCH`` expression over alphanumeric literals (length >= 2) and CJK runs so
+    SQLite narrows candidates via the FTS5 B-tree before exact regex verification.
+    """
+    q = (query or "").strip()
+    if not q:
+        return None, []
+
+    try:
+        re.compile(q, re.IGNORECASE)
+    except re.error:
+        # compile_matcher falls back to re.escape(q): every token in q is literal.
+        fts_parts: list[str] = []
+        subs: list[str] = []
+        for m in _WORD_OR_CJK_RE.finditer(q):
+            tok = m.group(0)
+            if _CJK_RUN_RE.fullmatch(tok):
+                fts_parts.append(_fts_quote(" ".join(tok)))
+                subs.append(tok)
+            elif tok.isalnum() and len(tok) >= 2:
+                low = tok.lower()
+                fts_parts.append(f"{_fts_quote(low)}*")
+                subs.append(low)
+        return (" ".join(fts_parts) if fts_parts else None), list(dict.fromkeys(subs))
+
+    # Skip pre-filtering when negative assertions or verbose flag are present.
+    if "(?!" in q or "(?<!" in q or re.search(r"\(\?[aiLmsux]*x", q):
+        return None, []
+
+    top_branches = _split_top_level_alternation(q)
+    if len(top_branches) > 1:
+        branch_exprs: list[str] = []
+        for branch in top_branches:
+            b_expr, _ = extract_regex_fts_literals(branch)
+            if not b_expr:
+                return None, []
+            branch_exprs.append(f"({b_expr})")
+        return " OR ".join(branch_exprs), []
+
+    fts_parts = []
+    subs = []
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if not buf:
+            return
+        segment = "".join(buf)
+        buf.clear()
+        for m in _WORD_OR_CJK_RE.finditer(segment):
+            tok = m.group(0)
+            if _CJK_RUN_RE.fullmatch(tok):
+                fts_parts.append(_fts_quote(" ".join(tok)))
+                subs.append(tok)
+            elif tok.isalnum() and len(tok) >= 2:
+                low = tok.lower()
+                fts_parts.append(f"{_fts_quote(low)}*")
+                subs.append(low)
+
+    i = 0
+    n = len(q)
+    while i < n:
+        ch = q[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                _flush()
+                break
+            esc = q[i + 1]
+            nxt = i + 2
+            if esc in _META_ESCAPE_CHARS:
+                _flush()
+                if esc == "x" and nxt + 2 <= n:
+                    nxt += 2
+                elif esc == "u" and nxt + 4 <= n:
+                    nxt += 4
+                elif esc == "U" and nxt + 8 <= n:
+                    nxt += 8
+                elif esc in ("N", "p", "P") and nxt < n and q[nxt] == "{":
+                    brace_end = q.find("}", nxt + 1)
+                    nxt = n if brace_end == -1 else brace_end + 1
+                _, nxt = _consume_following_quantifier(q, nxt)
+                i = nxt
+                continue
+            is_opt, after_q = _consume_following_quantifier(q, nxt)
+            if is_opt:
+                _flush()
+                i = after_q
+                continue
+            if esc.isalnum() or _CJK_CHAR_RE.fullmatch(esc):
+                buf.append(esc)
+                if after_q > nxt:
+                    _flush()
+            else:
+                _flush()
+            i = after_q
+            continue
+
+        if ch == "[":
+            _flush()
+            end_cls = _skip_char_class(q, i)
+            _, i = _consume_following_quantifier(q, end_cls)
+            continue
+
+        if ch == "(":
+            _flush()
+            end_grp = _find_group_end(q, i)
+            if end_grp == -1:
+                break
+            is_opt, after_grp = _consume_following_quantifier(q, end_grp + 1)
+            if not is_opt:
+                inner = q[i + 1 : end_grp]
+                if inner.startswith("?P<"):
+                    gt = inner.find(">")
+                    inner = inner[gt + 1 :] if gt != -1 else ""
+                elif inner.startswith(("?:", "?=", "?<=")):
+                    inner = inner[3:] if inner.startswith("?<=") else inner[2:]
+                elif inner.startswith("?"):
+                    # Inline flags or conditional groups: skip inner extraction.
+                    inner = ""
+                if inner:
+                    g_expr, g_subs = extract_regex_fts_literals(inner)
+                    if g_expr:
+                        fts_parts.append(f"({g_expr})" if " OR " in g_expr else g_expr)
+                    subs.extend(g_subs)
+            i = after_grp
+            continue
+
+        if not (ch.isalnum() or _CJK_CHAR_RE.fullmatch(ch)):
+            if ch in (".", "^", "$"):
+                _flush()
+                _, i = _consume_following_quantifier(q, i + 1)
+                continue
+            _flush()
+            i += 1
+            continue
+
+        is_opt, after_q = _consume_following_quantifier(q, i + 1)
+        if is_opt:
+            _flush()
+            i = after_q
+            continue
+        buf.append(ch)
+        if after_q > i + 1:
+            _flush()
+        i = after_q
+
+    _flush()
+    dedup_parts = list(dict.fromkeys(fts_parts))
+    dedup_subs = list(dict.fromkeys(subs))
+    return (" ".join(dedup_parts) if dedup_parts else None), dedup_subs
 
 
 def compile_matcher(query: str) -> re.Pattern[str]:
@@ -148,6 +397,7 @@ class SessionSearchIndex:
         self.db_path = Path(db_path)
         self._lock = threading.RLock()
         self._conn: Optional[Any] = None
+        self._ephemeral_conn: Optional[sqlite3.Connection] = None
         self._rel: Optional[Any] = None
         self._atexit_registered = False
 
@@ -200,7 +450,19 @@ class SessionSearchIndex:
             return rel
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = self._open_and_init()
+        conn, is_ephemeral = self._open_and_init_with_status()
+        if is_ephemeral:
+            # Never permanently cache a transient :memory: fallback in self._conn;
+            # leave self._conn as None so subsequent calls retry opening self.db_path.
+            if self._ephemeral_conn is not None and self._ephemeral_conn is not conn:
+                with contextlib.suppress(Exception):
+                    self._ephemeral_conn.close()
+            self._ephemeral_conn = conn
+            return conn
+        if self._ephemeral_conn is not None:
+            with contextlib.suppress(Exception):
+                self._ephemeral_conn.close()
+            self._ephemeral_conn = None
         self._conn = conn
         if not self._atexit_registered:
             self._atexit_registered = True
@@ -215,6 +477,10 @@ class SessionSearchIndex:
         return conn
 
     def _open_and_init(self) -> sqlite3.Connection:
+        conn, _is_ephemeral = self._open_and_init_with_status()
+        return conn
+
+    def _open_and_init_with_status(self) -> tuple[sqlite3.Connection, bool]:
         def _is_corruption(err: BaseException) -> bool:
             msg = str(err).lower()
             return any(tok in msg for tok in (
@@ -235,7 +501,7 @@ class SessionSearchIndex:
                 conn.execute("PRAGMA busy_timeout=15000")
                 conn.execute("PRAGMA temp_store=MEMORY")
                 self._ensure_schema(conn)
-                return conn
+                return conn, False
             except sqlite3.OperationalError as exc:
                 if conn is not None:
                     try:
@@ -246,8 +512,8 @@ class SessionSearchIndex:
                     self._unlink_db_files()
                     if not self.db_path.exists():
                         continue
-                _log.warning("search index %s locked or busy (%s); using in-memory fallback", self.db_path, exc)
-                return self._open_memory_fallback()
+                _log.warning("search index %s locked or busy (%s); using temporary in-memory fallback", self.db_path, exc)
+                return self._open_memory_fallback(), True
             except sqlite3.DatabaseError as exc:
                 if conn is not None:
                     try:
@@ -257,14 +523,14 @@ class SessionSearchIndex:
                 if attempt == 0 and (_is_corruption(exc) or not isinstance(exc, sqlite3.OperationalError)):
                     self._unlink_db_files()
                     # On Windows another process/antivirus may keep the DB locked;
-                    # fall back to an in-memory index instead of failing queries.
+                    # fall back to a temporary in-memory index instead of failing queries.
                     if self.db_path.exists():
-                        _log.warning("search index %s locked on rebuild; using in-memory fallback", self.db_path)
-                        return self._open_memory_fallback()
+                        _log.warning("search index %s locked on rebuild; using temporary in-memory fallback", self.db_path)
+                        return self._open_memory_fallback(), True
                     continue
-                _log.warning("search index %s unrecoverable; using in-memory fallback", self.db_path)
-                return self._open_memory_fallback()
-        return self._open_memory_fallback()
+                _log.warning("search index %s unrecoverable; using temporary in-memory fallback", self.db_path)
+                return self._open_memory_fallback(), True
+        return self._open_memory_fallback(), True
 
     def _unlink_db_files(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -344,6 +610,10 @@ class SessionSearchIndex:
 
     def close(self) -> None:
         with self._lock:
+            if self._ephemeral_conn is not None:
+                with contextlib.suppress(Exception):
+                    self._ephemeral_conn.close()
+                self._ephemeral_conn = None
             if self._conn is not None:
                 try:
                     self._conn.close()
@@ -526,19 +796,34 @@ class SessionSearchIndex:
             return []
 
         fts_expr, is_regex = build_fts_query(q)
+        regex_fts_expr: Optional[str] = None
+        regex_substrings: list[str] = []
+        if fts_expr is None and is_regex:
+            regex_fts_expr, regex_substrings = extract_regex_fts_literals(q)
+        active_fts_expr = fts_expr or regex_fts_expr
         matcher = compile_matcher(q)
-        sess_cache: dict[str, dict[str, Any]] = {}
+        sess_cache: dict[str, Optional[dict[str, Any]]] = {}
 
-        def _sess(sid: str) -> dict[str, Any]:
+        def _sess(sid: str) -> Optional[dict[str, Any]]:
             if sid not in sess_cache:
-                sess_cache[sid] = store.get_session(sid) or {}
+                meta: Optional[dict[str, Any]] = None
+                if hasattr(store, "listed_session"):
+                    meta = store.listed_session(sid)
+                if meta is None:
+                    if hasattr(store, "get_session_meta"):
+                        meta = store.get_session_meta(sid)
+                    else:
+                        meta = store.get_session(sid)
+                sess_cache[sid] = meta
             return sess_cache[sid]
 
         def _row_matches(sid: str, content: str) -> Optional[dict[str, Any]]:
-            sess = _sess(sid)
-            if agent_id is not None and sess.get("agent_id") != agent_id:
-                return None
             if not matcher.search(content):
+                return None
+            sess = _sess(sid)
+            if sess is None:
+                return None
+            if agent_id is not None and sess.get("agent_id") != agent_id:
                 return None
             return sess
 
@@ -549,17 +834,24 @@ class SessionSearchIndex:
 
         with self._lock:
             conn = self._connect()
-            if fts_expr:
+            if active_fts_expr:
                 if self._rel is not None:
-                    pg_terms = tokenize_for_fts(q) or q
-                    sql = (
-                        "SELECT session_id, message_id, role, timestamp, content "
-                        "FROM messages_meta "
-                        "WHERE to_tsvector('simple', tokens) @@ plainto_tsquery('simple', ?) "
-                        + ("AND session_id = ? " if session_id else "")
-                        + "ORDER BY timestamp DESC LIMIT ?"
-                    )
-                    params: tuple[Any, ...] = (pg_terms, session_id, sql_cap) if session_id else (pg_terms, sql_cap)
+                    pg_source = " ".join(regex_substrings) if (is_regex and regex_substrings) else q
+                    pg_terms = tokenize_for_fts(pg_source) or pg_source
+                    if not is_regex or regex_substrings:
+                        sql = (
+                            "SELECT session_id, message_id, role, timestamp, content "
+                            "FROM messages_meta "
+                            "WHERE to_tsvector('simple', tokens) @@ plainto_tsquery('simple', ?) "
+                            + ("AND session_id = ? " if session_id else "")
+                            + "ORDER BY timestamp DESC LIMIT ?"
+                        )
+                        params: tuple[Any, ...] = (
+                            (pg_terms, session_id, sql_cap) if session_id else (pg_terms, sql_cap)
+                        )
+                    else:
+                        sql = ""
+                        params = ()
                 else:
                     sql = (
                         "SELECT m.session_id, m.message_id, m.role, m.timestamp, m.content "
@@ -569,81 +861,106 @@ class SessionSearchIndex:
                         + ("AND m.session_id = ? " if session_id else "")
                         + "ORDER BY m.timestamp DESC LIMIT ?"
                     )
-                    params = (fts_expr, session_id, sql_cap) if session_id else (fts_expr, sql_cap)
-                try:
-                    rows = conn.execute(sql, params).fetchall()
-                except Exception:
-                    rows = []
-                for row in rows:
-                    sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
-                    sess = _row_matches(sid, content)
-                    if sess is None:
-                        continue
-                    seen_pairs.add((sid, mid))
-                    hits.append({
-                        "id": mid,
-                        "session_id": sid,
-                        "role": role,
-                        "content": content,
-                        "timestamp": ts,
-                        "session_title": sess.get("title") or "",
-                        "session_source": sess.get("source") or "",
-                        "session_agent_id": sess.get("agent_id") or "",
-                    })
-                    if len(hits) >= limit:
-                        return hits
-
-            # Fallback inside DB for regex queries, punctuation-only queries,
-            # or mid-word Latin substrings (e.g. "banji" in "doubanjiang") when
-            # FTS returned no hits.
-            if not hits:
-                if is_regex:
-                    sql_scan = (
-                        "SELECT session_id, message_id, role, timestamp, content "
-                        "FROM messages_meta "
-                        + ("WHERE session_id = ? " if session_id else "")
-                        + "ORDER BY timestamp DESC"
-                    )
-                    scan_params: tuple[Any, ...] = (session_id,) if session_id else ()
-                else:
-                    q_low = q.lower()
-                    substr_pred = "POSITION(? IN lower(content)) > 0 " if self._rel is not None else "instr(lower(content), ?) > 0 "
-                    sql_scan = (
-                        "SELECT session_id, message_id, role, timestamp, content "
-                        "FROM messages_meta "
-                        f"WHERE {substr_pred}"
-                        + ("AND session_id = ? " if session_id else "")
-                        + "ORDER BY timestamp DESC LIMIT ?"
-                    )
-                    scan_params = (
-                        (q_low, session_id, sql_cap)
+                    params = (
+                        (active_fts_expr, session_id, sql_cap)
                         if session_id
-                        else (q_low, sql_cap)
+                        else (active_fts_expr, sql_cap)
                     )
+                if sql:
+                    try:
+                        cur = conn.execute(sql, params)
+                        while True:
+                            batch = cur.fetchmany(128) if hasattr(cur, "fetchmany") else cur.fetchall()
+                            if not batch:
+                                break
+                            for row in batch:
+                                sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
+                                sess = _row_matches(sid, content)
+                                if sess is None:
+                                    continue
+                                seen_pairs.add((sid, mid))
+                                hits.append({
+                                    "id": mid,
+                                    "session_id": sid,
+                                    "role": role,
+                                    "content": content,
+                                    "timestamp": ts,
+                                    "session_title": sess.get("title") or "",
+                                    "session_source": sess.get("source") or "",
+                                    "session_agent_id": sess.get("agent_id") or "",
+                                })
+                                if len(hits) >= limit:
+                                    return hits
+                            if not hasattr(cur, "fetchmany"):
+                                break
+                    except Exception:
+                        _log.debug("search index FTS query failed", exc_info=True)
+
+            # Fallback inside DB for pure regex queries without token literals,
+            # punctuation-only queries, or mid-word Latin substrings (e.g. "banji"
+            # in "doubanjiang") when FTS returned no hits — pushing required
+            # substring predicates into SQLite/Postgres and streaming cursor batches
+            # rather than materializing the whole table via .fetchall().
+            if not hits:
+                where_clauses: list[str] = []
+                scan_args: list[Any] = []
+                substr_fn = (
+                    "POSITION(? IN lower(content)) > 0"
+                    if self._rel is not None
+                    else "instr(lower(content), ?) > 0"
+                )
+                if is_regex:
+                    for sub in regex_substrings:
+                        where_clauses.append(substr_fn)
+                        scan_args.append(sub.lower())
+                else:
+                    where_clauses.append(substr_fn)
+                    scan_args.append(q.lower())
+                if session_id:
+                    where_clauses.append("session_id = ?")
+                    scan_args.append(session_id)
+                where_sql = ("WHERE " + " AND ".join(where_clauses) + " ") if where_clauses else ""
+                use_limit = not is_regex or bool(regex_substrings)
+                limit_sql = "LIMIT ?" if use_limit else ""
+                if use_limit:
+                    scan_args.append(sql_cap)
+                sql_scan = (
+                    "SELECT session_id, message_id, role, timestamp, content "
+                    "FROM messages_meta "
+                    + where_sql
+                    + "ORDER BY timestamp DESC"
+                    + (f" {limit_sql}" if limit_sql else "")
+                )
                 try:
-                    cur = conn.execute(sql_scan, scan_params).fetchall()
-                    for row in cur:
-                        sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
-                        if (sid, mid) in seen_pairs:
-                            continue
-                        sess = _row_matches(sid, content)
-                        if sess is None:
-                            continue
-                        seen_pairs.add((sid, mid))
-                        hits.append({
-                            "id": mid,
-                            "session_id": sid,
-                            "role": role,
-                            "content": content,
-                            "timestamp": ts,
-                            "session_title": sess.get("title") or "",
-                            "session_source": sess.get("source") or "",
-                            "session_agent_id": sess.get("agent_id") or "",
-                        })
-                        if len(hits) >= limit:
+                    cur = conn.execute(sql_scan, tuple(scan_args))
+                    while True:
+                        batch = cur.fetchmany(128) if hasattr(cur, "fetchmany") else cur.fetchall()
+                        if not batch:
+                            break
+                        for row in batch:
+                            sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
+                            if (sid, mid) in seen_pairs:
+                                continue
+                            sess = _row_matches(sid, content)
+                            if sess is None:
+                                continue
+                            seen_pairs.add((sid, mid))
+                            hits.append({
+                                "id": mid,
+                                "session_id": sid,
+                                "role": role,
+                                "content": content,
+                                "timestamp": ts,
+                                "session_title": sess.get("title") or "",
+                                "session_source": sess.get("source") or "",
+                                "session_agent_id": sess.get("agent_id") or "",
+                            })
+                            if len(hits) >= limit:
+                                break
+                        if len(hits) >= limit or not hasattr(cur, "fetchmany"):
                             break
                 except Exception:
-                    _log.debug("search index close failed", exc_info=True)
+                    _log.debug("search index fallback scan failed", exc_info=True)
 
         hits.sort(key=lambda node: _time_of(node.get("timestamp")), reverse=True)
         return hits[:limit]

@@ -65,15 +65,15 @@ def test_cli_archive_goes_through_a_running_worker(store, capsys, monkeypatch) -
     [("active", ["alpha"]), ("archived", ["beta"]), ("all", ["beta", "alpha"])],
 )
 def test_cli_list_scopes(store, capsys, scope, expected) -> None:
-    from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_chat_sessions
+    from openprogram.interfaces.cli.commands.conversations.listing import _cmd_chat_sessions
 
     store.set_archived("beta", True)
     _cmd_chat_sessions(scope)
 
     out = capsys.readouterr().out
-    listed = [line.split()[0] for line in out.splitlines()
-              if line.startswith("  ")]
-    assert listed == expected
+    # Piped: one conversation per line, its short id last.
+    listed = [line.split()[-1] for line in out.splitlines()]
+    assert listed == [sid[:4] for sid in expected]
 
 
 def test_cli_parser_exposes_archive_verbs() -> None:

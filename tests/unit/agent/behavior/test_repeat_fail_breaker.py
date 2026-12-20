@@ -88,6 +88,19 @@ def test_changed_args_are_not_tripped():
     assert third.content[0].text == "nope"
 
 
+def test_a_computer_use_wait_lets_a_busy_application_be_asked_again():
+    from openprogram.runtime.agent.loop.failure_policy import clear_after_wait, repeat_key
+
+    look = repeat_key("computer_use", {"action": "screenshot", "app": "Notes"})
+    other = repeat_key("bash", {"command": "false"})
+    failures = {look: 2, other: 2}
+    clear_after_wait(failures, "computer_use", {"action": "click"})
+    clear_after_wait(failures, "bash", {"action": "wait"})
+    assert failures == {look: 2, other: 2}
+    clear_after_wait(failures, "computer_use", {"action": "wait", "seconds": 5})
+    assert failures == {other: 2}
+
+
 def test_many_distinct_failures_keep_safe_point_payload_valid():
     from openprogram.runtime.execution.admission_input.runtime_contract import MAX_AGENT_REPEAT_FAILURES
 

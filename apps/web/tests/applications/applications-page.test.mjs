@@ -91,9 +91,11 @@ test("ONLYOFFICE and Workflow Recording open their own windows", () => {
 
 test("the Launchpad tile art is the application icon", () => {
   assert.equal(artFor("browser"), "browser");
+  assert.equal(artFor("live-control"), "live-control");
   assert.equal(artFor("file-pdf"), "pdf");
   assert.equal(artFor(undefined), "generic");
   assert.equal(toneFor("globe", "x"), "blue");
+  assert.equal(toneFor("live-control", "live_control"), "teal");
   // A package without a glyph takes a tone hashed from its name, always the same one.
   assert.equal(toneFor(undefined, "text_rewriting"), toneFor(undefined, "text_rewriting"));
 });
@@ -162,4 +164,35 @@ test("the Applications page lists every application with Open, a switch and a me
     assert.equal(host.querySelector("#application-directory"), null);
     assert.ok([...host.querySelectorAll("button")].some(button => button.textContent === "Install…"));
   } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+test("Live Control shows an Open action on macOS desktop and opens the floating HUD", async () => {
+  const openedBars = [];
+  window.openprogramDesktop = { liveControl: { openBar: async () => { openedBars.push("live"); return true; } } };
+  const liveControlRow = {
+    id: "live_control",
+    enabled: true,
+    loaded: true,
+    entries: [],
+    title: "Live Control",
+    description: "Stream your screen and voice.",
+    icon: "live-control",
+  };
+  Object.assign(globalThis, { calls: [], tabs: [], launched: [], pushed: [], applicationList: { loaded: true, applications: [], builtin: [liveControlRow] } });
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(ApplicationsPage)));
+    await settle();
+    const row = host.querySelector('[role="group"][aria-label="Live Control"]');
+    assert.ok(row);
+    const openBtn = [...row.querySelectorAll("button")].find(button => button.textContent === "Open");
+    assert.ok(openBtn, "Open button rendered for Live Control when desktop bridge is present");
+    await click(openBtn);
+    assert.deepEqual(openedBars, ["live"]);
+  } finally {
+    delete window.openprogramDesktop;
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

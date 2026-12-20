@@ -106,17 +106,21 @@ def normalize_key(chord: str, modifiers_only: bool = False) -> str:
 
 
 def playwright(chord: str) -> str:
-    """Our spelling as Playwright's: ``ctrl+shift+Tab`` is ``Control+Shift+Tab``."""
+    """Our spelling as Playwright's: ``ctrl+shift+Tab`` is ``Control+Shift+Tab``, ``super+z`` is ``Meta+z``."""
     parts = _parts(chord)
     names = [_PLAYWRIGHT.get(part, part) for part in parts]
-    if len(names) > 1 and len(names[-1]) == 1:
-        names[-1] = names[-1].upper() if names[-1].isalpha() else names[-1]
     return "+".join(names)
+
+
+def is_mac_system(system: str | None) -> bool:
+    """Whether ``system`` names a macOS / Darwin guest or host."""
+    lowered = (system or "").strip().lower()
+    return "darwin" in lowered or "mac" in lowered
 
 
 def pyautogui(chord: str, system: str = "") -> list[str]:
     """Our spelling as the key list pyautogui's ``hotkey`` takes."""
-    command = "command" if system.lower() in ("darwin", "macos") else "win"
+    command = "command" if is_mac_system(system) else "win"
     names = []
     for part in _parts(chord):
         if part == "super":
@@ -126,4 +130,4 @@ def pyautogui(chord: str, system: str = "") -> list[str]:
     return names
 
 
-__all__ = ["chord_of", "normalize_key", "playwright", "pyautogui"]
+__all__ = ["chord_of", "is_mac_system", "normalize_key", "playwright", "pyautogui"]

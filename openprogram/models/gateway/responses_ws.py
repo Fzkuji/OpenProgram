@@ -69,13 +69,15 @@ Relay = Callable[[dict[str, Any]], Awaitable[Any]]
 async def _sse_data(chunks: Any) -> Any:
     """The ``data`` of each server-sent event in a stream of byte chunks."""
     buffer = b""
-    async for chunk in chunks:
-        buffer += chunk.replace(b"\r\n", b"\n")
-        while b"\n\n" in buffer:
-            event, buffer = buffer.split(b"\n\n", 1)
-            lines = [line[5:].lstrip(b" ") for line in event.split(b"\n") if line.startswith(b"data:")]
-            if lines:
-                yield b"\n".join(lines).decode("utf-8", "replace")
+    cm = contextlib.aclosing(chunks) if hasattr(chunks, "aclose") else contextlib.nullcontext(chunks)
+    async with cm as chunk_stream:
+        async for chunk in chunk_stream:
+            buffer += chunk.replace(b"\r\n", b"\n")
+            while b"\n\n" in buffer:
+                event, buffer = buffer.split(b"\n\n", 1)
+                lines = [line[5:].lstrip(b" ") for line in event.split(b"\n") if line.startswith(b"data:")]
+                if lines:
+                    yield b"\n".join(lines).decode("utf-8", "replace")
     lines = [line[5:].lstrip(b" ") for line in buffer.split(b"\n") if line.startswith(b"data:")]
     if lines:
         yield b"\n".join(lines).decode("utf-8", "replace")
@@ -144,7 +146,13 @@ class ResponsesSocket:
             await self.send(_gateway_error_frame(error))
             return
         if upstream.status >= 400:
-            data = b"".join([chunk async for chunk in upstream.body])
+            err_cm = (
+                contextlib.aclosing(upstream.body)
+                if hasattr(upstream.body, "aclose")
+                else contextlib.nullcontext(upstream.body)
+            )
+            async with err_cm as err_body:
+                data = b"".join([chunk async for chunk in err_body])
             try:
                 detail = json.loads(data)
             except ValueError:
@@ -158,21 +166,22 @@ class ResponsesSocket:
                 "param": error.get("param")}}, ensure_ascii=False))
             return
         response_id, output = None, None
-        async for data in _sse_data(upstream.body):
-            if data == "[DONE]":
-                continue
-            try:
-                event = json.loads(data)
-            except ValueError:
-                continue
-            kind = event.get("type") if isinstance(event, dict) else None
-            if kind == "response.created":
-                response_id = (event.get("response") or {}).get("id")
-                if response_id:
-                    self.ids.append(response_id)
-            elif kind in ("response.completed", "response.incomplete"):
-                output = (event.get("response") or {}).get("output") or []
-            await self.send(data)
+        async with contextlib.aclosing(_sse_data(upstream.body)) as sse_stream:
+            async for data in sse_stream:
+                if data == "[DONE]":
+                    continue
+                try:
+                    event = json.loads(data)
+                except ValueError:
+                    continue
+                kind = event.get("type") if isinstance(event, dict) else None
+                if kind == "response.created":
+                    response_id = (event.get("response") or {}).get("id")
+                    if response_id:
+                        self.ids.append(response_id)
+                elif kind in ("response.completed", "response.incomplete"):
+                    output = (event.get("response") or {}).get("output") or []
+                await self.send(data)
         if response_id and output is not None:
             self.keep(response_id, body["input"] + output)
 
@@ -192,19 +201,25 @@ class ResponsesSocket:
             await self.send(_gateway_error_frame(error))
             return
         response_id, output = None, None
-        async for chunk in responses.stream_events(call, parsed):
-            text = chunk.decode("utf-8")
-            data = next((line[6:] for line in text.split("\n") if line.startswith("data: ")), None)
-            if data is None:
-                continue
-            event = json.loads(data)
-            kind = event.get("type")
-            if kind == "response.created":
-                response_id = event["response"]["id"]
-                self.ids.append(response_id)
-            elif kind in ("response.completed", "response.incomplete"):
-                output = event["response"].get("output") or []
-            await self.send(data)
+        try:
+            async with contextlib.aclosing(responses.stream_events(call, parsed)) as event_chunks:
+                async for chunk in event_chunks:
+                    text = chunk.decode("utf-8")
+                    data = next((line[6:] for line in text.split("\n") if line.startswith("data: ")), None)
+                    if data is None:
+                        continue
+                    event = json.loads(data)
+                    kind = event.get("type")
+                    if kind == "response.created":
+                        response_id = event["response"]["id"]
+                        self.ids.append(response_id)
+                    elif kind in ("response.completed", "response.incomplete"):
+                        output = event["response"].get("output") or []
+                    await self.send(data)
+        finally:
+            close_call = getattr(call, "close", None)
+            if callable(close_call):
+                await close_call()
         if response_id and output is not None:
             self.keep(response_id, body["input"] + output)
 

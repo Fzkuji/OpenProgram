@@ -495,6 +495,35 @@ def _note(machine, ok: bool, message: str = "") -> None:
     note(machine, ok, message)
 
 
+def _note_host(machine, told: Any) -> None:
+    """Keep the other computer's own name and system, and show them everywhere at once. A name the user typed
+    stays; a Worker that does not say them yet is asked for its system."""
+    from openprogram.host.machines import note_host
+    from openprogram.host.machines.peer import credential, named_by_address, system_of
+    from openprogram.host.machines.status import changed
+
+    told = told if isinstance(told, dict) else {}
+    name = str(told.get("name") or "").strip()[:64] if named_by_address(machine) else ""
+    system = str(told.get("system") or "") or machine.system or system_of(route_of(machine.id), credential(machine)[1])
+    if note_host(machine.id, name=name, system=system):
+        changed()
+
+
+def _name_by_address(machine_id: str) -> None:
+    """A computer paired before its name was cut from its address still has the whole label
+    (``openprogram-omen``), or a piece of a number: name it as one paired now is."""
+    from openprogram.host.machines import note_host
+    from openprogram.host.machines.peer import computer_name, named_by_address, routes_of
+    from openprogram.host.machines.status import changed
+
+    machine = _machine(machine_id)
+    if machine is None or not named_by_address(machine):
+        return
+    if machine.name.startswith("openprogram-") or machine.name.isdigit():
+        if note_host(machine_id, name=computer_name(routes_of(machine.connection.settings))):
+            changed()
+
+
 async def _session(machine_id: str, socket) -> None:
     """Read one connection until it closes: lists in, change notices answered with a new ask."""
     from openprogram.interfaces.server.handshake import REMOTE_CAPABILITY
@@ -572,6 +601,8 @@ async def _session(machine_id: str, socket) -> None:
                 reconcile = asyncio.create_task(reconcile_lists())
                 if machine is not None:
                     _note(machine, True, route_of(machine_id))
+                    run_in_background(asyncio.to_thread(_note_host, machine, (frame.get("server") or {}).get("host")),
+                                      what="keeping a remote machine's name")
                 await ask()
             elif not ready:
                 continue
@@ -647,6 +678,7 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
     import random
     from openprogram.host.machines.peer import credential
 
+    await asyncio.to_thread(_name_by_address, machine_id)
     retry_attempt = 0
     while not stop.is_set():
         machine = _machine(machine_id)

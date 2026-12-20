@@ -447,6 +447,18 @@ SETTINGS: list[SettingSpec] = [
              "default; changes apply on the next server start.",
     ),
     SettingSpec(
+        key="mcp_server.live_control",
+        path=("mcp_server", "live_control"),
+        group="MCP server",
+        label="Allow local MCP clients to request Live Control",
+        label_zh="允许本机 MCP 客户端请求实时控制",
+        widget="toggle",
+        apply=APPLY_LIVE,
+        default=False,
+        help="When enabled, local loopback HTTP MCP clients can inspect Live Control status, draw 5-second screen annotations (max 20/min), and submit plain-text task requests that require physical approval on the Live Control bar. Off by default; never exposed over stdio or non-loopback connections.",
+        help_zh="开启后，本机回环 HTTP MCP 客户端可查看实时控制状态、绘制 5 秒自动消失的屏幕标注（每分钟最多 20 次），并提交纯文本任务请求（须在悬浮条上经本人物理点击批准）。默认关闭，绝不通过 stdio 或非本机连接开放。",
+    ),
+    SettingSpec(
         key="security.outbound_url",
         path=("security", "outbound_url"),
         group="Security",
@@ -495,6 +507,28 @@ SETTINGS: list[SettingSpec] = [
              "whisper-large-v3-turbo (Groq), large-v3-turbo-q5_0 (local). Applies only when an engine is chosen.",
     ),
     SettingSpec(
+        key="live_control.voice_model", path=("live_control", "voice_model"),
+        group="Voice", label="Live Control voice model", widget="enum",
+        label_zh="实时控制语音模型",
+        apply=APPLY_LIVE, default="auto",
+        choices=lambda: ["auto", "openai/gpt-realtime-2.1", "google/gemini-live-1", "cascaded"],
+        choice_labels={
+            "auto": ("Auto (prefer OpenAI Realtime)", "自动（优先 OpenAI 实时语音）"),
+            "openai/gpt-realtime-2.1": ("OpenAI Realtime (gpt-realtime-2.1)", "OpenAI 实时语音 (gpt-realtime-2.1)"),
+            "google/gemini-live-1": ("Google Gemini Live (Unverified)", "Google Gemini 实时语音（未验证）"),
+            "cascaded": ("Turn-by-turn transcription", "逐句转写"),
+        },
+        help="Voice model for the Live Control bar. `auto` selects `openai/gpt-realtime-2.1` when an OpenAI API key "
+             "is configured, otherwise falls back to turn-by-turn transcription (`google/gemini-live-1` is currently "
+             "unverified and not selected by default unless verified or explicitly chosen). Note: on Google's free "
+             "tier, audio and screen frames sent to Gemini may be used by Google to improve its products. `cascaded` "
+             "always uses turn-by-turn transcription.",
+        help_zh="实时控制悬浮条使用的语音模型。`auto` 在配置了 OpenAI API 密钥时优先选择 "
+                "`openai/gpt-realtime-2.1`，否则回退到逐句转写（`google/gemini-live-1` 目前未验证，不会作为默认选项，可手动选择）。"
+                "注意：使用 Google 免费额度时，发送给 Gemini 的音频与屏幕画面可能会被 Google 用于改进产品；"
+                "`cascaded` 始终使用逐句转写。",
+    ),
+    SettingSpec(
         key="computer_use.refused_apps", path=("computer_use", "refused_apps"),
         group="Computer use", label="Refused apps", widget="json",
         apply=APPLY_LIVE, default=[],
@@ -536,6 +570,14 @@ SETTINGS: list[SettingSpec] = [
              "on here). Off by default.",
     ),
     SettingSpec(
+        key="computer_use.allow_any_app", path=("computer_use", "allow_any_app"),
+        group="Computer use", label="Allow operating any application", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="When on, computer_use operates local desktop applications without asking per application. "
+             "Password fields, system authentication windows, OpenProgram's own windows, browsers, "
+             "and apps in refused_apps remain protected or still ask. Off by default.",
+    ),
+    SettingSpec(
         key="computer_use.chrome_extension_token", path=("computer_use", "chrome_extension_token"),
         group="Computer use", label="Playwright Extension token", widget="text",
         apply=APPLY_LIVE, default="", secret=True,
@@ -543,6 +585,25 @@ SETTINGS: list[SettingSpec] = [
              "Opera, Arc or Chromium). With it, computer_use with that browser as app (app=\"chrome\", "
              "app=\"brave\", ...) connects to it without asking which tab to share; empty asks each time. Each "
              "browser's extension shows its own token. Safari and Firefox need no token.",
+    ),
+    SettingSpec(
+        key="computer_use.delivery_mode", path=("computer_use", "delivery_mode"),
+        group="Computer use", label="Input delivery mode", widget="enum",
+        apply=APPLY_LIVE, default="background",
+        choices=lambda: ["background", "foreground_when_needed"],
+        help="How computer_use sends keyboard input on macOS. `background` (default) never activates the "
+             "target application. `foreground_when_needed` briefly brings a window forward for a single "
+             "keyboard step only when macOS drops background keys (a window on another Space or an open "
+             "system file dialog), then restores the previous front application and window order.",
+    ),
+    SettingSpec(
+        key="live_control.mode", path=("live_control", "mode"),
+        group="Computer use", label="Live Control default mode", widget="enum",
+        apply=APPLY_LIVE, default="background",
+        choices=lambda: ["background", "dry-run"],
+        help="Default mode when opening Live Control: `background` operates the target window without moving "
+             "your pointer or taking focus; `dry-run` (Guide) only highlights targets on screen without clicking. "
+             "Drive mode is never remembered and always requires consent per session.",
     ),
     SettingSpec(
         key="search.default_provider", path=("search", "default_provider"),
@@ -1067,14 +1128,14 @@ SETTINGS: list[SettingSpec] = [
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
         label="Sandbox mode", widget="enum", apply=APPLY_LIVE,
         label_zh="沙箱模式",
-        help_zh="`auto`（默认）在平台或内核支持时对所有对话启用系统沙箱（macOS Seatbelt / Linux bwrap 或 Landlock / Windows WSL2 或 Job Object）；`off` 不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`workspace-write` 强制启用系统原生沙箱；`danger-full-access` 以完整用户权限运行命令。实时生效。",
-        default=sandbox_settings.MODE_AUTO, choices=lambda: list(sandbox_settings.MODES),
-        help="`auto` (the default) confines local commands automatically when an "
+        help_zh="`off`（默认）不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`auto` 在平台或内核支持时对所有对话启用系统沙箱（macOS Seatbelt / Linux bwrap 或 Landlock / Windows WSL2 或 Job Object）；`workspace-write` 强制启用系统原生沙箱；`danger-full-access` 以完整用户权限运行命令。实时生效。",
+        default=sandbox_settings.MODE_OFF, choices=lambda: list(sandbox_settings.MODES),
+        help="`off` (the default) runs local commands without a sandbox unless a "
+             "conversation turns Sandbox on in its composer menu. "
+             "`auto` confines local commands in every conversation when an "
              "OS sandbox backend is available (macOS sandbox-exec, Linux "
              "bubblewrap or kernel Landlock fallback, Windows WSL2 bubblewrap "
              "or native Job Object) and stays usable otherwise. "
-             "`off` runs local commands without a sandbox unless a conversation "
-             "turns Sandbox on in its composer menu. "
              "`danger-full-access` runs local model-driven commands with "
              "your full user authority. "
              "`workspace-write` enforces the host-native sandbox, restricts writes "

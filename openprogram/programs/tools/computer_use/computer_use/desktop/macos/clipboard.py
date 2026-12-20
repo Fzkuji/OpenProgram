@@ -64,6 +64,7 @@ class Clipboard:
         if args.get("element") is not None:
             element = self._element(state, args["element"])
             self._refuse_secure(self._node_at(state, args["element"]))
+            self._focus_key_window(pid, state)
             self._focus(element)
         self._refuse_secure(None, self._focused_element(pid))
         self._refuse_secure_input()
@@ -76,6 +77,7 @@ class Clipboard:
             return (f"inserted {len(plain)} character(s) at the focused field as plain text (the window is on "
                     "another Space, where the paste shortcut does not arrive)")
         self._refuse_file_panel(app, pid)
+        self._focus_key_window(pid, state)
         board = appkit.NSPasteboard.generalPasteboard()
         saved = _save_pasteboard(board)
         board.clearContents()
@@ -101,7 +103,10 @@ class Clipboard:
         if args.get("element") is not None:
             element = self._element(state, args["element"])
             self._refuse_secure(self._node_at(state, args["element"]))
+            self._focus_key_window(pid, state)
             self._focus(element)
+        else:
+            self._focus_key_window(pid, state)
         self._refuse_secure(None, self._focused_element(pid))
         board = appkit.NSPasteboard.generalPasteboard()
         saved = _save_pasteboard(board)

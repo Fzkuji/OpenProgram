@@ -103,6 +103,74 @@ _RAW_TOOL_DEFINITIONS: tuple[tuple[str, str, dict[str, Any], dict[str, Any], dic
     ),
 )
 
+_RAW_LIVE_CONTROL_TOOL_DEFINITIONS: tuple[
+    tuple[str, str, dict[str, Any], dict[str, Any], dict[str, bool]], ...
+] = (
+    (
+        "live_status",
+        "Check whether Live Control is running and which mode is active.",
+        _object({}),
+        {
+            "type": "object",
+            "properties": {
+                "running": {"type": "boolean"},
+                "mode": {"type": ["string", "null"]},
+            },
+            "required": ["running", "mode"],
+            "additionalProperties": False,
+        },
+        {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False},
+    ),
+    (
+        "live_annotate",
+        "Draw a temporary annotation on the user's screen labeled with the authenticated client id; disappears after 5 seconds (max 20 per minute).",
+        _object(
+            {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "width": {"type": "number", "minimum": 0},
+                "height": {"type": "number", "minimum": 0},
+                "label": {"type": "string", "maxLength": 120},
+                "kind": {"type": "string", "enum": ["pin", "box"]},
+            },
+            ["x", "y"],
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["annotated", "not_running", "rate_limited"]},
+                "message": {"type": "string"},
+            },
+            "required": ["status", "message"],
+            "additionalProperties": False,
+        },
+        {"readOnlyHint": False, "idempotentHint": False, "openWorldHint": False},
+    ),
+    (
+        "live_request",
+        "Request Live Control to execute a plain-text task (max 500 chars) after physical user approval on the floating bar. Cannot choose mode or inspect screenshots, controls, or steps.",
+        _object(
+            {
+                "task": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": r"\S"},
+            },
+            ["task"],
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["accepted", "denied", "done", "failed", "busy", "not_running"],
+                },
+                "message": {"type": "string"},
+            },
+            "required": ["status", "message"],
+            "additionalProperties": False,
+        },
+        {"readOnlyHint": False, "idempotentHint": False, "openWorldHint": True},
+    ),
+)
+
 _TOOL_DEFINITIONS = tuple(
     (
         name,
@@ -113,7 +181,18 @@ _TOOL_DEFINITIONS = tuple(
     )
     for name, description, schema, output_schema, annotations in _RAW_TOOL_DEFINITIONS
 )
-del _RAW_TOOL_DEFINITIONS
+_LIVE_CONTROL_TOOL_DEFINITIONS = tuple(
+    (
+        name,
+        description,
+        json.dumps(schema, separators=(",", ":")),
+        json.dumps(output_schema, separators=(",", ":")) if output_schema is not None else None,
+        annotations,
+    )
+    for name, description, schema, output_schema, annotations in _RAW_LIVE_CONTROL_TOOL_DEFINITIONS
+)
+LIVE_CONTROL_TOOL_NAMES = frozenset(name for name, *_ in _LIVE_CONTROL_TOOL_DEFINITIONS)
+del _RAW_TOOL_DEFINITIONS, _RAW_LIVE_CONTROL_TOOL_DEFINITIONS
 
 _VALIDATORS = MappingProxyType(
     {
@@ -121,14 +200,22 @@ _VALIDATORS = MappingProxyType(
         for name, _, schema_json, _, _ in _TOOL_DEFINITIONS
     }
 )
+_LIVE_CONTROL_VALIDATORS = MappingProxyType(
+    {
+        name: Draft202012Validator(json.loads(schema_json))
+        for name, _, schema_json, _, _ in _LIVE_CONTROL_TOOL_DEFINITIONS
+    }
+)
 
-for _, _, _schema_json, _out_schema_json, _ in _TOOL_DEFINITIONS:
+for _, _, _schema_json, _out_schema_json, _ in (*_TOOL_DEFINITIONS, *_LIVE_CONTROL_TOOL_DEFINITIONS):
     Draft202012Validator.check_schema(json.loads(_schema_json))
     if _out_schema_json is not None:
         Draft202012Validator.check_schema(json.loads(_out_schema_json))
 
 
-def get_mcp_tools() -> tuple[mcp_types.Tool, ...]:
+def _materialize_tools(
+    definitions: tuple[tuple[str, str, str, str | None, dict[str, bool]], ...],
+) -> tuple[mcp_types.Tool, ...]:
     return tuple(
         mcp_types.Tool(
             name=name,
@@ -137,8 +224,21 @@ def get_mcp_tools() -> tuple[mcp_types.Tool, ...]:
             outputSchema=json.loads(out_schema_json) if out_schema_json is not None else None,
             annotations=mcp_types.ToolAnnotations(**annotations),
         )
-        for name, description, schema_json, out_schema_json, annotations in _TOOL_DEFINITIONS
+        for name, description, schema_json, out_schema_json, annotations in definitions
     )
+
+
+def get_mcp_tools(*, include_live_control: bool = False) -> tuple[mcp_types.Tool, ...]:
+    defs = (
+        (*_TOOL_DEFINITIONS, *_LIVE_CONTROL_TOOL_DEFINITIONS)
+        if include_live_control
+        else _TOOL_DEFINITIONS
+    )
+    return _materialize_tools(defs)
+
+
+def get_live_control_mcp_tools() -> tuple[mcp_types.Tool, ...]:
+    return _materialize_tools(_LIVE_CONTROL_TOOL_DEFINITIONS)
 
 
 def build_structured_content(tool_name: str, result: Any) -> dict[str, Any] | None:
@@ -196,9 +296,13 @@ def _copy_json(value):
 def validate_tool_call(
     name: str,
     arguments: Mapping[str, Any] | None,
+    *,
+    include_live_control: bool = False,
 ) -> dict[str, Any]:
     """Validate one fixed wrapper call and return a detached normalized dict."""
     validator = _VALIDATORS.get(name)
+    if validator is None and include_live_control:
+        validator = _LIVE_CONTROL_VALIDATORS.get(name)
     if validator is None:
         raise _error(mcp_types.METHOD_NOT_FOUND, "unknown MCP wrapper tool")
     if arguments is None:
@@ -230,4 +334,10 @@ def validate_tool_call(
     return normalized
 
 
-__all__ = ["build_structured_content", "get_mcp_tools", "validate_tool_call"]
+__all__ = [
+    "LIVE_CONTROL_TOOL_NAMES",
+    "build_structured_content",
+    "get_live_control_mcp_tools",
+    "get_mcp_tools",
+    "validate_tool_call",
+]

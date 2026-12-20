@@ -18,10 +18,11 @@ export interface OutgoingSend {
   job_id: string;
   sender: string;
   to_session: string;
+  to_head?: string | null;
   /** The name of who it was sent to. */
   to: string;
-  /** waiting until the other side starts on it, then its agent status. */
-  status: string;
+  /** waiting until the other side starts on it, relaying while waiting on a downstream relay, then its agent status. */
+  status: "waiting" | "relaying" | (string & {});
   sent_at: number | null;
 }
 

@@ -227,7 +227,7 @@ export const MessageList = memo(function MessageList({
   // A read that failed keeps the same placeholder while it is asked again;
   // one that got a permanent answer draws what there is (nothing to wait for).
   if (sessionId && ids.length === 0 && !readSettled && showSkeletonStatus) {
-    return <><TranscriptReadStatus sessionId={sessionId} /><TranscriptSkeleton /></>;
+    return <><TranscriptReadStatus sessionId={sessionId} /><TranscriptSkeleton sessionId={sessionId} /></>;
   }
 
   return (

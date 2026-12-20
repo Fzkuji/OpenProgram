@@ -149,17 +149,27 @@ class Pointer:
         windows stay above the operated one anyway and are left alone.
         """
         try:
-            appkit, ax, cg, _ = frameworks._frameworks()
-            front = appkit.NSWorkspace.sharedWorkspace().frontmostApplication()
+            from openprogram.host._platform import front as _front
+            _, ax, cg, _ = frameworks._frameworks()
+            desk = _front.desktop()
+            front_pid = desk.front() if desk is not None else None
             rows = cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or []
-            above = covering_rows(rows, state.window_id, int(front.processIdentifier()) if front is not None else -1)
+            above = covering_rows(rows, state.window_id, int(front_pid) if front_pid is not None else -1)
             sky, windows, found = skylight.skylight(), {}, []
             for row in above:
                 pid = int(row["kCGWindowOwnerPID"])
                 if pid not in windows:
                     windows[pid] = list(self._attr(ax.AXUIElementCreateApplication(pid), "AXWindows") or [])
+                bounds = row.get("kCGWindowBounds") or {}
+                small = float(bounds.get("Width", 80)) < 80 or float(bounds.get("Height", 60)) < 60
                 wid = int(row["kCGWindowNumber"])
-                found.extend(w for w in windows[pid] if sky.window_id(w) == wid)
+                # Never raise ScreenCaptureKit's non-modal 52x20 indicator badge
+                # (AXDialog WindowSharingSessionButton): raising it on the operated
+                # app steals key focus from the real window and drops subsequent scrolls.
+                found.extend(
+                    w for w in windows[pid]
+                    if sky.window_id(w) == wid and not (small and self._is_system_overlay_chrome(w))
+                )
             return found
         except Exception:
             # The order is a courtesy; a step never fails because of it.
@@ -213,8 +223,18 @@ class Pointer:
         }
         down, up, code = kinds[button]
         number = _BUTTONS[button]
+        focus_key = (pid, state.window_id)
+        last_focus = self.__dict__.get("_last_pointer_focus")
+        now = time.monotonic()
         sky.focus_without_raise(pid, state.window_id)
-        time.sleep(0.05)
+        # First background focus of an inactive Chromium/Electron window needs
+        # ~150ms for NSWindowDidBecomeKeyNotification -> renderer SetFocus IPC
+        # before mouseDown, otherwise the first click is silently dropped.
+        if last_focus is not None and last_focus[0] == focus_key and (now - last_focus[1]) <= 1.5:
+            time.sleep(0.05)
+        else:
+            time.sleep(0.15)
+        self.__dict__["_last_pointer_focus"] = (focus_key, time.monotonic())
         group = sky.next_group()
 
         def gesture():
@@ -272,17 +292,12 @@ class Pointer:
 
     def _background_scroll(self, state: WindowState, pid: int, point, direction: str, pages: float,
                            pixels: float = 0.0) -> None:
+        from .screen import scroll_ticks
+
         sky = self._route(state)
         _, _, cg, _ = frameworks._frameworks()
-        if pixels:
-            ticks = max(1, int(math.ceil(pixels / PIXELS_PER_EVENT)))
-            step, unit = int(round(pixels / ticks)), cg.kCGScrollEventUnitPixel
-        else:
-            ticks = max(1, int(round(pages * TICKS_PER_PAGE)))
-            step, unit = LINES_PER_TICK, cg.kCGScrollEventUnitLine
-        # macOS: a positive vertical delta reveals content above.
-        dy = {"up": step, "down": -step}.get(direction, 0)
-        dx = {"left": step, "right": -step}.get(direction, 0)
+        ticks, dy, dx, in_pixels = scroll_ticks(direction, pages, pixels, scale=getattr(state, "scale", 1.0))
+        unit = cg.kCGScrollEventUnitPixel if in_pixels else cg.kCGScrollEventUnitLine
         group = sky.next_group()
         self._primer(sky, cg, state, pid, point, group)
         for _ in range(ticks):

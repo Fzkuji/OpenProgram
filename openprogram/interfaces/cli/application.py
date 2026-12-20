@@ -180,11 +180,10 @@ def _is_cli_process() -> bool:
 
 
 def _need_subcommand(parser) -> None:
-    """A container verb was run with no subcommand: print its help (the
-    subcommand list) and exit non-zero — the gh/opencode demandCommand
-    UX, applied uniformly so a bare ``openprogram <verb>`` never silently
-    does nothing or exits 0."""
-    parser.print_help()
+    """A container verb was run with no subcommand: print its subcommands in
+    short and exit 2, so a bare ``openprogram <verb>`` never silently does
+    nothing or exits 0."""
+    parser.print_commands()
     sys.exit(2)
 
 
@@ -383,6 +382,25 @@ def _parse_arguments():
     return parser, args
 
 
+#: Commands whose ``session_id``, ``--session`` and, for ``subagent``, targets
+#: name stored conversations. ``sessions`` looks its own up, titles included.
+_TAKES_A_SESSION = {"approvals", "goals", "jobs", "permissions", "subagent", "trace", "transcript", "worktrees"}
+
+
+def _expand_short_ids(args) -> None:
+    """Put the full id where an argument has a short one, as lists print it."""
+    names = ["resume"]
+    if args.command in _TAKES_A_SESSION or getattr(args, "mesh_verb", None) == "handoff":
+        names += ["session_id", "session", *(("target", "branch") if args.command == "subagent" else ())]
+    for name in names:
+        typed = getattr(args, name, None)
+        if not typed:
+            continue
+        from openprogram.interfaces.cli.commands.conversations.targets import full_id
+
+        setattr(args, name, [full_id(each) for each in typed] if isinstance(typed, list) else full_id(typed))
+
+
 def _prepare_environment(args) -> None:
     """Activate ``--profile`` and, for the CLI process, the TUI stdio redirect."""
     # --profile must land in the env BEFORE any later code reads a path
@@ -391,6 +409,10 @@ def _prepare_environment(args) -> None:
     if args.profile:
         from openprogram.state.paths import set_active_profile
         set_active_profile(args.profile)
+    if args.screen_reader:
+        from openprogram.interfaces.cli.terminal import set_screen_reader
+        set_screen_reader(True)
+    _expand_short_ids(args)
 
     # Never redirect before argparse has accepted the complete invocation.
     # Otherwise errors such as ``--bogus`` or a missing ``--profile`` value
@@ -559,7 +581,7 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
                     "JSON schema file is not valid JSON", code="invalid_schema"
                 ) from exc
             response_format = normalize_response_format(parsed_schema)
-            _cmd_cli_chat(
+            _cmd("_cmd_cli_chat")(
                 oneshot=args.print_prompt,
                 resume=args.resume,
                 tui=tui_enabled,
@@ -587,7 +609,7 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
             )
             raise SystemExit(4) from None
     else:
-        _cmd_cli_chat(
+        _cmd("_cmd_cli_chat")(
             oneshot=args.print_prompt,
             resume=args.resume,
             tui=tui_enabled,
@@ -640,16 +662,12 @@ def _run_interactive_chat(args, tui_enabled) -> None:
     # The explicit `openprogram tui` / `openprogram chat` (here) and
     # `openprogram web` (its own subcommand) skip the prompt and launch directly.
     if args.command is None and not args.resume and _choose_surface() == "web":
-        # _cmd_web is imported at module scope (bottom of this file); a
-        # local `import` here would make it a function-local for all of
-        # main(), shadowing that global and breaking the `web` subcommand
-        # branch with UnboundLocalError.
-        _cmd_web(None, None)
+        _cmd("_cmd_web")(None, None)
         return
     # Ink takes the terminal next — put stray module noise back in the log.
     if restored:
         _re_redirect_tui_log()
-    _cmd_cli_chat(
+    _cmd("_cmd_cli_chat")(
         oneshot=None,
         resume=args.resume,
         tui=tui_enabled,
@@ -663,26 +681,26 @@ def _dispatch_catalog_command(args) -> None:
     if args.command == "programs":
         verb = getattr(args, "programs_verb", None)
         if verb == "list":
-            sys.exit(_cmd_list(as_json=args.json))
+            sys.exit(_cmd("_cmd_list")(as_json=args.json))
         elif verb == "run":
             if args.operation:
-                _cmd_run_operation(args.name, args.operation, args.input,
-                                   project=args.project, request_key=args.request_key)
+                _cmd("_cmd_run_operation")(args.name, args.operation, args.input,
+                                           project=args.project, request_key=args.request_key)
             else:
-                _cmd_run(args.name, args.arg, args.provider, args.model)
+                _cmd("_cmd_run")(args.name, args.arg, args.provider, args.model)
         elif verb in ("status", "cancel"):
-            _cmd_run_status(args.run_id, cancel=verb == "cancel")
+            _cmd("_cmd_run_status")(args.run_id, cancel=verb == "cancel")
         elif verb == "check":
-            sys.exit(_cmd_check(args.directory, message=args.message, as_json=args.json))
+            sys.exit(_cmd("_cmd_check")(args.directory, message=args.message, as_json=args.json))
         elif verb == "install":
-            _cmd_install(args.source, upgrade=args.upgrade, replace=args.replace, trust=args.trust)
+            _cmd("_cmd_install")(args.source, upgrade=args.upgrade, replace=args.replace, trust=args.trust)
         elif verb == "uninstall":
-            _cmd_uninstall(args.name)
+            _cmd("_cmd_uninstall")(args.name)
         elif verb in ("enable", "disable"):
-            _cmd_enable(args.id, verb == "enable")
+            _cmd("_cmd_enable")(args.id, verb == "enable")
         elif verb == "export":
-            sys.exit(_cmd_export(args.name, args.output, format=args.format, python=args.python,
-                                 as_json=args.json))
+            sys.exit(_cmd("_cmd_export")(args.name, args.output, format=args.format, python=args.python,
+                                         as_json=args.json))
         else:
             _need_subcommand(args._cmd_parser)
         return
@@ -690,17 +708,17 @@ def _dispatch_catalog_command(args) -> None:
     if args.command == "skills":
         verb = getattr(args, "skills_verb", None)
         if verb == "list":
-            sys.exit(_cmd_skills_list(args.dir, args.json))
+            sys.exit(_cmd("_cmd_skills_list")(args.dir, args.json))
         elif verb == "doctor":
-            sys.exit(_cmd_skills_doctor(args.dir))
+            sys.exit(_cmd("_cmd_skills_doctor")(args.dir))
         elif verb == "install":
-            sys.exit(_cmd_skills_install(args.spec, source=args.source))
+            sys.exit(_cmd("_cmd_skills_install")(args.spec, source=args.source))
         elif verb == "search":
-            sys.exit(_cmd_skills_search(args.query, source=args.source, limit=args.limit))
+            sys.exit(_cmd("_cmd_skills_search")(args.query, source=args.source, limit=args.limit))
         elif verb == "update":
-            sys.exit(_cmd_skills_update(args.all, args.name))
+            sys.exit(_cmd("_cmd_skills_update")(args.all, args.name))
         elif verb == "remove":
-            sys.exit(_cmd_skills_remove(args.name))
+            sys.exit(_cmd("_cmd_skills_remove")(args.name))
         else:
             _need_subcommand(args._cmd_parser)
         return
@@ -747,15 +765,33 @@ def _dispatch_catalog_command(args) -> None:
 def _dispatch_sessions_command(args) -> None:
     """Run the sessions command and its verbs."""
     if args.command == "sessions":
+        from openprogram.interfaces.cli.commands.conversations.targets import resolve_arguments
+
         verb = getattr(args, "sessions_verb", None)
+        refused = resolve_arguments(args)
+        if refused is not None:
+            sys.exit(refused)
         if verb == "list":
             as_json = bool(getattr(args, "json", False))
-            if getattr(args, "chat", False):
-                scope = ("archived" if args.archived
-                         else "all" if args.all_scope else "active")
-                _cmd_chat_sessions(scope, as_json=as_json)
+            if getattr(args, "follow_up", False):
+                _cmd("_cmd_sessions")(as_json=as_json)
             else:
-                _cmd_sessions(as_json=as_json)
+                scope = ("archived" if getattr(args, "archived", False)
+                         else "all" if getattr(args, "all_scope", False) else "active")
+                sys.exit(_cmd("_cmd_chat_sessions")(
+                    scope,
+                    harness=getattr(args, "harness", None),
+                    status=getattr(args, "status", None),
+                    query=getattr(args, "query", None),
+                    as_json=as_json,
+                    show=getattr(args, "show", "all"),
+                    limit=getattr(args, "limit", None),
+                ))
+        elif verb == "overview":
+            from openprogram.interfaces.cli.commands.conversations.overview import _cmd_sessions_overview
+            sys.exit(_cmd_sessions_overview(
+                group=args.group, show=args.show, limit=args.limit, watch=args.watch, as_json=args.json,
+            ))
         elif verb == "show":
             from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_show
             sys.exit(_cmd_session_show(args.session_id, as_json=bool(getattr(args, "json", False))))
@@ -768,11 +804,27 @@ def _dispatch_sessions_command(args) -> None:
                 cwd=getattr(args, "cwd", None),
                 harness=getattr(args, "harness", None),
                 model=getattr(args, "model", None),
+                permission_mode=getattr(args, "permission_mode", None),
                 as_json=bool(getattr(args, "json", False)),
             ))
         elif verb == "send":
             from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_send
             sys.exit(_cmd_session_send(args, args._cmd_parser))
+        elif verb == "read":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_read
+            sys.exit(_cmd_session_read(args))
+        elif verb == "watch":
+            from openprogram.interfaces.cli.commands.conversations.watch import _cmd_session_watch
+            sys.exit(_cmd_session_watch(args))
+        elif verb == "stop":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_stop
+            sys.exit(_cmd_session_stop(args))
+        elif verb == "update":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_update
+            sys.exit(_cmd_session_update(args))
+        elif verb == "merge":
+            from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_merge
+            sys.exit(_cmd_session_merge(args))
         elif verb == "rename":
             from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_rename
             sys.exit(_cmd_session_rename(args.session_id, args.title, as_json=bool(getattr(args, "json", False))))
@@ -781,6 +833,7 @@ def _dispatch_sessions_command(args) -> None:
             sys.exit(_cmd_session_delete(
                 args.session_id,
                 force=bool(getattr(args, "force", False)),
+                yes=bool(getattr(args, "yes", False)),
                 as_json=bool(getattr(args, "json", False)),
             ))
         elif verb == "search":
@@ -790,6 +843,7 @@ def _dispatch_sessions_command(args) -> None:
                 session_id=getattr(args, "session_id", None),
                 agent_id=getattr(args, "agent_id", None),
                 limit=getattr(args, "limit", 20),
+                archived=bool(getattr(args, "archived", False)),
                 as_json=bool(getattr(args, "json", False)),
             ))
         elif verb == "move":
@@ -806,11 +860,11 @@ def _dispatch_sessions_command(args) -> None:
             from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_branches
             sys.exit(_cmd_session_branches(args, args._cmd_parser))
         elif verb == "archive":
-            _cmd_session_archive(args.session_id, True)
+            _cmd("_cmd_session_archive")(args.session_id, True)
         elif verb == "unarchive":
-            _cmd_session_archive(args.session_id, False)
+            _cmd("_cmd_session_archive")(args.session_id, False)
         elif verb == "resume":
-            _cmd_resume(args.session_id, args.answer)
+            _cmd("_cmd_resume")(args.session_id, args.answer)
         elif verb == "attach":
             from openprogram.runtime.agent_registry import session_aliases as _a
             from openprogram.interfaces.server import persistence as _persist
@@ -848,11 +902,11 @@ def _dispatch_sessions_command(args) -> None:
             else:
                 print("No matching alias.")
         elif verb == "export":
-            _cmd_sessions_export(args.session_id, args.export_format,
-                                 args.output)
+            _cmd("_cmd_sessions_export")(args.session_id, args.export_format,
+                                         args.output)
         elif verb == "import":
-            _cmd_sessions_import(args.paths, args.import_from, args.since,
-                                 args.list_only, args.dry_run)
+            _cmd("_cmd_sessions_import")(args.paths, args.import_from, args.since,
+                                         args.list_only, args.dry_run)
         elif verb == "aliases":
             from openprogram.runtime.agent_registry import session_aliases as _a
             rows = _a.list_all()
@@ -1021,8 +1075,8 @@ def _dispatch_settings_command(args) -> None:
             sys.exit(cmd_web_devices(getattr(args, "devices_verb", None),
                                      getattr(args, "device_id", None),
                                      as_json=args.json))
-        _cmd_web(getattr(args, "web_port", None),
-                 False if args.no_browser else None)
+        _cmd("_cmd_web")(getattr(args, "web_port", None),
+                         False if args.no_browser else None)
         return
 
     if args.command == "ports":
@@ -1048,7 +1102,7 @@ def _dispatch_settings_command(args) -> None:
         return
 
     if args.command == "config":
-        from openprogram.state.settings import get_settings, set_setting
+        from openprogram.state.settings import get_settings
         verb = getattr(args, "config_verb", None)
         rows = get_settings()
         by_key = {r["key"]: r for r in rows}
@@ -1074,16 +1128,8 @@ def _dispatch_settings_command(args) -> None:
             return
 
         if verb == "set":
-            from openprogram.host.worker.ports import with_port_owner_note
-            res = with_port_owner_note(args.key, set_setting(args.key, args.value))
-            if res.get("error"):
-                print(f"error: {res['error']}")
-                sys.exit(1)
-            when = " (takes effect next start)" if res.get("applied") == "next_start" else ""
-            print(f"{args.key} = {res.get('value')}{when}")
-            if res.get("note"):
-                print(f"  note: {res['note']}")
-            return
+            from openprogram.interfaces.cli.commands.maintenance.config import set_value
+            sys.exit(set_value(args.key, args.value, by_key))
 
 
 def _dispatch_memory_command(args) -> None:
@@ -1197,15 +1243,8 @@ def _dispatch_worker_command(args) -> None:
         from openprogram.interfaces.cli.commands.updates.upgrade import _cmd_upgrade
         sys.exit(_cmd_upgrade(args))
     if args.command == "status":
-        from openprogram.interfaces.channels import list_status
-        from openprogram.operations import worker as _worker
-        from openprogram.operations.worker import services as _services
-        rc = _worker.print_status(channel_status=list_status)
-        service_rc = 0
-        if _services.is_supported():
-            print()
-            service_rc = _services.status()
-        sys.exit(rc or service_rc)
+        from openprogram.interfaces.cli.commands.background_processes.status import cmd_status
+        sys.exit(cmd_status())
 
     if args.command == "worker":
         verb = getattr(args, "worker_verb", None)
@@ -1219,14 +1258,8 @@ def _dispatch_worker_command(args) -> None:
         if verb == "restart":
             sys.exit(_worker.restart_worker())
         if verb == "status":
-            from openprogram.interfaces.channels import list_status
-            from openprogram.operations.worker import services as _services
-            rc = _worker.print_status(channel_status=list_status)
-            service_rc = 0
-            if _services.is_supported():
-                print()
-                service_rc = _services.status()
-            sys.exit(rc or service_rc)
+            from openprogram.interfaces.cli.commands.background_processes.status import cmd_status
+            sys.exit(cmd_status())
         if verb == "install":
             from openprogram.operations.worker import services as _services
             sys.exit(_services.install())
@@ -1262,13 +1295,13 @@ def _dispatch_integration_command(args) -> None:
             from openprogram.interfaces.cli.commands.background_processes import channels_setup as _ch_setup
             sys.exit(_ch_setup.run())
         if verb == "accounts":
-            _dispatch_accounts_verb(args, args._cmd_parser)
+            _cmd("_dispatch_accounts_verb")(args, args._cmd_parser)
             return
         if verb == "access":
-            _dispatch_access_verb(args, args._cmd_parser)
+            _cmd("_dispatch_access_verb")(args, args._cmd_parser)
             return
         if verb == "bindings":
-            _dispatch_bindings_verb(args, args._cmd_parser)
+            _cmd("_dispatch_bindings_verb")(args, args._cmd_parser)
             return
         _need_subcommand(args._cmd_parser)
         return
@@ -1278,32 +1311,32 @@ def _dispatch_integration_command(args) -> None:
         if verb == "token":
             token_verb = getattr(args, "mcp_token_verb", None)
             if token_verb == "create":
-                sys.exit(_cmd_mcp_token_create())
+                sys.exit(_cmd("_cmd_mcp_token_create")())
             _need_subcommand(args._cmd_parser)
         if verb == "list":
-            sys.exit(_cmd_mcp_list())
+            sys.exit(_cmd("_cmd_mcp_list")())
         if verb == "serve":
-            sys.exit(_cmd_mcp_serve())
+            sys.exit(_cmd("_cmd_mcp_serve")())
         if verb == "show":
-            sys.exit(_cmd_mcp_show(args.name))
+            sys.exit(_cmd("_cmd_mcp_show")(args.name))
         if verb == "add":
-            sys.exit(_cmd_mcp_add(args.name, args.server_command,
-                                   env=args.env,
-                                   timeout=args.timeout,
-                                   enabled=not args.disabled))
+            sys.exit(_cmd("_cmd_mcp_add")(args.name, args.server_command,
+                                          env=args.env,
+                                          timeout=args.timeout,
+                                          enabled=not args.disabled))
         if verb == "rm":
-            sys.exit(_cmd_mcp_rm(args.name))
+            sys.exit(_cmd("_cmd_mcp_rm")(args.name))
         if verb == "restart":
-            sys.exit(_cmd_mcp_restart(args.name))
+            sys.exit(_cmd("_cmd_mcp_restart")(args.name))
         if verb == "enable":
-            sys.exit(_cmd_mcp_enable(args.name))
+            sys.exit(_cmd("_cmd_mcp_enable")(args.name))
         if verb == "disable":
-            sys.exit(_cmd_mcp_disable(args.name))
+            sys.exit(_cmd("_cmd_mcp_disable")(args.name))
         if verb == "edit":
-            sys.exit(_cmd_mcp_edit_removed())
+            sys.exit(_cmd("_cmd_mcp_edit_removed")())
         if verb == "test":
-            sys.exit(_cmd_mcp_test(args.name, args.server_command,
-                                    env=args.env, timeout=args.timeout))
+            sys.exit(_cmd("_cmd_mcp_test")(args.name, args.server_command,
+                                           env=args.env, timeout=args.timeout))
         _need_subcommand(args._cmd_parser)
 
 
@@ -1315,7 +1348,7 @@ def _dispatch_agent_command(args) -> None:
                           getattr(args, "permission", "ask")))
 
     if args.command == "agents":
-        _dispatch_agents_verb(args, args._cmd_parser)
+        _cmd("_dispatch_agents_verb")(args, args._cmd_parser)
         return
 
     if args.command == "subagent":
@@ -1325,7 +1358,7 @@ def _dispatch_agent_command(args) -> None:
             context = getattr(args, "context", "inherit") or "inherit"
             if getattr(args, "clean", False):
                 context = "clean"
-            sys.exit(_cmd_subagent_spawn(
+            sys.exit(_cmd("_cmd_subagent_spawn")(
                 session=args.session,
                 prompt=args.prompt,
                 parent_msg=getattr(args, "parent_msg", None),
@@ -1336,7 +1369,7 @@ def _dispatch_agent_command(args) -> None:
             ))
         if verb == "merge":
             as_json = not getattr(args, "no_json", False)
-            sys.exit(_cmd_subagent_merge(
+            sys.exit(_cmd("_cmd_subagent_merge")(
                 target=args.target,
                 branches=list(getattr(args, "branch", []) or []),
                 message=getattr(args, "message", ""),
@@ -1345,19 +1378,19 @@ def _dispatch_agent_command(args) -> None:
                 as_json=as_json,
             ))
         if verb == "list":
-            sys.exit(_cmd_subagent_list(
+            sys.exit(_cmd("_cmd_subagent_list")(
                 session=args.session,
                 as_json=getattr(args, "json", False),
             ))
         if verb == "show":
-            sys.exit(_cmd_subagent_show(
+            sys.exit(_cmd("_cmd_subagent_show")(
                 job_id=args.job_id,
                 as_json=getattr(args, "json", False),
             ))
         _need_subcommand(args._cmd_parser)
 
     if args.command in ("scheduler-worker", "cron-worker"):
-        _cmd_cron_worker(args.once, args.list)
+        _cmd("_cmd_cron_worker")(args.once, args.list)
         return
 
 
@@ -1634,73 +1667,75 @@ def main():
 
 # ---------------------------------------------------------------------------
 # Subcommand handlers live in this application's ``commands`` package. They are
-# re-exported here under the names tests / openprogram.interfaces.cli.chat /
-# openprogram.interfaces.cli.ink import directly off this module.
+# resolved lazily on attribute access or dispatch so lightweight CLI invocations
+# and Worker-routed ``--print`` calls never import unused command stacks.
 # ---------------------------------------------------------------------------
 
-from openprogram.interfaces.cli.commands.capabilities.programs import (  # noqa: E402,F401
-    _get_runtime,
-    _cmd_check,
-    _cmd_configure,
-    _cmd_enable,
-    _cmd_export,
-    _cmd_install,
-    _cmd_list,
-    _cmd_run,
-    _cmd_run_operation,
-    _cmd_run_status,
-    _cmd_uninstall,
-)
-from openprogram.interfaces.cli.commands.capabilities.skills import (  # noqa: E402,F401
-    _cmd_skills_list,
-    _cmd_skills_doctor,
-    _cmd_skills_search,
-    _cmd_skills_install,
-    _cmd_skills_update,
-    _cmd_skills_remove,
-)
-from openprogram.interfaces.cli.commands.conversations.subagent import (  # noqa: E402,F401
-    _cmd_subagent_spawn,
-    _cmd_subagent_merge,
-    _cmd_subagent_list,
-    _cmd_subagent_show,
-)
+_LAZY_CMD_EXPORTS: dict[str, str] = {
+    "_get_runtime": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_check": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_configure": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_enable": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_export": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_install": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_list": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_run": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_run_operation": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_run_status": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_uninstall": "openprogram.interfaces.cli.commands.capabilities.programs",
+    "_cmd_skills_list": "openprogram.interfaces.cli.commands.capabilities.skills",
+    "_cmd_skills_doctor": "openprogram.interfaces.cli.commands.capabilities.skills",
+    "_cmd_skills_search": "openprogram.interfaces.cli.commands.capabilities.skills",
+    "_cmd_skills_install": "openprogram.interfaces.cli.commands.capabilities.skills",
+    "_cmd_skills_update": "openprogram.interfaces.cli.commands.capabilities.skills",
+    "_cmd_skills_remove": "openprogram.interfaces.cli.commands.capabilities.skills",
+    "_cmd_subagent_spawn": "openprogram.interfaces.cli.commands.conversations.subagent",
+    "_cmd_subagent_merge": "openprogram.interfaces.cli.commands.conversations.subagent",
+    "_cmd_subagent_list": "openprogram.interfaces.cli.commands.conversations.subagent",
+    "_cmd_subagent_show": "openprogram.interfaces.cli.commands.conversations.subagent",
+    "_cmd_chat_sessions": "openprogram.interfaces.cli.commands.conversations.listing",
+    "_cmd_resume": "openprogram.interfaces.cli.commands.conversations.sessions",
+    "_cmd_session_archive": "openprogram.interfaces.cli.commands.conversations.sessions",
+    "_cmd_sessions": "openprogram.interfaces.cli.commands.conversations.sessions",
+    "_cmd_sessions_export": "openprogram.interfaces.cli.commands.conversations.sessions",
+    "_cmd_sessions_import": "openprogram.interfaces.cli.commands.conversations.sessions",
+    "_dispatch_agents_verb": "openprogram.interfaces.cli.commands.conversations.agents",
+    "_dispatch_access_verb": "openprogram.interfaces.cli.commands.background_processes.channels",
+    "_dispatch_accounts_verb": "openprogram.interfaces.cli.commands.background_processes.channels",
+    "_dispatch_bindings_verb": "openprogram.interfaces.cli.commands.background_processes.channels",
+    "_login_account": "openprogram.interfaces.cli.commands.background_processes.channels",
+    "_cmd_web": "openprogram.interfaces.cli.commands.background_processes.web",
+    "_cmd_cli_chat": "openprogram.interfaces.cli.commands.conversations.chat",
+    "_cmd_cron_worker": "openprogram.interfaces.cli.commands.background_processes.cron",
+    "_cmd_mcp_serve": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_token_create": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_list": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_show": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_add": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_rm": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_restart": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_enable": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_disable": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_edit_removed": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_test": "openprogram.interfaces.cli.commands.capabilities.mcp",
+}
 
-from openprogram.interfaces.cli.commands.conversations.sessions import (  # noqa: E402,F401
-    _cmd_chat_sessions,
-    _cmd_resume,
-    _cmd_session_archive,
-    _cmd_sessions,
-    _cmd_sessions_export,
-    _cmd_sessions_import,
-)
-from openprogram.interfaces.cli.commands.conversations.agents import (  # noqa: E402,F401
-    _dispatch_agents_verb,
-)
-from openprogram.interfaces.cli.commands.background_processes.channels import (  # noqa: E402,F401
-    _dispatch_access_verb,
-    _dispatch_accounts_verb,
-    _dispatch_bindings_verb,
-    _login_account,
-)
-from openprogram.interfaces.cli.commands.background_processes.web import _cmd_web  # noqa: E402,F401
-from openprogram.interfaces.cli.commands.conversations.chat import (  # noqa: E402,F401
-    _cmd_cli_chat,
-)
-from openprogram.interfaces.cli.commands.background_processes.cron import _cmd_cron_worker  # noqa: E402,F401
-from openprogram.interfaces.cli.commands.capabilities.mcp import (  # noqa: E402,F401
-    _cmd_mcp_serve,
-    _cmd_mcp_token_create,
-    _cmd_mcp_list,
-    _cmd_mcp_show,
-    _cmd_mcp_add,
-    _cmd_mcp_rm,
-    _cmd_mcp_restart,
-    _cmd_mcp_enable,
-    _cmd_mcp_disable,
-    _cmd_mcp_edit_removed,
-    _cmd_mcp_test,
-)
+
+def _cmd(name: str):
+    """Resolve a lazy subcommand handler, respecting monkeypatched globals."""
+    if name in globals():
+        return globals()[name]
+    import importlib
+
+    value = getattr(importlib.import_module(_LAZY_CMD_EXPORTS[name]), name)
+    globals()[name] = value
+    return value
+
+
+def __getattr__(name: str):
+    if name in _LAZY_CMD_EXPORTS:
+        return _cmd(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 

@@ -11,55 +11,45 @@ type MarkerState = "working" | "needs_input" | "failed" | "unread" | "idle";
 /** The dot to the left of a conversation title, mirroring Claude Code's
  *  status markers (colours sampled from claude.ai/code):
  *   - working      → a green spinning arc (a task is running)
- *   - pinned       → an amber pin (idle pinned rows only; running wins)
  *   - needs_input  → a filled amber dot (#ffd014 — awaiting the user)
  *   - failed       → a filled red dot (#f2615a — failed, not yet seen)
  *   - unread       → a filled blue dot (#5aa6f2 — finished, not yet seen)
- *   - idle         → a filled gray dot (done & seen / nothing pending)
+ *   - idle         → a filled gray dot (done & seen), at every width
  *  Fixed 16px slot so titles stay aligned regardless of state. A change
  *  of state cross-fades the two marks (scale + opacity) instead of
  *  swapping them in one frame. */
 export function StatusMarker({
-  pinned,
   state,
   labels,
 }: {
-  pinned: boolean;
   state: MarkerState;
-  labels: { pinned: string; working: string; needsInput: string; failed: string; unread: string };
+  labels: { working: string; needsInput: string; failed: string; unread: string };
 }) {
   const reducedMotion = useReducedMotion();
-  const kind = markerKind(pinned, state);
   return (
-    <span className={`${styles.convMarker} relative flex h-4 w-[16px] shrink-0`} data-marker={kind}>
+    <span className={`${styles.convMarker} relative flex h-4 w-[16px] shrink-0`} data-marker={state} data-flip-point="">
       <AnimatePresence initial={false}>
         <motion.span
-          key={kind}
+          key={state}
           className="absolute inset-0 flex items-center justify-center"
           initial={{ opacity: 0, scale: 0.4 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.4 }}
           transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.2, 0.7, 0.2, 1] }}
         >
-          <MarkerGlyph pinned={pinned} state={state} labels={labels} />
+          <MarkerGlyph state={state} labels={labels} />
         </motion.span>
       </AnimatePresence>
     </span>
   );
 }
 
-function markerKind(pinned: boolean, state: MarkerState): string {
-  return state === "idle" && pinned ? "pinned" : state;
-}
-
 function MarkerGlyph({
-  pinned,
   state,
   labels,
 }: {
-  pinned: boolean;
   state: MarkerState;
-  labels: { pinned: string; working: string; needsInput: string; failed: string; unread: string };
+  labels: { working: string; needsInput: string; failed: string; unread: string };
 }) {
   if (state === "working") {
     return (
@@ -102,19 +92,8 @@ function MarkerGlyph({
       />
     );
   }
-  if (pinned) {
-    return (
-      <svg
-        className="shrink-0 text-accent-orange"
-        width="12" height="12" viewBox="0 0 16 16" fill="currentColor"
-        aria-label={labels.pinned}
-      >
-        <path d="M9.5 1.5a1 1 0 0 0-1.7.7l.1 3.2-2.4 2.4a1 1 0 0 0-.3.7v.5l2.6-.0 0 4 .8 1.3.8-1.3 0-4 2.6.0v-.5a1 1 0 0 0-.3-.7L9.5 5.4l.1-3.2a1 1 0 0 0-.1-.7z" />
-      </svg>
-    );
-  }
-  // idle / done & seen → 纯色实心点，没有描边。项目下的竖导线在点的上下
-  // 断开（.convMarker），不从点里穿过。
+  // Done and seen: a plain gray dot. A project's guide line stops over and
+  // under it (.convMarker).
   return (
     <span
       className="block size-[8px] shrink-0 rounded-full"

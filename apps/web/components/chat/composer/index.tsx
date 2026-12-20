@@ -96,6 +96,9 @@ import { ScopedDropOverlay } from "./attach/scoped-drop-overlay";
 import { ComposerBody } from "./modes/composer-body";
 import { useVoiceInput } from "./voice/use-voice-input";
 import { MicButton, VoiceStrip } from "./voice/voice-controls";
+import { LiveControlDecision } from "./live-control/live-control-decision";
+import { LiveControlStrip } from "./live-control/live-control-strip";
+import { useLiveControlStore } from "@/lib/live-control/live-control-store";
 import styles from "./composer.module.css";
 import { RecordDialog } from "../recording/record-dialog";
 import { RecordingTile } from "../recording/recording-card";
@@ -536,7 +539,22 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   });
   // While voice input is active or still transcribing, Enter/Send stops
   // recording, waits for the final phrase to land, and submits in one step.
+  const liveControlActive = useLiveControlStore((s) => s.active);
+  const liveControlPaused = useLiveControlStore((s) => s.snapshot?.state === "paused");
+  const liveControlMicOn = useLiveControlStore((s) => s.micOn);
+  const liveControlLevels = useLiveControlStore((s) => s.levels);
+  const liveControlSendUtterance = useLiveControlStore((s) => s.sendUtterance);
+  const liveControlToggleMic = useLiveControlStore((s) => s.toggleMic);
+  const liveControlPause = useLiveControlStore((s) => s.pause);
+
   const submit = (mode?: Parameters<typeof submitDraft>[0]) => {
+    if (liveControlActive && !fnFormActive && !input.trimStart().startsWith("/")) {
+      const trimmed = input.trim();
+      if (!trimmed) return;
+      setInput("");
+      void liveControlSendUtterance(trimmed);
+      return;
+    }
     if (voice.state !== "idle") {
       voice.finishAndSend(mode ?? "steer");
       return;
@@ -588,8 +606,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     selectSlashCommand,
     submit,
     // Esc stops a running turn whatever the draft holds; the draft stays.
-    canStop: isRunning && !fnFormActive && !isCancelling,
-    stop,
+    canStop: (isRunning && !fnFormActive && !isCancelling) || (liveControlActive && !liveControlPaused && !fnFormActive),
+    stop: liveControlActive && !liveControlPaused && !isRunning ? () => { void liveControlPause(); } : stop,
   });
   const nextPrompt = useNextPrompt(currentSessionId, isRunning, input);
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -756,7 +774,10 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             document.body,
           )
         : null}
-      <div className={styles.decisionColumn}><PendingDecisionPanels sessionId={activeChatKey ?? currentSessionId} /></div>
+      <div className={styles.decisionColumn}>
+        <LiveControlDecision />
+        <PendingDecisionPanels sessionId={activeChatKey ?? currentSessionId} />
+      </div>
       {touchPhone && !newChat ? null : (
         <TuckRow store={tuck.store} enabled={tuck.enabled} side="above">
           <EnvironmentRow sessionId={currentSessionId} />
@@ -799,6 +820,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         // the mic's place (styles/base/phone-app.css).
         data-sendable={showStop || !sendDisabled ? "" : undefined}
       >
+        <LiveControlStrip />
         {pendingRecording ? (
           <RecordingTile
             info={pendingRecording}
@@ -837,7 +859,11 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             "Add to this turn",
             "补充到这一轮",
           ) : text(runningHint(true), runningHint(false))}
-          idlePlaceholder={disconnected ? text(
+          idlePlaceholder={liveControlActive
+            ? (liveControlPaused
+              ? text("Paused — click Resume or type a new instruction…", "已暂停，点「继续」或输入新指令…")
+              : text("Speak or type to steer live control…", "直接说话或输入指令，随时可打断或改向…"))
+            : disconnected ? text(
             "Not connected. Messages wait and send once the connection is back.",
             "未连接。消息会排队，连接恢复后发送。",
           ) : placeholder ?? (touchPhone
@@ -877,8 +903,20 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
 
         {/* Voice input: mic in the bottom-left corner, live level strip
             before send in the bottom-right. */}
-        {!fnFormActive ? <MicButton state={voice.state} onToggle={voice.toggle} sending={voice.sending} /> : null}
-        {!fnFormActive ? <VoiceStrip state={voice.state} levels={voice.levels} sending={voice.sending} /> : null}
+        {!fnFormActive ? (
+          <MicButton
+            state={liveControlActive ? (liveControlMicOn ? "recording" : "idle") : voice.state}
+            onToggle={liveControlActive ? () => { void liveControlToggleMic(); } : voice.toggle}
+            sending={liveControlActive ? false : voice.sending}
+          />
+        ) : null}
+        {!fnFormActive ? (
+          <VoiceStrip
+            state={liveControlActive ? (liveControlMicOn ? "recording" : "idle") : voice.state}
+            levels={liveControlActive ? liveControlLevels : voice.levels}
+            sending={liveControlActive ? false : voice.sending}
+          />
+        ) : null}
 
         {/* Chat and function-form actions stay independent of decision cards. */}
         <button

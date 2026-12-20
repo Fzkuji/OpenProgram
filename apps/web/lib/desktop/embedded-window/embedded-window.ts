@@ -75,10 +75,19 @@ export function hostRect(host: EmbedHost, rect: PanelRect): [number, number, num
 
 /** A point in the tab (CSS px from its top-left) in window points: the
  *  capture is drawn at the window's own size from the tab's top-left, so the
- *  only conversion is the page zoom. */
-export function windowPoint(host: EmbedHost, x: number, y: number): { x: number; y: number } {
+ *  only conversion is the page zoom; null outside the window's frame. */
+export function windowPoint(
+  host: EmbedHost,
+  x: number,
+  y: number,
+  frame?: [number, number, number, number] | null,
+): { x: number; y: number } | null {
   const zoom = host.zoom || 1;
-  return { x: Math.round(x * zoom * 10) / 10, y: Math.round(y * zoom * 10) / 10 };
+  const px = x * zoom;
+  const py = y * zoom;
+  if (px < 0 || py < 0) return null;
+  if (frame && frame[2] > 0 && frame[3] > 0 && (px > frame[2] || py > frame[3])) return null;
+  return { x: Math.round(px * 10) / 10, y: Math.round(py * 10) / 10 };
 }
 
 /** The modifier names the worker maps to key flags. */
@@ -219,6 +228,20 @@ export function registerEmbedded(key: string, release: () => Promise<void>): () 
   return () => {
     releasers.delete(key);
     reportCount();
+  };
+}
+
+const shortcutHolders = new Set<symbol>();
+
+/** Hold App menu shortcut suppression while an embedded window view has keyboard focus. */
+export function holdShortcutCapture(): () => void {
+  const token = Symbol("embedded-window-shortcuts");
+  const wasEmpty = shortcutHolders.size === 0;
+  shortcutHolders.add(token);
+  if (wasEmpty) desktopBridge()?.embeddedWindow?.setShortcutCapture?.(true);
+  return () => {
+    if (!shortcutHolders.delete(token)) return;
+    if (shortcutHolders.size === 0) desktopBridge()?.embeddedWindow?.setShortcutCapture?.(false);
   };
 }
 

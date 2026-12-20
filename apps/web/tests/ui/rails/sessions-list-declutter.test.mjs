@@ -72,7 +72,7 @@ async function setup() {
   return import(pathToFileURL(outfile).href);
 }
 
-test('project mode truncates to 8 rows while exempting active/pinned/unread, supports nudge, and expands on click', async () => {
+test('project mode truncates to 8 rows while exempting active/pinned/unread, and expands on click', async () => {
   const { SessionsList, useSessionStore, setRecentsView } = await setup();
   const { act, createElement } = await import('react');
   const { createRoot } = await import('react-dom/client');
@@ -108,13 +108,9 @@ test('project mode truncates to 8 rows while exempting active/pinned/unread, sup
     // Bottom "View all history" button removed
     assert.ok(!host.textContent.includes('View all history'), 'View all history footer removed');
 
-    // High-count cleanup nudge appears and dismisses cleanly
-    const nudge = host.querySelector('[data-archive-nudge="true"]');
-    assert.ok(nudge, 'cleanup nudge rendered when totalActive >= 250');
-    const dismissBtn = nudge.querySelector('button[aria-label="Dismiss"]');
-    assert.ok(dismissBtn);
-    await act(async () => { dismissBtn.click(); });
-    assert.equal(host.querySelector('[data-archive-nudge="true"]'), null, 'cleanup nudge hides when dismissed');
+    // Nothing in the list asks to be cleaned up, and nothing there deletes it all.
+    assert.equal(host.querySelector('[data-archive-nudge]'), null);
+    assert.ok(!/Clear all|Archive old/.test(host.textContent), 'no Clear all, no cleanup banner');
 
     const moreBtn = host.querySelector('[data-project-more="p1"] button');
     assert.ok(moreBtn, 'Show more button rendered');

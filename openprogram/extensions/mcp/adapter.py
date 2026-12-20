@@ -20,6 +20,7 @@ short and testable without dragging the other in.
 """
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any, Optional
 
@@ -117,7 +118,7 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
         search_hint = None
 
     raw_out_schema = getattr(tool, "outputSchema", None)
-    output_schema = dict(raw_out_schema) if isinstance(raw_out_schema, dict) else None
+    output_schema = copy.deepcopy(raw_out_schema) if isinstance(raw_out_schema, dict) else None
 
     agent_tool = AgentTool(
         name=namespaced,
@@ -206,7 +207,7 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     setattr(agent_tool, "_mcp_annotations", getattr(built, "_mcp_annotations", None))
     setattr(agent_tool, "_mcp_pin_sha256", verification.observed_sha256)
     if getattr(built, "output_schema", None) is not None:
-        setattr(agent_tool, "output_schema", dict(built.output_schema))
+        setattr(agent_tool, "output_schema", copy.deepcopy(built.output_schema))
     return built.name
 
 
@@ -268,6 +269,17 @@ def namespace_tool_name(server: str, tool: str) -> str:
     return f"{_clean(server)}__{_clean(tool)[-keep_tail:]}"
 
 
+_PRESERVED_SCHEMA_KEYS = (
+    "$defs",
+    "definitions",
+    "anyOf",
+    "oneOf",
+    "allOf",
+    "additionalProperties",
+    "$schema",
+)
+
+
 def normalize_input_schema(schema: Optional[dict]) -> Optional[dict]:
     """Coerce an MCP tool's ``inputSchema`` into the AgentTool
     parameters format.
@@ -284,16 +296,31 @@ def normalize_input_schema(schema: Optional[dict]) -> Optional[dict]:
         return None
     if schema.get("type", "object") != "object":
         return None
-    # Force a clean copy so later mutation can't leak across tools.
+    # Deep-copy nested structures and preserve standard JSON Schema keywords
+    # ($defs, definitions, composition keywords, additionalProperties, $schema)
+    # so Pydantic/FastMCP $ref schemas remain intact and isolated across tools.
     out: dict[str, Any] = {"type": "object"}
     props = schema.get("properties")
     if isinstance(props, dict):
-        out["properties"] = props
+        out["properties"] = copy.deepcopy(props)
     else:
         out["properties"] = {}
     required = schema.get("required")
     if isinstance(required, list):
         out["required"] = [str(x) for x in required]
+    for key in _PRESERVED_SCHEMA_KEYS:
+        if key not in schema:
+            continue
+        val = schema[key]
+        if key in ("$defs", "definitions") and not isinstance(val, dict):
+            continue
+        if key in ("anyOf", "oneOf", "allOf") and not isinstance(val, list):
+            continue
+        if key == "additionalProperties" and not isinstance(val, (bool, dict)):
+            continue
+        if key == "$schema" and not isinstance(val, str):
+            continue
+        out[key] = copy.deepcopy(val)
     return out
 
 

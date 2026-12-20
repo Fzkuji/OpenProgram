@@ -54,7 +54,8 @@ export type WsRequest =
   | { action: 'add_agent'; agent: Record<string, unknown> }
   | { action: 'delete_agent'; id: string }
   | { action: 'set_default_agent'; id: string }
-  | { action: 'list_sessions' }
+  | { action: 'list_sessions'; include_archived?: boolean }
+  | { action: 'get_running_sessions' }
   | { action: 'list_jobs'; session_id?: string }
   | { action: 'get_job'; job_id: string }
   | { action: 'load_session'; session_id: string }
@@ -565,12 +566,15 @@ export type WsEnvelope =
                                       deleted?: number; new_head?: string | null; error?: string | null } }
   | { type: 'branch_checked_out'; data: { session_id: string; head_msg_id?: string } }
   | { type: 'projects_list'; data: { projects?: unknown[]; current_project_id?: string | null } }
-  | { type: 'machines'; data: { machines?: Array<Record<string, unknown>> } }
+  | { type: 'machines'; data: { items?: Array<Record<string, unknown>> } }
   | { type: 'worktrees_list'; data: { session_id?: string | null; worktrees?: unknown[] } }
   | { type: 'merge_worktree_result'; data: { worktree_id?: string; status?: string; merge_sha?: string; error?: string } }
   | { type: 'discard_worktree_result'; data: { worktree_id?: string; status?: string; error?: string } }
   | { type: 'keep_worktree_result'; data: { worktree_id?: string; status?: string; error?: string } }
   | { type: 'session_updated'; data: { id?: string; session_id?: string; title?: string; [k: string]: unknown } }
+  | { type: 'session_deleted'; session_id?: string }
+  | { type: 'running_sessions'; data: { sessions?: Array<{ session_id?: string }> } }
+  | { type: 'app_activity'; data: { session_id?: string; activity?: unknown } }
   | { type: 'pong' };
 
 export type WsListener = (ev: WsEnvelope) => void;

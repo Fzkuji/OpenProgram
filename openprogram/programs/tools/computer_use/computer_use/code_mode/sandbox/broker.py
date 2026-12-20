@@ -23,7 +23,9 @@ from openprogram.runtime.execution.recovery.effects import EffectClassification,
 from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.recovery.state_blobs import ExecutionStateBlobStore
 from openprogram.runtime.execution.store import MAX_AGENT_STATE_BLOB_BYTES
+from openprogram.runtime.permissions.refusal import Refused
 from openprogram.programs._host.runtime import ToolReturn
+from ... import errors as cu_errors
 
 _log = logging.getLogger(__name__)
 
@@ -103,7 +105,16 @@ class SubprocessGuiSteps:
         self._parent = os.getppid()
 
     def admission_open(self, execution_id: str, attempt_id: str, generation: int) -> bool:
-        return os.getppid() == self._parent
+        if os.getppid() != self._parent:
+            return False
+        try:
+            from openprogram.runtime.conversation.run_control import check_cancelled
+            check_cancelled()
+        except ImportError:
+            pass
+        except BaseException:
+            return False
+        return True
 
     def open_steps(self, execution_id: str, invocation_id: str):
         return ()
@@ -227,7 +238,7 @@ class GuiBroker:
             self._revoked.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
 
-    def submit(self, request: dict, *, deadline: float, cancel=None):
+    def submit(self, request: dict, *, deadline: float, cancel=None, check_cancelled=None):
         if not isinstance(request, dict) or set(request) != {"resource", "method", "arguments", "observation"}:
             raise ValueError("invalid GUI operation fields")
         if (not isinstance(request["resource"], str) or not isinstance(request["method"], str)
@@ -242,9 +253,11 @@ class GuiBroker:
         with self._lock:
             if self._revoked.is_set():
                 raise PermissionError("GUI broker revoked")
-            return self._executor.submit(self._owner_context.copy().run, self._dispatch, request, deadline, cancel)
+            return self._executor.submit(
+                self._owner_context.copy().run, self._dispatch, request, deadline, cancel, check_cancelled,
+            )
 
-    def _dispatch(self, request, deadline, cancel):
+    def _dispatch(self, request, deadline, cancel, check_cancelled=None):
         handle, method = request["resource"], request["method"]
         with self._lock:
             resource = self._resources.get(handle)
@@ -255,6 +268,11 @@ class GuiBroker:
         def check_admission():
             if self._revoked.is_set() or cancel is not None and cancel.is_set():
                 raise PermissionError("GUI operation cancelled or revoked")
+            if check_cancelled is not None:
+                try:
+                    check_cancelled()
+                except BaseException as exc:
+                    raise PermissionError("GUI operation cancelled or revoked") from exc
             if time.monotonic() >= deadline:
                 raise TimeoutError("GUI operation deadline exceeded")
             with self._lock:
@@ -331,8 +349,8 @@ class GuiBroker:
             # If persistence itself fails, DISPATCHED already denotes unresolved
             # work; preserve that record and the original exception.
             try:
-                if not started or _reads(resource, method, args):
-                    # Nothing was applied: admission stopped it, or it only read.
+                if not started or _reads(resource, method, args) or _pre_dispatch_refusal(exc):
+                    # Nothing was applied: admission/pre-dispatch refusal stopped it, or it only read.
                     self._effects.resolve(
                         effect.effect_id, expected_status=EffectStatus.DISPATCHED,
                         outcome=EffectStatus.NOT_COMMITTED,
@@ -355,6 +373,17 @@ def _refused(value) -> bool:
     """The adapter reports that the operation never reached its target."""
     data = value.get("json_data") if isinstance(value, dict) else None
     return isinstance(data, dict) and data.get("action_dispatched") is False
+
+
+def _pre_dispatch_refusal(exc: BaseException) -> bool:
+    """Whether an exception represents a deterministic pre-dispatch refusal rather than an uncertain side effect."""
+    if isinstance(exc, Refused):
+        return True
+    if getattr(exc, "action_dispatched", None) is False or type(exc).__name__ == "NotDispatched":
+        return True
+    if isinstance(exc, cu_errors.CallError) and not getattr(exc, "sent", False):
+        return True
+    return False
 
 
 def _reads(resource: _Resource, method: str, arguments: dict) -> bool:

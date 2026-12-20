@@ -18,6 +18,9 @@ import { createPortal } from "react-dom";
 import { useAppRouter } from "@/lib/nav/use-app-router";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 import { useTranslation } from "@/lib/i18n";
+import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
+import { useLiveControlAvailable } from "@/lib/live-control/use-live-control-bar";
+import { useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { Avatar } from "@/components/avatar/avatar";
 import {
   type AnimatedNavIconHandle,
@@ -35,6 +38,7 @@ export function UserMenuFooter() {
   const [open, setOpen] = useState(false);
   const router = useAppRouter();
   const { t, text } = useTranslation();
+  const hasLiveControl = useLiveControlAvailable();
   // The footer is the local account chip → show the User profile
   // (name + avatar from /settings/general → User), not the agent's.
   const profile = useUserProfile();
@@ -197,6 +201,19 @@ export function UserMenuFooter() {
               <SettingsIcon ref={settingsIconRef} size={16} />
               {t("user.settings")}
             </button>
+            {hasLiveControl ? (
+              <button
+                type="button"
+                className={cn(itemCls(false), styles.item)}
+                onClick={() => {
+                  setOpen(false);
+                  void useLiveControlStore.getState().toggle();
+                }}
+              >
+                <MonitorIcon size={16} />
+                {text("Live Control", "实时控制")}
+              </button>
+            ) : null}
             <a
               className={cn(itemCls(false), styles.item)}
               href="/docs"

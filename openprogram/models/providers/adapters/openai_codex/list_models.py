@@ -138,16 +138,18 @@ def fetch(provider_id: str, timeout: float) -> Any:
         from openprogram.host.security.safe_http import safe_client
 
         client_version = codex_client_version()
+        req_headers = {
+            "Authorization": f"Bearer {token}",
+            "originator": "codex_cli_rs",
+            "version": client_version,
+            "Content-Type": "application/json",
+        }
+        if account_id:
+            req_headers["chatgpt-account-id"] = account_id
         with safe_client("provider.fixed_api") as client:
             resp = client.get(
                 _codex_list_url(client_version),
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "chatgpt-account-id": account_id,
-                    "originator": "codex_cli_rs",
-                    "version": client_version,
-                    "Content-Type": "application/json",
-                },
+                headers=req_headers,
                 timeout=timeout,
             )
         resp.raise_for_status()

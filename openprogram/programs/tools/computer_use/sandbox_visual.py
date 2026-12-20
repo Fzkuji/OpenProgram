@@ -18,6 +18,20 @@ def _visual_mgr():
     return get_visual_session_manager()
 
 
+def _resolve_run_ids(
+    session_id: str | None = None,
+    execution_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    from openprogram.runtime.execution.run_control import (
+        get_current_execution_id,
+        get_current_session_id,
+    )
+
+    eff_session_id = session_id if session_id is not None else get_current_session_id()
+    eff_execution_id = execution_id if execution_id is not None else get_current_execution_id()
+    return eff_session_id, eff_execution_id
+
+
 async def _visual_session_open(
     host_kind: str = "sandbox",
     sandbox_id: str | None = None,
@@ -34,6 +48,7 @@ async def _visual_session_open(
 ) -> ToolReturn:
     del kw
     mgr = _visual_mgr()
+    eff_session_id, eff_execution_id = _resolve_run_ids(session_id, execution_id)
     try:
         res = await asyncio.to_thread(
             mgr.open_session,
@@ -46,8 +61,8 @@ async def _visual_session_open(
             initial_url=initial_url,
             viewport_width=int(viewport_width),
             viewport_height=int(viewport_height),
-            session_id=session_id,
-            execution_id=execution_id,
+            session_id=eff_session_id,
+            execution_id=eff_execution_id,
             actor_principal="agent",
         )
     except Exception as exc:
@@ -66,6 +81,7 @@ async def _visual_act(
     del kw
     mgr = _visual_mgr()
     eff_ws = str(workspace_id or "default").strip() or "default"
+    eff_session_id, _ = _resolve_run_ids(session_id, None)
     try:
         res = await asyncio.to_thread(
             mgr.execute_action,
@@ -75,7 +91,7 @@ async def _visual_act(
             actor="agent",
             actor_principal="agent",
             workspace_id=eff_ws,
-            session_id=session_id,
+            session_id=eff_session_id,
         )
     except Exception as exc:
         return ToolReturn(text=f"Error executing visual action: {exc}", is_error=True)
@@ -91,12 +107,13 @@ async def _visual_snapshot(
     del kw
     mgr = _visual_mgr()
     eff_ws = str(workspace_id or "default").strip() or "default"
+    eff_session_id, _ = _resolve_run_ids(session_id, None)
     try:
         res = await asyncio.to_thread(
             mgr.capture_snapshot,
             visual_id,
             workspace_id=eff_ws,
-            session_id=session_id,
+            session_id=eff_session_id,
             actor="agent",
             actor_principal="agent",
         )
@@ -110,11 +127,13 @@ async def _request_human_takeover(
     reason: str = "Human verification required",
     ttl_s: float = 900.0,
     workspace_id: str = "default",
+    execution_id: str | None = None,
     **kw: Any,
 ) -> ToolReturn:
     del kw
     mgr = _visual_mgr()
     eff_ws = str(workspace_id or "default").strip() or "default"
+    _, eff_execution_id = _resolve_run_ids(None, execution_id)
     try:
         res = await asyncio.to_thread(
             mgr.request_human_takeover,
@@ -122,6 +141,7 @@ async def _request_human_takeover(
             reason=reason,
             ttl_s=float(ttl_s),
             workspace_id=eff_ws,
+            execution_id=eff_execution_id,
             actor_principal="agent",
         )
     except Exception as exc:
@@ -134,6 +154,32 @@ async def _request_human_takeover(
         "expires_at": res.get("expires_at"),
     }
     return ToolReturn(text=json.dumps(safe_out, separators=(",", ":"), sort_keys=True))
+
+
+async def _visual_session_close(
+    visual_id: str,
+    reason: str = "closed",
+    save_profile: bool = True,
+    workspace_id: str = "default",
+    **kw: Any,
+) -> ToolReturn:
+    del kw
+    mgr = _visual_mgr()
+    eff_ws = str(workspace_id or "default").strip() or "default"
+    try:
+        res = await asyncio.to_thread(
+            mgr.close_session,
+            visual_id,
+            workspace_id=eff_ws,
+            save_profile=bool(save_profile),
+            actor_principal="agent",
+            reason=str(reason or "closed"),
+        )
+    except Exception as exc:
+        return ToolReturn(text=f"Error closing visual session: {exc}", is_error=True)
+    if res is None:
+        return ToolReturn(text=f"Error closing visual session: visual session {visual_id!r} not found", is_error=True)
+    return ToolReturn(text=json.dumps({"session": res}, separators=(",", ":"), sort_keys=True))
 
 
 function(
@@ -216,10 +262,27 @@ function(
     check_fn=_tool_check_fn,
 )(_request_human_takeover)
 
+function(
+    name="visual_session_close",
+    description="Close an open sandbox or mesh-peer visual browser/desktop session.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "visual_id": {"type": "string"},
+            "reason": {"type": "string"},
+            "save_profile": {"type": "boolean"},
+        },
+        "required": ["visual_id"],
+    },
+    toolset=["visual_browser"],
+    check_fn=_tool_check_fn,
+)(_visual_session_close)
+
 __all__ = [
     "_request_human_takeover",
     "_tool_check_fn",
     "_visual_act",
+    "_visual_session_close",
     "_visual_session_open",
     "_visual_snapshot",
 ]

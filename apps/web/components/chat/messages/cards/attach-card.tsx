@@ -17,7 +17,7 @@
  */
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, FileDiff } from "lucide-react";
+import { ChevronRight, Columns2, FileDiff } from "lucide-react";
 
 import type { ChatMsg } from "@/lib/session-store";
 
@@ -28,8 +28,8 @@ import { onFindReveal } from "@/lib/chat/transcript/conversation-find";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { useTranslation } from "@/lib/i18n";
 import type { JobResourceView } from "@/lib/net/ws/ws-events";
-import { navigate } from "@/lib/nav/navigate";
 import { runtimeState } from "@/lib/runtime-bridge/state";
+import { fetchBranches, openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { BotGlyph } from "@/components/avatar/bot/bot-glyph";
@@ -92,42 +92,76 @@ function _activeHeadId(sessionId: string | null | undefined): string {
   return conv?.head_id || "";
 }
 
+function _matchesFollowupJob(
+  next: ChatMsg,
+  jobId: string | undefined,
+  targetSessionId: string,
+  targetHead: string,
+): boolean {
+  if (jobId) {
+    if (next.content?.includes(`(job ${jobId})`) || next.content?.includes(jobId)) return true;
+  }
+  if (targetHead && next.notice?.length) {
+    const expectedAddr = targetSessionId ? `${targetSessionId}:${targetHead}` : "";
+    if (
+      next.notice.some(
+        (it) =>
+          (expectedAddr && it.address === expectedAddr) ||
+          it.address.endsWith(`:${targetHead}`),
+      )
+    ) {
+      return true;
+    }
+  }
+  if (targetHead && next.content?.includes(targetHead)) return true;
+  return !jobId && !targetHead;
+}
+
 /** Look up the auto-followup user msg that the runner wrote after
  *  this attach pointer's job completed. Matches by walking forward
- *  in this session's message order from the attach pointer and
- *  picking up the next user msg with ``source === "job_followup"``.
- *  Returns its rendered content (the "[系统消息]..." prompt) so the
- *  attach card can surface it inline. Returns null when the job
- *  hasn't completed or the relationship isn't found. */
+ *  in this session's message order from the attach pointer (or its
+ *  owning parent reply when nested in `parentRow.attachCards`) and
+ *  verifying the `job_followup` notice matches `jobId` or `targetHead`. */
 function _findFollowupMsgId(
   s: ReturnType<typeof useSessionStore.getState>,
   sessionId: string | null,
-  attachMsgId: string,
+  msg: ChatMsg,
 ): string | null {
   if (!sessionId) return null;
   const order = s.messageOrder[sessionId] || [];
-  const myIdx = order.indexOf(attachMsgId);
-  if (myIdx < 0) return null;
+  let startIdx = order.indexOf(msg.id);
+  if (startIdx < 0 && msg.calledBy) {
+    startIdx = order.indexOf(msg.calledBy);
+  }
+  if (startIdx < 0) return null;
+  const attach = msg.attach || {};
+  const jobId = attach.job_id;
+  const targetSessionId = attach.session_id || "";
+  const targetHead = attach.head_id || "";
   const rows = selectViewRows(sessionId)(s);
-  for (let i = myIdx + 1; i < order.length; i++) {
+  for (let i = startIdx + 1; i < order.length; i++) {
     const next = rows[order[i]];
     if (!next) continue;
-    if (next.role === "user" && next.source === "job_followup") {
+    if (
+      next.role === "user" &&
+      next.source === "job_followup" &&
+      _matchesFollowupJob(next, jobId, targetSessionId, targetHead)
+    ) {
       return next.id;
     }
   }
   return null;
 }
 
-function useFollowupMsgId(attachMsgId: string): string | null {
+function useFollowupMsgId(msg: ChatMsg): string | null {
   const sessionId = useRowSessionId();
-  return useSessionStore((s) => _findFollowupMsgId(s, sessionId, attachMsgId));
+  return useSessionStore((s) => _findFollowupMsgId(s, sessionId, msg));
 }
 
-function useFollowupNotice(attachMsgId: string): string | null {
+function useFollowupNotice(msg: ChatMsg): string | null {
   const sessionId = useRowSessionId();
   return useSessionStore((s) => {
-    const id = _findFollowupMsgId(s, sessionId, attachMsgId);
+    const id = _findFollowupMsgId(s, sessionId, msg);
     if (!id) return null;
     return selectRow(sessionId, id)(s)?.content || null;
   });
@@ -192,8 +226,8 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
   const executionId = attach.execution_id;
   const expectedVersion = attach.status_version;
   const [resource, setResource] = useState<JobResourceView>();
-  const followupNotice = useFollowupNotice(msg.id);
-  const followupMsgId = useFollowupMsgId(msg.id);
+  const followupNotice = useFollowupNotice(msg);
+  const followupMsgId = useFollowupMsgId(msg);
   const targetSessionId = attach.session_id || "";
   const targetHead = attach.head_id || "";
   const label = (attach.label || "").trim();
@@ -234,10 +268,26 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
       setActiveHead(_activeHeadId(currentSessionId));
       setBumpsTick((t) => t + 1);
     }
+    function onPeerBranches(e: Event) {
+      const sid = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+      if (sid && sid === targetSessionId) setBumpsTick((t) => t + 1);
+    }
     refresh();
     window.addEventListener("branches-updated", refresh);
-    return () => window.removeEventListener("branches-updated", refresh);
-  }, [currentSessionId]);
+    window.addEventListener("peer-branches-updated", onPeerBranches);
+    return () => {
+      window.removeEventListener("branches-updated", refresh);
+      window.removeEventListener("peer-branches-updated", onPeerBranches);
+    };
+  }, [currentSessionId, targetSessionId]);
+
+  useEffect(() => {
+    if (sameSession || !targetSessionId || !targetHead) return;
+    if (runtimeState._branchesByConv[targetSessionId]) return;
+    void fetchBranches(targetSessionId).then(() => {
+      setBumpsTick((t) => t + 1);
+    });
+  }, [sameSession, targetSessionId, targetHead]);
   const alreadyHere =
     sameSession && !!targetHead && activeHead === targetHead;
 
@@ -266,36 +316,30 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
     };
   }, [jobId]);
 
-  function open() {
-    if (sameSession && targetHead) {
-      // Same-session: checkout the spawned branch in place.
-      wsSend({
-        action: "checkout_branch",
-        session_id: targetSessionId,
-        head_msg_id: targetHead,
-      });
-      wsSend({ action: "load_session", session_id: targetSessionId });
-      return;
-    }
-    if (!targetSessionId) return;
-    navigate("/s/" + targetSessionId);
+  function open(e?: React.MouseEvent) {
+    const destSid = targetSessionId || (sameSession ? currentSessionId || "" : "");
+    if (!destSid) return;
+    void openSessionAtBranch(destSid, targetHead || undefined, {
+      currentSessionId,
+      split: Boolean(e?.metaKey || e?.ctrlKey),
+    });
   }
 
   // What kind of reference this is: "Attached" for user-triggered
   // attaches (Branches → Attach to), "Spawned" for /job or job()
-  // invocations, "Imported" for legacy cross-session attaches. It is the
-  // row's hover tip; the row itself shows the agent's name.
+  // invocations, "Spawned in session" for cross-session job spawns,
+  // "Imported from" for cross-session manual/reference attaches.
   const isManual = !!attach.manual;
   const labelKind = !sameSession
-    ? text("Imported from", "导入自")
+    ? !isManual && (jobId || executionId)
+      ? text("Spawned in session", "跨会话子任务")
+      : text("Imported from", "导入自")
     : isManual
       ? text("Attached", "已附加")
       : text("Spawned", "已创建子任务");
-  // Prefer the source branch's named label; fall back to the manual
-  // ``attach.label`` field; then to the looked-up branch name; then
-  // to a short hex tip. ``9cc78e93_reply`` was leaking through as
-  // the visible title because none of those layers fired.
-  const lookedUpName = _branchNameFor(currentSessionId, targetHead);
+  // Prefer the manual `attach.label`, then the looked-up branch name in
+  // `targetSessionId`, then a short hex tip.
+  const lookedUpName = _branchNameFor(targetSessionId || currentSessionId, targetHead);
   const sourceName = (label || lookedUpName || (targetHead ? targetHead.slice(0, 8) : "")) || text("(branch)", "（分支）");
   const subtitle = sameSession
     ? text("source branch", "源分支")
@@ -403,18 +447,57 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                 {text("current", "当前")}
               </span>
             ) : canOpen ? (
-              <button
-                type="button"
-                className="attach-card-open"
-                onClick={open}
-                onMouseEnter={() => switchIconRef.current?.startAnimation?.()}
-                onMouseLeave={() => switchIconRef.current?.stopAnimation?.()}
-                aria-label={sameSession ? text("Switch to this branch", "切换到这个分支") : text("Open peer session", "打开关联会话")}
-                title={sameSession ? text("Switch to this branch", "切换到这个分支") : text("Open peer session", "打开关联会话")}
-              >
-                {sameSession ? text("Switch", "切换") : text("Open", "打开")}
-                <ArrowUpRightIcon ref={switchIconRef} size={14} />
-              </button>
+              <>
+                <HoverTip
+                  label={
+                    sameSession ? (
+                      text("Switch to this branch", "切换到这个分支")
+                    ) : (
+                      <TipBody
+                        title={text("Open peer session", "打开关联会话")}
+                        detail={text("⌘/Ctrl-click to open in split view", "按住 ⌘/Ctrl 点击以分屏打开")}
+                      />
+                    )
+                  }
+                >
+                  <button
+                    type="button"
+                    className="attach-card-open"
+                    onClick={open}
+                    onMouseEnter={() => switchIconRef.current?.startAnimation?.()}
+                    onMouseLeave={() => switchIconRef.current?.stopAnimation?.()}
+                    aria-label={sameSession ? text("Switch to this branch", "切换到这个分支") : text("Open peer session", "打开关联会话")}
+                  >
+                    {sameSession ? text("Switch", "切换") : text("Open", "打开")}
+                    <ArrowUpRightIcon ref={switchIconRef} size={14} />
+                  </button>
+                </HoverTip>
+                {!sameSession ? (
+                  <HoverTip
+                    label={
+                      <TipBody
+                        title={text("Open in split view", "分屏打开")}
+                        detail={text("View both conversations side by side", "并排查看两个会话")}
+                      />
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="attach-card-split"
+                      onClick={() => {
+                        void openSessionAtBranch(targetSessionId, targetHead || undefined, {
+                          currentSessionId,
+                          split: true,
+                        });
+                      }}
+                      aria-label={text("Open in split view", "分屏打开")}
+                    >
+                      <Columns2 size={12} aria-hidden="true" />
+                      {text("Split", "分屏打开")}
+                    </button>
+                  </HoverTip>
+                ) : null}
+              </>
             ) : null}
             {canCancel ? (
               <button

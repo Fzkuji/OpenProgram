@@ -77,7 +77,7 @@ def _peer_final_text(
     _session_log, idx = pair
     head = head_id or idx.head_id
     if not head or head not in idx.nodes_by_id:
-        return "", head
+        return "", None
     visited: set[str] = set()
     cur = head
     while cur and cur not in visited:
@@ -95,11 +95,13 @@ def _peer_final_text(
     return "", head
 
 
-def _peer_latest_commit_id(store, sid: str, head_id: Optional[str]) -> Optional[str]:
-    """Best-available ContextCommit id for a peer session — load the
-    branch-specific commit if we have a head, otherwise the
-    session-global latest. Returns None when the session has no
-    committed context yet."""
+def _peer_latest_commit_id(
+    store, sid: str, head_id: Optional[str], *, explicit_head: bool = False,
+) -> Optional[str]:
+    """Best-available ContextCommit id for a peer branch — load the
+    branch-specific commit for ``head_id`` first, falling back to the
+    session-global latest commit ONLY when ``head_id`` is that session's
+    active ``head_id`` (never for an unrelated side branch)."""
     if not head_id:
         return None
     try:
@@ -108,8 +110,10 @@ def _peer_latest_commit_id(store, sid: str, head_id: Optional[str]) -> Optional[
         if c is not None:
             return c.id
     except Exception:
-        # Falls back to the session-global latest commit below.
         _log.debug("head commit lookup failed for session %s head %s", sid, head_id, exc_info=True)
+    sess_head = (store.get_session(sid) or {}).get("head_id")
+    if (explicit_head or sess_head) and head_id != sess_head:
+        return None
     try:
         from openprogram.state.store.session.context_commit.store import load_latest_commit
         c = load_latest_commit(store, sid)
@@ -263,19 +267,24 @@ def process_merge_turn(
 
     resolved: list[dict] = []
     missing: list[str] = []
-    for p in raw_peers:
+    base_idx: Optional[int] = None
+    for orig_idx, p in enumerate(raw_peers):
         sid = p["session_id"]
         head_id_in = p["head_id"]
         text, head_id = _peer_final_text(store, sid, head_id_in)
         if not text and head_id is None:
             missing.append(f"{sid}:{head_id_in or 'HEAD'}")
             continue
+        if base_peer is not None and orig_idx == base_peer:
+            base_idx = len(resolved)
         resolved.append({
             "session_id": sid,
             "text": text,
             "head_id": head_id,
             "label": _label_for(store, sid, head_id),
-            "commit_id": _peer_latest_commit_id(store, sid, head_id),
+            "commit_id": _peer_latest_commit_id(
+                store, sid, head_id, explicit_head=bool(head_id_in),
+            ),
         })
 
     if not resolved:
@@ -288,13 +297,6 @@ def process_merge_turn(
             ),
         )
     peers = resolved
-
-    # Validate base_peer against the resolved list (callers may pass
-    # an out-of-range index when peers got dropped for missing
-    # content). Treat invalid as "no base" rather than erroring.
-    base_idx: Optional[int] = None
-    if base_peer is not None and 0 <= base_peer < len(peers):
-        base_idx = base_peer
 
     target_sess = store.get_session(target_session_id) or {}
     target_branch_id, target_head = _target_branch(target_sess, target_branch_id)
@@ -341,39 +343,10 @@ def process_merge_turn(
 
     # Pre-merge attach injection (D1/D7 of scenario D, see
     # docs/design/context/overview.md). The bounded merge payload has now
-    # been admitted; only then persist these content pointers. The active
-    # branch remains target_head while the pointers are consumed by the
-    # canonical merge turn's context generator.
+    # been admitted; only then persist these temporary content pointers and
+    # guarantee they are cleaned up on every exit path.
     attach_node_ids: list[str] = []
-    for i, p in enumerate(peers):
-        attach_node_id = _attach_id()
-        attach_msg = {
-            "id": attach_node_id,
-            "role": "assistant",
-            "display": "runtime",
-            "function": "attach",
-            "content": (p.get("text") or "(no output)").strip(),
-            "predecessor": target_head,
-            "timestamp": time.time(),
-            "agent_id": agent_id,
-            "extra": json.dumps({
-                "attach": {
-                    "session_id": p.get("session_id"),
-                    "head_id": p.get("head_id"),
-                    "label": p.get("label") or "",
-                    "manual": False,
-                    "source_commit_id": p.get("commit_id"),
-                    "is_base": (base_idx is not None and i == base_idx),
-                    "merge_temp": True,
-                },
-            }, default=str),
-        }
-        try:
-            store.append_message(target_session_id, attach_msg, advance_head=False)
-            attach_node_ids.append(attach_node_id)
-        except Exception:
-            # The merge still runs; this peer just has no attach card.
-            _log.warning("merge attach node not recorded in session %s", target_session_id, exc_info=True)
+    keep_terminalized_attaches = False
 
     def _terminalize_attach_nodes(reason: str, detail: str = "") -> None:
         if not attach_node_ids:
@@ -389,82 +362,149 @@ def process_merge_turn(
                     metadata={"status": "failed", "reason_code": reason},
                 )
         except Exception:
-            _log.warning("merge attach nodes left non-terminal in session %s (%s)", target_session_id, reason, exc_info=True)
-
-    try:
-        activated = asyncio.run(adapter.activate(admission))
-    except Exception as e:  # noqa: BLE001
-        try:
-            adapter.fail_admission(
-                admission, reason_code="agent_runner_error", failure_text=f"{type(e).__name__}: {e}",
+            _log.warning(
+                "merge attach nodes left non-terminal in session %s (%s)",
+                target_session_id,
+                reason,
+                exc_info=True,
             )
-        except Exception:
-            # The activation error is reported below; admission cleanup is best-effort.
-            _log.warning("merge admission not failed for session %s", target_session_id, exc_info=True)
-        _terminalize_attach_nodes("agent_runner_error", str(e))
-        return MergeTurnResult(
-            target_session_id=target_session_id,
-            failed=True,
-            error=f"{type(e).__name__}: {e}",
-        )
-    if activated is None:
-        # A stop reached the merge turn before it ran; it ended cancelled.
-        _terminalize_attach_nodes("stopped_before_start", STOPPED_BEFORE_START)
-        return MergeTurnResult(
-            target_session_id=target_session_id,
-            failed=True,
-            error=STOPPED_BEFORE_START,
-        )
-    _active, turn = activated
 
-    if turn.failed:
-        return MergeTurnResult(
-            target_session_id=target_session_id,
-            target_assistant_id=turn.assistant_msg_id,
-            final_text=turn.final_text or "",
-            failed=True,
-            error=turn.error,
-        )
-
-    parents: list[str] = []
-    prev = load_commit_for_head(store, target_session_id, turn.assistant_msg_id)
-    if prev is not None and prev.id:
-        parents.append(prev.id)
-    for p in peers:
-        if p.get("commit_id"):
-            parents.append(p["commit_id"])
-
-    commit = ContextCommit(
-        id=_commit_id(),
-        session_id=target_session_id,
-        commit_parent=parents[0] if parents else None,
-        commit_parents=parents,
-        created_at=time.time(),
-        head_node_id=turn.assistant_msg_id,
-        rules_version=CURRENT_RULES_VERSION,
-        total_tokens=len(turn.final_text or "") // 4,
-        items=[],
-        summary="merge: " + ", ".join(p["label"] for p in peers),
-    )
     try:
-        save_commit(store, commit)
-    except Exception as e:  # noqa: BLE001
-        return MergeTurnResult(
-            target_session_id=target_session_id,
-            target_assistant_id=turn.assistant_msg_id,
-            commit_id=None,
-            commit_parents=parents,
-            final_text=turn.final_text or "",
-            failed=True,
-            error=f"save_commit failed: {type(e).__name__}: {e}",
-        )
+        if target_head is None and not store.message_exists(target_session_id, "ROOT"):
+            try:
+                from openprogram.state.store.session.nodes import Call as _RootCall, ROLE_USER as _ROLE_USER
+                from openprogram.state.store import SessionNodeWriter as _RootWriter
+                _RootWriter(store, target_session_id, advance_head=False).append(_RootCall(
+                    id="ROOT", created_at=time.time(), role=_ROLE_USER,
+                    output="", metadata={"display": "root"},
+                ))
+            except Exception:
+                _log.warning("failed seeding ROOT for empty merge target %s", target_session_id, exc_info=True)
 
-    # Retire attach pointers that referenced the merged peers — the
-    # merge turn just folded those peers' content into the target,
-    # so leaving the pointers around makes the DAG read as "this
-    # branch was merged to two places" and clutters the chat.
-    peer_heads = {p["head_id"] for p in peers if p.get("head_id")}
-    if peer_heads:
+        attach_pred = target_head or "ROOT"
+        for i, p in enumerate(peers):
+            attach_node_id = _attach_id()
+            attach_msg = {
+                "id": attach_node_id,
+                "role": "assistant",
+                "display": "runtime",
+                "function": "attach",
+                "content": (p.get("text") or "(no output)").strip(),
+                "predecessor": attach_pred,
+                "timestamp": time.time(),
+                "agent_id": agent_id,
+                "extra": json.dumps({
+                    "attach": {
+                        "session_id": p.get("session_id"),
+                        "head_id": p.get("head_id"),
+                        "label": p.get("label") or "",
+                        "manual": False,
+                        "source_commit_id": p.get("commit_id"),
+                        "is_base": (base_idx is not None and i == base_idx),
+                        "merge_temp": True,
+                    },
+                }, default=str),
+            }
+            try:
+                store.append_message(target_session_id, attach_msg, advance_head=False)
+                attach_node_ids.append(attach_node_id)
+                if target_head is None:
+                    attach_pred = attach_node_id
+            except Exception:
+                # The merge still runs; this peer just has no attach card.
+                _log.warning("merge attach node not recorded in session %s", target_session_id, exc_info=True)
+
+        try:
+            activated = asyncio.run(adapter.activate(admission))
+        except Exception as e:  # noqa: BLE001
+            try:
+                adapter.fail_admission(
+                    admission, reason_code="agent_runner_error", failure_text=f"{type(e).__name__}: {e}",
+                )
+            except Exception:
+                _log.warning("merge admission not failed for session %s", target_session_id, exc_info=True)
+            return MergeTurnResult(
+                target_session_id=target_session_id,
+                failed=True,
+                error=f"{type(e).__name__}: {e}",
+            )
+        if activated is None:
+            # A stop reached the merge turn before it ran; it ended cancelled.
+            _terminalize_attach_nodes("stopped_before_start", STOPPED_BEFORE_START)
+            keep_terminalized_attaches = True
+            return MergeTurnResult(
+                target_session_id=target_session_id,
+                failed=True,
+                error=STOPPED_BEFORE_START,
+            )
+        _active, turn = activated
+
+        if turn.failed:
+            return MergeTurnResult(
+                target_session_id=target_session_id,
+                target_assistant_id=turn.assistant_msg_id,
+                final_text=turn.final_text or "",
+                failed=True,
+                error=turn.error,
+            )
+
+        parents: list[str] = []
+        prev = load_commit_for_head(store, target_session_id, turn.assistant_msg_id)
+        if prev is not None and prev.id:
+            parents.append(prev.id)
+        for p in peers:
+            if p.get("commit_id"):
+                parents.append(p["commit_id"])
+
+        commit = ContextCommit(
+            id=_commit_id(),
+            session_id=target_session_id,
+            commit_parent=parents[0] if parents else None,
+            commit_parents=parents,
+            created_at=time.time(),
+            head_node_id=turn.assistant_msg_id,
+            rules_version=CURRENT_RULES_VERSION,
+            total_tokens=len(turn.final_text or "") // 4,
+            items=[],
+            summary="merge: " + ", ".join(p["label"] for p in peers),
+        )
+        try:
+            save_commit(store, commit)
+        except Exception as e:  # noqa: BLE001
+            return MergeTurnResult(
+                target_session_id=target_session_id,
+                target_assistant_id=turn.assistant_msg_id,
+                commit_id=None,
+                commit_parents=parents,
+                final_text=turn.final_text or "",
+                failed=True,
+                error=f"save_commit failed: {type(e).__name__}: {e}",
+            )
+    finally:
+        if attach_node_ids and not keep_terminalized_attaches:
+            temp_set = set(attach_node_ids)
+            if target_head is None and req.user_msg_id:
+                try:
+                    found_user = store.get_messages_by_id(target_session_id, [req.user_msg_id])
+                    if found_user and found_user[0].get("predecessor") in temp_set:
+                        store.update_node(target_session_id, req.user_msg_id, predecessor="ROOT")
+                except Exception:
+                    _log.warning("empty-target merge user node not reparented in %s", target_session_id, exc_info=True)
+            for nid in attach_node_ids:
+                try:
+                    store.drop_message(target_session_id, nid)
+                except Exception:
+                    _log.warning("merge_temp attach %s not dropped in session %s", nid, target_session_id, exc_info=True)
+
+    # Retire only prior manual attach pointers on ``target_head`` that match
+    # the exact ``(session_id, head_id)`` peer pairs folded into this merge;
+    # never scan other branches or delete historical spawn attach cards.
+    peer_pairs = {
+        (str(p.get("session_id") or target_session_id).strip(), str(p["head_id"]).strip())
+        for p in peers
+        if p.get("head_id")
+    }
+    if target_head and peer_pairs:
         try:
             existing = store.get_messages(target_session_id) or []
         except Exception:
@@ -472,34 +512,41 @@ def process_merge_turn(
         for m in existing:
             if m.get("function") != "attach":
                 continue
-            attach_data = m.get("attach")
-            if not isinstance(attach_data, dict):
+            if m.get("predecessor") != target_head and m.get("caller") != target_head:
                 continue
-            ref = attach_data.get("head_id")
-            if isinstance(ref, str) and ref.strip() in peer_heads:
+            attach_data = m.get("attach")
+            if not isinstance(attach_data, dict) or attach_data.get("manual") is not True:
+                continue
+            ref_sid = str(attach_data.get("session_id") or target_session_id).strip()
+            ref_head = str(attach_data.get("head_id") or "").strip()
+            if (ref_sid, ref_head) in peer_pairs:
                 try:
                     store.drop_message(target_session_id, m["id"])
                 except Exception:
-                    _log.warning("stale attach %s not dropped in session %s", m.get("id"), target_session_id, exc_info=True)
+                    _log.warning("stale manual attach %s not dropped in session %s", m.get("id"), target_session_id, exc_info=True)
 
-    # Hide consumed peer branches from the Branches panel. Their DAG
-    # nodes remain so a checkout still works, but they no longer
-    # surface as separate branch tips — the merge tip carries them
-    # forward. Per-session: peers from other sessions get marked on
-    # their own session's merged_heads so each panel reflects its
-    # own state.
-    by_session: dict[str, list[str]] = {}
-    for p in peers:
+    # Hide consumed same-session non-base side branches from the target
+    # session's Branches panel. Never mark foreign peer sessions' heads as
+    # merged, and never mark the target session's own active branch head.
+    same_session_heads: list[str] = []
+    for idx_p, p in enumerate(peers):
         sid = p.get("session_id") or target_session_id
         hid = p.get("head_id")
-        if hid:
-            by_session.setdefault(sid, []).append(hid)
-    for sid, heads in by_session.items():
+        if (
+            sid == target_session_id
+            and hid
+            and hid != target_head
+            and hid != turn.assistant_msg_id
+            and (base_idx is None or idx_p != base_idx)
+            and hid not in same_session_heads
+        ):
+            same_session_heads.append(hid)
+    if same_session_heads:
         try:
-            store.mark_merged(sid, heads)
+            store.mark_merged(target_session_id, same_session_heads)
         except Exception:
             # Cosmetic: merged heads still show as branch tips.
-            _log.warning("merged heads not marked in session %s", sid, exc_info=True)
+            _log.warning("merged heads not marked in session %s", target_session_id, exc_info=True)
 
 
     return MergeTurnResult(

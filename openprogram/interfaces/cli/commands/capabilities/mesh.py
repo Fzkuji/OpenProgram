@@ -531,5 +531,5 @@ def dispatch_mesh(args, parser) -> int:
             reason=str(getattr(args, "reason", "") or ""),
             as_json=as_json,
         )
-    parser.print_help()
+    parser.print_commands()
     return 2

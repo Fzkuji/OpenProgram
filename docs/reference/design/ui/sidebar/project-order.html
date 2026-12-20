@@ -8,7 +8,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pinned</th><td>A separate top-level list above Projects, same header typography and indentation, independent collapse. Each project appears once. The default home project starts pinned, so a chat started outside any project shows where it is kept; unpinning it sticks. Omitted when empty.</td></tr>
+<tr><th scope="row">Pinned</th><td>A group like a computer's, above the others at every width, for chats, projects and whole computers, in that order. A pinned chat keeps the mark of its own state. What is pinned stands only there. It folds on its own and is omitted when empty. The default home project starts pinned, so a chat started outside any project shows where it is kept; unpinning it sticks.</td></tr>
+<tr><th scope="row">Where pins are kept</th><td>A chat's with the chat, so every window shows it. A project's and a computer's in this browser's list view (<code translate="no">pinnedProjects</code>, <code translate="no">pinnedMachines</code>)</td></tr>
 <tr><th scope="row">Projects</th><td>Header stays for filtering even when empty. Custom sections are peer lists and stay manageable when empty.</td></tr>
 <tr><th scope="row">Project sort</th><td>Recent activity (newest conversation), oldest activity, alphabetical, or manual once dragged. Independent of conversation order.</td></tr>
 <tr><th scope="row">Conversation sort</th><td>Explicit ascending or descending</td></tr>
@@ -24,7 +25,7 @@
 <h2>Dragging</h2>
 <dl class="pairs">
 <dt>Start</dt><dd>Pointer capture and a 6px movement threshold, no dependency</dd>
-<dt>Motion</dt><dd>The group follows the pointer vertically, neighbours shift with the Favorite Programs spring (stiffness 600, damping 40). No insertion line or name preview. Reduced motion removes the spring.</dd>
+<dt>Motion</dt><dd>The group follows the pointer vertically, neighbours shift with a spring (stiffness 600, damping 40). No insertion line or name preview. Reduced motion removes the spring.</dd>
 <dt>Drop</dt><dd>Saves order and manual sort; section and pinned placement follow the destination. Sessions move with their project.</dd>
 <dt>Cancel</dt><dd>Escape or a drop outside the list changes nothing</dd>
 <dt>Keyboard</dt><dd><code translate="no">Alt+ArrowUp</code> and <code translate="no">Alt+ArrowDown</code> keep focus and announce the result</dd>
@@ -35,7 +36,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pin, Unpin</th><td>Only here; rows have no pin button</td></tr>
+<tr><th scope="row">Pin, Unpin</th><td>Only here, and the same item in a chat's and a computer's menu; rows have no pin button</td></tr>
 <tr><th scope="row">Edit</th><td>Name, plain-text icon or emoji, description, source folders. One editor shared with project settings.</td></tr>
 <tr><th scope="row">Section</th><td>Local view preference. Removing a section returns its projects to the default section.</td></tr>
 <tr><th scope="row">Reveal folder</th><td>The platform file-manager action</td></tr>

@@ -109,10 +109,18 @@ def taken(command_id: str) -> bool:
 def active_steerable_execution(
     run_session: str,
     tip: Optional[str] = None,
+    sender_session_id: Optional[str] = None,
 ) -> Optional[str]:
     """Return an active non-terminal execution id in ``run_session`` that supports
     mid-turn steering (Codex, Claude Code, native OpenProgram), or None.
+
+    Never falls back to an unrelated branch or self-steers the caller's own turn:
+    when ``tip`` is provided, only a running job on ``tip`` or a non-job foreground
+    execution on ``run_session``'s active branch (whose ``head_id == tip``, from
+    a different caller session) matches.
     """
+    if not run_session:
+        return None
     try:
         from openprogram.runtime.execution import default_store
         store = default_store()
@@ -124,17 +132,90 @@ def active_steerable_execution(
         return None
     if not running:
         return None
+
+    caller_sid = sender_session_id
+    caller_exec = None
+    try:
+        from openprogram.runtime.execution.run_control.binding import (
+            _current_execution_id,
+            _current_session_id,
+        )
+        if not caller_sid:
+            caller_sid = _current_session_id.get(None)
+        caller_exec = _current_execution_id.get(None)
+    except Exception:  # noqa: BLE001
+        _log.debug("failed reading caller context for steer", exc_info=True)
+
+    if caller_exec:
+        running = [ex for ex in running if ex.execution_id != caller_exec]
+        if not running:
+            return None
+
+    jobs = []
+    try:
+        from openprogram.runtime.jobs.store import list_jobs
+        jobs = list(list_jobs(run_session) or [])
+    except Exception:  # noqa: BLE001
+        _log.debug("failed listing jobs for steerable check in %s", run_session, exc_info=True)
+
+    job_by_id = {j.id: j for j in jobs}
+    running_ids = {ex.execution_id for ex in running}
+
     if tip:
         try:
-            from openprogram.runtime.jobs.store import list_jobs
             from openprogram.runtime.jobs.types import JobStatus, branch_nodes
-            running_ids = {ex.execution_id for ex in running}
-            for job in sorted(list_jobs(run_session), key=lambda j: j.created_at or 0, reverse=True):
-                if job.id in running_ids and job.status in (JobStatus.RUNNING, JobStatus.QUEUED) and tip in branch_nodes(job):
+            for job in sorted(jobs, key=lambda j: j.created_at or 0, reverse=True):
+                if (
+                    job.id in running_ids
+                    and job.status in (JobStatus.RUNNING, JobStatus.QUEUED)
+                    and tip in branch_nodes(job)
+                ):
                     return job.id
         except Exception:  # noqa: BLE001
             _log.debug("failed resolving active steerable job for session %s", run_session, exc_info=True)
-    return running[-1].execution_id
+
+        # No running job matched ``tip``. Only match a non-job foreground
+        # execution when ``run_session`` is a different session and ``tip``
+        # names ``run_session``'s active branch head.
+        if caller_sid and run_session == caller_sid:
+            return None
+        non_job_running = [ex for ex in running if ex.execution_id not in job_by_id]
+        if not non_job_running:
+            return None
+        try:
+            from openprogram.runtime.context.session_database import default_db
+            db = default_db()
+            getter = getattr(db, "get_session_meta", None)
+            meta = (getter(run_session) if callable(getter) else db.get_session(run_session)) or {}
+            active_head = meta.get("head_id")
+            if active_head and active_head == tip:
+                return non_job_running[-1].execution_id
+            for ex in reversed(non_job_running):
+                if getattr(ex, "checkpoint_head_id", None) == tip and (not active_head or active_head == tip):
+                    return ex.execution_id
+        except Exception:  # noqa: BLE001
+            _log.debug("failed checking foreground head for session %s", run_session, exc_info=True)
+        return None
+
+    # Empty tip (target session had no head_id yet while its first turn is running):
+    # never self-steer the caller's own session.
+    if caller_sid and run_session == caller_sid:
+        return None
+    try:
+        from openprogram.runtime.jobs.types import JobStatus
+        for job in sorted(jobs, key=lambda j: j.created_at or 0, reverse=True):
+            if (
+                job.id in running_ids
+                and job.status in (JobStatus.RUNNING, JobStatus.QUEUED)
+                and (job.advance_head or not job.parent_msg_id)
+            ):
+                return job.id
+    except Exception:  # noqa: BLE001
+        _log.debug("failed scanning active runner jobs for %s", run_session, exc_info=True)
+    non_job_running = [ex for ex in running if ex.execution_id not in job_by_id]
+    if non_job_running:
+        return non_job_running[-1].execution_id
+    return None
 
 
 __all__ = ["AGENT_ORIGIN", "active_steerable_execution", "spawned_running_job", "submit", "taken"]

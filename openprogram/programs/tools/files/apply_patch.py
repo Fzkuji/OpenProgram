@@ -110,10 +110,34 @@ def _parse_sections(patch: str) -> list[tuple[str, str, list[str]]]:
             cur_op, cur_path, cur_body[:] = "delete", ln[len("*** Delete File: "):].strip(), []
         else:
             if cur_op is None:
+                if ln.strip():
+                    raise ValueError(f"unexpected line outside file section: {ln!r}")
                 continue  # blank leading line
             cur_body.append(ln)
     flush()
     return sections
+
+
+def _extract_move_target(body: list[str], path: str) -> tuple[str | None, list[str]]:
+    """Extract an optional ``*** Move to: <dest>`` header from an ``update`` section."""
+    move_to: str | None = None
+    remaining: list[str] = []
+    seen_hunk_content = False
+    for ln in body:
+        if ln.startswith("*** Move to:"):
+            if move_to is not None:
+                raise ValueError(f"duplicate '*** Move to:' in Update File section for {path}")
+            if seen_hunk_content:
+                raise ValueError(f"'*** Move to:' must appear before hunk lines in {path}")
+            dest = ln[len("*** Move to:") :].strip()
+            if not dest:
+                raise ValueError(f"empty '*** Move to:' destination in {path}")
+            move_to = dest
+            continue
+        if ln.strip():
+            seen_hunk_content = True
+        remaining.append(ln)
+    return move_to, remaining
 
 
 def _emit_file_changed(path: str, op: str, *, content: str | None = None) -> str:
@@ -154,8 +178,15 @@ def _apply_add(path: str, body: list[str]) -> str:
 
 
 def _apply_delete(path: str) -> str:
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return f"Error: Delete File target not found: {path}"
+    try:
+        from openprogram.state.store.snapshot import read_tracking as _rt
+        _fresh = _rt.check_fresh(path)
+        if _fresh in (_rt.NEVER_READ, _rt.STALE):
+            return _rt.stale_message(path, _fresh)
+    except Exception:
+        _log.debug("freshness check unavailable for %s", path, exc_info=True)
     prepared = checkpoint_before_edit(path)
     try:
         from openprogram.runtime.permissions.approvals.file_state import check_current
@@ -213,8 +244,13 @@ def _apply_hunks_to_text(
     hunks: list[list[str]] = []
     current: list[str] = []
     started = False
+    pre_hunk_nonempty: list[str] = []
     for ln in body:
         if ln.startswith("@@"):
+            if not started and pre_hunk_nonempty:
+                return None, (
+                    f"Error: unexpected content before first '@@' hunk header in {path}: {pre_hunk_nonempty[0]!r}"
+                ), 0, []
             if started and current:
                 hunks.append(current)
             current = []
@@ -222,9 +258,13 @@ def _apply_hunks_to_text(
             continue
         if started:
             current.append(ln)
+        elif ln.strip():
+            pre_hunk_nonempty.append(ln)
     if started and current:
         hunks.append(current)
     if not started:
+        if not body:
+            return None, f"Error: Update File section for {path} contains no hunks", 0, []
         hunks = [body]
 
     applied = 0
@@ -234,6 +274,8 @@ def _apply_hunks_to_text(
         after_lines: list[str] = []
         context_of: list[int | None] = []
         for ln in hunk:
+            if ln == "*** End of File":
+                continue
             if not ln:
                 context_of.append(len(before_lines))
                 before_lines.append("")
@@ -249,6 +291,10 @@ def _apply_hunks_to_text(
             elif tag == "+":
                 context_of.append(None)
                 after_lines.append(rest)
+            else:
+                return None, (
+                    f"Error: malformed hunk line in {path} (expected ' ', '+', or '-' prefix): {ln!r}"
+                ), applied, used
         if not "\n".join(before_lines):
             return None, (
                 f"Error: hunk #{idx + 1} in {path} has no context or removal lines"
@@ -272,11 +318,11 @@ def _apply_hunks_to_text(
     return text, None, applied, used
 
 
-def _apply_update(path: str, body: list[str]) -> str:
-    if not os.path.exists(path):
+def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> str:
+    if not os.path.lexists(path):
         return f"Error: Update File target not found: {path}"
 
-    # Read-before-edit gate: updating an existing file the agent never
+    # Read-before-edit gate: updating/moving an existing file the agent never
     # read, or one changed on disk since, is refused (Claude-Code-style)
     # so a concurrent user change isn't clobbered. No-op outside a turn.
     try:
@@ -288,12 +334,124 @@ def _apply_update(path: str, body: list[str]) -> str:
         # Fail open: a tracking failure must not block the edit.
         _log.debug("freshness check unavailable for %s", path, exc_info=True)
 
-    with open(path, "r", encoding="utf-8", newline="") as f:
-        text = f.read()
+    dest = move_to if (move_to and move_to != path) else None
+    has_hunks = any(ln.strip() for ln in body)
+
+    if dest is not None and not has_hunks:
+        from pathlib import Path
+        import stat as _stat
+        from openprogram.runtime.permissions.approvals.file_state import (
+            check_current,
+            current_files,
+            write_checked_atomic,
+        )
+
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        src_mode: int | None = None
+        try:
+            st = os.lstat(path)
+            if _stat.S_ISREG(st.st_mode):
+                src_mode = _stat.S_IMODE(st.st_mode)
+        except OSError:
+            src_mode = None
+        with open(path, "rb") as bf:
+            raw_bytes = bf.read()
+        prep_src = checkpoint_before_edit(path)
+        prep_dst = checkpoint_before_edit(dest)
+        try:
+            check_current(path)
+            expected_dst = current_files().get(os.path.abspath(dest))
+            same_inode = (
+                os.path.exists(path)
+                and os.path.exists(dest)
+                and os.path.samefile(path, dest)
+            )
+            if same_inode:
+                os.replace(path, dest)
+            else:
+                if expected_dst is not None:
+                    write_checked_atomic(dest, raw_bytes, expected_state=expected_dst, source_state={})
+                else:
+                    Path(dest).write_bytes(raw_bytes)
+                if src_mode is not None:
+                    os.chmod(dest, src_mode)
+                os.remove(path)
+        except Exception as exc:
+            if prep_src:
+                checkpoint_abort_edit(path, str(exc))
+            if prep_dst:
+                checkpoint_abort_edit(dest, str(exc))
+            raise
+        checkpoint_after_edit(path, "delete")
+        checkpoint_after_edit(dest, "add")
+        try:
+            from openprogram.state.store.snapshot import read_tracking as _rt
+            _rt.mark_seen(dest)
+        except Exception:
+            _log.debug("read baseline not recorded for %s", dest, exc_info=True)
+        _emit_file_changed(path, "delete")
+        diag_note = _emit_file_changed(dest, "add")
+        msg = f"Moved {path} -> {dest}"
+        return f"{msg}\n{diag_note}" if diag_note else msg
+
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as f:
+            text = f.read()
+    except UnicodeDecodeError as exc:
+        return f"Error: {path} is not valid UTF-8 ({exc}) and cannot be patched as text"
 
     text, err, applied, used = _apply_hunks_to_text(text, body, path)
     if err:
         return err
+    assert text is not None
+
+    if dest is not None:
+        import stat as _stat
+        from openprogram.runtime.permissions.approvals.file_state import check_current, write_checked
+
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        src_mode = None
+        try:
+            st = os.lstat(path)
+            if _stat.S_ISREG(st.st_mode):
+                src_mode = _stat.S_IMODE(st.st_mode)
+        except OSError:
+            src_mode = None
+        prep_src = checkpoint_before_edit(path)
+        prep_dst = checkpoint_before_edit(dest)
+        try:
+            check_current(path)
+            same_inode = (
+                os.path.exists(path)
+                and os.path.exists(dest)
+                and os.path.samefile(path, dest)
+            )
+            if same_inode:
+                write_checked(path, text)
+                os.replace(path, dest)
+            else:
+                write_checked(dest, text)
+                if src_mode is not None:
+                    os.chmod(dest, src_mode)
+                os.remove(path)
+        except Exception as exc:
+            if prep_src:
+                checkpoint_abort_edit(path, str(exc))
+            if prep_dst:
+                checkpoint_abort_edit(dest, str(exc))
+            raise
+        checkpoint_after_edit(path, "delete")
+        checkpoint_after_edit(dest, "add")
+        try:
+            from openprogram.state.store.snapshot import read_tracking as _rt
+            _rt.mark_seen(dest)
+        except Exception:
+            _log.debug("read baseline not recorded for %s", dest, exc_info=True)
+        _emit_file_changed(path, "delete")
+        diag_note = _emit_file_changed(dest, "add", content=text)
+        note = f"; matched after normalizing {' and '.join(used)}" if used else ""
+        msg = f"Moved {path} -> {dest} ({applied} hunk{'s' if applied != 1 else ''}{note})"
+        return f"{msg}\n{diag_note}" if diag_note else msg
 
     prepared = checkpoint_before_edit(path)
     try:
@@ -329,18 +487,41 @@ def execute(patch: str, **_: Any) -> str:
     if not sections:
         return "Error: patch contains no file operations"
 
+    # Extract optional `*** Move to:` targets before remote/local dispatch.
+    parsed_ops: list[tuple[str, str, str | None, list[str]]] = []
+    try:
+        for _op, _path, _body in sections:
+            if _op == "update":
+                _move_to, _clean_body = _extract_move_target(_body, _path)
+                parsed_ops.append((_op, _path, _move_to, _clean_body))
+            else:
+                if any(ln.startswith("*** Move to:") for ln in _body):
+                    raise ValueError(f"'*** Move to:' is only valid inside '*** Update File:' ({_path})")
+                parsed_ops.append((_op, _path, None, _body))
+    except ValueError as e:
+        return f"Error parsing patch: {e}"
+
     # An SSH conversation patches the remote disk.
     from ._remote import is_mesh_uri, remote_target
     _remote_fs = remote_target()
     if _remote_fs is not None:
+        if any(_m is not None for _, _, _m, _ in parsed_ops):
+            return "Error: '*** Move to:' is only supported on local workspace files"
         from . import _remote
         return _remote.apply_patch(_remote_fs, sections)
 
-    _non_empty_paths = [_path for _op, _path, _body in sections if _path]
+    _non_empty_paths = [
+        _p
+        for _op, _path, _move, _body in parsed_ops
+        for _p in ((_path, _move) if _move else (_path,))
+        if _p
+    ]
     _mesh_flags = [is_mesh_uri(_p) for _p in _non_empty_paths]
     if any(_mesh_flags):
         if not all(_mesh_flags):
             return "Error: apply_patch cannot mix local paths and mesh:// URIs in one patch"
+        if any(_m is not None for _, _, _m, _ in parsed_ops):
+            return "Error: '*** Move to:' is not supported on mesh:// URIs"
         from . import _remote
         return _remote.mesh_apply_patch(sections)
 
@@ -348,76 +529,152 @@ def execute(patch: str, **_: Any) -> str:
     # edit; with none bound they stay relative and are refused below.
     from openprogram.state.worktree.path_resolve import resolve_path
     outside: list[str] = []
-    resolved_sections = []
-    for _op, _path, _body in sections:
+    resolved_ops: list[tuple[str, str, str | None, list[str]]] = []
+    for _op, _path, _move, _body in parsed_ops:
         _abs, _warn = resolve_path(_path) if _path else (_path, None)
-        if _warn:
+        if _warn and _warn not in outside:
             outside.append(_warn)
-        resolved_sections.append((_op, _abs, _body))
-    sections = resolved_sections
+        _abs_move: str | None = None
+        if _move is not None:
+            _abs_move, _move_warn = resolve_path(_move) if _move else (_move, None)
+            if _move_warn and _move_warn not in outside:
+                outside.append(_move_warn)
+        resolved_ops.append((_op, _abs, _abs_move, _body))
 
     # Validate the complete patch before changing its first file; a later
     # denied path must not leave an earlier section partially applied.
     from openprogram.host.sandbox import validate_write_path
-    for _op, path, _body in sections:
-        if os.path.isabs(path):
-            violation = validate_write_path(path)
-            if violation:
-                from openprogram.runtime.permissions import refusal
-                raise refusal.sandbox("apply_patch", violation)
+    for _op, path, move_to, _body in resolved_ops:
+        for candidate in ((path, move_to) if move_to else (path,)):
+            if candidate and os.path.isabs(candidate):
+                violation = validate_write_path(candidate)
+                if violation:
+                    from openprogram.runtime.permissions import refusal
+                    raise refusal.sandbox("apply_patch", violation)
 
     # Apply every section in memory first so a later failure does not
-    # leave an earlier file already written.
-    drafts: dict[str, str | None] = {}
+    # leave an earlier file already written. Track existence separately from
+    # decoded text so deleting binary files or checking Add File collisions
+    # never attempts a UTF-8 decode.
+    exists_state: dict[str, bool] = {}
+    drafts: dict[str, str] = {}
+    moved_sources: dict[str, str] = {}
     fresh_ok: set[str] = set()
     errors: list[str] = []
 
-    def _draft(path: str) -> str | None:
-        if path not in drafts:
-            if os.path.exists(path):
-                with open(path, encoding="utf-8", newline="") as f:
-                    drafts[path] = f.read()
-            else:
-                drafts[path] = None
-        return drafts[path]
+    def _exists(p: str) -> bool:
+        if p not in exists_state:
+            exists_state[p] = os.path.lexists(p)
+        return exists_state[p]
 
-    for op, path, body in sections:
-        if not os.path.isabs(path):
+    def _check_fresh_once(p: str) -> str | None:
+        if p in fresh_ok:
+            return None
+        try:
+            from openprogram.state.store.snapshot import read_tracking as _rt
+            _fresh = _rt.check_fresh(p)
+            if _fresh in (_rt.NEVER_READ, _rt.STALE):
+                return _rt.stale_message(p, _fresh)
+        except Exception:
+            # Fail open: a tracking failure must not block the edit.
+            _log.debug("freshness check unavailable for %s", p, exc_info=True)
+        return None
+
+    def _load_draft_text(p: str) -> str:
+        if p not in drafts:
+            disk_src = moved_sources.get(p, p)
+            with open(disk_src, encoding="utf-8", newline="") as f:
+                drafts[p] = f.read()
+        return drafts[p]
+
+    for op, path, move_to, body in resolved_ops:
+        if not path or not os.path.isabs(path):
             errors.append(f"Error: path must be absolute: {path}")
+            continue
+        if move_to is not None and (not move_to or not os.path.isabs(move_to)):
+            errors.append(f"Error: Move to path must be absolute: {move_to}")
             continue
         try:
             if op == "add":
-                if _draft(path) is not None:
+                if _exists(path):
                     errors.append(f"Error: Add File target already exists: {path}")
                 else:
+                    exists_state[path] = True
                     drafts[path] = _add_content(body)
+                    moved_sources.pop(path, None)
                     fresh_ok.add(path)
             elif op == "update":
-                text = _draft(path)
-                if text is None:
+                if not _exists(path):
                     errors.append(f"Error: Update File target not found: {path}")
                     continue
-                if path not in fresh_ok:
-                    try:
-                        from openprogram.state.store.snapshot import read_tracking as _rt
-                        _fresh = _rt.check_fresh(path)
-                        if _fresh in (_rt.NEVER_READ, _rt.STALE):
-                            errors.append(_rt.stale_message(path, _fresh))
-                            continue
-                    except Exception:
-                        # Fail open: a tracking failure must not block the edit.
-                        _log.debug("freshness check unavailable for %s", path, exc_info=True)
+                stale_err = _check_fresh_once(path)
+                if stale_err:
+                    errors.append(stale_err)
+                    continue
+                dest = move_to if (move_to and move_to != path) else None
+                if dest is not None and _exists(dest):
+                    same_inode = (
+                        path not in drafts
+                        and dest not in drafts
+                        and path not in moved_sources
+                        and dest not in moved_sources
+                        and os.path.exists(path)
+                        and os.path.exists(dest)
+                        and os.path.samefile(path, dest)
+                    )
+                    if not same_inode:
+                        errors.append(f"Error: Move to target already exists: {dest}")
+                        continue
+                has_hunks = any(ln.strip() for ln in body)
+                if dest is not None and not has_hunks:
+                    if path in drafts:
+                        drafts[dest] = drafts.pop(path)
+                        moved_sources.pop(dest, None)
+                    else:
+                        moved_sources[dest] = moved_sources.pop(path, path)
+                    exists_state[path] = False
+                    fresh_ok.discard(path)
+                    exists_state[dest] = True
+                    fresh_ok.add(dest)
+                    continue
+                try:
+                    text = _load_draft_text(path)
+                except UnicodeDecodeError as exc:
+                    errors.append(f"Error: {path} is not valid UTF-8 ({exc}) and cannot be patched as text")
+                    continue
                 new_text, err, _applied, _used = _apply_hunks_to_text(text, body, path)
                 if err:
                     errors.append(err)
                 else:
-                    drafts[path] = new_text
-                    fresh_ok.add(path)
+                    assert new_text is not None
+                    if dest is not None:
+                        exists_state[path] = False
+                        drafts.pop(path, None)
+                        moved_sources.pop(path, None)
+                        fresh_ok.discard(path)
+                        exists_state[dest] = True
+                        drafts[dest] = new_text
+                        moved_sources.pop(dest, None)
+                        fresh_ok.add(dest)
+                    else:
+                        drafts[path] = new_text
+                        moved_sources.pop(path, None)
+                        fresh_ok.add(path)
             elif op == "delete":
-                if _draft(path) is None:
+                if any(ln.strip() for ln in body):
+                    errors.append(f"Error: Delete File section for {path} must not contain body lines")
+                    continue
+                if not _exists(path):
                     errors.append(f"Error: Delete File target not found: {path}")
-                else:
-                    drafts[path] = None
+                    continue
+                stale_err = _check_fresh_once(path)
+                if stale_err:
+                    errors.append(stale_err)
+                    continue
+                exists_state[path] = False
+                drafts.pop(path, None)
+                moved_sources.pop(path, None)
+                fresh_ok.discard(path)
             else:
                 errors.append(f"Error: unknown op {op!r} for {path}")
         except Exception as e:
@@ -427,30 +684,60 @@ def execute(patch: str, **_: Any) -> str:
 
     prepared_paths: list[str] = []
     try:
-        for _op, path, _body in sections:
-            if path in prepared_paths:
-                continue
-            checkpoint_before_edit(path)
-            prepared_paths.append(path)
+        for _op, path, move_to, _body in resolved_ops:
+            for target_p in ((path, move_to) if (move_to and move_to != path) else (path,)):
+                if target_p in prepared_paths:
+                    continue
+                checkpoint_before_edit(target_p)
+                prepared_paths.append(target_p)
     except Exception as exc:
         for prepared_path in prepared_paths:
             checkpoint_abort_edit(prepared_path, str(exc))
         return f"Error: mutation journal preparation failed: {exc}"
 
     results: list[str] = []
-    for op, path, body in sections:
+    for op, path, move_to, body in resolved_ops:
         if op == "add":
             results.append(_apply_add(path, body))
         elif op == "update":
-            results.append(_apply_update(path, body))
+            results.append(_apply_update(path, body, move_to=move_to))
         else:
             results.append(_apply_delete(path))
     return "\n".join(outside + results)
 
 
+def _written_paths(args: dict[str, Any]) -> list[str]:
+    from openprogram.state.worktree.path_resolve import resolve_path
+
+    try:
+        sections = _parse_sections(str(args.get("patch", "")))
+    except ValueError:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for op, raw_path, body in sections:
+        candidates = [raw_path]
+        if op == "update":
+            try:
+                move_to, _ = _extract_move_target(body, raw_path)
+            except ValueError:
+                move_to = None
+            if move_to:
+                candidates.append(move_to)
+        for candidate in candidates:
+            if not candidate:
+                continue
+            resolved = resolve_path(candidate)[0]
+            resolved_abs = os.path.abspath(resolved)
+            if resolved_abs not in seen:
+                seen.add(resolved_abs)
+                out.append(resolved_abs)
+    return out
+
+
 # The files a patch writes, whose state an approval of it pins.
 tool_profiles.register(NAME, tool_profiles.ToolProfile(
-    written_paths=lambda args: [path for _, path, _ in _parse_sections(str(args["patch"]))],
+    written_paths=_written_paths,
 ))
 
 

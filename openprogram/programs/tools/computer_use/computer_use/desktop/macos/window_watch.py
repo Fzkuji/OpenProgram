@@ -64,6 +64,8 @@ class _Watch:
         self.info = dict(info or {})
         # Set when the window's place may have changed, or the watch ended.
         self.wake = threading.Event()
+        self.resync = False
+        self.reported = threading.Event()
 
 
 class _Source(Protocol):
@@ -137,22 +139,34 @@ class WindowWatch:
         """A step on ``window_id``: watch it, or keep watching it."""
         if not window_id:
             return
+        reused = False
+        old = None
         with self._lock:
             watch = self._watches.get(session)
             if watch is not None and watch.window_id == window_id:
                 watch.last = time.monotonic()
                 if info:
                     watch.info.update(info)
-                return
-            old, watch = watch, _Watch(window_id, info)
-            self._watches[session] = watch
-            self._schedule()
+                if self._report is not None:
+                    watch.resync = True
+                    watch.reported.clear()
+                    watch.wake.set()
+                reused = True
+            else:
+                old, watch = watch, _Watch(window_id, info)
+                self._watches[session] = watch
+                self._schedule()
+        if reused:
+            if self._report is not None:
+                watch.reported.wait(0.05)
+            return
         if old is not None:
             old.wake.set()
             threading.Thread(target=_stop, args=(old,), daemon=True).start()
         threading.Thread(target=self._start, args=(session, watch), daemon=True).start()
         if self._report is not None:
             threading.Thread(target=self._follow, args=(session, watch), daemon=True).start()
+            watch.reported.wait(0.05)
 
     def _current(self, session: str, watch: _Watch) -> bool:
         with self._lock:
@@ -167,10 +181,13 @@ class WindowWatch:
         try:
             while self._current(session, watch):
                 pressed = _button_held()
-                if not (pressed or watch.wake.is_set() or time.monotonic() - read_at >= every):
+                if not (pressed or watch.wake.is_set() or watch.resync or time.monotonic() - read_at >= every):
                     watch.wake.wait(PRESS_SECONDS)
                     continue
                 read_at = time.monotonic()
+                with self._lock:
+                    resync = watch.resync
+                    watch.resync = False
                 # Cleared before the read: a change during it reads once more.
                 watch.wake.clear()
                 try:
@@ -185,20 +202,29 @@ class WindowWatch:
                 except Exception:
                     place = None
                 place = place or {"frame": None, "occluders": []}
-                if place != sent:
+                if place != sent or resync:
                     sent = place
                     self._send(watch, {**place, "active": True})
+                with self._lock:
+                    pending_resync = watch.resync
+                    if not pending_resync:
+                        watch.reported.set()
+                if pending_resync:
+                    continue
                 watch.wake.wait(DRAG_SECONDS if pressed else PRESS_SECONDS)
         finally:
+            watch.reported.set()
             self._changes.leave(watch.wake)
         self._send(watch, {"frame": None, "occluders": [], "active": False})
 
     def _send(self, watch: _Watch, place: dict[str, Any]) -> None:
-        payload = {"window_id": watch.window_id, "app_name": str(watch.info.get("app_name") or ""),
-                   "buttons": watch.info.get("buttons"), **place}
+        with self._lock:
+            info = dict(watch.info)
+        payload = {"window_id": watch.window_id, "app_name": str(info.get("app_name") or ""),
+                   "buttons": info.get("buttons"), **place}
         with contextlib.suppress(Exception):
             # The overlay is a courtesy; reporting never disturbs a step.
-            self._report(watch.info, payload)
+            self._report(info, payload)
 
     def release(self, session: str) -> None:
         with self._lock:
@@ -307,6 +333,57 @@ def _wait(start, timeout: float = 8.0):
     return value
 
 
+_noop_output_class = None
+
+
+def _noop_output() -> tuple[Any, Any]:
+    """A minimal SCStreamOutput and serial dispatch queue so macOS 15+ never rejects output-less streams."""
+    global _noop_output_class
+    import ctypes
+    import AppKit as appkit
+    import objc
+
+    if _noop_output_class is None:
+        class _NoopStreamOutput(appkit.NSObject, protocols=[objc.protocolNamed("SCStreamOutput")]):
+            def stream_didOutputSampleBuffer_ofType_(self, stream, buffer, kind):
+                return
+
+        _noop_output_class = _NoopStreamOutput
+    output = _noop_output_class.alloc().init()
+    queue = None
+    try:
+        libsystem = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        libsystem.dispatch_queue_create.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+        libsystem.dispatch_queue_create.restype = ctypes.c_void_p
+        libsystem.dispatch_release.argtypes = [ctypes.c_void_p]
+        libsystem.dispatch_release.restype = None
+        ptr = libsystem.dispatch_queue_create(b"ai.openprogram.window-watch", None)
+        if ptr:
+            try:
+                queue = objc.objc_object(c_void_p=ptr)
+            finally:
+                libsystem.dispatch_release(ctypes.c_void_p(ptr))
+    except Exception:
+        queue = None
+    return output, queue
+
+
+class _CaptureStream:
+    """Keeps the SCStream, its weak-referenced SCStreamOutput and serial queue alive together."""
+
+    def __init__(self, stream: Any, output: Any = None, queue: Any = None) -> None:
+        self.stream = stream
+        self.output = output
+        self.queue = queue
+
+    def stopCaptureWithCompletionHandler_(self, handler) -> None:
+        stream, self.stream = self.stream, None
+        self.output = None
+        self.queue = None
+        if stream is not None:
+            stream.stopCaptureWithCompletionHandler_(handler)
+
+
 def _open(window_id: int):
     import CoreMedia as cm
     import ScreenCaptureKit as sc
@@ -323,8 +400,16 @@ def _open(window_id: int):
     config.setMinimumFrameInterval_(cm.CMTimeMake(1, 1))
     config.setShowsCursor_(False)
     stream = sc.SCStream.alloc().initWithFilter_configuration_delegate_(content_filter, config, None)
+    output, queue = None, None
+    add_output = getattr(stream, "addStreamOutput_type_sampleHandlerQueue_error_", None)
+    if callable(add_output):
+        try:
+            output, queue = _noop_output()
+            add_output(output, getattr(sc, "SCStreamOutputTypeScreen", 0), queue, None)
+        except Exception:
+            output, queue = None, None
     _wait(lambda cb: stream.startCaptureWithCompletionHandler_(cb))
-    return stream
+    return _CaptureStream(stream, output, queue)
 
 
 def _stop(watch: _Watch) -> None:

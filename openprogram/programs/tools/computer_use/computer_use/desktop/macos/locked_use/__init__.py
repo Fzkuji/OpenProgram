@@ -25,6 +25,7 @@ The design and what it follows from Codex are on the macOS design page
 """
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import socket
@@ -35,6 +36,7 @@ import threading
 import time
 from pathlib import Path
 
+from ..skylight import tag_synthetic_event
 from . import plugin
 
 _log = logging.getLogger(__name__)
@@ -64,6 +66,7 @@ class _State:
         # The run holding the Mac open -> when it last took a step.
         self.leases: dict[str, float] = {}
         self.shield: subprocess.Popen | None = None
+        self.sleep_assertion: int = 0
         self.watching = False
 
 
@@ -183,6 +186,49 @@ def _take_attempt() -> bool:
 
 # -- unlocking ---------------------------------------------------------------------------------
 
+def _hold_display_awake() -> int:
+    """Create an IOKit PreventUserIdleDisplaySleep assertion while OpenProgram holds the session open."""
+    if sys.platform != "darwin":
+        return 0
+    try:
+        iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.restype = None
+        iokit.IOPMAssertionCreateWithName.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
+        ]
+        iokit.IOPMAssertionCreateWithName.restype = ctypes.c_int
+        kind = cf.CFStringCreateWithCString(None, b"PreventUserIdleDisplaySleep", 0x08000100)
+        name = cf.CFStringCreateWithCString(None, b"OpenProgram computer_use locked session", 0x08000100)
+        assertion_id = ctypes.c_uint32(0)
+        try:
+            rc = iokit.IOPMAssertionCreateWithName(kind, 255, name, ctypes.byref(assertion_id))
+        finally:
+            if kind:
+                cf.CFRelease(kind)
+            if name:
+                cf.CFRelease(name)
+        return int(assertion_id.value) if rc == 0 else 0
+    except Exception:
+        _log.debug("IOPMAssertionCreateWithName unavailable", exc_info=True)
+        return 0
+
+
+def _release_display_awake(assertion_id: int) -> None:
+    if not assertion_id or sys.platform != "darwin":
+        return
+    try:
+        iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        iokit.IOPMAssertionRelease.argtypes = [ctypes.c_uint32]
+        iokit.IOPMAssertionRelease.restype = ctypes.c_int
+        iokit.IOPMAssertionRelease(ctypes.c_uint32(int(assertion_id)))
+    except Exception:
+        _log.debug("IOPMAssertionRelease failed", exc_info=True)
+
+
 def _wake() -> None:
     subprocess.Popen(["/usr/bin/caffeinate", "-u", "-t", "3"], stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
@@ -207,6 +253,7 @@ def _submit() -> None:
         import Quartz
         for down in (True, False):
             event = Quartz.CGEventCreateKeyboardEvent(None, _RETURN_KEY, down)
+            tag_synthetic_event(Quartz, event)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
     except Exception:
         _log.debug("could not press Return on the lock screen", exc_info=True)
@@ -226,6 +273,30 @@ def _find(ax, element, role: str, depth: int):
     return None
 
 
+_PAUSED_REASON = (
+    "automatic unlock is paused because someone used the Mac's keyboard or pointer; the user unlocks "
+    "it by hand, and then it works again"
+)
+
+
+def _check_physical_input_exit() -> bool:
+    """If the active shield exited with ``PHYSICAL_INPUT`` before ``_watch`` polled, pause and relock now."""
+    from .shield import PHYSICAL_INPUT
+
+    with _state.lock:
+        if _state.paused:
+            return True
+        touched = (
+            _state.ours
+            and _state.shield is not None
+            and _state.shield.poll() == PHYSICAL_INPUT
+        )
+    if touched:
+        _relock(paused=True, lock=True)
+        return True
+    return False
+
+
 def unlock() -> str:
     """Unlock the locked Mac for the running turn; ``""`` once it is open, else why it stays locked."""
     if not enabled():
@@ -234,18 +305,18 @@ def unlock() -> str:
     why = _untrusted()
     if why:
         return why
-    if _state.paused:
-        return ("automatic unlock is paused because someone used the Mac's keyboard or pointer; the user unlocks "
-                "it by hand, and then it works again")
+    if _check_physical_input_exit() or _state.paused:
+        return _PAUSED_REASON
     if not plugin.installed():
         return "the unlock plug-in is not installed; turning the setting off and on again installs it"
     with _state.unlocking:
+        if _check_physical_input_exit() or _state.paused:
+            return _PAUSED_REASON
         if not screen_locked():
-            _opened()
-            return ""
+            return _opened()
         try:
             _serve()
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             return f"the unlock socket could not open ({exc})"
         with _state.lock:
             _state.armed_until = time.monotonic() + ATTEMPT_SECONDS
@@ -253,9 +324,12 @@ def unlock() -> str:
         deadline = time.monotonic() + UNLOCK_SECONDS
         submitted = 0.0
         while time.monotonic() < deadline:
+            if _check_physical_input_exit() or _state.paused:
+                with _state.lock:
+                    _state.armed_until = 0.0
+                return _PAUSED_REASON
             if not screen_locked():
-                _opened()
-                return ""
+                return _opened()
             if time.monotonic() - submitted >= _SUBMIT_EVERY:
                 with _state.lock:
                     # Once the plug-in took the attempt, macOS is finishing the unlock: nothing more to submit.
@@ -271,18 +345,53 @@ def unlock() -> str:
         return "automatic unlock could not unlock it"
 
 
-def _opened() -> None:
-    """The Mac is open for the turn: shield it, hold a lease for the run, watch both."""
+def _opened() -> str:
+    """The Mac is open for the turn: shield it (failing closed if unshielded), hold a lease and sleep assertion."""
+    from .shield import PHYSICAL_INPUT, lock_now
+
+    if _check_physical_input_exit() or _state.paused:
+        return _PAUSED_REASON
     run = _run()
+    physical_touch = False
+    with _state.lock:
+        if _state.paused:
+            return _PAUSED_REASON
+        if _state.ours:
+            if _state.shield is not None and _state.shield.poll() is None:
+                _state.leases[run] = time.monotonic()
+                return ""
+            if _state.shield is not None and _state.shield.returncode == PHYSICAL_INPUT:
+                physical_touch = True
+                old_assertion = 0
+            else:
+                # Previous shield died before _watch swept it: fail closed and replace or relock.
+                _state.ours = False
+                old_assertion, _state.sleep_assertion = _state.sleep_assertion, 0
+        else:
+            old_assertion = 0
+    if physical_touch:
+        _relock(paused=True, lock=True)
+        return _PAUSED_REASON
+    if old_assertion:
+        _release_display_awake(old_assertion)
+    shield = _start_shield()
+    if shield is not None:
+        time.sleep(0.05)
+    if shield is None or shield.poll() is not None:
+        lock_now()
+        return "the screen shield could not start, so the Mac was locked again"
+    assertion_id = _hold_display_awake()
     with _state.lock:
         _state.leases[run] = time.monotonic()
-        if _state.ours:
-            return
         _state.ours = True
-        _state.shield = _start_shield()
-        if not _state.watching:
+        _state.shield = shield
+        _state.sleep_assertion = assertion_id
+        start_watcher = not _state.watching
+        if start_watcher:
             _state.watching = True
-            threading.Thread(target=_watch, name="locked-use-watch", daemon=True).start()
+    if start_watcher:
+        threading.Thread(target=_watch, name="locked-use-watch", daemon=True).start()
+    return ""
 
 
 def _start_shield() -> subprocess.Popen | None:
@@ -300,8 +409,10 @@ def _start_shield() -> subprocess.Popen | None:
 
 def touch() -> None:
     """A computer_use step is using the Mac OpenProgram opened: its run's lease goes on."""
+    if _check_physical_input_exit():
+        return
     with _state.lock:
-        if _state.ours:
+        if _state.ours and not _state.paused:
             _state.leases[_run()] = time.monotonic()
 
 
@@ -315,7 +426,7 @@ def release(execution: str) -> None:
 
 
 def _relock(*, paused: bool = False, lock: bool = True) -> None:
-    """Close what OpenProgram opened: stop the shield and lock (``lock``), and pause after physical input."""
+    """Close what OpenProgram opened: release display wake assertion, stop the shield and lock (``lock``)."""
     from .shield import lock_now
     with _state.lock:
         if not _state.ours:
@@ -325,11 +436,17 @@ def _relock(*, paused: bool = False, lock: bool = True) -> None:
         _state.leases.clear()
         _state.paused = _state.paused or paused
         shield, _state.shield = _state.shield, None
+        assertion_id, _state.sleep_assertion = _state.sleep_assertion, 0
+    if assertion_id:
+        _release_display_awake(assertion_id)
     if lock:
         lock_now()
     if shield is not None and shield.poll() is None:
         try:
-            shield.stdin.close()
+            if shield.stdin is not None:
+                shield.stdin.write(b"lock\n" if lock else b"nolock\n")
+                shield.stdin.flush()
+                shield.stdin.close()
             shield.wait(timeout=3)
         except Exception:
             shield.kill()

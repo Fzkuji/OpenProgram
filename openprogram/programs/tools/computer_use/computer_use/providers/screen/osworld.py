@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 import json
+import logging
 import threading
 import time
 from urllib.parse import urlparse
@@ -28,6 +29,7 @@ from ...routing import locks, registry
 from ...contract import Approval, Call, Described, Provider, Row, Steps
 
 _TIMEOUT = 30
+_log = logging.getLogger(__name__)
 _CONSUMER = "computer_use.osworld"
 _CAPABILITIES = frozenset({"pixels", "pointer", "hover", "keyboard"})
 # Wheel clicks for one page, and the pixels one click moves.
@@ -87,6 +89,38 @@ class OSWorldScreen(Provider):
         self.machine = machine.id
         self.name = machine.name
         self.url = str(machine.connection.get("url")).rstrip("/")
+        raw_platform = str(machine.connection.get("platform") or "").strip()
+        self._platform: str | None = raw_platform or None
+
+    def _script(self, action: str, step: dict) -> str:
+        eff_platform = self._platform if self._platform else ("auto" if action == "type_text" and step.get("clear") else "")
+        return _script(action, step, platform=eff_platform)
+
+    def _probe_platform(self) -> str:
+        if self._platform is not None:
+            return self._platform
+
+        def get() -> bytes:
+            with self._client() as client:
+                response = client.get(f"{self.url}/platform")
+                response.raise_for_status()
+                return bytes(response.content or b"")
+
+        detected = ""
+        try:
+            raw = _bounded(get, _current.get())
+            if raw and not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                text = raw.decode("utf-8", errors="replace").strip()
+                if text.startswith("{"):
+                    doc = json.loads(text)
+                    if isinstance(doc, dict):
+                        detected = str(doc.get("platform") or "").strip()
+                else:
+                    detected = text
+        except Exception:
+            _log.debug("OSWorld /platform probe failed for %s", self.url, exc_info=True)
+        self._platform = detected
+        return detected
 
     # -- what the model reads -------------------------------------------------
 
@@ -132,9 +166,14 @@ class OSWorldScreen(Provider):
         for number, (action, step) in enumerate(steps, 1):
             try:
                 plan.append(None if action == "get_state" else
-                            _seconds(step.get("seconds"), 1.0) if action == "wait" else _script(action, step))
+                            _seconds(step.get("seconds"), 1.0) if action == "wait" else self._script(action, step))
             except errors.CallError as exc:
                 raise type(exc)(f"step {number} ({action}): {exc}" if batch else str(exc)) from None
+        if self._platform is None and any(action == "type_text" and step.get("clear") for action, step in steps):
+            self._probe_platform()
+            for idx, (action, step) in enumerate(steps):
+                if action == "type_text" and step.get("clear"):
+                    plan[idx] = self._script(action, step)
         for number, ((action, step), work) in enumerate(zip(steps, plan), 1):
             try:
                 call.check()
@@ -291,12 +330,16 @@ def _seconds(value, default: float) -> float:
     return seconds
 
 
-def _modifiers(step: dict) -> list[str]:
+def _modifiers(step: dict, platform: str = "") -> list[str]:
     held = str(step.get("modifiers") or "")
-    return keynames.pyautogui(held) if held else []
+    return keynames.pyautogui(held, platform) if held else []
 
 
-def _script(action: str, step: dict) -> str:
+def _is_mac_platform(platform: str | None) -> bool:
+    return keynames.is_mac_system(platform)
+
+
+def _script(action: str, step: dict, platform: str = "") -> str:
     """The pyautogui program for one step; every value is passed as a JSON literal."""
     lit = json.dumps
     if action == "click":
@@ -309,7 +352,7 @@ def _script(action: str, step: dict) -> str:
             clicks = 0
         if not 1 <= clicks <= 3:
             raise errors.BadArgument("click_count is 1, 2 or 3.")
-        x, y, held = _number(step, "x"), _number(step, "y"), _modifiers(step)
+        x, y, held = _number(step, "x"), _number(step, "y"), _modifiers(step, platform)
         hold = _seconds(step.get("seconds"), 0)
         press = (f"pyautogui.moveTo({x}, {y}); pyautogui.mouseDown(button={lit(button)}); time.sleep({hold}); "
                  f"pyautogui.mouseUp(button={lit(button)})" if hold else
@@ -345,11 +388,21 @@ def _script(action: str, step: dict) -> str:
         text = str(step.get("text") or "")
         if not text:
             raise errors.BadArgument("type_text needs text.")
-        clear = "pyautogui.hotkey('ctrl', 'a'); pyautogui.press('backspace'); " if step.get("clear") else ""
+        if step.get("clear"):
+            if platform == "auto":
+                clear = (
+                    "pyautogui.hotkey('command' if __import__('sys').platform == 'darwin' else 'ctrl', 'a'); "
+                    "pyautogui.press('backspace'); "
+                )
+            else:
+                select_mod = "command" if _is_mac_platform(platform) else "ctrl"
+                clear = f"pyautogui.hotkey('{select_mod}', 'a'); pyautogui.press('backspace'); "
+        else:
+            clear = ""
         submit = "; pyautogui.press('enter')" if step.get("submit") else ""
         return f"import pyautogui; {clear}pyautogui.write({lit(text)}, interval=0.02){submit}"
     if action == "press_key":
-        keys = keynames.pyautogui(str(step.get("key") or ""))
+        keys = keynames.pyautogui(str(step.get("key") or ""), platform)
         if not keys or not all(keys):
             raise errors.BadArgument("press_key needs key.")
         hold = _seconds(step.get("seconds"), 0)
@@ -366,7 +419,14 @@ def _normalize(settings: dict) -> dict:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise KindError("url must be an http:// or https:// address")
-    return {**settings, "url": url}
+    out = {**settings, "url": url}
+    if "platform" in out:
+        plat = str(out.get("platform") or "").strip()
+        if plat:
+            out["platform"] = plat
+        else:
+            out.pop("platform", None)
+    return out
 
 
 def _admit(settings: dict) -> None:
@@ -409,6 +469,10 @@ KIND = kinds.register(Kind(
                     "description": "http:// or https:// address of the OSWorld server inside the machine",
                     "examples": ["http://192.168.64.2:5000"],
                     "x-zh": {"title": "服务器地址", "description": "机器里 OSWorld 服务器的 http:// 或 https:// 地址"}},
+            "platform": {"type": "string", "title": "Guest operating system",
+                         "description": "Optional guest OS name (for example Darwin, Linux, Windows)",
+                         "examples": ["Linux", "Darwin", "Windows"],
+                         "x-zh": {"title": "客户机操作系统", "description": "可选的客户机系统名称（如 Darwin、Linux、Windows）"}},
         },
         "required": ["url"],
     },

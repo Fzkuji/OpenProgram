@@ -39,9 +39,10 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
       const approvalScope = approvalScopes[waitKey(wait)] || "";
       let answer: unknown = waitValue.trim();
       if (outcome === "answer") {
-        if (wait.kind === "form" || wait.kind === "ask_many" || wait.request?.multi) {
+        if (wait.kind === "form" || wait.kind === "human_takeover" || wait.kind === "ask_many" || wait.request?.multi) {
+          const rawJson = wait.kind === "human_takeover" && !waitValue.trim() ? '{"action":"handback"}' : waitValue;
           try {
-            answer = JSON.parse(waitValue);
+            answer = JSON.parse(rawJson);
           } catch {
             throw new Error("Enter a valid JSON object or array.");
           }
@@ -75,6 +76,8 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
             <SimpleSelect aria-label="Approval scope" placeholder="Choose approval scope" value={approvalScopes[waitKey(wait)] || ""} onValueChange={(value) => setApprovalScopes((current) => ({ ...current, [waitKey(wait)]: value }))} disabled={!onRespond || pendingWaits.has(waitKey(wait))} options={(wait.policy_snapshot?.allowed_scopes ?? ["once"]).map((scope) => ({ value: scope, label: scope }))} />
           ) : wait.kind === "form" ? (
             <Textarea aria-label="Form answer" value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={JSON.stringify(Object.fromEntries(Object.entries(wait.request?.schema || {}).map(([name, field]) => [name, field.default ?? ""])), null, 2)} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
+          ) : wait.kind === "human_takeover" ? (
+            <Textarea aria-label="human_takeover answer" value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={'{"action": "handback"}'} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
           ) : wait.kind === "ask_many" || wait.request?.multi ? (
             <Textarea aria-label={`${wait.kind} answer`} value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={'["answer 1", ["answer 2"]]'} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
           ) : wait.request?.options?.length ? (

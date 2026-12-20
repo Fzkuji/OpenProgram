@@ -8,10 +8,14 @@ export type SidebarMenuItem = DesktopContextMenuItem & {
   children?: SidebarMenuItem[];
 };
 
-/** Sidebar menus stay in the renderer so selection and dismissal share one event lifecycle. */
+/** Sidebar menus stay in the renderer so selection and dismissal share one event lifecycle.
+ *  The menu opens at an empty trigger placed at `at` in the [data-menu-host] the
+ *  pointer was in: one fixed to the window would be placed by a wide list's card
+ *  instead (content-visibility), outside it, and its menu not drawn. */
 export function useSidebarMenu() {
   const [open, setOpen] = useState(false);
   const [point, setPoint] = useState({ x: 0, y: 0 });
+  const [at, setAt] = useState({ left: 0, top: 0 });
   const invoker = useRef<HTMLElement | null>(null);
   const anchor = useRef({ getBoundingClientRect: () => new DOMRect() });
 
@@ -30,8 +34,10 @@ export function useSidebarMenu() {
     invoker.current = target;
     anchor.current = { getBoundingClientRect: () => new DOMRect(next.x, next.y, 0, 0) };
     setPoint(next);
+    const host = (target.closest("[data-menu-host]") ?? target).getBoundingClientRect();
+    setAt({ left: next.x - host.left, top: next.y - host.top });
     setOpen(true);
   }
 
-  return { open, native: false, point, anchor, show, close, onOpenChange: (value: boolean) => { if (!value) close(); } };
+  return { open, native: false, point, at, anchor, show, close, onOpenChange: (value: boolean) => { if (!value) close(); } };
 }

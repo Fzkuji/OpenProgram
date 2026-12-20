@@ -25,14 +25,55 @@ import threading
 import uuid
 import json
 
-from fastapi import APIRouter
+from typing import Any
+
+from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+
+from openprogram.interfaces.server.rbac import (
+    authorize_session_tenant,
+    require_route_scope,
+)
 
 _log = logging.getLogger(__name__)
 
 
 router = APIRouter()
+
+
+def _require_chat_write_actor(
+    request: Request | dict[str, Any] | None,
+    body: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, str | None, dict[str, Any] | None, JSONResponse | None]:
+    """Authenticate ``chat:write`` scope on HTTP requests while preserving direct unit-test calls."""
+    if isinstance(request, dict) and body is None and not hasattr(request, "scope"):
+        body, request = request, None
+    if request is None:
+        return None, None, body, None
+    actor, bound_session, auth_err = require_route_scope(request, "chat:write")  # type: ignore[arg-type]
+    if auth_err is not None:
+        return None, None, body, auth_err
+    return actor, bound_session, body, None
+
+
+def _authorize_chat_write_session(
+    actor: dict[str, Any] | None,
+    session_id: Any,
+    bound_session: str | None,
+) -> JSONResponse | None:
+    if actor is None:
+        return None
+    ok_sess, _ = authorize_session_tenant(
+        actor,
+        str(session_id or ""),
+        "chat:write",
+        bound_session=bound_session,
+        require_session_id=True,
+    )
+    if not ok_sess:
+        return JSONResponse(content={"error": "forbidden"}, status_code=403)
+    return None
 
 
 def is_checkout_target(node) -> bool:
@@ -285,7 +326,7 @@ def _fork_user_turn_and_run(
 
 
 @router.post("/api/chat/retry")
-async def post_chat_retry(body: dict = None):
+async def post_chat_retry(request: Request = None, body: dict = None):
     """Retry the user turn at or above ``msg_id``.
 
     Forks a sibling user message with the SAME content, runs it, sets
@@ -293,14 +334,20 @@ async def post_chat_retry(body: dict = None):
     reachable via ``< N / M >``, unless the old reply is only an error:
     then the new turn takes its place (``branch_fork.plan_fork``).
     """
-    if body is None:
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    if not isinstance(body, dict):
         return JSONResponse(content={"error": "no body"}, status_code=400)
     session_id = body.get("session_id")
     pivot_id = body.get("msg_id")
-    if not session_id or not pivot_id:
+    if not isinstance(session_id, str) or not session_id or not isinstance(pivot_id, str) or not pivot_id:
         return JSONResponse(
             content={"error": "session_id and msg_id required"}, status_code=400,
         )
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     # Same blocking store and admission work as edit; keep it off the loop.
     result = await run_in_threadpool(
         _fork_user_turn_and_run, session_id, pivot_id, new_content=None,
@@ -405,27 +452,39 @@ def _switch_rewind(session_id: str, edge_id, expected_head_id, undo: bool) -> di
 
 
 @router.post("/api/chat/rewind_plan")
-async def post_chat_rewind_plan(body: dict = None):
+async def post_chat_rewind_plan(request: Request = None, body: dict = None):
     """What rewinding to a user message would do, for the Rewind dialog."""
-    body = body or {}
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    body = body if isinstance(body, dict) else {}
     session_id, msg_id = body.get("session_id"), body.get("msg_id")
     mode = body.get("mode") or "code_and_conversation"
-    if not session_id or not msg_id:
+    if not isinstance(session_id, str) or not session_id or not isinstance(msg_id, str) or not msg_id:
         return JSONResponse(content={"error": "session_id and msg_id required"}, status_code=400)
     if mode not in REWIND_MODES:
         return JSONResponse(content={"error": f"unknown mode {mode!r}"}, status_code=400)
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     return JSONResponse(content=await run_in_threadpool(_rewind_plan, session_id, msg_id, mode))
 
 
 @router.post("/api/chat/rewind_points")
-async def post_chat_rewind_points(body: dict = None):
+async def post_chat_rewind_points(request: Request = None, body: dict = None):
     """Every message the conversation can rewind to, newest first."""
     from openprogram.interfaces.server import server as _srv
     from openprogram.runtime.conversation.rewinds.rewind import list_rewind_points
 
-    session_id = (body or {}).get("session_id")
-    if not session_id:
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    session_id = (body if isinstance(body, dict) else {}).get("session_id")
+    if not isinstance(session_id, str) or not session_id:
         return JSONResponse(content={"error": "session_id required"}, status_code=400)
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     points = await run_in_threadpool(
         # Whether a turn runs is read under the conversation's lock too.
         lambda: list_rewind_points(session_id, None, recover=not _srv._is_run_active(session_id)),
@@ -434,21 +493,30 @@ async def post_chat_rewind_points(body: dict = None):
 
 
 @router.post("/api/chat/rewind_marks")
-async def post_chat_rewind_marks(body: dict = None):
+async def post_chat_rewind_marks(request: Request = None, body: dict = None):
     """Rewound here / Rewind undone rows for the transcript at the current HEAD."""
     from openprogram.runtime.conversation.rewinds.rewind_marks import list_rewind_marks
 
-    session_id = (body or {}).get("session_id")
-    if not session_id:
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    session_id = (body if isinstance(body, dict) else {}).get("session_id")
+    if not isinstance(session_id, str) or not session_id:
         return JSONResponse(content={"error": "session_id required"}, status_code=400)
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     marks = await run_in_threadpool(list_rewind_marks, session_id)
     return JSONResponse(content={"session_id": session_id, "marks": marks})
 
 
 @router.post("/api/chat/rewind")
-async def post_chat_rewind(body: dict = None):
+async def post_chat_rewind(request: Request = None, body: dict = None):
     """Apply the plan /api/chat/rewind_plan showed, in the chosen mode."""
-    body = body or {}
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    body = body if isinstance(body, dict) else {}
     session_id, msg_id = body.get("session_id"), body.get("msg_id")
     plan_hash, idempotency_key = body.get("plan_hash"), body.get("idempotency_key")
     mode = body.get("mode") or "code_and_conversation"
@@ -459,6 +527,9 @@ async def post_chat_rewind(body: dict = None):
         )
     if mode not in REWIND_MODES:
         return JSONResponse(content={"error": f"unknown mode {mode!r}"}, status_code=400)
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     result = await run_in_threadpool(_apply_rewind, session_id, msg_id, plan_hash, idempotency_key, mode)
     if "__error__" in result:
         message, code = result["__error__"]
@@ -482,11 +553,17 @@ async def post_chat_rewind(body: dict = None):
     })
 
 
-async def _switch_response(body: dict | None, undo: bool):
-    body = body or {}
+async def _switch_response(request: Request | dict | None, body: dict | None, undo: bool):
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    body = body if isinstance(body, dict) else {}
     session_id = body.get("session_id")
-    if not session_id:
+    if not isinstance(session_id, str) or not session_id:
         return JSONResponse(content={"error": "session_id required"}, status_code=400)
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     result = await run_in_threadpool(
         _switch_rewind, session_id, body.get("edge_id"), body.get("expected_head_id"), undo,
     )
@@ -497,35 +574,41 @@ async def _switch_response(body: dict | None, undo: bool):
 
 
 @router.post("/api/chat/rewind_undo")
-async def post_chat_rewind_undo(body: dict = None):
+async def post_chat_rewind_undo(request: Request = None, body: dict = None):
     """Bring back the messages a rewind left. Files stay as they are."""
-    return await _switch_response(body, undo=True)
+    return await _switch_response(request, body, undo=True)
 
 
 @router.post("/api/chat/rewind_redo")
-async def post_chat_rewind_redo(body: dict = None):
+async def post_chat_rewind_redo(request: Request = None, body: dict = None):
     """Go back to the rewound conversation. Files stay as they are."""
-    return await _switch_response(body, undo=False)
+    return await _switch_response(request, body, undo=False)
 
 
 @router.post("/api/chat/edit")
-async def post_chat_edit(body: dict = None):
+async def post_chat_edit(request: Request = None, body: dict = None):
     """Edit a user message: fork with new content and re-run.
 
     Same non-destructive behavior as retry — the old turn stays
     accessible as a sibling. Difference: the new sibling's content is
     whatever the user typed in the edit box.
     """
-    if body is None:
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    if not isinstance(body, dict):
         return JSONResponse(content={"error": "no body"}, status_code=400)
     session_id = body.get("session_id")
     pivot_id = body.get("msg_id")
     new_content = body.get("content")
-    if not session_id or not pivot_id or new_content is None:
+    if not isinstance(session_id, str) or not session_id or not isinstance(pivot_id, str) or not pivot_id or new_content is None:
         return JSONResponse(
             content={"error": "session_id, msg_id, content required"},
             status_code=400,
         )
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     attachments = body.get("attachments")
     if attachments is not None and (
         not isinstance(attachments, list) or len(attachments) > 20
@@ -548,7 +631,7 @@ async def post_chat_edit(body: dict = None):
 
 
 @router.post("/api/chat/checkout")
-async def post_chat_checkout(body: dict = None):
+async def post_chat_checkout(request: Request = None, body: dict = None):
     """Move the conversation HEAD to a specific commit.
 
     Pure display op — nothing re-executes and no file changes. The UI
@@ -564,14 +647,20 @@ async def post_chat_checkout(body: dict = None):
     """
     from openprogram.interfaces.server import server as _srv
 
-    if body is None:
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    if not isinstance(body, dict):
         return JSONResponse(content={"error": "no body"}, status_code=400)
     session_id = body.get("session_id")
     target_id = body.get("msg_id")
-    if not session_id or not target_id:
+    if not isinstance(session_id, str) or not session_id or not isinstance(target_id, str) or not target_id:
         return JSONResponse(
             content={"error": "session_id and msg_id required"}, status_code=400,
         )
+    tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+    if tenant_err is not None:
+        return tenant_err
     return await run_in_threadpool(_checkout, _srv, session_id, target_id, body)
 
 
@@ -630,7 +719,7 @@ def _checkout(_srv, session_id: str, target_id: str, body: dict):
 
 
 @router.post("/api/chat/branch_session")
-async def post_chat_branch_session(body: dict = None):
+async def post_chat_branch_session(request: Request = None, body: dict = None):
     """Copy a conversation into a NEW session up to ``msg_id``.
 
     Body ``{"session_id", "msg_id"?, "title"?}``; without ``msg_id`` the
@@ -644,9 +733,23 @@ async def post_chat_branch_session(body: dict = None):
     """
     from openprogram.interfaces.server.websocket_actions.branch import run_branch_session
 
-    body = body or {}
+    actor, bound_session, body, auth_err = _require_chat_write_actor(request, body)
+    if auth_err is not None:
+        return auth_err
+    body = body if isinstance(body, dict) else {}
+    raw_session_id = body.get("session_id")
+    if raw_session_id is not None and not isinstance(raw_session_id, str):
+        return JSONResponse(
+            content={"ok": False, "code": "bad_request", "error": "session_id must be a string"},
+            status_code=400,
+        )
+    session_id = raw_session_id.strip() if isinstance(raw_session_id, str) else None
+    if session_id:
+        tenant_err = _authorize_chat_write_session(actor, session_id, bound_session)
+        if tenant_err is not None:
+            return tenant_err
     data = await run_in_threadpool(
-        run_branch_session, body.get("session_id"), body.get("msg_id"), body.get("title"), body.get("branch_id"),
+        run_branch_session, session_id, body.get("msg_id"), body.get("title"), body.get("branch_id"),
     )
     if data.get("ok"):
         return JSONResponse(content=data)

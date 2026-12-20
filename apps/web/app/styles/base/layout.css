@@ -269,6 +269,11 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
   flex: none;
   width: calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - var(--rail-row-pad-l) - 8px - 16px - 12px);
 }
+/* While the handle is dragged these follow the card itself, which is the
+   same width: --rail-open-w holds until the drag ends, since every element
+   in the rail inherits it (use-resizable-rail.ts). */
+.rail-shell[data-rail-sizing] :is(.rail-open-width, .user-menu-footer) { width: 100%; }
+.rail-shell[data-rail-sizing] .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text) { flex: 1; width: auto; }
 /* At rest collapsed, what only the open rail shows is out of reach and
    costs nothing: its contents are skipped, animations in it included. */
 .rail-open-only[data-rail-hidden] { content-visibility: hidden; }

@@ -31,6 +31,7 @@ import {
   type JobRow,
 } from '../../ws/client.js';
 import { randomLocalId, tsToDate } from './helpers.js';
+import { conversationItems, type ConversationList } from './conversationList.js';
 import { cancelExecution } from './cancelExecution.js';
 import { backendBase, backendFetch } from '../../utils/backend.js';
 import { buildChannelPicker } from './pickers/channel.js';
@@ -46,7 +47,6 @@ import type {
   BranchRow,
   ChannelAccountRow,
   HarnessRow,
-  PastConversation,
   PendingAttach,
   PendingDecision,
   PickerKind,
@@ -88,7 +88,7 @@ export interface PickerCtx {
   registerForm: RegisterForm;
   qrAscii: string | undefined;
   qrStatus: string | undefined;
-  pastConversations: PastConversation[];
+  conversations: ConversationList;
   contextSearchQuery: string;
   searchResults: SearchResultRow[];
   searchBaseDraft: string;
@@ -202,7 +202,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     chosenChannel, chosenAccount, conversationId,
     modelsList, settingsRows, jobsList, selectedJob, model, agentsList,
     harnessesList = [], projectsList = [], channelAccounts,
-    registerForm, qrAscii, qrStatus, pastConversations,
+    registerForm, qrAscii, qrStatus, conversations,
     contextSearchQuery, searchResults, searchBaseDraft, thinkingEffort,
     permissionMode,
     setPickerKind, setPendingAttach,
@@ -647,32 +647,13 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   }
 
   if (pickerKind === 'resume') {
-    // Channel-bound sessions (source="wechat"/"telegram"/…) bubble
-    // to the top with a [channel:peer] tag prefix so users can pick
-    // a wechat conversation directly without scanning random IDs.
-    const sorted = [...pastConversations].sort((a, b) => {
-      const aChan = a.source ? 0 : 1;
-      const bChan = b.source ? 0 : 1;
-      if (aChan !== bChan) return aChan - bChan;
-      return (b.created_at ?? 0) - (a.created_at ?? 0);
-    });
-    const items: PickerItem<string>[] = sorted
-      .filter((c) => c.id)
-      .map((c) => {
-        const tag = c.source
-          ? `[${c.source}${c.peer_display ? `:${c.peer_display}` : ''}] `
-          : '';
-        const title = c.title || c.id || '';
-        return {
-          label: (tag + title).slice(0, 60),
-          description: `${c.id ?? ''} · ${tsToDate(c.created_at)}`,
-          value: c.id!,
-        };
-      });
+    const items = conversationItems(conversations, Date.now() / 1000);
     return (
       <Picker
         title="Resume a session"
         items={items}
+        maxVisible={40}
+        labelShare={0.6}
         onSelect={(it) => {
           // load_session — the server replies with a session_loaded
           // frame that repaints the transcript and restores the saved

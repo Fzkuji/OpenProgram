@@ -25,6 +25,10 @@ fallback for anything the Worker does not name:
   conversations and forward actions on them here
   (``remote_machines``); a Worker that does not name it is not connected.
 
+``host`` is the computer the Worker runs on: its ``name`` as its owner set
+it, and its ``system`` (``windows``, ``macos``, ``linux``). Another
+computer's Worker shows both.
+
 ``protocol`` is the highest history protocol the Worker serves (a client
 asks for one with ``history_version`` on ``load_session``).
 """
@@ -51,8 +55,9 @@ _FIELD_LIMIT = 64
 
 
 def server_identity() -> dict[str, Any]:
-    """Who this Worker is: ``name``, ``version``, ``protocol`` and the
-    ``capabilities`` a client may rely on, sorted."""
+    """Who this Worker is: ``name``, ``version``, ``protocol``, the
+    ``capabilities`` a client may rely on, sorted, and its ``host``."""
+    from openprogram.host.machines import here
     from openprogram.runtime.execution.control.submission import CONTROL_CAPABILITIES
 
     return {
@@ -60,6 +65,7 @@ def server_identity() -> dict[str, Any]:
         "version": package_version(),
         "protocol": HISTORY_PROTOCOL,
         "capabilities": sorted({*CONTROL_CAPABILITIES, *CHAT_CAPABILITIES, REMOTE_CAPABILITY}),
+        "host": {"name": here.own_name(), "system": here.own_system()},
     }
 
 

@@ -38,6 +38,7 @@
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram dev deploy</code><span class="arg"><code translate="no">[ref]</code> default <code translate="no">dev</code></span></th><td>Builds into <code translate="no">~/.openprogram-dev/runtime</code>; on macOS also updates <code translate="no">/Applications/OpenProgram Dev.app</code>. The stable App keeps running.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram dev checks</code><span class="arg"><code translate="no">[name] [on|off]</code></span></th><td>Lists what a deploy checks, or switches one check for every later deploy on this machine.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev open</code></th><td>Opens it in the default browser, signed in. Each deploy signs browsers out again; OpenProgram Dev signs itself back in.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev copy-models</code></th><td>Copies stable provider settings, API keys and CLI-delegated logins. OAuth logins are signed in separately.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram dev status</code></th><td>The stable App's release, the development instance's commit, and the <code translate="no">dev</code> commits not deployed yet</td></tr>

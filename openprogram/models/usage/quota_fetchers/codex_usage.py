@@ -32,6 +32,13 @@ def request(cred: Any) -> tuple[str, dict, Optional[str]]:
     try:
         from openprogram.models.providers.adapters.openai_codex.oauth import _get_account_id_from_jwt
         account = _get_account_id_from_jwt(cred.token)
+        if not account and getattr(cred, "account", None):
+            from openprogram.models.auth.store import get_store
+            stored = get_store().find("openai-codex", str(cred.account))
+            if stored is not None:
+                raw_acct = (stored.identity or {}).get("account_id") or (stored.metadata or {}).get("account_id")
+                if isinstance(raw_acct, str) and raw_acct.strip():
+                    account = raw_acct.strip()
     except Exception:
         account = None
     if account:

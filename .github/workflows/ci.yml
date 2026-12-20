@@ -110,6 +110,37 @@ jobs:
       - name: Component tests
         run: uv run --locked --extra dev python -m pytest -q tests/component
 
+  linux-screen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.16"
+          enable-cache: true
+      - name: Install Xvfb, GTK, AT-SPI and xdotool
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            xvfb openbox xdotool x11-utils xclip \
+            python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core dbus-x11
+      - name: Install locked Python dependencies
+        run: uv sync --locked --extra dev
+      - name: Linux X11 whole-screen test under Xvfb
+        env:
+          OPENPROGRAM_TEST_LINUX_SCREEN: "1"
+          PYTHONPATH: /usr/lib/python3/dist-packages
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            dbus-run-session -- bash -lc '
+              openbox &
+              sleep 0.5
+              uv run --locked --extra dev python -m pytest -q tests/component/programs/tools/test_linux_screen.py
+            '
+
   macos-desktop-install:
     runs-on: macos-15
     steps:
@@ -278,6 +309,10 @@ jobs:
           tests/component/config/test_upgrade_cmd.py
           tests/component/store/test_backup_command.py
           tests/component/store/test_backup_staged_restore.py
+      - name: Windows whole-screen test
+        run: >-
+          uv run --locked --extra dev python -m pytest -q
+          tests/component/programs/tools/test_windows_screen.py
       - name: Complete Windows unit regression
         timeout-minutes: 25
         run: >-

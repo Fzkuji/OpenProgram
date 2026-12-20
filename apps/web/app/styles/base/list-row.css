@@ -71,13 +71,15 @@
    不写 .group:has([data-state="open"])：那样页面上每次增删节点，浏览器都要
    沿祖先重新判断一遍 :has()，多一轮样式重算。 */
 .group:hover .title-fade,
-.group:focus-within .title-fade,
+.group[data-key-focus] .title-fade,
 .group[data-menu-open] .title-fade { --fade-a: 70%; --fade-b: 92%; }
-/* 项目行右缘有 ＋ 和 ⋯ 两个按钮，悬停（或聚焦、菜单打开）时淡出提前，
+/* 项目行右缘有 ＋ 和 ⋯ 两个按钮，悬停（或键盘聚焦、菜单打开）时淡出提前，
    让名字在两个按钮下面淡掉。 */
 .group:hover .title-fade-two,
-.group:focus-within .title-fade-two,
+.group[data-key-focus] .title-fade-two,
 .group[data-menu-open] .title-fade-two { --fade-a: 52%; --fade-b: 76%; }
+/* 行尾有 logo、电脑名或时间：⋯ 原位换掉它，不压在标题上，悬停时标题不变。 */
+.group .title-fade-clear.title-fade-clear { --fade-a: 96.5%; --fade-b: 100%; }
 /* 滚动中：右缘保持悬停时的停靠点（按钮还在），左缘再加一段承接滚出去
    的文字。 */
 .title-fade-scrolling {

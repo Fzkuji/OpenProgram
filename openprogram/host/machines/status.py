@@ -62,6 +62,11 @@ def _notify() -> None:
             _log.debug("machine status listener failed", exc_info=True)
 
 
+def changed() -> None:
+    """Something a listing shows of a machine changed beside its state (its name, its system)."""
+    _notify()
+
+
 def _now() -> float:
     return time.monotonic()
 
@@ -169,4 +174,4 @@ def forget(machine_id: Optional[str] = None) -> None:
 
 
 __all__ = ["CONNECTED", "CONNECTING", "DISCONNECTED", "ERROR", "OFFLINE_AFTER", "STALE_AFTER",
-           "forget", "listeners", "note", "online", "state_of", "unreachable"]
+           "changed", "forget", "listeners", "note", "online", "state_of", "unreachable"]

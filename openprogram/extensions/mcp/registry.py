@@ -309,6 +309,7 @@ def _sync_client_tools(name: str, client: MCPClient) -> list[str]:
         for tname in removed:
             host.unregister(tname, reason=f"MCP server '{name}' removed tool '{tname}'")
     _registered_tool_names[name] = updated
+    setattr(client, "_last_synced_generation", getattr(client, "_session_generation", 0))
     return updated
 
 
@@ -353,7 +354,9 @@ async def _spawn(cfg: MCPServerConfig) -> None:
         _registered_tool_names.setdefault(cfg.name, [])
         return
 
-    _sync_client_tools(cfg.name, client)
+    cur_gen = getattr(client, "_session_generation", 0)
+    if getattr(client, "_last_synced_generation", None) != cur_gen:
+        _sync_client_tools(cfg.name, client)
 
     _log.info("server '%s' ready — %s tool(s)", cfg.name, len(client.tools))
 

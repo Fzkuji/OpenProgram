@@ -218,5 +218,5 @@ def dispatch_projects(args, parser) -> int:
             set_pairs=list(getattr(args, "set_pairs", None) or []),
             as_json=as_json,
         )
-    parser.print_help()
+    parser.print_commands()
     return 2

@@ -7,22 +7,18 @@
  * Re-uses the existing global CSS classes from
  *   apps/web/app/styles/02-sidebar.css   (sidebar / nav / fav / footer)
  *   apps/web/app/styles/03-settings.css  (conv-item)
- * so visual parity with the legacy template is exact. The CSS module
- * only carries a handful of React-only extras (empty-state hints +
- * clearAll row hover).
+ * so visual parity with the legacy template is exact.
  *
  * Data sources (this slice):
  *   - the conversation list comes from `useSessionStore` (store.conversations,
  *     fed by the runtime-bridge via conv-store-mirror).
- *   - `useWindowGlobals` reads functions / meta from the functions store.
  *
- * This shell owns collapse state, new-chat behavior, favourites and
- * sessions. Fixed navigation and its refresh action live in
- * `sidebar-primary-nav.tsx`.
+ * This shell owns collapse state and new-chat behavior. Fixed navigation and
+ * its refresh action live in `sidebar-primary-nav.tsx`, the pinned programs
+ * under it in `sessions/favorites-list.tsx`.
  */
 
 import { memo, useCallback, useEffect, useLayoutEffect, useState, useRef } from "react";
-import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import {
   type AnimatedNavIconHandle,
   PanelLeftCloseIcon,
@@ -35,9 +31,9 @@ import { motion } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
 import { activateOnKey } from "@/lib/utils";
 import { UserMenuFooter } from "../user-menu-footer";
+import { SessionDetail } from "./sessions/session-detail";
 import { SessionsList } from "./sessions/sessions-list";
 import { FavoritesList } from "./sessions/favorites-list";
-import { SectionHeader } from "./sessions/section-header";
 import {
   sidebarNavIconClass,
   sidebarNavItemClass,
@@ -45,16 +41,20 @@ import {
   sidebarToggleClass,
 } from "./nav-classes";
 import { openCommandPalette } from "@/lib/command-palette";
-import { useModKeyHeld, useShortcutCaps } from "@/lib/keybindings/use-keybindings";
-import { SidebarPrimaryNav } from "./sidebar-primary-nav";
+import { tabIsFree } from "@/lib/keybindings/tab-key";
+import { useModKeyHeld, useShortcut, useShortcutCaps } from "@/lib/keybindings/use-keybindings";
+import { NAV_LINKS, SidebarPrimaryNav } from "./sidebar-primary-nav";
+import { RailSummary } from "./rail-summary";
+import { MovesOn } from "./moves";
+import { useListColumns } from "./use-wide-list";
+import styles from "./sidebar.module.css";
 import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
-import { useWindowGlobals } from "./use-window-globals";
-import { hasPinnedEntries } from "@/lib/abilities/pinned-items";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
-import { useResizableRail } from "../layout/use-resizable-rail";
+import { RAIL_EASING, RAIL_MOVE_MS, useResizableRail } from "../layout/use-resizable-rail";
 import { useStableScrollEnd } from "./use-stable-scroll-end";
 import { useNavLinksReturn } from "./use-nav-links-return";
+import { usePinnedEntries } from "./use-pinned-entries";
 import { UpdateBadge } from "./update-badge";
 import { isPhoneViewport } from "@/lib/layout/phone";
 import { setSidebarDrawerApi } from "@/lib/layout/sidebar-drawer";
@@ -62,6 +62,9 @@ import { setSidebarDrawerApi } from "@/lib/layout/sidebar-drawer";
 // At or below this width the expanded sidebar is a fixed overlay over the
 // page (styles/base/layout.css), so it starts collapsed and closes after navigation.
 const NARROW_QUERY = "(max-width: 900px)";
+
+/** What moves as the sidebar opens and closes moves with its edge. */
+const RAIL_PACE = { duration: RAIL_MOVE_MS, easing: RAIL_EASING };
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.matchMedia?.(NARROW_QUERY).matches === true;
@@ -105,10 +108,38 @@ function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
   return null;
 }
 
+/** The button at the card's edge that opens and closes it: a leaf, for the
+ *  keys its tip names. */
+function SidebarToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const { text } = useTranslation();
+  const toggleIconRef = useRef<AnimatedNavIconHandle>(null);
+  const toggleOpenIconRef = useRef<AnimatedNavIconHandle>(null);
+  const keys = useShortcutCaps("app.toggleSidebar");
+  return (
+    <button
+      className={sidebarToggleClass}
+      onClick={onToggle}
+      onMouseEnter={() => (open ? toggleIconRef : toggleOpenIconRef).current?.startAnimation?.()}
+      onMouseLeave={() => (open ? toggleIconRef : toggleOpenIconRef).current?.stopAnimation?.()}
+      aria-label={open ? text("Hide sidebar", "隐藏侧边栏") : text("Show sidebar", "显示侧边栏")}
+      data-tip={open ? text("Hide sidebar", "隐藏侧边栏") : text("Show sidebar", "显示侧边栏")}
+      data-tip-keys={keys}
+      type="button"
+    >
+      {/* Both glyphs stay mounted and cross-fade with the rail's move
+          (.rail-toggle-glyphs, styles/base/layout.css). */}
+      <span className="rail-toggle-glyphs" aria-hidden="true">
+        <PanelLeftCloseIcon ref={toggleIconRef} size={20} className="rail-toggle-close" />
+        <PanelLeftOpenIcon ref={toggleOpenIconRef} size={20} className="rail-toggle-open" />
+      </span>
+    </button>
+  );
+}
+
 /** Fixed top actions (`New chat` + `Search`): kept in a memoized leaf so
  *  keybinding hydration and modifier-key hold only re-render these two rows,
  *  never the whole `<Sidebar />`. */
-const SidebarTopActions = memo(function SidebarTopActions({ onNewChat }: { onNewChat: () => void }) {
+const SidebarTopActions = memo(function SidebarTopActions({ onNewChat, field }: { onNewChat: () => void; /** Search is a field on the wide sidebar's line. */ field: boolean }) {
   const { t, text } = useTranslation();
   const newChatIconRef = useRef<AnimatedNavIconHandle>(null);
   const searchIconRef = useRef<AnimatedNavIconHandle>(null);
@@ -121,6 +152,7 @@ const SidebarTopActions = memo(function SidebarTopActions({ onNewChat }: { onNew
       <div
         className={sidebarNavItemClass + " rail-row"}
         id="navNewChat"
+        data-flip="link:navNewChat"
         onClick={() => onNewChat()}
         onMouseEnter={() => newChatIconRef.current?.startAnimation?.()}
         onMouseLeave={() => newChatIconRef.current?.stopAnimation?.()}
@@ -158,8 +190,9 @@ const SidebarTopActions = memo(function SidebarTopActions({ onNewChat }: { onNew
         </span>
       </div>
       <div
-        className={sidebarNavItemClass + " rail-row"}
+        className={sidebarNavItemClass + " rail-row relative isolate"}
         id="navSearch"
+        data-flip="link:navSearch"
         onClick={() => openCommandPalette()}
         onMouseEnter={() => searchIconRef.current?.startAnimation?.()}
         onMouseLeave={() => searchIconRef.current?.stopAnimation?.()}
@@ -169,6 +202,8 @@ const SidebarTopActions = memo(function SidebarTopActions({ onNewChat }: { onNew
         aria-label={text("Search", "搜索")}
         data-tip-keys={searchKeys}
       >
+        {/* Its width moves, the words on it do not. */}
+        {field ? <i aria-hidden="true" className={styles.searchField} data-flip="field:navSearch" data-flip-size="" /> : null}
         <span className={sidebarNavIconClass}>
           <SearchIcon ref={searchIconRef} size={20} aria-hidden="true" />
         </span>
@@ -191,42 +226,10 @@ const SidebarTopActions = memo(function SidebarTopActions({ onNewChat }: { onNew
   );
 });
 
-/** Pinned / favorite entries section: kept in a memoized leaf so loading
- *  functions or applications in `useWindowGlobals()` only re-renders this
- *  section, never the whole `<Sidebar />`. */
-const SidebarPinnedSection = memo(function SidebarPinnedSection() {
-  const { t } = useTranslation();
-  const [favCollapsed, setFavCollapsed] = useState(false);
-  const { availableFunctions, programsMeta, appRows = [] } = useWindowGlobals();
-  const hasFavorites = hasPinnedEntries(
-    programsMeta?.favorites,
-    availableFunctions || [],
-    appRows,
-  );
-  if (!hasFavorites) return null;
-
-  return (
-    <SidebarSection
-      id="favSection"
-      title={t("sidebar.favorite_functions")}
-      collapsed={favCollapsed}
-      onToggle={() => setFavCollapsed((v) => !v)}
-      // px-[8px] on the SECTION (not just the list) so the header
-      // label lands at the same 16px indent as the Recents section
-      // headers below — those sit inside #convList's px-[8px] AND
-      // their own SectionHeader px-[8px] (8+8). Without it the fav
-      // header was 8px too far left of "Today" / "Yesterday".
-      // No vertical padding: the SectionHeader's own top padding is
-      // the one separator, so every label sits 16px below whatever
-      // precedes it.
-      className="rail-open-only rail-open-width px-[8px]"
-    >
-      <div id="favList" className="flex flex-col gap-px">
-        <FavoritesList />
-      </div>
-    </SidebarSection>
-  );
-});
+/** As high as the links of the closed sidebar, from the top of the scroll area: what stands under them keeps its place. */
+function LinksRoom() {
+  return <div className={styles.linksRoom} style={{ "--links": NAV_LINKS + usePinnedEntries().entries.length } as React.CSSProperties} />;
+}
 
 export const Sidebar = memo(function Sidebar() {
   const { text } = useTranslation();
@@ -253,22 +256,31 @@ export const Sidebar = memo(function Sidebar() {
     closedSettled,
   } = useResizableRail({
     open,
-    minWidth: 180,
-    maxWidth: 480,
+    // The wordmark, and the line over the list, whole.
+    minWidth: 200,
+    // Wide enough to lay the projects out in columns (project-group.tsx);
+    // the conversation keeps at least two fifths of the window.
+    maxWidth: 1200,
     defaultWidth: 288,
     direction: 1,
     storageKey: "openprogram.left-sidebar-width",
-    maxWindowShare: 0.3,
+    maxWindowShare: 0.6,
+    // Dragged well past its narrowest, it closes to its icons.
+    onCollapse: () => changeOpen(() => false),
   });
+  const columns = useListColumns();
+  const navLine = columns > 0 && open;
+  /** Wide, the links stand on that line, over the scroll area, until a close
+   *  has settled: they leave it and come back to it in view. */
+  const overList = columns > 0 && !closedSettled;
   // 下面滚动区一旦向下滚动就为 true —— 驱动固定 New chat 行底部的
   // 分隔线（Claude 风格）。
   const [navScrolled, setNavScrolled] = useState(false);
-  const toggleIconRef = useRef<AnimatedNavIconHandle>(null);
-  const toggleOpenIconRef = useRef<AnimatedNavIconHandle>(null);
   const navScrollerRef = useRef<HTMLDivElement>(null);
   const navSpacerRef = useRef<HTMLDivElement>(null);
+  const detailRoomRef = useRef<HTMLDivElement>(null);
   const navLinksRef = useRef<HTMLDivElement>(null);
-  useStableScrollEnd(navScrollerRef, navSpacerRef);
+  useStableScrollEnd(navScrollerRef, navSpacerRef, detailRoomRef);
   useNavLinksReturn(open, closedSettled, navScrollerRef, navLinksRef);
 
   // 挂载时从 localStorage 同步。必须在首次绘制前（useLayoutEffect）：
@@ -335,9 +347,12 @@ export const Sidebar = memo(function Sidebar() {
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [open]);
 
-  function toggleSidebar() {
+  const openSidebar = useCallback(() => changeOpen(() => true), []);
+  const toggleSidebar = () => changeOpen((prev) => !prev);
+  function changeOpen(to: (prev: boolean) => boolean) {
     setOpen((prev) => {
-      const next = !prev;
+      const next = to(prev);
+      if (next === prev) return prev;
       // The phone drawer is not a choice to keep: a wider window keeps
       // the stored one.
       if (!isPhoneViewport()) {
@@ -352,6 +367,12 @@ export const Sidebar = memo(function Sidebar() {
     });
   }
 
+  useShortcut("app.toggleSidebar", (event) => {
+    if (event.key === "Tab" && !tabIsFree()) return false;
+    // Held down, it does not flap.
+    if (!event.repeat) toggleSidebar();
+  });
+
   const newChat = useCallback((options?: { fresh?: boolean }) => {
     const draftId = openNewChat(options);
     // Same route (/chat), so the pathname effect below does not fire;
@@ -365,6 +386,10 @@ export const Sidebar = memo(function Sidebar() {
 
   return (
     <>
+    <MovesOn form={String(columns)} />
+    {/* Wide, the line of links becomes a column; narrow, they move only with a scrolled list. */}
+    <MovesOn form={String(open)} pace={RAIL_PACE}
+      only={(columns > 0 ? "[data-flip^='link:'], [data-flip^='program:'], [data-flip^='field:'], " : "[data-flip='links'], ") + "[data-flip-carry='over']"} />
     <CloseOnNavigate onNavigate={closeNarrowOverlay} />
     <SidebarShell
       id="sidebar"
@@ -380,7 +405,8 @@ export const Sidebar = memo(function Sidebar() {
       // scrollbar.js, right-dock.css's `[data-view]` cascade and the
       // `.sidebar.collapsed` collapsed-state rules in styles/base/sidebar.css select.
       className={
-        "sidebar relative shrink-0 rail-shell " + (open ? "" : "collapsed")
+        styles.side + " sidebar relative shrink-0 rail-shell " + (open ? "" : "collapsed")
+        + (columns > 0 ? " " + styles.wideRail : "")
       }
       style={railStyle}
       {...railShellProps}
@@ -401,7 +427,7 @@ export const Sidebar = memo(function Sidebar() {
         <div
           className="rail-open-only rail-wordmark"
         >
-          <span className="text-fs-lg font-bold tracking-[-0.01em] whitespace-nowrap">
+          <span className="text-fs-lg font-bold tracking-[-0.01em] whitespace-nowrap" data-flip="wordmark">
             <span style={{ color: "var(--text-bright)" }}>Open</span>
             <span
               style={{
@@ -416,21 +442,7 @@ export const Sidebar = memo(function Sidebar() {
           </span>
           <UpdateBadge />
         </div>
-        <button
-          className={sidebarToggleClass}
-          onClick={toggleSidebar}
-          onMouseEnter={() => (open ? toggleIconRef : toggleOpenIconRef).current?.startAnimation?.()}
-          onMouseLeave={() => (open ? toggleIconRef : toggleOpenIconRef).current?.stopAnimation?.()}
-          aria-label={open ? text("Hide sidebar", "隐藏侧边栏") : text("Show sidebar", "显示侧边栏")}
-          type="button"
-        >
-          {/* Both glyphs stay mounted and cross-fade with the rail's move
-              (.rail-toggle-glyphs, styles/base/layout.css). */}
-          <span className="rail-toggle-glyphs" aria-hidden="true">
-            <PanelLeftCloseIcon ref={toggleIconRef} size={20} className="rail-toggle-close" />
-            <PanelLeftOpenIcon ref={toggleOpenIconRef} size={20} className="rail-toggle-open" />
-          </span>
-        </button>
+        <SidebarToggle open={open} onToggle={toggleSidebar} />
       </div>
 
       {/* 固定在顶部的 New chat 行（不随下面列表滚动）。默认它紧贴下面的
@@ -441,23 +453,26 @@ export const Sidebar = memo(function Sidebar() {
           自身无底 padding——不占任何额外空白。滚动时的空白+分隔线由一个
           绝对定位浮层盖上（见下方 navScrolled 浮层），与本块无关、不占
           布局、默认不存在。 */}
-      <SidebarTopActions onNewChat={newChat} />
+      {/* Wide, the destinations join them on one line and stay in view; closing,
+          they go from there to their places in the closed sidebar. */}
+      <div className={navLine ? styles.navLine : overList ? styles.navClosing : "contents"} data-nav-line={navLine || undefined}>
+        <SidebarTopActions onNewChat={newChat} field={navLine} />
+        {overList ? <><SidebarPrimaryNav line={navLine} /><FavoritesList line={navLine} /></> : null}
+      </div>
 
-      {/* New chat 以下（导航链接 + 收藏 + 会话列表）一起滚动。滚动区外
-          包一层 relative 容器，用来锚定「滚动时才出现的浮层」。 */}
-      <div className="relative flex flex-1 min-h-0 flex-col">
+      {/* New chat 以下（导航链接 + 固定的程序 + 会话列表）一起滚动。滚动区外
+          包一层 relative 容器，用来锚定「滚动时才出现的浮层」和底部的
+          会话详情抽屉。 */}
+      <div className={styles.view + " relative flex flex-1 min-h-0 flex-col"}>
         {/* 滚动时才出现的浮层：绝对定位贴在滚动区顶部，画一小段空白 +
           底部分隔线，盖在滚动内容之上。未滚动时不渲染。外层随侧栏一直
           挂着，收起时与只在展开态出现的内容一起淡出。 */}
         <div
-          className="rail-open-only pointer-events-none absolute inset-x-0 top-0 z-10 h-[8px]"
+          className={styles.topStrip + " rail-open-only pointer-events-none absolute inset-x-0 top-0 z-[6] h-[8px]"}
           aria-hidden="true"
         >
           {navScrolled && (
-            <div
-              className="size-full bg-sidebar"
-              style={{ boxShadow: "inset 0 -1px 0 0 var(--border)" }}
-            />
+            <div className={styles.topEdge + " size-full"} />
           )}
         </div>
         {/* layoutScroll: project groups animate layout inside this
@@ -473,14 +488,10 @@ export const Sidebar = memo(function Sidebar() {
             setNavScrolled((prev) => (prev === s ? prev : s));
           }}
         >
-          <div ref={navLinksRef} className="shrink-0">
-            <SidebarPrimaryNav />
+          <div ref={navLinksRef} className={overList ? styles.linksAway : "shrink-0"} data-flip="links" data-flip-edge="">
+            {overList ? <LinksRoom /> : <><SidebarPrimaryNav /><FavoritesList /></>}
+            <RailSummary open={open} onOpen={openSidebar} />
           </div>
-
-          {/* Favorite functions — only when at least one favourite exists.
-          Like the conversation list below it, it stays mounted while the
-          sidebar is collapsed, at the open width, faded out. */}
-          <SidebarPinnedSection />
 
           {/* The conversation list — classic Recents (date buckets by
               default; State / Flat via the filter's Group-by row), or the
@@ -496,13 +507,17 @@ export const Sidebar = memo(function Sidebar() {
           >
             {/* No gap: each section header's own top padding spaces the
                 sections, so labels stay 16px below what precedes them. */}
-            <div id="convList" className="flex flex-col px-[8px]">
+            <div id="convList" className={styles.list + " @container relative flex flex-col pb-[8px]"} data-wide-list={columns > 0}
+              style={{ "--list-columns": columns } as React.CSSProperties}>
               <SessionsList onNewChat={newChat} />
             </div>
           </div>
           {/* Stands in for removed rows at the end; see useStableScrollEnd. */}
           <div ref={navSpacerRef} className="shrink-0" aria-hidden="true" />
+          {/* As tall as the details that lie over the list's foot. */}
+          <div ref={detailRoomRef} className={styles.detailRoom} aria-hidden="true" />
         </motion.div>
+        <SessionDetail />
       </div>
       {/* /relative 浮层容器 */}
 
@@ -517,51 +532,3 @@ export const Sidebar = memo(function Sidebar() {
     </>
   );
 });
-
-/**
- * Collapsible section in the sidebar (currently just Favorite
- * Functions). The header is delegated to the shared `SectionHeader`, so
- * the label + collapse chevron match the Recents date/group buckets
- * exactly; the body is rendered only when the section is open.
- * `className` is the outer-container layout (flex / shrink / padding)
- * that used to live on `.sidebar-favorites` / `.sidebar-conversations`
- * in 02-sidebar.css — pass it in instead. The outer element also
- * carries `group/sec` so hovering the section reveals the chevron.
- */
-function SidebarSection({
-  id,
-  title,
-  collapsed,
-  onToggle,
-  className,
-  headerActions,
-  children,
-}: {
-  id: string;
-  title: string;
-  collapsed: boolean;
-  onToggle: () => void;
-  className: string;
-  /** Optional controls rendered at the right of the header (e.g. the
-   *  Recents filter button). Clicks inside are stopped from toggling
-   *  the section. */
-  headerActions?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    // group/sec → hovering anywhere in the section (header or body)
-    // reveals the collapse chevron, exactly like the Recents buckets.
-    <div id={id} className={className + " group/sec"}>
-      <SectionHeader
-        name={title}
-        collapsible
-        collapsed={collapsed}
-        onToggle={onToggle}
-        actions={headerActions}
-      />
-      <MotionDrawer open={!collapsed} slidePx={6} scaleFrom={0.99}>
-        {children}
-      </MotionDrawer>
-    </div>
-  );
-}

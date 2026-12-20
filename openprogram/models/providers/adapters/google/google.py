@@ -911,11 +911,16 @@ def _gemini_api_base_url() -> tuple[str, str]:
     return base_url, normalize_origin(base_url)
 
 
+DEFAULT_GEMINI_LIVE_MODEL = "gemini-live-1"
+DEFAULT_GEMINI_LIVE_API_VERSION = "v1beta"
+
+
 async def open_gemini_live_session(
-    model_id: str = "gemini-2.5-flash-native-audio-preview-12-2025",
+    model_id: str = DEFAULT_GEMINI_LIVE_MODEL,
     *,
     api_key: str | None = None,
     config: dict[str, Any] | None = None,
+    api_version: str = DEFAULT_GEMINI_LIVE_API_VERSION,
 ) -> Any:
     """Open an async Gemini Live bidirectional multimodal session context manager."""
     from google import genai
@@ -931,7 +936,7 @@ async def open_gemini_live_session(
         origin, owner_exception=OwnerURLException(consumer="provider.google.sdk", origin=origin)
     )
     http_options.base_url = base_url
-    http_options.api_version = "v1alpha"
+    http_options.api_version = api_version or DEFAULT_GEMINI_LIVE_API_VERSION
     client = genai.Client(api_key=eff_key, http_options=http_options)
     live_cfg = dict(config or {"response_modalities": ["AUDIO"]})
     return client.aio.live.connect(model=model_id, config=live_cfg)

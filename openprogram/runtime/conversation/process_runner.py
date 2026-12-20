@@ -1128,6 +1128,8 @@ def run_agent_method_in_subprocess(
     tracked_webtabs: dict[str, dict] = {}
     webtab_cleanup_lock = threading.Lock()
     bridge_cleanup_failures: list[dict] = []
+    active_native_controls: dict[int, str] = {}
+    native_controls_lock = threading.Lock()
     surface_snapshot = surface_context_snapshot or {}
     allowed_window_id = str(
         surface_snapshot.get("origin_window_id")
@@ -1219,6 +1221,13 @@ def run_agent_method_in_subprocess(
                 if isinstance(data, dict) and data.get("kind") == "action":
                     record_action_point(data, session_id=session_id)
                 elif isinstance(data, dict) and data.get("kind") == "control":
+                    wid = data.get("window_id")
+                    if type(wid) is int:
+                        with native_controls_lock:
+                            if data.get("active") is True:
+                                active_native_controls[wid] = str(data.get("app_name") or "")
+                            else:
+                                active_native_controls.pop(wid, None)
                     record_control(data, session_id=session_id)
                 elif isinstance(data, dict) and data.get("kind") == "application":
                     record_used_application(data, session_id=session_id, execution_id=eid)
@@ -1378,6 +1387,19 @@ def run_agent_method_in_subprocess(
         except RuntimeError:
             # Thread.join raises RuntimeError only for a thread never started.
             _log.debug("drain thread not joined for execution %s", eid, exc_info=True)
+        with native_controls_lock:
+            lingering_controls = list(active_native_controls.items())
+            active_native_controls.clear()
+        if lingering_controls and session_id:
+            try:
+                from openprogram.host.resources.native_window import note_control
+                for wid, app_name in lingering_controls:
+                    note_control(
+                        {"window_id": wid, "app_name": app_name, "active": False, "frame": None},
+                        owner=(session_id, eid),
+                    )
+            except Exception:
+                _log.debug("native control teardown failed for execution %s", eid, exc_info=True)
         with _active_lock:
             left = [other for other in _active.get(eid, ()) if other is not running]
             if left:

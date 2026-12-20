@@ -253,6 +253,11 @@ def _api():
     kernel32.QueryFullProcessImageNameW.argtypes = [handle, wintypes.DWORD, ctypes.c_wchar_p,
                                                     ctypes.POINTER(wintypes.DWORD)]
     kernel32.CloseHandle.argtypes = [handle]
+    try:
+        user32.SetProcessDpiAwarenessContext.argtypes = [handle]
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor v2
+    except (AttributeError, OSError):
+        pass
     return user32, kernel32, dwmapi
 
 
@@ -266,7 +271,15 @@ class WindowsEmbedder:
     def __init__(self) -> None:
         self.attached: dict[int, dict[str, Any]] = {}
         self._lock = threading.RLock()
+        try:
+            _desktop_user32()  # per-monitor v2 DPI aware before any Win32 rect/pos calls
+        except Exception:
+            _log.debug("failed to pre-initialize Win32 desktop user32 DPI context", exc_info=True)
         self._user32, self._kernel32, self._dwm = _api()
+        try:
+            self._user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            _log.debug("failed to set per-monitor v2 DPI awareness context", exc_info=True)
         self._events: queue.Queue = queue.Queue(maxsize=_QUEUE_LIMIT)
         self._pump: threading.Thread | None = None
 

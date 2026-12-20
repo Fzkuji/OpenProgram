@@ -340,6 +340,13 @@ def _capture_bridged_pages(
     binding_id = str(command.get("binding_id") or "")
     requested_window_id = str(command.get("window_id") or "")
     requested_tab_id = str(command.get("tab_id") or "")
+    wake_tab_id = str(command.get("wake_tab_id") or "").strip()
+    if wake_tab_id and not allowed_window_id:
+        return {
+            "ok": False,
+            "reason_code": "page_context_stale",
+            "error": "sleeping Page wake is outside the originating window",
+        }
     if binding_id:
         if allowed_bindings is not None and binding_id not in allowed_bindings:
             return {
@@ -370,19 +377,27 @@ def _capture_bridged_pages(
             preferred_tab_id=requested_tab_id,
         )
 
+    wake_kwargs = {"wake_tab_id": wake_tab_id} if wake_tab_id else {}
     try:
-        captured = surface_context.capture_pages(source)
+        captured = surface_context.capture_pages(source, **wake_kwargs)
     except surface_context.DesktopUnavailableError:
         # A binding revoked by a Desktop reconnect is not the end of the run:
         # list the same originating window again, never another window.
         if not binding_id or not allowed_window_id:
             raise
-        captured = surface_context.capture_pages(surface_context.window_context(
-            allowed_window_id,
-            preferred_tab_id=requested_tab_id,
-        ))
+        captured = surface_context.capture_pages(
+            surface_context.window_context(
+                allowed_window_id,
+                preferred_tab_id=requested_tab_id,
+            ),
+            **wake_kwargs,
+        )
     surfaces = [
         item for item in captured.get("surfaces") or []
+        if isinstance(item, dict)
+    ]
+    sleeping_pages = [
+        item for item in captured.get("sleeping_pages") or []
         if isinstance(item, dict)
     ]
     captured_bindings = {
@@ -403,6 +418,11 @@ def _capture_bridged_pages(
             str(item.get("window_id") or captured.get("window_id") or "")
             != allowed_window_id
             for item in surfaces
+        )
+        or any(
+            str(item.get("window_id") or captured.get("window_id") or "")
+            != allowed_window_id
+            for item in sleeping_pages
         )
     ):
         for current in captured_bindings:

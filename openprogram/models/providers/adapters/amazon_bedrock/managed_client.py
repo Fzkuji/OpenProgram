@@ -19,14 +19,20 @@ connections.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import contextlib
+import os
 import socket
+import threading
 import weakref
 from typing import Any
 
 from ...shared import bedrock_auth
 
 CONSUMER = "provider.amazon_bedrock.sdk"
+_MAX_CACHED_CLIENTS = 32
+_CLIENT_CACHE: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+_CLIENT_CACHE_LOCK = threading.Lock()
 
 
 NoAccessKey = bedrock_auth.NoAccessKey
@@ -34,9 +40,58 @@ access_key = bedrock_auth.access_key
 region = bedrock_auth.region
 
 
+def _proxy_env_fingerprint() -> tuple[str, ...]:
+    return tuple(
+        os.environ.get(var, "")
+        for var in (
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "https_proxy",
+            "http_proxy",
+            "all_proxy",
+            "no_proxy",
+        )
+    )
+
+
+def _config_fingerprint(config: Any) -> tuple[Any, ...] | None:
+    """Return a hashable cache fingerprint for a ``botocore.config.Config``, or
+    ``None`` when ``config`` carries unhashable custom hooks."""
+    if config is None:
+        return ()
+    retries = getattr(config, "retries", None)
+    if isinstance(retries, dict):
+        retries_fp: Any = tuple(sorted(retries.items()))
+    elif retries is None:
+        retries_fp = None
+    else:
+        return None
+    fp = (
+        retries_fp,
+        getattr(config, "connect_timeout", None),
+        getattr(config, "read_timeout", None),
+        getattr(config, "max_pool_connections", None),
+        getattr(config, "user_agent_extra", None),
+        getattr(config, "signature_version", None),
+    )
+    try:
+        hash(fp)
+    except TypeError:
+        return None
+    return fp
+
+
+def clear_bedrock_client_cache() -> None:
+    """Drop cached Bedrock clients (in-flight streams finish cleanly via weakref finalizer)."""
+    with _CLIENT_CACHE_LOCK:
+        _CLIENT_CACHE.clear()
+
+
 def bedrock_client(service: str, *, region_name: str = "", config: Any = None, profile: str = "",
                    key: str = "") -> Any:
-    """A boto3 client for ``service`` (``bedrock-runtime`` or ``bedrock``) in
+    """A cached boto3 client for ``service`` (``bedrock-runtime`` or ``bedrock``) in
     ``region_name`` (else :func:`region`) that sends through the managed
     transport: with a Bedrock API key ``key``, unsigned and with the key as a
     Bearer; else signed with :func:`access_key`."""
@@ -44,20 +99,50 @@ def bedrock_client(service: str, *, region_name: str = "", config: Any = None, p
     from botocore import UNSIGNED
     from botocore.config import Config
 
-    # Pin SigV4 as well: botocore otherwise prefers AWS_BEARER_TOKEN_BEDROCK
-    # even when the caller explicitly supplies the selected AWS access keys.
-    signing = Config(signature_version=UNSIGNED if key else "v4")
-    config = config.merge(signing) if config is not None else signing
-    if key:
-        client = boto3.session.Session().client(
-            service, region_name=region_name or region(),
-            config=config)
-    else:
-        keys = access_key(profile)
-        client = boto3.session.Session(profile_name=profile or None).client(
-            service, region_name=region_name or region(), config=config, **keys)
-    route(client, key)
-    return client
+    eff_region = region_name or region()
+    keys = {} if key else access_key(profile)
+    cfg_fp = _config_fingerprint(config)
+    auth_fp = (
+        ("bearer", key)
+        if key
+        else (
+            "sigv4",
+            keys.get("aws_access_key_id", ""),
+            keys.get("aws_secret_access_key", ""),
+            keys.get("aws_session_token", ""),
+        )
+    )
+    cache_key = (
+        (service, eff_region, profile or "", auth_fp, cfg_fp, _proxy_env_fingerprint())
+        if cfg_fp is not None
+        else None
+    )
+
+    with _CLIENT_CACHE_LOCK:
+        if cache_key is not None:
+            cached = _CLIENT_CACHE.get(cache_key)
+            if cached is not None:
+                _CLIENT_CACHE.move_to_end(cache_key)
+                return cached
+
+        # Pin SigV4 as well: botocore otherwise prefers AWS_BEARER_TOKEN_BEDROCK
+        # even when the caller explicitly supplies the selected AWS access keys.
+        signing = Config(signature_version=UNSIGNED if key else "v4")
+        merged_cfg = config.merge(signing) if config is not None else signing
+        if key:
+            client = boto3.session.Session().client(
+                service, region_name=eff_region,
+                config=merged_cfg)
+        else:
+            client = boto3.session.Session(profile_name=profile or None).client(
+                service, region_name=eff_region, config=merged_cfg, **keys)
+        route(client, key)
+
+        if cache_key is not None:
+            _CLIENT_CACHE[cache_key] = client
+            while len(_CLIENT_CACHE) > _MAX_CACHED_CLIENTS:
+                _CLIENT_CACHE.popitem(last=False)
+        return client
 
 
 _SIGNATURE_HEADERS = frozenset({"authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256"})
@@ -185,4 +270,12 @@ def route(client: Any, key: str = "") -> None:
     client.meta.events.register("before-send", send, unique_id="openprogram-managed-send")
 
 
-__all__ = ["CONSUMER", "NoAccessKey", "access_key", "bedrock_client", "region", "route"]
+__all__ = [
+    "CONSUMER",
+    "NoAccessKey",
+    "access_key",
+    "bedrock_client",
+    "clear_bedrock_client_cache",
+    "region",
+    "route",
+]

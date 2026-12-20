@@ -569,3 +569,22 @@ def test_mcp_settings_toggle_preserves_other_servers(client):
     assert client.patch(path, json={"server": "vision", "given": False}).is_success
     assert [s["name"] for s in client.get(path).json()["servers"] if s["given"]] == ["memory"]
     assert [s["name"] for s in client.get(cli_path).json()["servers"] if s["given"]] == ["vision"]
+
+
+def test_gateway_tools_list_real_runtime_port_succeeds_inside_asgi_event_loop(tmp_path, monkeypatch) -> None:
+    """POST /gateway/mcp/openprogram/tools (tools/list) with the real MCPService port must not crash with -32603."""
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
+    from openprogram.interfaces.server.routes import gateway_mcp
+    from openprogram.models.gateway import own_mcp_port
+
+    monkeypatch.setattr(own_mcp_port, "_behaviours", {})
+    app = FastAPI()
+    gateway_mcp.register(app)
+    tc = TestClient(app)
+
+    reply = _rpc(tc, "tools", "tools/list")
+    assert reply.status_code == 200, reply.text
+    body = reply.json()
+    assert "error" not in body, body
+    assert isinstance(body["result"]["tools"], list)
+    assert "live_status" not in [tool["name"] for tool in body["result"]["tools"]]

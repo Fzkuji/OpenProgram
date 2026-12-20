@@ -337,6 +337,40 @@ async function checkMainAuthCacheAndRecovery() {
     rotatedToken,
   );
 
+  // Case B2: owner-auth:refresh allows the Live Control bar main frame,
+  // rejects subframes inside it, and rejects windows owned by neither
+  // contextForSender nor liveControlBar.
+  const mainFrame = { url: "http://127.0.0.1:18100/chat" };
+  const mainSender = { mainFrame, getURL: () => mainFrame.url };
+  const barMainFrame = { url: "http://127.0.0.1:18100/menu-overlay/live-control" };
+  const barSubFrame = { url: "http://127.0.0.1:18100/menu-overlay/live-control" };
+  const barSender = { mainFrame: barMainFrame, getURL: () => barMainFrame.url };
+  const unknownMainFrame = { url: "http://127.0.0.1:18100/chat" };
+  const unknownSender = { mainFrame: unknownMainFrame, getURL: () => unknownMainFrame.url };
+  ctx.contextForSender = (event) => (event?.sender === mainSender ? { id: "main" } : null);
+  ctx.liveControlBar = { ownsSender: (event) => event?.sender === barSender };
+
+  assert.equal(
+    await ipcHandler({ sender: mainSender, senderFrame: mainFrame }),
+    rotatedToken,
+    "main window main frame must receive the refreshed owner auth token",
+  );
+  assert.equal(
+    await ipcHandler({ sender: barSender, senderFrame: barMainFrame }),
+    rotatedToken,
+    "Live Control bar main frame must receive the refreshed owner auth token",
+  );
+  assert.equal(
+    await ipcHandler({ sender: barSender, senderFrame: barSubFrame }),
+    null,
+    "subframe inside the Live Control bar must not receive the owner auth token",
+  );
+  assert.equal(
+    await ipcHandler({ sender: unknownSender, senderFrame: unknownMainFrame }),
+    null,
+    "window that is neither a main window nor the Live Control bar must not receive the owner auth token",
+  );
+
   // Case C: exception inside runWindowRecoveryProbe must always reset probeInFlight=false.
   const errState = createRecoveryState();
   startRecoveryCycle(errState);

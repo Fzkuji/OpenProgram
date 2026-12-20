@@ -1,0 +1,297 @@
+"use client";
+
+import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+
+import { presentTool } from "@/components/chat/messages/execution/tool-presentation";
+import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
+import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
+import { useAppActivity, type AppActivity } from "@/lib/chat/run/app-activity";
+import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
+import { MINUTES, useNow } from "@/lib/clock/use-now";
+import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
+import { formatRelativeTime } from "@/lib/format-utils/format";
+import { useTranslation } from "@/lib/i18n";
+import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
+import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/models/harnesses";
+import { wsRequest } from "@/lib/net/ws/ws-request";
+import { useSessionStore } from "@/lib/session-store";
+import type { ConvSummary } from "@/lib/session-store";
+import { activityTs } from "@/lib/session-store/conversation-views";
+import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
+import { readLocal, writeLocal } from "@/lib/storage/local-storage";
+import { readAheadOfOpening } from "@/lib/tabs/navigation/preload-session";
+import { MovesOn } from "../moves";
+import styles from "../sidebar.module.css";
+import { useWideList } from "../use-wide-list";
+import { useCurrentSessionId } from "../use-window-globals";
+import { activityState } from "./activity";
+import { labelFor, type LegacyConv } from "./helpers";
+import { StateDot } from "./state-dot";
+
+/** The pointer rests this long on a chat before its details take the place:
+ *  crossing the list to somewhere else shows nothing on the way. */
+const SHOW_AFTER_MS = 80;
+/** After the pointer left the list, the open chat's come back. */
+const BACK_AFTER_MS = 250;
+/** Where a synced chat also lives, by its source. */
+const ALSO_IN: Record<string, string> = {
+  codex: "ChatGPT", "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness",
+  antigravity: "Antigravity", cursor: "Cursor", hermes: "Hermes",
+};
+/** How often a running chat's details are read again. */
+const REFRESH_MS = 2000;
+const FOLDED_KEY = "openprogram.sidebar-detail-folded";
+let foldedNow: boolean | null = null;
+const foldListeners = new Set<() => void>();
+const readFolded = (): boolean => foldedNow ??= readLocal(FOLDED_KEY) === "1";
+function watchFolded(listener: () => void): () => void {
+  foldListeners.add(listener);
+  return () => { foldListeners.delete(listener); };
+}
+function setFolded(folded: boolean): void {
+  foldedNow = folded;
+  writeLocal(FOLDED_KEY, folded ? "1" : "0");
+  for (const listener of foldListeners) listener();
+}
+
+/** A low window keeps its room for the list: there the details are their first line alone. */
+const LOW_WINDOW = "(max-height: 620px)";
+const isLow = (): boolean => window.matchMedia?.(LOW_WINDOW).matches ?? false;
+function watchLow(listener: () => void): () => void {
+  const query = window.matchMedia?.(LOW_WINDOW);
+  query?.addEventListener("change", listener);
+  return () => query?.removeEventListener("change", listener);
+}
+
+/** What `get_session_glance` answers (websocket_actions/session/glance.py). */
+interface Glance {
+  session_id: string;
+  turns: number;
+  prompt: string;
+  reply: string;
+  started_at?: number | null;
+  completed_at?: number | null;
+  tool?: { name: string; input: string } | null;
+  steps?: { title: string; done: number; total: number; current: string } | null;
+  question?: string;
+}
+
+const ITEM = "[data-conv-row], [data-square]";
+const idOf = (item: HTMLElement) => item.dataset.square ?? item.dataset.convRow!;
+
+/** The chat the pointer rests on in the list, or the keyboard is on; null
+ *  for neither. One set of listeners for the whole list: a row or square has
+ *  nothing of its own to mount. */
+function usePointedChat(): string | null {
+  const [pointed, setPointed] = useState<string | null>(null);
+  useEffect(() => {
+    const list = document.getElementById("convList");
+    if (!list) return;
+    const canHover = window.matchMedia("(hover: hover)");
+    let timer: number | undefined;
+    let next: string | null = null;
+    const point = (id: string | null) => {
+      if (id === next) return;
+      next = id;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setPointed(id), id ? SHOW_AFTER_MS : BACK_AFTER_MS);
+    };
+    const over = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || !canHover.matches || document.querySelector("[data-dragging]")) return;
+      // Between two chats the last one stays: the gaps are a few pixels wide.
+      const item = (event.target as Element).closest<HTMLElement>(ITEM);
+      if (item) point(idOf(item));
+    };
+    const leave = () => point(null);
+    const focus = (event: FocusEvent) => {
+      const target = event.target as Element;
+      const item = target.matches(":focus-visible") ? target.closest<HTMLElement>(ITEM) : null;
+      if (item) point(idOf(item));
+    };
+    list.addEventListener("pointerover", over);
+    list.addEventListener("pointerleave", leave);
+    list.addEventListener("focusin", focus);
+    list.addEventListener("focusout", leave);
+    return () => {
+      window.clearTimeout(timer);
+      list.removeEventListener("pointerover", over);
+      list.removeEventListener("pointerleave", leave);
+      list.removeEventListener("focusin", focus);
+      list.removeEventListener("focusout", leave);
+    };
+  }, []);
+  return pointed;
+}
+
+const newest = (rows: readonly ConvSummary[]): string | null =>
+  rows.reduce<ConvSummary | null>((best, row) => row.archived || (best && activityTs(best) >= activityTs(row)) ? best : row, null)?.id ?? null;
+
+/**
+ * One chat's details at the foot of the sidebar: the chat under the pointer,
+ * else the open one. A drawer over the list's foot: it has one height whatever
+ * it shows, and the list keeps its box and has room for it at its end, so
+ * neither pointing at a chat nor folding the drawer to its first line moves a
+ * chat in view. A touch screen points at nothing and has no such place
+ * (sidebar.module.css .detail).
+ */
+export const SessionDetail = memo(function SessionDetail() {
+  const { text } = useTranslation();
+  const pointed = usePointedChat();
+  const wide = useWideList();
+  const current = useCurrentSessionId();
+  const last = useSessionStore((s) => s.lastSessionId);
+  // A new chat has nothing to show yet: the chat last heard from stands there.
+  const id = useSessionStore((s) => [pointed, current, last].find((each) => each && s.conversations[each])
+    ?? newest(Object.values(s.conversations)));
+  const low = useSyncExternalStore(watchLow, isLow, () => false);
+  const folded = useSyncExternalStore(watchFolded, readFolded, () => false) || low;
+  useEffect(() => { void ensureMachines(); }, []);
+  useEffect(() => { if (pointed) readAheadOfOpening(pointed); }, [pointed]);
+  // No chats at all: nothing to point at either.
+  if (!id) return null;
+  return (
+    <section aria-label={text("Conversation details", "会话详情")} className={`rail-open-only rail-open-width @container ${styles.detail}`}
+      data-session-detail={id ?? ""} data-folded={folded || undefined} data-flip="detail" data-wide-list={wide}>
+      <MovesOn form={String(folded)} />
+      <Details id={id} folded={folded} low={low} />
+      {low ? null : <button type="button" className={styles.detailFold} onClick={() => setFolded(!folded)} aria-expanded={!folded}
+        aria-label={folded ? text("Show details", "展开详情") : text("Hide details", "收起详情")}
+        data-tip={folded ? text("Show details", "展开详情") : text("Hide details", "收起详情")}>
+        <ChevronDown size={14} aria-hidden="true" style={{ transform: folded ? "rotate(180deg)" : "none" }} />
+      </button>}
+    </section>
+  );
+});
+
+/** What the app a chat is answered in is doing, when the server named no call. */
+function appDoing(activity: AppActivity | undefined, text: (en: string, zh: string) => string): string | undefined {
+  if (activity?.state === "waiting") return activity.tasks?.[0]?.label || text("Waiting for a background task", "等待后台任务");
+  if (activity?.state === "tool" && activity.tool) {
+    const { title, target } = presentTool(activity.tool, undefined, text);
+    return [title, target].filter(Boolean).join(" ");
+  }
+  return undefined;
+}
+
+function Details({ id, folded, low }: { id: string; folded: boolean; low: boolean }) {
+  const { t, text, locale } = useTranslation();
+  const nameOf = useMachineName();
+  const conv = useSessionStore((s) => s.conversations[id]) as LegacyConv | undefined;
+  const task = useSessionStore((s) => s.runningTasks[id]);
+  const activity = useAppActivity((s) => s.bySession[id]);
+  const machine = useMachines((s) => findMachine(s.items, conv?.machine_id ?? LOCAL_ID));
+  const isRunning = () => runningConversations().has(id);
+  const running = useSyncExternalStore(subscribeRunningConversations, isRunning, isRunning);
+  const state = conv ? activityState(conv, running) : null;
+  // What the list knows shows at once; the rest follows, and is kept for the next look.
+  const { data } = useQuery({
+    queryKey: ["session-glance", id, conv?.updated_at, state],
+    queryFn: () => wsRequest<Glance>("get_session_glance", { session_id: id }, "session_glance",
+      (reply) => reply.session_id === id, 8000, { requestId: true }),
+    placeholderData: (previous, query) => query?.queryKey[1] === id ? keepPreviousData(previous) : undefined,
+    refetchInterval: running ? REFRESH_MS : false,
+    staleTime: running ? 0 : 60_000,
+    retry: false,
+  });
+  const model = useModelName(conv);
+  const started = running ? task?.started_at ?? data?.started_at ?? activity?.since : undefined;
+  const now = useNow(running && started ? ELAPSED_CADENCE : MINUTES, started ? started * 1000 : 0);
+  if (!conv) return null;
+
+  const words = { needs_input: t("sidebar.needs_input"), working: text("Running", "运行中"), failed: t("sidebar.failed"), unread: t("sidebar.unread") };
+  const tool = running && data?.tool ? presentTool(data.tool.name, data.tool.input, text) : null;
+  const doing = !running ? undefined
+    : task?.op_kind === "compact" || task?.phase === "compact" ? text("Compacting the context", "正在压缩上下文")
+    : tool ? [tool.title, tool.target].filter(Boolean).join(" ")
+    : appDoing(activity, text) ?? (data ? text("Thinking", "正在思考") : undefined);
+  const took = !running && data?.started_at && data.completed_at && data.completed_at - data.started_at >= 1
+    ? text(`took ${formatElapsed(data.completed_at - data.started_at)}`, `用时 ${formatElapsed(data.completed_at - data.started_at, text)}`) : "";
+  const time = running
+    ? started ? formatElapsed(Math.max(0, now / 1000 - started), text) : ""
+    : formatRelativeTime(activityTs(conv), locale === "zh" ? "zh" : "en", now / 1000);
+  const local = !conv.machine_id || conv.machine_id === LOCAL_ID;
+  const agent = conv.harness ? agentName(conv.harness) ?? conv.harness : "";
+  // A chat synced from an app is that app's too, while it runs there.
+  const also = conv.source && conv.source === conv.harness ? ALSO_IN[conv.source] : undefined;
+  const steps = data?.steps;
+  const place = [nameOf(local ? { id: LOCAL_ID, name: "", enabled: true } : machine, conv.machine_id ?? ""), conv.project].filter(Boolean).join(" › ");
+  const turns = data?.turns ? text(`${data.turns} ${data.turns === 1 ? "turn" : "turns"}`, `${data.turns} 轮`) : "";
+  const about = [model, agent, also && also !== agent && text(`also in ${also}`, `也在 ${also} 里`)].filter(Boolean).join(" · ");
+  const word = state ? words[state] : "";
+  const status = [word, time, took].filter(Boolean).join(" · ");
+  const now_ = steps?.current || doing;
+  // Beside the title in a narrow sidebar it is the time alone: the mark has said the state.
+  const room = folded && time ? "hidden @min-[340px]:inline" : undefined;
+  const when = <span className={styles.detailTime} data-flip="detail:time" data-tip={room && status}>
+    {word ? <span className={room}>{word}{time ? " · " : ""}</span> : null}{time}{took ? <span className={room}>{` · ${took}`}</span> : null}
+  </span>;
+  return (
+    <>
+      <div className={styles.detailHead}>
+        <span className="flex size-[16px] shrink-0 items-center justify-center">
+          {state ? <StateDot state={state} size={8} /> : <i aria-hidden="true" className="size-[6px] rounded-full bg-text-muted opacity-50" />}
+        </span>
+        <span className="truncate font-medium text-text-primary" data-tip={labelFor(conv, t("sidebar.untitled"))}>{labelFor(conv, t("sidebar.untitled"))}</span>
+        {folded ? when : null}
+      </div>
+      {low ? null : <div className={styles.detailBody} inert={folded}>
+        <div className={styles.detailStatus} data-flip="detail:status">
+          <div className={styles.detailLine} data-detail-state={state ?? "idle"}>
+            {/* Away in the first line, it leaves its room: what stands after it stays. */}
+            {folded ? <span aria-hidden="true" className={`${styles.detailTime} invisible`}>{status}</span> : when}
+            {now_ ? <span className="truncate" data-detail-doing="">{now_}</span> : null}
+            {steps ? <span className="ml-auto shrink-0 tabular-nums">{steps.done}/{steps.total}</span> : null}
+          </div>
+          <div className={styles.detailBar} data-steps={steps ? "" : undefined}>
+            {steps ? <i style={{ transform: `scaleX(${steps.total ? steps.done / steps.total : 0})` }} /> : null}
+          </div>
+        </div>
+        <div className={styles.detailWords} data-flip="detail:words">
+          {state === "needs_input" && data?.question
+            ? <p className={styles.detailQuestion}>{data.question}</p>
+            : <>
+                {data?.prompt ? <p className="shrink-0 truncate text-text-muted"><Who>{text("You", "你")}</Who>{data.prompt}</p> : null}
+                {/* An answer is read from its end: what came of it, and where one being written is now. */}
+                {data?.reply ? <p className={styles.detailReply}><span>{data.reply}</span></p> : null}
+              </>}
+        </div>
+        <div className={styles.detailAbout} data-flip="detail:about">
+          <div className={styles.detailLine}>
+            <span className={styles.detailIcon}><MachineIcon machine={local ? null : machine} size={14} quiet /></span>
+            <span className="truncate">{place}</span>
+            {turns ? <span className="ml-auto shrink-0 tabular-nums">{turns}</span> : null}
+          </div>
+          <div className={styles.detailLine}>
+            <span className={styles.detailIcon}>{conv.harness ? <AgentMark harness={conv.harness} size={14} /> : null}</span>
+            <span className="truncate">{about}</span>
+          </div>
+        </div>
+      </div>}
+    </>
+  );
+}
+
+const Who = ({ children }: { children: ReactNode }) => <span className="mr-[6px] text-text-secondary">{children}</span>;
+
+/** The chat's model as the model chip names it, or nothing for an agent's own default. */
+function useModelName(conv: LegacyConv | undefined): string | null {
+  const { data: harnesses } = useQuery({
+    queryKey: harnessQueryKey(null), staleTime: 5 * 60_000, enabled: !!conv?.harness,
+    initialData: () => readCachedLocalHarnesses(),
+    // Loaded with the card only when uncached: the listing reaches the Worker, which a cached one avoids.
+    queryFn: async () => {
+      const listing = await import("@/lib/models/harness-listing");
+      const rows = await listing.listHarnesses(null);
+      writeCachedLocalHarnesses(rows);
+      return rows;
+    },
+  });
+  if (!conv?.model) return null;
+  // DeepSeek Harness names a model with its provider (`deepseek-official:deepseek-flash`).
+  const raw = gatewayModel(conv.model)?.model ?? conv.model;
+  const named = conv.harness === "deepseek-harness" ? raw.split(":").pop() ?? raw : raw;
+  if (named.toLowerCase() === "default") return null;
+  return listedModel(harnesses?.find((harness) => harness.id === conv.harness), raw)?.label ?? named;
+}

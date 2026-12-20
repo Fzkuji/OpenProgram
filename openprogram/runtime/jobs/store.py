@@ -208,8 +208,11 @@ def mirror_linked_job_to_caller(job: Job) -> None:
 
     save_job(
         caller_session_id,
-        # Only the Job's own row carries its unsent notice.
-        replace(job, parent_session_id=caller_session_id, notice_pending=None),
+        # Preserve parent_session_id as the real execution session so
+        # subtree accounting, tool-call counting and outgoing rows keep
+        # the target conversation's identity; only the canonical execution
+        # row carries notice_pending.
+        replace(job, notice_pending=None),
         _mirror=False,
     )
 
@@ -444,7 +447,7 @@ def reconcile_orphans(
     if not store.root_path.exists():
         return 0
     count = 0
-    linked_updates: list[Job] = []
+    linked_updates: list[tuple[str, Job]] = []
     from openprogram.state.store.session.files.placement import iter_session_dirs
     for sid, sdir in iter_session_dirs(store.root_path):
         path = store.state_file_at(sdir, "jobs.json")
@@ -472,7 +475,7 @@ def reconcile_orphans(
                     t.error = "worker died before completion"
                     t.reason_code = "error.worker_lost"
                     rows[tid] = t.to_dict()
-                    linked_updates.append(t)
+                    linked_updates.append((sid, t))
                     mutated = True
                     count += 1
                     # Per-job git commit would be noisy on startup with
@@ -481,20 +484,23 @@ def reconcile_orphans(
                 if mutated:
                     _write_raw(path, rows)
                     _runs_changed(sid)
-    for job in linked_updates:
-        mirror_linked_job_to_caller(job)
+    for sid, job in linked_updates:
         # A cross-session linked job is also stored as a caller-side mirror
-        # whose parent_session_id was rewritten to that caller. Notify only
-        # for the canonical execution row; otherwise a recovery observer
-        # would update the source attach once with the target session and a
-        # second time with the mirror's source session.
+        # under caller_session_id. Notify and re-mirror only from the
+        # canonical execution row (sid == job.parent_session_id, distinct
+        # from caller_session_id when cross-session).
         is_linked_mirror = bool(
             job.relation == "linked"
             and job.caller_session_id
-            and job.caller_session_id == job.parent_session_id
+            and (
+                sid != job.parent_session_id
+                or job.caller_session_id == job.parent_session_id
+            )
         )
-        if on_reconciled is not None and not is_linked_mirror:
-            on_reconciled(job)
+        if not is_linked_mirror:
+            mirror_linked_job_to_caller(job)
+            if on_reconciled is not None:
+                on_reconciled(job)
     return count
 
 

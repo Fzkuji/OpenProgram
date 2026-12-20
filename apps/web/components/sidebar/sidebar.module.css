@@ -1,10 +1,5 @@
 /* React Sidebar — companion module to global sidebar styles in app/styles/base/sidebar.css.
 
-   This module only adds:
-     - tiny extras for the React-only "no conversations / favorites"
-       empty-state hints
-     - the `clearAll` row hover (mirrors the legacy `.conv-clear-all`).
-
    The conversation-row running indicator (.convRunning / .convFinishing)
    lives in app/styles/base/motion.css as plain (non-module) CSS. Reason: Turbopack's
    CSS-module pass mangles BOTH @keyframes declarations AND the animation:
@@ -17,15 +12,6 @@
    references) outside any *.module.css so nothing is mangled. The
    classes ``convRunning`` / ``convFinishing`` are applied via plain
    string literals in sessions/*.tsx, not via styles.*. */
-
-.clearAll {
-  padding: 6px 16px;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  cursor: pointer;
-  text-align: center;
-}
-.clearAll:hover { color: var(--accent-red); }
 
 /* Level-2 session block under a project header (browser model).
    The rows inside are plain ConvItems (ui-list-item: 8px padding +
@@ -44,11 +30,10 @@
    the piece above reaches 1px further, across the gap between rows, to
    meet the piece below the row above. Its centre x = 1 + 8 + 8 = 17px,
    the folder icon's axis. */
-/* Marks are even-sized (8px dots, a 12px arc, a 12px pin) so they centre
+/* Marks are even-sized (8px dots, a 12px arc) so they centre
    on whole pixels in the 16px slot, on the same axis as the 1px guide;
    an odd 7px dot landed half a pixel off and rounded to one side. */
 .convMarker { --gap-r: 4px; }
-.convMarker[data-marker="pinned"] { --gap-r: 7px; }
 .convMarker[data-marker="working"] { --gap-r: 8px; }
 .projectKids .convMarker::before,
 .projectKids .convMarker::after {
@@ -63,13 +48,9 @@
 .projectKids .convMarker::before { top: calc((100% - var(--ui-list-h)) / 2 - 1px); bottom: calc(50% + var(--gap-r)); }
 .projectKids .convMarker::after { top: calc(50% + var(--gap-r)); bottom: calc((100% - var(--ui-list-h)) / 2); }
 /* The first piece starts 4px above the block, a short breath under the
-   folder icon; the last row ends at its mark (including before Show-more footer). */
+   folder icon; the last row ends at its mark. */
 .projectKids > :first-child .convMarker::before { top: calc((100% - var(--ui-list-h)) / 2 - 4px); }
-/* The row before the footer is the second last child while the block has
-   one (sessions-list.tsx marks the block); a `:has(+ …)` here cost every
-   DOM change on the page a restyle. `:where()` keeps the old weight. */
-.projectKids > :last-child .convMarker::after,
-.projectKids[data-has-more] > :where(:nth-last-child(2)) .convMarker::after { display: none; }
+.projectKids > :last-child .convMarker::after { display: none; }
 /* Rows clip their content (overflow-hidden, for the marquee and the
    running sweep), which cut the pieces at the padding edge. Clip 2px
    further out — the 1px border plus the 1px gap — so they meet. */
@@ -87,7 +68,106 @@
   font-size: var(--fs-sm);
 }
 
-.projectGroup { position: relative; }
+/* A card's name leads its chats, so it is the heavier of the two. */
+.list[data-wide-list="true"] .projectHeader :global(.sidebar-nav-label) { font-weight: 500; color: var(--text-primary); }
+
+/* Everything stands 8px in from the card's edges. Narrow, that is the boxes
+   of rows and chips, with their words 8px further in. Wide, where the
+   computers' frames are drawn, what has no box stands on the same line: the
+   wordmark, headings, the details, the avatar; and at the
+   right the drawing of a button, not the room around it. */
+.list { padding-inline: 8px; }
+.wideRail :global(.rail-wordmark) { padding-left: 0; }
+.wideRail:not(:global(.collapsed)) :global(.rail-header) { padding-right: 2px; }
+.wideRail :global(.user-menu-footer-trigger) { padding-inline: 8px; }
+/* Closed, the avatar has its place in the small card; the name keeps its width. */
+.wideRail:global(.sidebar.collapsed) :global(.user-menu-footer-trigger) { padding-right: 11px; }
+.list[data-wide-list="true"] :global([class~="group/hdr"]) { padding-inline: 0; }
+/* A row's mark or icon, and what ends the row, as far in as each other. */
+.list[data-wide-list="true"] :global(.ui-list-item) { padding-inline: 7px; }
+.more { padding-inline: 35px 8px; }
+.list[data-wide-list="true"] .more { padding-left: 36px; }
+
+/* Rooms and corners of a wide list. One room, 8px, stands between any two
+   things: lanes, a lane's line and what is in it, cards. A corner is the one
+   inside it plus the room between them: 4 (a row's button), 8 (row),
+   12 (card, and a lane's heading), 20 (lane). A lane is the pinned things'
+   group or a computer's. */
+.list[data-wide-list="true"] {
+  --lane-gap: 8px;
+  --card-pad: 4px;
+  --card-radius: var(--radius-xl);
+}
+:global([data-wide-list="true"]) .lane {
+  margin-top: var(--lane-gap);
+  padding: calc(var(--lane-gap) - 1px);
+  border: 1px solid transparent;
+  --ui-list-radius: var(--card-radius);
+}
+:global([data-wide-list="true"]) .projectGroup {
+  margin-bottom: var(--lane-gap);
+  padding: var(--card-pad);
+  break-inside: avoid;
+  border-radius: var(--card-radius);
+  --ui-list-radius: calc(var(--card-radius) - var(--card-pad));
+  --ui-list-action-radius: calc(var(--card-radius) - var(--card-pad) - var(--ui-list-action-inset));
+}
+/* A lane's heading has a folded card's box, and the same room around it: its
+   icon, name and count stand over theirs. */
+:global([data-wide-list="true"]) .lane > :global([data-flip-wipe]) { margin-top: var(--lane-gap); }
+:global([data-wide-list="true"]) .lane > :global([data-group-heading]) {
+  height: calc(var(--ui-list-h) + 2 * var(--card-pad));
+  padding-inline: calc(7px + var(--card-pad));
+}
+/* Narrow, a group's heading is a row as a project is: its words, its box under the
+   pointer, the chevron with it. The line over the list and the groups are
+   rows of one list, 1px apart as all rows are; only after an open one does
+   the next stand off, as a section heading's words do, 16px. */
+.lane { margin-top: 1px; }
+.lane[data-open] + .lane, :not(.lane) + .lane { margin-top: 11px; }
+.list[data-wide-list="true"] .lane + .lane, .list[data-wide-list="true"] :not(.lane) + .lane { margin-top: var(--lane-gap); }
+/* A card has that room under it already. */
+.list[data-wide-list="true"] :is([data-cards], [data-project-columns]) + .lane { margin-top: 0; }
+.lane.lane:first-child { margin-top: 0; }
+/* A pinned computer stands in the Pinned group's box and has none of its own;
+   to the things before it, it stands as they do to each other. */
+.lane .lane.lane.lane { margin-top: 1px; padding: 0; border: 0; }
+.list[data-wide-list="true"] .lane .lane.lane.lane { margin-top: var(--lane-gap); }
+.lane .lane.lane.lane.lane:first-child { margin-top: 0; }
+/* The last cards' own room is the lane's: its line is 8px under them, as it is beside them. */
+.list[data-wide-list="true"] .lane :global([data-project-columns]) { margin-bottom: calc(-1 * var(--lane-gap)); }
+.list:not([data-wide-list="true"]) :global([data-group-name]) { font-weight: 400; color: inherit; }
+.list:not([data-wide-list="true"]) :global([data-group-heading] .sidebar-nav-icon svg) { color: inherit; }
+.list:not([data-wide-list="true"]) :global([data-group-chevron]) { opacity: 0; }
+.list:not([data-wide-list="true"]) :global(:is([data-group-heading]:hover, [data-group-heading]:focus-visible) [data-group-chevron]) { opacity: 1; }
+
+/* The ⋯ stands where the count is, its right edge 4px in from the row's. */
+.machineMenu { position: absolute; top: 50%; right: -5px; translate: 0 -50%; }
+.list[data-wide-list="true"] .machineMenu { right: -4px; }
+/* The chats pinned by themselves: rows in a narrow list, in a wide one a card
+   among the pinned projects'. */
+.list:not([data-wide-list="true"]) .looseChats:not([data-loose-chats="0"]) { margin-bottom: 1px; }
+
+.projectGroup { position: relative; isolation: isolate; }
+/* Solid, so what crosses on its way to another place is never written over something else. */
+:global([data-wide-list="false"]) .projectGroup { background: var(--color-sidebar); }
+/* These have the size they will have: solid, they would hide what still stands there. */
+:global([data-flip-lifted="host"]) > .card { background: color-mix(in srgb, var(--text-primary) 3.5%, transparent); }
+:global([data-wide-list="false"]) .projectGroup[data-flip-lifted="host"] { background: none; }
+.list :global([data-conv-row][data-flip-lifted]) { border-radius: var(--ui-list-radius); background: var(--color-sidebar); }
+.list[data-wide-list="true"] :global([data-conv-row][data-flip-lifted]) { background: color-mix(in srgb, var(--text-primary) 3.5%, var(--color-sidebar)); }
+/* What is behind a card, and the line around a computer's cards: elements of
+   their own, so their size can move without what is in them being stretched.
+   A card's is solid: on its way to another column it passes over others, and
+   their words are never written over each other. */
+.card, .frameBox { position: absolute; z-index: -1; inset: 0; pointer-events: none; }
+.card { transform-origin: 0 0; border-radius: var(--card-radius); background: color-mix(in srgb, var(--text-primary) 3.5%, var(--color-sidebar)); }
+/* The frame's size moves, and a change of size is laid out in each frame: of
+   this box alone, not of the list around it. */
+.frameBox { inset: -1px; contain: layout size; }
+.frame { position: absolute; inset: 0; border: 1px solid var(--border); border-radius: calc(var(--card-radius) + var(--lane-gap)); }
+/* Others make room for a carried project or chat, and ease back with the list when it lands. */
+:global([data-carrying]) .projectGroup:not([data-dragging]) { transition: transform var(--motion-slow) cubic-bezier(0.2, 0.8, 0.2, 1); }
 /* A chat carried over this project: a frame round the whole project,
    header and chats, stretched by --drop-grow-top/-bottom to take in the
    gap its rows opened (they move by transform, so the box itself does
@@ -102,17 +182,23 @@
   background: color-mix(in srgb, var(--accent-orange) 6%, transparent);
   pointer-events: none;
 }
+:global([data-wide-list="true"]) .projectGroup[data-drop-target]::after { border-radius: var(--card-radius); }
+/* The open chat's row is lit by the list's one highlight, under the pointer too. */
+.lit.lit:hover { background: none; }
 /* Chat rows and project headers ease aside for a carried chat, and
    ease back when it is dropped; keeps .ui-list-item's colour
    transitions. */
 .reflow {
+  transition: background-color var(--motion-medium) var(--ease-standard), color var(--motion-medium) var(--ease-standard), border-color var(--motion-medium) var(--ease-standard);
+}
+:global([data-carrying]) .reflow {
   transition: background-color var(--motion-medium) var(--ease-standard), color var(--motion-medium) var(--ease-standard), border-color var(--motion-medium) var(--ease-standard),
     transform var(--motion-slow) cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 /* The carried row is under the pointer the whole time, so it must beat
    .ui-list-item:hover's translucent tint, or the row it passes over
    shows through. */
-.reflow.chatDragging,
+:global([data-carrying]) .reflow:is(.chatDragging, [data-row-key][data-dragging]),
 .reflow.chatDragging:hover {
   transition: none;
   background: var(--color-sidebar);
@@ -120,11 +206,25 @@
   scale: 1.02;
 }
 @media (prefers-reduced-motion: reduce) {
-  .reflow { transition: background-color var(--motion-medium) var(--ease-standard), color var(--motion-medium) var(--ease-standard), border-color var(--motion-medium) var(--ease-standard); }
+  :global([data-carrying]) :is(.reflow, .projectGroup:not([data-dragging])) { transition: none; }
 }
+/* Where projects stand in columns the others do not make room for a carried
+   one: a line on the edge it would land at marks the place. */
+.projectGroup[data-drop-side]::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset-inline: 4px;
+  top: -5px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent-orange);
+}
+.projectGroup[data-drop-side="after"]::before { top: auto; bottom: -5px; }
+
 .projectGroup[data-dragging] {
   background: var(--color-sidebar);
-  border-radius: var(--ui-list-radius);
+  border-radius: var(--card-radius, var(--ui-list-radius));
   box-shadow: var(--shadow);
 }
 
@@ -149,4 +249,326 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .skeletonBar { animation: none; }
+}
+
+/* A wide sidebar: New chat and the destinations as icons, Search as a field
+   and what the cards show, on one line over the list, the pinned programs
+   behind the destinations. The icons are named by
+   their tooltip and to a screen reader (control-tips.tsx). */
+/* Over the list's own toolbar, which the links pass as the sidebar opens and closes. */
+.navLine {
+  position: relative;
+  z-index: 7;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 8px 2px;
+}
+.navLine > div:not([role]) { display: contents; }
+.navLine :global(.rail-row) { order: 1; width: var(--ui-list-h); flex: none; padding-inline-end: 0; }
+/* Its round ground stands on the line, 3.8px into the button. */
+.navLine :global(#navNewChat) { order: 0; margin-left: -3.8px; }
+.navLine :global(.rail-row:not(#navSearch)) > :is(:global(.sidebar-nav-label), :global(.sidebar-nav-text)) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.navLine :global(#navSearch) {
+  order: 2;
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  margin-left: 6px;
+  padding-inline-end: 10px;
+  color: var(--text-muted);
+}
+.searchField { position: absolute; z-index: -1; inset: -1px; border-radius: var(--ui-list-radius); background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+.navLine :global(#navSearch) > :global(.sidebar-nav-text) { flex: 1; width: auto; }
+
+/* Closing: the same rows in the closed sidebar's column, over the list, which
+   keeps the line's height over it and so its place while it fades. Their
+   names were not there to fade, but Search's was. */
+.navClosing { position: relative; z-index: 7; flex: none; height: 40px; }
+.navClosing :global(.rail-row:not(#navSearch)) > :is(:global(.sidebar-nav-label), :global(.sidebar-nav-text)) { transition: none; }
+/* What stands under the links in the closed sidebar is laid over the list,
+   and as far down as they reach: New chat and Search, 69px where the line is
+   40, then the rows, each with the 1px after it. */
+.linksAway { position: relative; z-index: 1; flex: none; height: 0; }
+/* The links of a scrolled list on their way back to the top (use-nav-links-return.ts). */
+.side :global([data-returning]) { position: relative; z-index: 7; background: var(--color-sidebar); }
+.linksRoom { height: calc(29px + var(--links) * (var(--ui-list-h) + 1px)); pointer-events: none; }
+
+/* A pinned program's ⋯, its right edge 4px in from the row's; where the row
+   is its icon alone, it is not there. */
+.programMenu { right: calc(var(--ui-list-action-inset) - 9px); }
+:is(.navLine, :global(.sidebar.collapsed)) .programMenu { visibility: hidden; }
+
+/* A count on an icon's corner, where the row is its icon alone. It stands as
+   far in as the row's own round corner is deep, which would cut it off. */
+.navBadge, .railBadge {
+  position: absolute;
+  top: 1px;
+  /* On the icon, not at the row's end: that is the sidebar's own edge, which moves as it closes. */
+  left: calc(var(--ui-list-h) - 3px);
+  translate: -100% 0;
+  transition: opacity var(--rail-fade-duration, 150ms) var(--rail-move-easing, ease);
+  box-sizing: border-box;
+  min-width: 14px;
+  height: 14px;
+  padding-inline: 3px;
+  border-radius: 7px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  color: #1b1b1e;
+  background: var(--status-needs-input);
+}
+.navBadge { display: none; }
+/* Part of the icon, so it goes where that goes, and fades in as it sets out. */
+.railBadge { top: -3px; left: 21px; }
+@starting-style { .railBadge { opacity: 0; } }
+/* From the wide sidebar's line into the column: its name comes as the row opens up. */
+.side :global([data-flip-carried]) :is(:global(.sidebar-nav-label), :global(.sidebar-nav-text)) { transition: opacity 160ms ease-out; }
+@starting-style { .side :global([data-flip-carried]) :is(:global(.sidebar-nav-label), :global(.sidebar-nav-text)) { opacity: 0; } }
+/* What of a move is drawn over everything ends at the card's edge. */
+.side > :global([data-flip-ghosts]) { clip-path: inset(calc(2 * var(--spacing))); }
+.navLine .navBadge, :global(.sidebar.collapsed) .navBadge { display: block; }
+
+/* What the closed sidebar tells under its links, over the faded list. */
+.railSummary {
+  position: absolute;
+  inset-inline: 8px;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity var(--rail-fade-duration, 150ms) var(--rail-move-easing, ease);
+  pointer-events: none;
+}
+:global(.sidebar.collapsed) .railSummary { opacity: 1; pointer-events: auto; }
+
+/* A project's chats as squares, coloured like a row's own mark. As many in a line as fit, shared out over the whole of it: both ends stand
+   under the ends of the project's own line. */
+.squares { display: grid; grid-template-columns: repeat(auto-fill, 11px); justify-content: space-between; row-gap: 3px; column-gap: 3px; padding: 4px 8px 8px; }
+.pendingSquare { width: 11px; height: 11px; border-radius: 3px; background: color-mix(in srgb, var(--text-muted) 16%, transparent); }
+.squares > button {
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--text-muted) 45%, transparent);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+/* The open one is of one colour with its ring. */
+.squares > button[aria-current] { background: color-mix(in srgb, var(--accent-blue) 55%, var(--color-sidebar)); }
+.squares > button[data-state="working"] { background: var(--status-working); }
+.squares > button[data-state="needs_input"] { background: var(--status-needs-input); }
+.squares > button[data-state="failed"] { background: var(--status-failed); }
+.squares > button[data-state="unread"] { background: var(--status-unread); }
+/* The ring is drawn, not an outline: a pressed button has the focus, and
+   focus.css takes the outline off every focused button, so the chat just
+   opened was the one square without its ring. */
+.squares > button { position: relative; }
+.ring, .squares > button:is(:hover, :focus-visible)::after {
+  content: "";
+  position: absolute;
+  /* Half of it past the square and half on it, so there is never a gap: where
+     two rounded edges only meet, the card shows through as a thin line. In
+     whole pixels, which a screen does not round away. */
+  inset: -1px;
+  border: 2px solid var(--text-muted);
+  border-radius: 4px;
+  pointer-events: none;
+}
+/* The open chat's: one ring, which goes from square to square (moves.tsx).
+   Its square has no other: under the pointer it is still the open one. */
+.squares > button[aria-current]:is(:hover, :focus-visible)::after { content: none; }
+.ring { border-color: var(--accent-blue); }
+
+/* The line over the list (sessions/list-toolbar.tsx). It stays in view, under
+   the 8px and the line that part the scrolled list from what stands over it
+   (sidebar.tsx), with 8px of its own above and below its controls. Held there,
+   it has that line under it instead, and what is scrolled ends at it. */
+.toolbar {
+  position: sticky;
+  top: 8px;
+  z-index: 6;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  margin: 4px -8px 0;
+  padding: 0 8px;
+  background: var(--color-sidebar);
+}
+.toolbar::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 1px;
+  background: var(--color-sidebar);
+  box-shadow: inset 0 -1px 0 0 var(--border);
+  pointer-events: none;
+  opacity: 0;
+}
+.view[data-list-held] .toolbar::after { opacity: 1; }
+.topEdge { background: var(--color-sidebar); box-shadow: inset 0 -1px 0 0 var(--border); }
+.view[data-list-held] .topEdge { box-shadow: none; }
+.list[data-wide-list="true"] .toolbar { margin-top: 3px; padding-right: 4px; }
+/* Narrow, it is a row of the list: a row's box, height, sides and corners,
+   lit under the pointer as a row is, and the buttons inside it as a row's own buttons are, 4px from
+   its edges and round to match. The 8px over the box and the 1px under it are
+   the toolbar's, so a list that scrolls under it is covered. */
+.list:not([data-wide-list="true"]) .toolbar {
+  --ui-button-h-xs: var(--ui-list-action-size);
+  gap: 4px;
+  height: calc(var(--ui-list-h) + 9px);
+  margin-top: 3px;
+  padding: 8px calc(8px + var(--ui-list-action-inset)) 1px;
+}
+.list:not([data-wide-list="true"]) .toolbar::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 8px 8px 1px;
+  border-radius: var(--ui-list-radius);
+  transition: background-color var(--motion-medium) var(--ease-standard);
+}
+/* As much room under the row's box as over it. */
+.list:not([data-wide-list="true"]) .toolbar::after { height: 8px; }
+.list:not([data-wide-list="true"]) .toolbar:hover::before { background: var(--bg-hover); }
+.list:not([data-wide-list="true"]) .toolbar :is(button, .chosen) { border-radius: var(--ui-list-action-radius); }
+/* Out of view as soon as the toolbar is held. */
+.stuckMark { height: 1px; margin-bottom: -1px; pointer-events: none; }
+/* Wide, nothing is scrolled before it: at rest it stands where it is held, and
+   what follows ends 8px under its controls, not behind it. */
+.list[data-wide-list="true"] .stuckMark { margin-top: 5px; }
+.chip {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  min-width: 0;
+  height: var(--ui-button-h-xs);
+  align-items: center;
+  gap: 5px;
+  padding-inline: 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  cursor: pointer;
+  transition: background-color var(--motion-medium) var(--ease-standard), color var(--motion-medium) var(--ease-standard);
+}
+.chip:hover { background: var(--bg-hover); color: var(--text-primary); }
+.chip[aria-pressed="true"] { color: var(--text-primary); }
+.chip[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+/* The chosen one's ground, which goes from one to the other. */
+.chosen { position: absolute; z-index: -1; inset: 0; border-radius: var(--radius-sm); background: var(--bg-hover); pointer-events: none; }
+.chip > i { width: 7px; height: 7px; flex: none; border-radius: 50%; }
+
+/* The first heading stands closer to the line it follows than to a list before it. */
+.toolbar + div > :first-child > :global(.group\/hdr):first-child { padding-top: 15px; }
+.list[data-wide-list="true"] .toolbar + div > :first-child > :global(.group\/hdr):first-child { padding-top: 4px; }
+
+/* One chat's details at the foot (sessions/session-detail.tsx). Every line has
+   its place whether or not there is something for it, so the height is one
+   whatever the chat. The marks stand on the list's icon axis and the words on
+   its title axis. */
+.detail {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  line-height: 18px;
+  color: var(--text-muted);
+  background: var(--color-sidebar);
+}
+/* It has another height narrow and wide: on its way from one to the other, what
+   is under its foot is ground too, never the list. */
+.detail::after { content: ""; position: absolute; top: 100%; inset-inline: 0; height: 80px; background: var(--color-sidebar); pointer-events: none; }
+.detailHead {
+  display: flex;
+  height: 34px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 40px 0 15px;
+  font-size: var(--fs-sm);
+}
+/* The state and the time: one thing, which goes between the first line and
+   the line under it. It crosses the words on its way, so it has a ground, soft at its edges. */
+.detailTime { flex: none; font-size: var(--fs-xs); line-height: 18px; font-variant-numeric: tabular-nums; color: var(--text-primary); background: var(--color-sidebar); box-shadow: 0 0 3px 2px var(--color-sidebar); }
+.detailHead .detailTime { margin-left: auto; color: var(--text-muted); }
+/* Folded, the rest is still there, below the sidebar's edge: it slides up
+   from there and back (moves.tsx), on a ground of its own, so the list
+   behind it is never seen through it. */
+.detail[data-folded] { height: 35px; overflow: visible; }
+.detailFold {
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  display: flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.detailFold:hover { background: var(--bg-hover); color: var(--text-primary); }
+/* 1px under the first line: between two grounds that only meet, the list
+   shows as a hairline while they are on their way. */
+.detailBody { display: flex; flex-direction: column; margin-top: -1px; padding: 1px 16px 10px 43px; background: var(--color-sidebar); }
+.detailLine { display: flex; height: 18px; align-items: center; gap: 6px; min-width: 0; }
+.detailIcon { display: flex; width: 16px; flex: none; justify-content: center; margin: 0 6px 0 -28px; }
+.detailBar { height: 3px; margin: 2px 0 3px; overflow: hidden; border-radius: 2px; }
+.detailBar[data-steps] { background: var(--bg-hover); }
+.detailBar > i { display: block; height: 100%; background: var(--status-working); transform-origin: left; transition: transform 200ms ease-out; }
+/* Between narrow and wide it crosses the lines beside it, so it has a ground too. */
+.detailWords { position: relative; z-index: 1; display: flex; height: 54px; flex: none; flex-direction: column; overflow: hidden; color: var(--text-secondary); background: var(--color-sidebar); }
+.detailWords p { margin: 0; overflow-wrap: anywhere; }
+/* Closing, their grounds stay while what is on them fades, so the list under them is never seen through them. */
+:global(.rail-shell.collapsed) :is(.detail, .topStrip):is(.detail, .topStrip):is(.detail, .topStrip) { opacity: 1; }
+:global(.rail-shell.collapsed) .detail { border-top-color: transparent; }
+:global(.rail-shell[data-rail-closed]) :is(.detail, .topStrip) { visibility: hidden; }
+.detail { transition: border-color var(--rail-fade-duration) var(--rail-move-easing); }
+.detail > * { transition: opacity var(--rail-fade-duration) var(--rail-move-easing); }
+:global(.rail-shell.collapsed) .detail > * { opacity: 0; }
+/* Lines that do not fit are cut at the top. */
+.detailReply { display: flex; max-height: 36px; flex-direction: column; justify-content: flex-end; overflow: hidden; white-space: pre-line; }
+.detailReply > span { flex: none; }
+.detailQuestion { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; color: var(--text-primary); }
+.detailAbout { margin-top: 6px; }
+/* Wide: what it is on the left, what was said on the right. */
+.detail[data-wide-list="true"] .detailHead { padding-left: 8px; }
+.detail[data-wide-list="true"] .detailFold { right: 0; }
+.detail[data-wide-list="true"] .detailBody { padding-inline: 36px 8px; }
+.detail[data-wide-list="true"] .detailBody { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr; column-gap: 28px; }
+.detail[data-wide-list="true"] .detailWords { grid-area: 1 / 2 / 3 / 3; height: 62px; }
+.detail[data-wide-list="true"] .detailAbout { margin-top: 0; }
+/* The details lie over the list's foot, and the list keeps its box whatever
+   they do: it ends with as much room as they take, so its last chat can be
+   scrolled clear of them, and a chat gone to by keyboard stops above them. */
+.detailRoom { flex: none; height: 0; }
+.view:has(> .detail) .detailRoom { height: 167px; }
+.view:has(> .detail) > :global(.rail-scroll) { scroll-padding-bottom: 167px; }
+.view:has(> .detail[data-wide-list="true"]) .detailRoom { height: 107px; }
+.view:has(> .detail[data-wide-list="true"]) > :global(.rail-scroll) { scroll-padding-bottom: 107px; }
+.view:has(> .detail[data-folded]) .detailRoom { height: 35px; }
+.view:has(> .detail[data-folded]) > :global(.rail-scroll) { scroll-padding-bottom: 35px; }
+@media (hover: none) {
+  .detail { display: none; }
+  .view:has(> .detail) .detailRoom { height: 0; }
+  .view:has(> .detail) > :global(.rail-scroll) { scroll-padding-bottom: 0; }
 }

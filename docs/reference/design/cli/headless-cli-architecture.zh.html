@@ -1,0 +1,174 @@
+<title>无头 CLI 架构</title>
+<meta name="description" content="非 UI OpenProgram CLI 的整体架构：低于 100ms 的导入隔离冷启动、单动词自动化语法、Worker WebSocket 桥接与独立进程回退、确定性 stream-json 事件流与退出码，以及跨平台工具、沙盒与模型服务商执行效率。">
+<h1>无头 CLI 架构</h1>
+
+<p>无头 CLI 在不加载终端 UI 渲染器或浏览器界面的前提下，为 macOS、Windows 与 Linux 提供零界面自动化、CI/评测运行以及确定性的机器可读控制能力。</p>
+
+<h2 id="startup-architecture">零 UI 执行模型与冷启动预算</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 204" role="img" aria-label="无头 CLI 的三阶段流水线：1. 入口初始化配置 UTF-8 标准流、精简导入与纯管道直通；2. 纯声明式 build_parser 在 100 ms 内解析缓存版本号与参数；3. 分发层切分为直接领域子命令（--json）或经由 Worker WebSocket 桥接与 --standalone 进程内驱动运行的 --print 轮次。">
+  <defs><marker id="hc-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="2" y="46" width="176" height="92" rx="8"/>
+  <text class="t-big mid" x="90" y="76">1. 入口与标准流</text>
+  <text class="t-cmd mid" translate="no" x="90" y="100">lean_imports.install</text>
+  <text class="t-soft mid" x="90" y="122">UTF-8 管道，零 TUI 重定向</text>
+  <line class="ln" x1="178" y1="92" x2="206" y2="92" marker-end="url(#hc-a)"/>
+  <rect class="tile" x="210" y="46" width="182" height="92" rx="8"/>
+  <text class="t-big mid" x="301" y="76">2. 纯声明解析器</text>
+  <text class="t-cmd mid" translate="no" x="301" y="100">build_parser()</text>
+  <text class="t-soft mid" x="301" y="122">低于 100ms，零存储加载</text>
+  <path class="ln" d="M392 74H430V48H454" marker-end="url(#hc-a)"/>
+  <path class="ln" d="M392 110H430V144H454" marker-end="url(#hc-a)"/>
+  <rect class="tile" x="458" y="12" width="218" height="72" rx="8"/>
+  <text class="t-big mid" x="567" y="38">领域管理子命令</text>
+  <text class="t-soft mid" x="567" y="62">按需加载处理器 + --json 输出</text>
+  <rect class="tile" x="458" y="108" width="218" height="82" rx="8"/>
+  <text class="t-big mid" x="567" y="134">无头 --print 轮次</text>
+  <text class="t-soft mid" x="567" y="156">Worker WS 转发或 --standalone</text>
+  <text class="t-soft mid" x="567" y="176">text | json | stream-json</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>入口与 UTF-8 标准流</strong><small><code translate="no">lean_imports.install()</code> 与原始管道保持</small></li>
+  <li><strong>纯声明式解析器</strong><small><code translate="no">build_parser()</code> 在 100 ms 内完成，零模型目录或运行时导入</small></li>
+  <li class="flow-end"><strong>按需分发执行</strong><small>轻量领域子命令或双传输 <code translate="no">--print</code> 轮次</small></li>
+</ol>
+</figure>
+<p class="note">交互式 Ink/Rich 终端界面与独立浏览器部署不在本规范范围内；各命令行开关的设计取舍见<a href="headless-print.zh.html">无头 print 运行</a>。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">不变量</th><th scope="col">实现契约</th></tr></thead>
+<tbody>
+<tr><th scope="row">精简第三方导入</th><td><code translate="no">openprogram/host/_platform/lean_imports.py</code> 拦截无用的第三方命令行子树（如 <code translate="no">httpx._main</code>，省去约 80 个 <code translate="no">click</code>/<code translate="no">rich</code>/<code translate="no">pygments</code> 模块），并提供 <code translate="no">on_use</code> 延迟模块代理，使传输库仅在首次访问属性时加载。</td></tr>
+<tr><th scope="row">纯声明式语法树</th><td><code translate="no">openprogram/interfaces/cli/parser.py</code> 与 <code translate="no">openprogram/interfaces/cli/parser_domains.py</code> 仅依赖标准库 <code translate="no">argparse</code> 声明参数（中位耗时约 90 ms）。在进入具体子命令前不导入存储层、服务商 SDK 或 <code translate="no">models.dev</code> 模型目录。</td></tr>
+<tr><th scope="row">源码检出版本一致性</th><td><code translate="no">openprogram/host/_platform/environment.py</code> 中的 <code translate="no">package_version()</code> 与 <code translate="no">--version</code> 在源码检出下直接读取并内存缓存 <code translate="no">pyproject.toml</code> 的 <code translate="no">[project].version</code>，避免陈旧的可编辑安装 <code translate="no">.dist-info</code> 元数据与运行中的 Worker 产生虚假的版本不一致告警。</td></tr>
+<tr><th scope="row">纯净 UTF-8 标准流</th><td><code translate="no">_looks_like_tui_invocation</code>（<code translate="no">openprogram/interfaces/cli/application.py</code>）对 <code translate="no">-p</code>/<code translate="no">--print</code>、<code translate="no">--help</code>、<code translate="no">--version</code>、<code translate="no">--print-prompt</code> 及所有非 TUI 子命令均返回 <code translate="no">False</code>，确保 stdout/stderr 绝不被重定向到 <code translate="no">ink-startup.log</code>。<code translate="no">ensure_utf8_stdio</code> 将 Windows <code translate="no">cp1252</code>/<code translate="no">gbk</code> 管道统一重配为行缓冲 UTF-8。</td></tr>
+</tbody>
+</table>
+
+<h2 id="command-surface">单动词语法与自动化子命令矩阵</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">规则</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">容器动词约束</th><td>未带子动作直接调用领域容器动词时，简要列出它的动作（<code translate="no">openprogram/interfaces/cli/usage.py</code>）并以 <code translate="no">2</code> 退出。命令不存在时给出最接近的几个，同样以 <code translate="no">2</code> 退出。</td></tr>
+<tr><th scope="row">两种写法</th><td>标记、颜色、单元格宽度和实时行都在 <code translate="no">openprogram/interfaces/cli/terminal.py</code>。终端里使用它们；管道保持脚本读取的纯文本行和原样的 stdout。</td></tr>
+<tr><th scope="row">短编号</th><td>取编号自身部分的开头，至少四个字符，在所有已存会话中唯一（<code translate="no">commands/conversations/targets.py</code>）。会改动内容的命令接受编号、短编号或完整标题；只读命令还接受标题的一部分。</td></tr>
+<tr><th scope="row">有界管道读取</th><td><code translate="no">openprogram/interfaces/cli/print_mode/print_input.py</code> 在 <code translate="no">-p -</code> 或带管道裸 <code translate="no">-p</code> 时读取完整 stdin；在带管道 <code translate="no">-p TEXT</code> 时只收取 0.2 秒内到达的数据拼入 <code translate="no">&lt;stdin&gt;</code> 块（空闲打开的描述符绝不挂死进程）；空指令（含 <code translate="no">-p ""</code>）退出 <code translate="no">2</code>；单条提示上限为 1,048,576 字符（<code translate="no">AGENT_USER_TEXT_MAX_CHARS</code>）。</td></tr>
+<tr><th scope="row">单轮临时覆盖</th><td><code translate="no">--model</code>、<code translate="no">--effort</code>、<code translate="no">--permission-mode</code>、<code translate="no">--no-web</code> 与 <code translate="no">--no-project-binding</code> 严格作用于当前准入轮次，绝不改写会话持久化设置或 <code translate="no">config.json</code>。</td></tr>
+</tbody>
+</table>
+
+<table class="stack">
+<thead><tr><th scope="col">自动化领域</th><th scope="col">CLI 命令入口</th><th scope="col">无头契约</th></tr></thead>
+<tbody>
+<tr><th scope="row">单轮执行与控制</th><td><code translate="no">openprogram --print</code>、<code translate="no">openprogram transcript</code>、<code translate="no">openprogram execution</code>、<code translate="no">openprogram jobs</code>、<code translate="no">openprogram subagent</code>、<code translate="no">openprogram approvals</code></td><td>准入无人值守轮次、查询或取消活动 execution 树、从外部裁决挂起的审批等待，并从状态目录重建被杀进程的 JSONL 过程记录。</td></tr>
+<tr><th scope="row">会话、项目与记忆</th><td><code translate="no">openprogram sessions</code>、<code translate="no">openprogram projects</code>、<code translate="no">openprogram worktrees</code>、<code translate="no">openprogram memory</code>、<code translate="no">openprogram trash</code>、<code translate="no">openprogram backup</code></td><td>列出、搜索、导入导出、分叉或删除会话（支持 <code translate="no">--json</code>），绑定或迁移工作区目录，并以副本事务提交记忆文件编辑。</td></tr>
+<tr><th scope="row">模型、服务商与路由</th><td><code translate="no">openprogram models</code>、<code translate="no">openprogram providers</code>、<code translate="no">openprogram harnesses</code>、<code translate="no">openprogram routing</code>、<code translate="no">openprogram quotas</code>、<code translate="no">openprogram usage</code></td><td>管理多凭据池、探测服务商与外部 harness 连通性、配置网关路由策略/缓存与租户配额，以及导出 token 与费用账本。</td></tr>
+<tr><th scope="row">能力扩展与定时调度</th><td><code translate="no">openprogram programs</code>、<code translate="no">openprogram skills</code>、<code translate="no">openprogram mcp</code>、<code translate="no">openprogram plugins</code>、<code translate="no">openprogram references</code>、<code translate="no">openprogram agents</code>、<code translate="no">openprogram goals</code>、<code translate="no">openprogram scheduler</code></td><td>运行或安装 agentic 程序、同步 <code translate="no">SKILL.md</code> 与 MCP 服务器、管理目标预算，以及编排单次/周期/监控/Webhook 任务。</td></tr>
+<tr><th scope="row">Worker、安全与诊断</th><td><code translate="no">openprogram worker</code>、<code translate="no">openprogram status</code>、<code translate="no">openprogram restart</code>、<code translate="no">openprogram stop</code>、<code translate="no">openprogram config</code>、<code translate="no">openprogram permissions</code>、<code translate="no">openprogram policies</code>、<code translate="no">openprogram secrets</code>、<code translate="no">openprogram versions</code>、<code translate="no">openprogram self-update</code>、<code translate="no">openprogram doctor</code>、<code translate="no">openprogram diagnostics</code>、<code translate="no">openprogram performance</code>、<code translate="no">openprogram logs</code></td><td>控制常驻 Worker 启停与平滑交接、在不执行工具的前提下模拟 ABAC 与权限规则、管理封存版本并输出 p50/p95 性能诊断。</td></tr>
+</tbody>
+</table>
+
+<h2 id="dual-transport">双传输桥接：Worker WebSocket 转发与独立进程回退</h2>
+<table class="stack">
+<thead><tr><th scope="col">维度</th><th scope="col">Worker WebSocket 转发（<code translate="no">worker_turn.py</code>）</th><th scope="col">独立进程内驱动（<code translate="no">print_turn.py</code>）</th></tr></thead>
+<tbody>
+<tr><th scope="row">选路规则</th><td>当 <code translate="no">resolve_worker()</code> 通过 <code translate="no">openprogram/host/security/backend_endpoint.py</code> 校验到当前 profile 存在健康 Worker 时默认选用；CLI 自身免于加载重型运行时循环。</td><td>当前 profile 无运行中的 Worker 时自动回退；或通过 <code translate="no">--standalone</code> / <code translate="no">OPENPROGRAM_PRINT_IN_PROCESS=1</code> 为隔离的 CI 与 Harbor 评测显式强制启用。</td></tr>
+<tr><th scope="row">统一准入</th><td>发送由 <code translate="no">turn_input.build_turn_request(unattended=True)</code> 构造的 <code translate="no">chat</code> WebSocket 命令，注入 <code translate="no">RUN_NOTE</code> 与 <code translate="no">interaction="non-interactive"</code>；打开的桌面 App 可实时看到该轮流式推进。</td><td>调用同一个 <code translate="no">build_turn_request(unattended=True)</code>，在当前工作目录下通过生产驱动激活 <code translate="no">process_user_turn</code>，写入多写者 <code translate="no">SessionLog</code> 日志。</td></tr>
+<tr><th scope="row">能力边界与并发</th><td>直接复用 Worker 持有的桌面内置浏览器、已连接 MCP 会话、渠道桥接与记忆监听线程。ack 前按 <code translate="no">client_request_id</code> 过滤并发帧，忙碌分支立即返回 <code translate="no">branch_busy</code>。</td><td>仅按需初始化本轮工具；通过 <code translate="no">enabled_models.use_model_in_process</code> 在本进程内临时启用未开启的模型，并支持 <code translate="no">--effort off</code>。</td></tr>
+<tr><th scope="row">Worker 重启续跑</th><td>跨 Worker 部署或自更新存活：在 180 秒重连窗口内（每 2 秒探测、15 秒快照轮询）自动重连，通过 <code translate="no">execution_tree.continuation_key</code> 追踪 <code translate="no">restart:{execution}:{sequence}</code> 续跑轮次并标记 <code translate="no">restarted: true</code>。</td><td>完全运行在当前 CLI 操作系统进程内，不受后台 Worker 重启影响。</td></tr>
+<tr><th scope="row">无人值守审批</th><td>任何需要人工确认的工具调用或沙盒提权立即以 <code translate="no">NON_INTERACTIVE</code> 拒绝，写入 stderr 与 <code translate="no">permission_denials</code>，并把结构化拒绝原因返回给模型以换路完成任务。</td><td>执行完全一致的 <code translate="no">policy._ask_or_nobody</code> 拒绝与 <code translate="no">permission_denied</code> 事件记录；更宽的单轮权限通过 <code translate="no">--permission-mode</code> 显式授予。</td></tr>
+</tbody>
+</table>
+
+<h2 id="stream-and-exits">确定性流事件、重试流重置与退出码</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 206" role="img" aria-label="无头 stream-json 状态与事件演进：not_started 在准入后发出 init（seq 1）进入 in_turn，以无空号递增 seq 实时输出 request、text_delta、reasoning_delta、tool_call、tool_result、retry 重置与 credential_switch，收到信号时进入 StopClock（30 秒宽限、二次信号 2 秒强制），最终以 result 记录与确定性退出码结束。">
+  <defs><marker id="se-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="2" y="58" width="112" height="52" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="58" y="82">not_started</text>
+  <text class="t-soft mid" x="58" y="100">准入前阶段</text>
+  <line class="ln" x1="114" y1="84" x2="140" y2="84" marker-end="url(#se-a)"/>
+  <rect class="tile" x="144" y="58" width="96" height="52" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="192" y="82">init</text>
+  <text class="t-soft mid" x="192" y="100">seq = 1</text>
+  <line class="ln" x1="240" y1="84" x2="266" y2="84" marker-end="url(#se-a)"/>
+  <rect class="tile" x="270" y="34" width="214" height="100" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="377" y="58">in_turn (seq 2..N-1)</text>
+  <text class="t-soft mid" x="377" y="80">request · deltas · tool_call/result</text>
+  <text class="t-soft mid" x="377" y="100">retry(restart=true) · credential_switch</text>
+  <text class="t-soft mid" x="377" y="120">permission_denied · 子 agent 树</text>
+  <line class="ln-acc" x1="484" y1="84" x2="526" y2="84" marker-end="url(#se-a)"/>
+  <rect class="tile" x="312" y="152" width="144" height="44" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="384" y="172">StopClock</text>
+  <text class="t-soft mid" x="384" y="188">30 秒宽限 / 2 秒强制</text>
+  <path class="ln" d="M377 134V152" marker-end="url(#se-a)"/>
+  <path class="ln" d="M456 174H588V114" marker-end="url(#se-a)"/>
+  <rect class="tile" x="530" y="54" width="146" height="60" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="603" y="78">result (seq = N)</text>
+  <text class="t-soft mid" x="603" y="100">退出码 0 | 1..4 | 128+sig</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong><code translate="no">not_started</code> → <code translate="no">init</code></strong><small>首行 JSONL（<code translate="no">seq: 1</code>）声明传输通道、Worker 版本、模型、强度、权限模式与工具集</small></li>
+  <li><strong><code translate="no">in_turn</code></strong><small>跨主轮次、子 agent 与重启续跑树的无缓冲逐行事件流</small></li>
+  <li><strong><code translate="no">StopClock</code>（收到信号）</strong><small>首次信号给 30 秒取消窗口；再次收到信号缩短至 2 秒</small></li>
+  <li class="flow-end"><strong><code translate="no">result</code></strong><small>终态结果记录与确定性进程退出码一一对应</small></li>
+</ol>
+</figure>
+
+<h3 id="stream-events">输出模式与实时 <code translate="no">stream-json</code> 不变量</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">事件或模式</th><th scope="col">报文与状态契约（<code translate="no">openprogram/interfaces/cli/print_mode/print_events.py</code>）</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">text</code> 与 <code translate="no">json</code></th><td><code translate="no">text</code> 仅向 stdout 输出最终回复正文（凭据切换提示与权限拒绝输出到 stderr）。<code translate="no">json</code> 输出单条终态 JSON 对象，完整包含运行结局、<code translate="no">reply</code>、<code translate="no">structured_output</code>、<code translate="no">wire_facts</code> 与 <code translate="no">permission_denials</code>。</td></tr>
+<tr><th scope="row"><code translate="no">stream-json</code> 信封</th><td>每个事件占一行 UTF-8 JSON（<code translate="no">schema_version: 1</code>），写入后立即在 POSIX 与 Windows 管道上 flush；<code translate="no">seq</code> 从 <code translate="no">1..N</code> 连续无空号，并通过 <code translate="no">execution_id</code> 与 <code translate="no">parent_execution_id</code> 精确归属子 agent 及重启续跑节点。</td></tr>
+<tr><th scope="row">实时增量与流重置</th><td>开启 <code translate="no">--include-partial-messages</code> 时实时输出 <code translate="no">text_delta</code> 与 <code translate="no">reasoning_delta</code>。若上游服务商在已发出块起始或思考增量后发生重试，<code translate="no">EventRetry(restart=True)</code> 显式发出流重置通知，清空未提交的半截增量缓冲而不产生重复拼接文本。</td></tr>
+<tr><th scope="row">凭据切换、工具与缺口</th><td><code translate="no">credential_switch</code> 报告运行中凭据池故障转移（<code translate="no">from</code>、<code translate="no">to</code>、<code translate="no">cause</code>）；<code translate="no">request</code>、<code translate="no">tool_call</code>、<code translate="no">tool_result</code>（<code translate="no">complete: true</code>）与 <code translate="no">permission_denied</code> 还原每步执行细节；进程在调用中途被强杀时由 <code translate="no">gap</code> 原地标出缺失的 <code translate="no">tool_result</code>、<code translate="no">requests</code> 或 <code translate="no">messages</code>。</td></tr>
+</tbody>
+</table>
+
+<h3 id="exit-codes">退出码与错误分类收敛</h3>
+<table class="stack">
+<thead><tr><th scope="col">退出码</th><th scope="col"><code translate="no">ended</code> / <code translate="no">phase</code></th><th scope="col">触发条件与分类契约</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">0</code></th><td><code translate="no">completed</code> / <code translate="no">in_turn</code></td><td>模型给出最终回复（或已注册的 <code translate="no">local_command</code> 完成本地作答），包含模型读取 <code translate="no">NON_INTERACTIVE</code> 权限拒绝后改用其他方式正常收尾的运行。</td></tr>
+<tr><th scope="row"><code translate="no">1</code></th><td><code translate="no">failed</code> / <code translate="no">not_started</code> 或 <code translate="no">in_turn</code></td><td>准入拒绝（<code translate="no">model_unavailable</code>、<code translate="no">branch_busy</code>、<code translate="no">input_too_large</code>、<code translate="no">--resume</code> 会话不存在）或运行时错误，由封闭枚举 <code translate="no">error_reason</code> 与细粒度 <code translate="no">error_kind</code>（<code translate="no">stream_idle</code>、<code translate="no">stream_total</code>、<code translate="no">memory_unavailable</code>、<code translate="no">auth</code> 或 <code translate="no">ToolLoopGuard</code> 死循环熔断）共同定性。</td></tr>
+<tr><th scope="row"><code translate="no">2</code></th><td>未准入</td><td>命令行参数用法错误、裸敲容器动词未给子命令，或空提示词（<code translate="no">-p ""</code>）。</td></tr>
+<tr><th scope="row"><code translate="no">3</code> / <code translate="no">4</code></th><td><code translate="no">failed</code></td><td><code translate="no">3</code>：目标传输或模型不支持 <code translate="no">--json-schema</code> 结构化输出；<code translate="no">4</code>：有限重试后结构化输出校验仍失败。</td></tr>
+<tr><th scope="row"><code translate="no">129</code> / <code translate="no">130</code> / <code translate="no">143</code></th><td><code translate="no">cancelled</code></td><td>被首个信号停止（<code translate="no">129</code> <code translate="no">SIGHUP</code>、<code translate="no">130</code> <code translate="no">SIGINT</code>、<code translate="no">143</code> <code translate="no">SIGTERM</code> 或 Windows <code translate="no">SIGBREAK</code>），由 <code translate="no">print_stop.py</code> 的 <code translate="no">StopClock</code> 管理（30 秒取消等待，收到第二个信号后缩短至 2 秒）。</td></tr>
+</tbody>
+</table>
+
+<h2 id="cross-platform-core">跨平台核心工具、沙盒、存储与服务商效率</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">子系统</th><th scope="col">执行效率与安全不变量</th></tr></thead>
+<tbody>
+<tr><th scope="row">有界内存与编码安全的文件工具</th><td>在 <code translate="no">openprogram/programs/tools/files/</code> 中：<code translate="no">glob.py</code> 与 <code translate="no">grep.py</code> 以 <code translate="no">cwd=root</code> 启动 <code translate="no">rg</code> 保证相对子目录 glob 精确匹配，同时拦截危险根目录递归扫描。<code translate="no">read.py</code> 按行流式切片读取（O(1) 内存），避免 <code translate="no">readlines()</code> 内存尖峰并保留 <code translate="no">mark_seen</code>。<code translate="no">edit.py</code> 保持原文件编码而不写入 <code translate="no">\ufffd</code> 破坏文件。<code translate="no">apply_patch.py</code> 对删除执行二进制安全的 <code translate="no">check_fresh</code>、支持 <code translate="no">*** Move to:</code> 移动并校验补丁前缀；<code translate="no">list.py</code> 应用 <code translate="no">read_denier</code>，<code translate="no">web_fetch.py</code> 钳制 <code translate="no">max_chars</code>。</td></tr>
+<tr><th scope="row">沙盒与进程树监管</th><td><code translate="no">validate_write_path</code>（<code translate="no">openprogram/host/sandbox/__init__.py</code>）同时核查 <code translate="no">read_is_denied</code>，防止进程内写工具覆盖或删除受 <code translate="no">deny_read</code> 保护的 <code translate="no">.env</code> 机密。<code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX</code> 在 <code translate="no">host/sandbox/</code> 与 <code translate="no">host/backend/local.py</code> 间保持严格一致。子 agent 创建独立会话（<code translate="no">openprogram/programs/tools/agents/agent/agent/agent.py</code>）时校验自定义 <code translate="no">working_dir</code> 并继承父会话的 <code translate="no">sandbox_enabled</code> 与 <code translate="no">permission_mode</code>。进程终止（<code translate="no">host/processes/command.py</code>、<code translate="no">supervisor.py</code>）预先记录 <code translate="no">pgid = process.pid</code> 以清理残留孙进程、捕获 <code translate="no">SIGKILL</code> 竞态下的 <code translate="no">ProcessLookupError</code>，并在事件循环外异步执行 Windows <code translate="no">taskkill</code>。</td></tr>
+<tr><th scope="row">多写者 <code translate="no">SessionStore</code> 与原子锁</th><td><code translate="no">openprogram/state/store/session/session_store/index.py</code> 识别所有包含有效 <code translate="no">SessionLog</code> 的会话目录（包括无头 CLI、SDK 与子 agent 仅写入 <code translate="no">agents/&lt;pid&gt;-&lt;uuid&gt;.jsonl</code> 的会话），回退推导 <code translate="no">created_at</code>，消除虚假的 <code translate="no">no main log</code> 警告并隔离无有效日志的残留空目录。删除分支尾部与消息时同时持有 <code translate="no">_session_lock</code> 与 <code translate="no">_head_file_lock</code>，先吸收外部写入再标记 FTS5 索引脏并同步清理 PostgreSQL <code translate="no">session_registry</code>。<code translate="no">state/files/private.py</code> 与 <code translate="no">state/secrets/envelope.py</code> 强制校验 <code translate="no">expected_revision</code>、加锁删除、<code translate="no">BYOKKeyManager</code> 跨进程文件锁及 POSIX 父目录 <code translate="no">sync_directory</code>。</td></tr>
+<tr><th scope="row">服务商凭据故障转移与异步传输</th><td><code translate="no">openprogram/models/auth/credential_provider.py</code> 将刷新异常封装为 <code translate="no">AuthNeedsReauthError</code> 或 <code translate="no">AuthRefreshError</code>，使 <code translate="no">credential_failover.py</code> 平滑切换池内健康凭据并将文件锁/SQLite I/O 卸载出事件循环。<code translate="no">openai_codex/oauth.py</code> 从 <code translate="no">https://api.openai.com/auth</code> 提取 <code translate="no">chatgpt_account_id</code>，激活 Codex WebSocket + zstd 压缩流与异步 DNS 校验（<code translate="no">shared/responses_ws.py</code>）。<code translate="no">github_copilot</code> 换取短期会话令牌；<code translate="no">google_gemini_cli</code> 自动重读 <code translate="no">~/.gemini/oauth_creds.json</code>；<code translate="no">amazon_bedrock</code> 异步缓存客户端；bandit/cascade 承认 <code translate="no">toolUse</code>；网关流保留 <code translate="no">Resend</code> 重试并用 <code translate="no">aclosing</code> 回收生成器。</td></tr>
+<tr><th scope="row">MCP 与技能扩展韧性</th><td><code translate="no">openprogram/extensions/mcp/adapter.py</code> 深拷贝并保留顶层 JSON Schema 关键字（<code translate="no">$defs</code>、<code translate="no">definitions</code>、<code translate="no">anyOf</code>、<code translate="no">oneOf</code>、<code translate="no">allOf</code>、<code translate="no">additionalProperties</code>、<code translate="no">$schema</code>），消除嵌套模型工具的 HTTP 400 悬空 <code translate="no">$ref</code> 错误。<code translate="no">MCPClient</code> 在启动超时时取消监管任务以防泄漏 stdio 子进程，为资源与提示列表施加 <code translate="no">timeout_seconds</code>，重连成功时重新触发工具同步与指纹核验，对 OAuth 回调错误做 HTML 转义、仅放行 <code translate="no">http(s)://</code> 授权地址并通过 <code translate="no">asyncio.to_thread</code> 关闭本地回调服务。虚拟 <code translate="no">playbook://</code> 技能直接读取 <code translate="no">skill.body</code>，GitHub 技能下载统一走 <code translate="no">/zip/{ref}</code> 兼容分支/标签/提交 SHA，<code translate="no">tool_schema.py</code> 在 <code translate="no">get_type_hints</code> 抛出 <code translate="no">NameError</code> 时回退读取函数签名默认值。</td></tr>
+</tbody>
+</table>
+
+<h2 id="platform-matrix">平台底层机制与运行预算矩阵</h2>
+<table class="stack even">
+<thead><tr><th scope="col">维度</th><th scope="col">macOS</th><th scope="col">Windows</th><th scope="col">Linux</th></tr></thead>
+<tbody>
+<tr><th scope="row">冷启动解析与 <code translate="no">--version</code></th><td>&lt;100 ms 构建语法树；内存缓存 <code translate="no">pyproject.toml</code> / <code translate="no">_build_info.py</code> 版本号</td><td>借助 <code translate="no">lean_imports</code> 保持 &lt;100 ms 解析（规避 NTFS 逐模块毫秒级导入开销）</td><td>&lt;100 ms 构建语法树；零网络请求与模型目录读取</td></tr>
+<tr><th scope="row">标准流与信号响应</th><td>UTF-8 管道；即时唤醒处理 <code translate="no">SIGINT</code>/<code translate="no">SIGTERM</code>/<code translate="no">SIGHUP</code></td><td><code translate="no">ensure_utf8_stdio</code> 覆盖传统代码页；0.5 秒 <code translate="no">_SIGNAL_POLL_S</code> 套接字轮询上限确保 <code translate="no">SIGINT</code>/<code translate="no">SIGBREAK</code> 即时生效</td><td>UTF-8 管道；即时传递 POSIX 信号并按 <code translate="no">129</code>/<code translate="no">130</code>/<code translate="no">143</code> 退出</td></tr>
+<tr><th scope="row">沙盒与进程树回收</th><td>Seatbelt（<code translate="no">sandbox-exec</code>）+ 进程内 <code translate="no">deny_read</code>/<code translate="no">validate_write_path</code>；POSIX <code translate="no">os.killpg</code></td><td>进程内路径守卫 + 可选 <code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX</code>；事件循环外异步 <code translate="no">taskkill /F /T</code></td><td><code translate="no">bubblewrap</code>（<code translate="no">bwrap</code>）命名空间 + 进程内路径守卫；POSIX <code translate="no">os.killpg</code></td></tr>
+<tr><th scope="row">状态锁与文件落盘</th><td><code translate="no">fcntl.flock</code>；原子 <code translate="no">os.replace</code> + 父目录 <code translate="no">fsync</code></td><td><code translate="no">0x7FFFFFFE</code> 偏移处 <code translate="no">msvcrt.locking</code>；<code translate="no">O_BINARY</code>；<code translate="no">\\?\</code> 长路径；1 秒共享冲突重试</td><td><code translate="no">fcntl.flock</code>；原子 <code translate="no">os.replace</code> + 父目录 <code translate="no">fsync</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">组件</th><th scope="col">当前状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">单动词解析器、双传输 <code translate="no">--print</code>、execution 树记账与 <code translate="no">openprogram transcript</code></th><td>已在 macOS、Windows 与 Linux 上运行；详见 <code translate="no">headless-print.html</code> 与启动延迟基准记录。</td></tr>
+<tr><th scope="row">源码检出版本对齐、无缓冲 <code translate="no">stream-json</code> 重试流重置与 O(1) 内存文件工具</th><td>已在 <code translate="no">host/_platform/environment.py</code>、<code translate="no">interfaces/cli/</code>、<code translate="no">models/providers/streams/</code> 与 <code translate="no">programs/tools/files/</code> 中统一定义与接线。</td></tr>
+<tr><th scope="row">跨平台沙盒一致性、Windows 异步进程树清理、凭据池故障转移与 MCP Schema/重连修复</th><td>已在 <code translate="no">host/sandbox/</code>、<code translate="no">host/processes/</code>、<code translate="no">models/auth/</code>、<code translate="no">models/providers/</code> 与 <code translate="no">extensions/mcp/</code> 中统一定义与接线。</td></tr>
+<tr><th scope="row">Worker 侧历史协议 3 的 <code translate="no">stream-json</code> 全量实时转发</th><td><code translate="no">init</code>、部分文本增量与重试流重置已实时输出，规范化存储事件在轮次结束时写出；完整协议 3 实时事件转发仍在<a href="headless-print.zh.html#implementation-status">无头 print 运行</a>中跟踪。</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="headless-print.zh.html">无头 print 运行</a> · <a href="../ui/desktop/installable-app-architecture.zh.html">可安装桌面端 App 架构</a></p>

@@ -175,6 +175,28 @@ def sign_binary(path: Path, identity: str) -> None:
     codesign('--force', '--sign', identity, '--timestamp', '--options', 'runtime', str(path))
 
 
+def resign_extracted_tree(extracted: Path, identity: str) -> dict[str, str]:
+    """Sign Mach-O files and nested bundles bottom-up inside an unpacked archive."""
+    files: list[Path] = []
+    bundles: list[Path] = []
+    for item in extracted.rglob('*'):
+        if item.is_symlink():
+            continue
+        if macho_file(item):
+            files.append(item)
+        elif item.is_dir() and item.suffix in ('.app', '.framework', '.xpc', '.bundle'):
+            bundles.append(item)
+    targets = sorted(files + bundles, key=lambda p: (len(p.parts), p.is_file()), reverse=True)
+    for target in targets:
+        sign_binary(target, identity)
+    digests: dict[str, str] = {}
+    for item in files:
+        digest = file_digest(item)
+        digests[item.name] = digest
+        digests[str(item.relative_to(extracted))] = digest
+    return digests
+
+
 def resign_tar_gz(archive: Path, identity: str) -> None:
     with tempfile.TemporaryDirectory(prefix='openprogram-archive-') as directory:
         work = Path(directory)
@@ -185,14 +207,7 @@ def resign_tar_gz(archive: Path, identity: str) -> None:
                 tar.extractall(extracted, filter='data')
             except TypeError:
                 tar.extractall(extracted)
-        digests: dict[str, str] = {}
-        for item in extracted.rglob('*'):
-            if not macho_file(item):
-                continue
-            sign_binary(item, identity)
-            digest = file_digest(item)
-            digests[item.name] = digest
-            digests[str(item.relative_to(extracted))] = digest
+        digests = resign_extracted_tree(extracted, identity)
         if not digests:
             return
         rebuilt = work / 'rebuilt.tar.gz'
@@ -210,14 +225,7 @@ def resign_zip(archive: Path, identity: str) -> None:
         extracted.mkdir()
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(extracted)
-        digests: dict[str, str] = {}
-        for item in extracted.rglob('*'):
-            if not macho_file(item):
-                continue
-            sign_binary(item, identity)
-            digest = file_digest(item)
-            digests[item.name] = digest
-            digests[str(item.relative_to(extracted))] = digest
+        digests = resign_extracted_tree(extracted, identity)
         if not digests:
             return
         rebuilt = work / 'rebuilt.zip'

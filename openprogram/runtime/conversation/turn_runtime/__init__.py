@@ -221,10 +221,13 @@ def execute_turn(
         exec_ctx = {**(execution_context or {}), "_defer_turn_close": True}
     else:
         exec_ctx = execution_context
+    initial_user_msg_id = getattr(req, "user_msg_id", None)
     result = _process_turn_once(
         req, on_event=on_event, cancel_event=cancel_event,
         execution_context=exec_ctx)
+    initial_user_msg_id = initial_user_msg_id or getattr(result, "user_msg_id", None)
     # Hooks may deny the stop and force ordinary continuation turns.
+    hook_crashed = False
     try:
         from openprogram.runtime.conversation.turn_runtime.stop_hook import continue_stop_hook_turns
         final = continue_stop_hook_turns(
@@ -235,10 +238,38 @@ def execute_turn(
         _log.warning("turn.stop hook continuation failed for session %s",
                      req.session_id, exc_info=True)
         final = result
+        hook_crashed = True
     deferred_close = getattr(final, "_deferred_turn_close", None)
     if callable(deferred_close):
         setattr(final, "_deferred_turn_close", None)
         deferred_close()
+    elif hook_crashed and is_canonical and not (
+        getattr(final, "failed", False)
+        or getattr(final, "_execution_safe_point_handoff", False)
+    ):
+        # An earlier turn flushed its reply with ``continuing=True`` before
+        # the hook continuation crashed; converge session & slot state here.
+        try:
+            from openprogram.runtime.context import session_database
+            from openprogram.runtime.conversation.turn_runtime.turn_writer import mark_session_finished
+            if getattr(req, "advance_head", True) and not beside_conversation(req):
+                mark_session_finished(
+                    session_database.turn_store(req.session_id),
+                    req.session_id,
+                    quiet=bool(getattr(req, "quiet_finish", False)),
+                    own_msg_id=getattr(final, "user_msg_id", None) or initial_user_msg_id,
+                )
+        except Exception:
+            _log.warning("failed to mark session %s finished after stop-hook crash",
+                         req.session_id, exc_info=True)
+        if not getattr(req, "background", False):
+            _drain_send_message_inbox(req.session_id)
+    if (
+        initial_user_msg_id
+        and getattr(final, "user_msg_id", None) != initial_user_msg_id
+        and not getattr(final, "_execution_safe_point_handoff", False)
+    ):
+        _run_slot.finishing(req.session_id, initial_user_msg_id)
     return final
 
 
@@ -288,13 +319,20 @@ def execute_continuation(
     per-turn identity, executes the durable frontier, and finalizes the
     original assistant id once it really ends.
     """
+    import asyncio
+    from openprogram.host.cancellation import Cancelled
+    from openprogram.models.providers.failures.errors import ExecInterrupt
+    from openprogram.models.usage.context import _current as _usage_label
+    from openprogram.runtime.conversation.run_control import is_worker_stopping
     from openprogram.runtime.conversation.turn_runtime.persistence import persist_assistant_message
     from openprogram.runtime.conversation.turn_runtime.finalize import finalize_turn
     from openprogram.runtime.conversation.turn_runtime.turn_writer import (
         TurnWriter, mark_session_finished,
     )
     from openprogram.runtime.context.compaction.persistence import rendered_history
+    from openprogram.runtime.events import emit_safe as _emit_safe
 
+    started_at = time.time()
     req = continuation.request
     on_event = on_event or _noop
     from openprogram.runtime.context import session_database
@@ -309,120 +347,279 @@ def execute_continuation(
         raise RuntimeError("continuation user anchor is missing")
     if not db.message_exists(req.session_id, assistant_msg_id):
         raise RuntimeError("continuation assistant placeholder is missing")
-    history = rendered_history(db, req.session_id, head_id=user_msg_id) or []
-    from openprogram.state.memory.policy import bind_history
-    bind_history(req, history)
+
+    _usage_before = _usage_label.get()
+    _plan_tok = _plan_mode.current_session_id.set(req.session_id)
     context = execution_context if execution_context is not None else {}
-    # Resume is not a new admission: keep the original user node, assistant
-    # placeholder, and assistant id. Bind the same per-turn identity the
-    # first attempt used.
-    _bindings = TurnBindings.bind(
-        req=req, assistant_msg_id=assistant_msg_id, db=db,
-        snapshot_project_baseline=False,
-    )
+    writer = TurnWriter(db, req)
+    _bindings: Optional[TurnBindings] = None
+    _bound_reply = None
+    _on_event_persist = None
     _agentic_tool_names: dict[str, str] = {}
     _ordered_blocks: list[dict] = []
-    from openprogram.runtime.conversation import bound_reply as _bound_reply_mod
-    _bound_reply = _bound_reply_mod.attach(req, assistant_msg_id, resumed=True)
-    _on_event_persist = make_stream_tap(
-        on_event=_bound_reply.tap(on_event) if _bound_reply else on_event,
-        req=req,
-        assistant_msg_id=assistant_msg_id,
-        placeholder_inserted=True,
-        agentic_tool_names=_agentic_tool_names,
-    )
+    history: list[dict] = []
     try:
-        final_text, usage, tool_calls = _run_loop_blocking(
+        try:
+            history = rendered_history(db, req.session_id, head_id=user_msg_id) or []
+            from openprogram.state.memory.policy import bind_history
+            bind_history(req, history)
+            _bind_usage_branch(db, req.session_id, getattr(req, "branch_id", None))
+            # Resume is not a new admission: keep the original user node, assistant
+            # placeholder, and assistant id. Bind the same per-turn identity the
+            # first attempt used.
+            _bindings = TurnBindings.bind(
+                req=req, assistant_msg_id=assistant_msg_id, db=db,
+                snapshot_project_baseline=False,
+            )
+            from openprogram.runtime.conversation import bound_reply as _bound_reply_mod
+            _bound_reply = _bound_reply_mod.attach(req, assistant_msg_id, resumed=True)
+            _on_event_persist = make_stream_tap(
+                on_event=_bound_reply.tap(on_event) if _bound_reply else on_event,
+                req=req,
+                assistant_msg_id=assistant_msg_id,
+                placeholder_inserted=True,
+                agentic_tool_names=_agentic_tool_names,
+            )
+            try:
+                final_text, usage, tool_calls = _run_loop_blocking(
+                    req=req,
+                    history=history,
+                    on_event=_on_event_persist,
+                    cancel_event=cancel_event,
+                    assistant_msg_id=assistant_msg_id,
+                    agentic_tool_names_out=_agentic_tool_names,
+                    ordered_blocks_out=_ordered_blocks,
+                    execution_context=context,
+                    continuation=continuation,
+                )
+            finally:
+                _on_event_persist.flush()
+        except (asyncio.CancelledError, Cancelled, ExecInterrupt) as _cancel_exc:
+            if _bound_reply is not None:
+                _bound_reply.abort()
+            if str(_cancel_exc) == "worker_stopping" or (
+                is_worker_stopping() and not (cancel_event is not None and cancel_event.is_set())
+            ):
+                raise
+            _stopped_ev = (
+                cancel_event
+                if cancel_event is not None and cancel_event.is_set()
+                else threading.Event()
+            )
+            _stopped_ev.set()
+            _cancel_blocks = (
+                final_blocks(_on_event_persist, _ordered_blocks, _stopped_ev)
+                if _on_event_persist is not None
+                else list(_ordered_blocks)
+            )
+            assistant_msg, _blocks, _tcalls, _usage = persist_assistant_message(
+                db=db,
+                req=req,
+                session=session,
+                usage={},
+                final_text="",
+                history=history,
+                tool_calls=[],
+                _ordered_blocks=_cancel_blocks,
+                _agentic_tool_names=_agentic_tool_names,
+                _placeholder_inserted=True,
+                cancel_event=_stopped_ev,
+                assistant_msg_id=assistant_msg_id,
+                user_msg_id=user_msg_id,
+            )
+            _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
+            finalize_turn(
+                db=db,
+                req=req,
+                session=session,
+                usage=_usage,
+                assistant_msg=assistant_msg,
+                assistant_msg_id=assistant_msg_id,
+                _project_baseline=None,
+                agent_profile=_fin_profile,
+                ctx_win=_fin_ctx_win,
+                on_event=on_event,
+                head_id=writer.head_for_finalize(assistant_msg_id),
+            )
+            _emit_safe(
+                "turn.end", "system",
+                {"session_id": req.session_id, "user_msg_id": user_msg_id,
+                 "assistant_msg_id": assistant_msg_id, "usage": {}},
+                {"session": req.session_id},
+            )
+            try:
+                if getattr(req, "advance_head", True) and not beside_conversation(req):
+                    mark_session_finished(
+                        db, req.session_id,
+                        quiet=bool(getattr(req, "quiet_finish", False)),
+                        own_msg_id=user_msg_id,
+                    )
+            except Exception:
+                _log.warning("failed to mark session %s finished on cancel",
+                             req.session_id, exc_info=True)
+            if not getattr(req, "background", False):
+                _drain_send_message_inbox(req.session_id)
+            _run_slot.finishing(req.session_id, user_msg_id)
+            if cancel_event is not None and cancel_event.is_set():
+                on_event({"type": "chat_response", "data": {
+                    "type": "result", "session_id": req.session_id,
+                    "msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
+                    "content": "",
+                    "blocks": _blocks or (
+                        list(_on_event_persist.blocks)
+                        if _on_event_persist is not None else []
+                    ),
+                    **_structured_output_fields(req),
+                    **_usage_fields(_usage),
+                }})
+                return TurnResult(
+                    final_text="",
+                    user_msg_id=user_msg_id,
+                    assistant_msg_id=assistant_msg_id,
+                    tool_calls=_tcalls,
+                    last_round_text=getattr(req, "last_round_text", ""),
+                    usage=_usage,
+                    duration_ms=int((time.time() - started_at) * 1000),
+                    stopped=True,
+                    blocks=_blocks,
+                    structured_output=getattr(req, "structured_output", None),
+                    structured_output_mode=getattr(req, "structured_output_mode", None),
+                    structured_output_attempt=getattr(req, "structured_output_attempt", None),
+                )
+            raise
+        except Exception as e:
+            _drain_send_message_inbox(req.session_id)
+            if _bound_reply is not None:
+                _bound_reply.abort()
+            _emit_safe(
+                "turn.failed", "system",
+                {"session_id": req.session_id, "user_msg_id": user_msg_id,
+                 "assistant_msg_id": assistant_msg_id,
+                 "error_type": type(e).__name__},
+                {"session": req.session_id},
+            )
+            return handle_turn_error(
+                db=db, req=req, session=session, exc=e,
+                writer=writer,
+                user_msg_id=user_msg_id,
+                assistant_msg_id=assistant_msg_id,
+                placeholder_inserted=True,
+                project_baseline=None,
+                on_event=on_event,
+                started_at=started_at,
+            )
+        except BaseException:
+            if _bound_reply is not None:
+                _bound_reply.abort()
+            raise
+        finally:
+            if _bindings is not None:
+                _bindings.release(suspended=bool(context.get("safe_point_committed")))
+
+        if context.get("safe_point_committed"):
+            if _bound_reply is not None:
+                _bound_reply.pause()
+            result = TurnResult(
+                final_text="",
+                user_msg_id=user_msg_id,
+                assistant_msg_id=assistant_msg_id,
+            )
+            setattr(result, "_execution_safe_point_handoff", True)
+            return result
+
+        # The pre-pause trace is part of tool_calls, so files attached
+        # before the pause go out too (same step as 4b in _process_turn_once).
+        final_text, attached_files = _reply_attachments(
+            final_text, tool_calls, req, _turn_started_at(db, req.session_id, user_msg_id))
+
+        _close_task_at_turn_end(req, assistant_msg_id, cancel_event)
+        assistant_msg, _blocks, tool_calls, usage = persist_assistant_message(
+            db=db,
             req=req,
+            session=session,
+            usage=usage,
+            final_text=final_text,
             history=history,
-            on_event=_on_event_persist,
+            tool_calls=tool_calls,
+            _ordered_blocks=final_blocks(_on_event_persist, _ordered_blocks, cancel_event),
+            _agentic_tool_names=_agentic_tool_names,
+            _placeholder_inserted=True,
             cancel_event=cancel_event,
             assistant_msg_id=assistant_msg_id,
-            agentic_tool_names_out=_agentic_tool_names,
-            ordered_blocks_out=_ordered_blocks,
-            execution_context=context,
-            continuation=continuation,
+            user_msg_id=user_msg_id,
         )
-    except BaseException:
+        _memory_write(req.session_id)
+        _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
+        finalize_turn(
+            db=db,
+            req=req,
+            session=session,
+            usage=usage,
+            assistant_msg=assistant_msg,
+            assistant_msg_id=assistant_msg_id,
+            _project_baseline=None,
+            agent_profile=_fin_profile,
+            ctx_win=_fin_ctx_win,
+            on_event=on_event,
+            head_id=writer.head_for_finalize(assistant_msg_id),
+        )
+        _emit_safe(
+            "turn.end", "system",
+            {"session_id": req.session_id, "user_msg_id": user_msg_id,
+             "assistant_msg_id": assistant_msg_id,
+             "usage": {k: v for k, v in (usage or {}).items()
+                       if isinstance(v, (int, float))}},
+            {"session": req.session_id},
+        )
+        session_finished = False
+        try:
+            if getattr(req, "advance_head", True) and not beside_conversation(req):
+                mark_session_finished(
+                    db, req.session_id,
+                    quiet=bool(getattr(req, "quiet_finish", False)),
+                    own_msg_id=user_msg_id,
+                )
+            session_finished = True
+        except Exception:
+            _log.warning(
+                "failed to mark session %s finished", req.session_id, exc_info=True,
+            )
+        # A turn resumed after an approval (self_update prepare's own card among
+        # them) ends here, not in _process_turn_once.
+        if session_finished:
+            _release_prepared_update(req.session_id, assistant_msg_id)
+        if not getattr(req, "background", False):
+            _drain_send_message_inbox(req.session_id)
+        _run_slot.finishing(req.session_id, user_msg_id)
+        on_event({"type": "chat_response", "data": {
+            "type": "result", "session_id": req.session_id,
+            "msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
+            "content": final_text,
+            "blocks": _blocks or list(_on_event_persist.blocks),
+            **_structured_output_fields(req),
+            **_usage_fields(usage),
+        }})
         if _bound_reply is not None:
-            _bound_reply.abort()
-        raise
-    finally:
-        _on_event_persist.flush()
-        _bindings.release(suspended=bool(context.get("safe_point_committed")))
-    if context.get("safe_point_committed"):
-        if _bound_reply is not None:
-            _bound_reply.pause()
-        result = TurnResult(
-            final_text="",
+            _bound_reply.finish(final_text, attached_files=attached_files)
+        return TurnResult(
+            final_text=final_text,
             user_msg_id=user_msg_id,
             assistant_msg_id=assistant_msg_id,
+            tool_calls=tool_calls,
+            attached_files=attached_files,
+            last_round_text=getattr(req, "last_round_text", ""),
+            usage=usage,
+            duration_ms=int((time.time() - started_at) * 1000),
+            stopped=bool(cancel_event and cancel_event.is_set()),
+            blocks=_blocks,
+            structured_output=getattr(req, "structured_output", None),
+            structured_output_mode=getattr(req, "structured_output_mode", None),
+            structured_output_attempt=getattr(req, "structured_output_attempt", None),
         )
-        setattr(result, "_execution_safe_point_handoff", True)
-        return result
-
-    # The pre-pause trace is part of tool_calls, so files attached
-    # before the pause go out too (same step as 4b in _process_turn_once).
-    final_text, attached_files = _reply_attachments(
-        final_text, tool_calls, req, _turn_started_at(db, req.session_id, user_msg_id))
-
-    _close_task_at_turn_end(req, assistant_msg_id, cancel_event)
-    assistant_msg, _blocks, tool_calls, usage = persist_assistant_message(
-        db=db,
-        req=req,
-        session=session,
-        usage=usage,
-        final_text=final_text,
-        history=history,
-        tool_calls=tool_calls,
-        _ordered_blocks=final_blocks(_on_event_persist, _ordered_blocks, cancel_event),
-        _agentic_tool_names=_agentic_tool_names,
-        _placeholder_inserted=True,
-        cancel_event=cancel_event,
-        assistant_msg_id=assistant_msg_id,
-        user_msg_id=user_msg_id,
-    )
-    _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
-    writer = TurnWriter(db, req)
-    finalize_turn(
-        db=db,
-        req=req,
-        session=session,
-        usage=usage,
-        assistant_msg=assistant_msg,
-        assistant_msg_id=assistant_msg_id,
-        _project_baseline=None,
-        agent_profile=_fin_profile,
-        ctx_win=_fin_ctx_win,
-        on_event=on_event,
-        head_id=writer.head_for_finalize(assistant_msg_id),
-    )
-    if req.advance_head and not getattr(req, "background", False):
-        mark_session_finished(db, req.session_id, quiet=bool(getattr(req, "quiet_finish", False)),
-                              own_msg_id=user_msg_id)
-    # A turn resumed after an approval (self_update prepare's own card among
-    # them) ends here, not in _process_turn_once.
-    _release_prepared_update(req.session_id, assistant_msg_id)
-    _run_slot.finishing(req.session_id, user_msg_id)
-    on_event({"type": "chat_response", "data": {
-        "type": "result", "session_id": req.session_id,
-        "msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
-        "content": final_text,
-        "blocks": _blocks or list(_on_event_persist.blocks),
-        **_structured_output_fields(req),
-        **_usage_fields(usage),
-    }})
-    if _bound_reply is not None:
-        _bound_reply.finish(final_text, attached_files=attached_files)
-    return TurnResult(
-        final_text=final_text,
-        user_msg_id=user_msg_id,
-        assistant_msg_id=assistant_msg_id,
-        tool_calls=tool_calls,
-        attached_files=attached_files,
-        last_round_text=req.last_round_text,
-        usage=usage,
-    )
+    finally:
+        with contextlib.suppress(ValueError):
+            _plan_mode.current_session_id.reset(_plan_tok)
+        _usage_label.set(_usage_before)
 
 
 def _turn_started_at(db, session_id: str, user_msg_id: str) -> float | None:
@@ -500,10 +697,12 @@ def _process_turn_once(
     """
     from openprogram.models.usage.context import _current as _usage_label
     before = _usage_label.get()
+    plan_before = _plan_mode.current_session_id.get()
     try:
         return _run_turn_once(req, on_event=on_event, cancel_event=cancel_event,
                               execution_context=execution_context)
     finally:
+        _plan_mode.current_session_id.set(plan_before)
         _usage_label.set(before)
 
 
@@ -744,9 +943,11 @@ def _run_turn_once(
         # status to the turns the owner sees.
         if not beside_conversation(req):
             db.update_session(req.session_id, status="running")
-    _bind_usage_branch(db, req.session_id, getattr(req, "branch_id", None))
 
-    # 事件层：用户轮已落盘，agent loop 即将启动。
+    import asyncio
+    from openprogram.host.cancellation import Cancelled
+    from openprogram.models.providers.failures.errors import ExecInterrupt
+    from openprogram.runtime.conversation.run_control import is_worker_stopping
     from openprogram.runtime.events import emit_safe as _emit_safe
     from openprogram.runtime.context.prompt_assembly.rollout_port import (
         reset_active_rollout_template,
@@ -754,52 +955,71 @@ def _run_turn_once(
         set_active_rollout_template,
     )
 
-    _prompt_name = str(getattr(req, "agent_id", None) or "system")
-    _rollout_sel = resolve_active_prompt_variant(
-        _prompt_name,
-        workspace_id=_turn_ws,
-        sticky_key=req.session_id,
-    )
-    _start_payload: dict[str, Any] = {
-        "session_id": req.session_id,
-        "user_msg_id": user_msg_id,
-        "assistant_msg_id": assistant_msg_id,
-    }
-    if _turn_ws:
-        _start_payload["workspace_id"] = _turn_ws
-    _active_tpl_spec: dict[str, Any] | None = None
-    if isinstance(_rollout_sel, dict):
-        _status = str(_rollout_sel.get("status") or "")
-        _ver = int(_rollout_sel.get("version") or 1)
-        if _status == "active":
-            _start_payload["prompt_name"] = str(_rollout_sel.get("prompt_name") or _prompt_name)
-            _start_payload["prompt_version"] = f"v{_ver}"
-            _start_payload["rollout_version_int"] = _ver
-            _start_payload["rollout_arm"] = str(_rollout_sel.get("arm") or "baseline")
-        if isinstance(_rollout_sel.get("prompt_hash"), str) and _rollout_sel["prompt_hash"]:
-            _start_payload["prompt_hash"] = _rollout_sel["prompt_hash"]
-        if (
-            _status in {"active", "promoted", "rolled_back", "unconfigured"}
-            and isinstance(_rollout_sel.get("template_body"), str)
-            and _rollout_sel["template_body"].strip()
-        ):
-            _active_tpl_spec = {
-                "template_body": _rollout_sel["template_body"],
-                "mode": str(_rollout_sel.get("template_mode") or "append"),
-                "variables": {
-                    "workspace_id": _turn_ws or "default",
-                    "session_id": req.session_id,
-                    "agent_id": _prompt_name,
-                    "prompt_version": f"v{_ver}",
-                },
-            }
-    _emit_safe("turn.start", "system", _start_payload, {"session": req.session_id})
+    _rollout_tpl_tok = None
+    _rollout_tpl_set = False
+    _bindings: Optional[TurnBindings] = None
+    _project_baseline = None
+    _placeholder_inserted = False
+    _bound_reply = None
+    _on_event_persist = None
+    _agentic_tool_names: dict[str, str] = {}
+    _ordered_blocks: list[dict] = []
 
-    # 3. Per-turn ContextVar bindings (turn_context.py): GraphStore +
-    #    DAG runtime + turn id + worktree cwd + deferred-tool set,
-    #    plus the project auto-commit baseline snapshot.
-    _rollout_tpl_tok = set_active_rollout_template(_active_tpl_spec)
+    # 3-4. Everything after ``status="running"`` lives under one try/finally so
+    #      any failure during rollout resolution, TurnBindings.bind,
+    #      message_exists, open_placeholder, or the agent loop always releases
+    #      ContextVars and converges session status + error frame via
+    #      handle_turn_error.
     try:
+        _bind_usage_branch(db, req.session_id, getattr(req, "branch_id", None))
+
+        # 事件层：用户轮已落盘，agent loop 即将启动。
+        _prompt_name = str(getattr(req, "agent_id", None) or "system")
+        _rollout_sel = resolve_active_prompt_variant(
+            _prompt_name,
+            workspace_id=_turn_ws,
+            sticky_key=req.session_id,
+        )
+        _start_payload: dict[str, Any] = {
+            "session_id": req.session_id,
+            "user_msg_id": user_msg_id,
+            "assistant_msg_id": assistant_msg_id,
+        }
+        if _turn_ws:
+            _start_payload["workspace_id"] = _turn_ws
+        _active_tpl_spec: dict[str, Any] | None = None
+        if isinstance(_rollout_sel, dict):
+            _status = str(_rollout_sel.get("status") or "")
+            _ver = int(_rollout_sel.get("version") or 1)
+            if _status == "active":
+                _start_payload["prompt_name"] = str(_rollout_sel.get("prompt_name") or _prompt_name)
+                _start_payload["prompt_version"] = f"v{_ver}"
+                _start_payload["rollout_version_int"] = _ver
+                _start_payload["rollout_arm"] = str(_rollout_sel.get("arm") or "baseline")
+            if isinstance(_rollout_sel.get("prompt_hash"), str) and _rollout_sel["prompt_hash"]:
+                _start_payload["prompt_hash"] = _rollout_sel["prompt_hash"]
+            if (
+                _status in {"active", "promoted", "rolled_back", "unconfigured"}
+                and isinstance(_rollout_sel.get("template_body"), str)
+                and _rollout_sel["template_body"].strip()
+            ):
+                _active_tpl_spec = {
+                    "template_body": _rollout_sel["template_body"],
+                    "mode": str(_rollout_sel.get("template_mode") or "append"),
+                    "variables": {
+                        "workspace_id": _turn_ws or "default",
+                        "session_id": req.session_id,
+                        "agent_id": _prompt_name,
+                        "prompt_version": f"v{_ver}",
+                    },
+                }
+        _emit_safe("turn.start", "system", _start_payload, {"session": req.session_id})
+
+        # 3. Per-turn ContextVar bindings (turn_context.py): GraphStore +
+        #    DAG runtime + turn id + worktree cwd + deferred-tool set,
+        #    plus the project auto-commit baseline snapshot.
+        _rollout_tpl_tok = set_active_rollout_template(_active_tpl_spec)
+        _rollout_tpl_set = True
         _bindings = TurnBindings.bind(
             req=req, assistant_msg_id=assistant_msg_id, db=db,
         )
@@ -816,15 +1036,10 @@ def _run_turn_once(
         _placeholder_inserted = (
             restart_existing and db.message_exists(req.session_id, assistant_msg_id)
         ) or _writer.open_placeholder(assistant_msg_id, user_msg_id)
-    except BaseException:
-        reset_active_rollout_template(_rollout_tpl_tok)
-        raise
 
-    # 4. Run the agent loop. Errors below get caught and reported as
-    #    a system message so the conversation isn't left in a stuck
-    #    "agent is thinking…" state.
-    _bound_reply = None
-    try:
+        # 4. Run the agent loop. Errors below get caught and reported as
+        #    a system message so the conversation isn't left in a stuck
+        #    "agent is thinking…" state.
         # In both paths we pass history WITHOUT the new user message:
         # * user_already_persisted=False: history was loaded before the
         #   DB append, so it doesn't include user_msg. agent_loop will
@@ -847,8 +1062,6 @@ def _run_turn_once(
         # instead of as collapsed tool cards under the assistant bubble).
         # A Program records its call itself, so the stream tap, which
         # shares the dict, adds to that record (``call_records``).
-        _agentic_tool_names: dict[str, str] = {}
-        _ordered_blocks: list[dict] = []
         # Wrap on_event so we can sniff tool_execution_end envelopes
         # and write each completed tool row to the DB incrementally —
         # without changing _run_loop_blocking's signature (test
@@ -878,6 +1091,99 @@ def _run_turn_once(
             )
         finally:
             _on_event_persist.flush()
+    except (asyncio.CancelledError, Cancelled, ExecInterrupt) as _cancel_exc:
+        if _bound_reply is not None:
+            _bound_reply.abort()
+        if str(_cancel_exc) == "worker_stopping" or (
+            is_worker_stopping() and not (cancel_event is not None and cancel_event.is_set())
+        ):
+            raise
+        _stopped_ev = (
+            cancel_event
+            if cancel_event is not None and cancel_event.is_set()
+            else threading.Event()
+        )
+        _stopped_ev.set()
+        _cancel_blocks = (
+            final_blocks(_on_event_persist, _ordered_blocks, _stopped_ev)
+            if _on_event_persist is not None
+            else list(_ordered_blocks)
+        )
+        assistant_msg, _blocks, _tcalls, _usage = persist_assistant_message(
+            db=db,
+            req=req,
+            session=session,
+            usage={},
+            final_text="",
+            history=history,
+            tool_calls=[],
+            _ordered_blocks=_cancel_blocks,
+            _agentic_tool_names=_agentic_tool_names,
+            _placeholder_inserted=_placeholder_inserted,
+            cancel_event=_stopped_ev,
+            assistant_msg_id=assistant_msg_id,
+            user_msg_id=user_msg_id,
+        )
+        _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
+        finalize_turn(
+            db=db,
+            req=req,
+            session=session,
+            usage=_usage,
+            assistant_msg=assistant_msg,
+            assistant_msg_id=assistant_msg_id,
+            _project_baseline=_project_baseline,
+            agent_profile=_fin_profile,
+            ctx_win=_fin_ctx_win,
+            on_event=on_event,
+            head_id=_writer.head_for_finalize(assistant_msg_id),
+        )
+        _emit_safe(
+            "turn.end", "system",
+            {"session_id": req.session_id, "user_msg_id": user_msg_id,
+             "assistant_msg_id": assistant_msg_id, "usage": {}},
+            {"session": req.session_id},
+        )
+        try:
+            if not beside_conversation(req):
+                mark_session_finished(
+                    db, req.session_id,
+                    quiet=bool(getattr(req, "quiet_finish", False)),
+                    own_msg_id=user_msg_id,
+                )
+        except Exception:
+            _log.warning("failed to mark session %s finished on cancel",
+                         req.session_id, exc_info=True)
+        if not getattr(req, "background", False):
+            _drain_send_message_inbox(req.session_id)
+        _run_slot.finishing(req.session_id, user_msg_id)
+        if cancel_event is not None and cancel_event.is_set():
+            on_event({"type": "chat_response", "data": {
+                "type": "result", "session_id": req.session_id,
+                "msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
+                "content": "",
+                "blocks": _blocks or (
+                    list(_on_event_persist.blocks)
+                    if _placeholder_inserted and _on_event_persist is not None else []
+                ),
+                **_structured_output_fields(req),
+                **_usage_fields(_usage),
+            }})
+            return TurnResult(
+                final_text="",
+                user_msg_id=user_msg_id,
+                assistant_msg_id=assistant_msg_id,
+                tool_calls=_tcalls,
+                last_round_text=req.last_round_text,
+                usage=_usage,
+                duration_ms=int((time.time() - started_at) * 1000),
+                stopped=True,
+                blocks=_blocks,
+                structured_output=req.structured_output,
+                structured_output_mode=req.structured_output_mode,
+                structured_output_attempt=req.structured_output_attempt,
+            )
+        raise
     except Exception as e:
         # Error fold / standalone error node / taxonomy / error
         # TurnResult — error_path.py. Head movement stays with the
@@ -901,15 +1207,21 @@ def _run_turn_once(
             on_event=on_event,
             started_at=started_at,
         )
+    except BaseException:
+        if _bound_reply is not None:
+            _bound_reply.abort()
+        raise
     finally:
         # Release the Agent method runtime hook. Runs on success,
         # exception, AND inside the early-return above (finally fires
         # before return is actually executed).
-        reset_active_rollout_template(_rollout_tpl_tok)
-        _bindings.release(suspended=bool(
-            execution_context is not None
-            and execution_context.get("safe_point_committed")
-        ))
+        if _rollout_tpl_set:
+            reset_active_rollout_template(_rollout_tpl_tok)
+        if _bindings is not None:
+            _bindings.release(suspended=bool(
+                execution_context is not None
+                and execution_context.get("safe_point_committed")
+            ))
 
     if execution_context is not None and execution_context.get("safe_point_committed"):
         if _bound_reply is not None:
@@ -998,26 +1310,29 @@ def _run_turn_once(
                           if isinstance(v, (int, float))}},
                {"session": req.session_id})
 
-    def _finalize_turn_close() -> None:
-        # Mark session idle/done now that the turn completed successfully.
-        session_finished = False
-        try:
-            if not beside_conversation(req):
-                mark_session_finished(db, req.session_id, quiet=bool(getattr(req, "quiet_finish", False)),
-                                      own_msg_id=user_msg_id)
-            session_finished = True
-        except Exception:
-            _log.warning(
-                "failed to mark session %s finished", req.session_id, exc_info=True,
-            )
+    def _finalize_turn_close(*, continuing: bool = False) -> None:
+        if not continuing:
+            # Mark session idle/done now that the turn completed successfully.
+            session_finished = False
+            try:
+                if not beside_conversation(req):
+                    mark_session_finished(db, req.session_id, quiet=bool(getattr(req, "quiet_finish", False)),
+                                          own_msg_id=user_msg_id)
+                session_finished = True
+            except Exception:
+                _log.warning(
+                    "failed to mark session %s finished", req.session_id, exc_info=True,
+                )
 
-        if session_finished:
+            if session_finished:
+                _release_prepared_update(req.session_id, assistant_msg_id)
+
+            if not getattr(req, "background", False):
+                _drain_send_message_inbox(req.session_id)
+
+            _run_slot.finishing(req.session_id, user_msg_id)
+        else:
             _release_prepared_update(req.session_id, assistant_msg_id)
-
-        if not getattr(req, "background", False):
-            _drain_send_message_inbox(req.session_id)
-
-        _run_slot.finishing(req.session_id, user_msg_id)
         on_event({"type": "chat_response",
                   "data": {"type": "result", "session_id": req.session_id,
                            "msg_id": user_msg_id,

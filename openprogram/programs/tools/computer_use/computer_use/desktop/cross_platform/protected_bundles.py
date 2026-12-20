@@ -1,0 +1,42 @@
+"""Applications whose windows must stay out of captured events and screenshots.
+
+Pure standard library: safe to import on any platform and before any macOS
+frameworks are loaded.
+"""
+from __future__ import annotations
+
+OWN_PREFIX = "ai.openprogram."
+
+# System security and credential prompts: always refused by computer_use in
+# every permission mode (including bypass), and always hidden from capture.
+CREDENTIAL_BUNDLES = frozenset({
+    "com.apple.securityagent",
+    "com.apple.loginwindow",
+    "com.apple.keychainaccess",
+    "com.apple.passwords",
+})
+
+# All applications excluded from workflow recording and Live Control captures
+# and targets: OpenProgram itself, CREDENTIAL_BUNDLES, and password managers.
+SENSITIVE_BUNDLES = CREDENTIAL_BUNDLES | frozenset({
+    "ai.openprogram.desktop",
+    "ai.openprogram.runtime",
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.agilebits.onepassword-osx",
+    "com.bitwarden.desktop",
+    "com.lastpass.lastpassmacdesktop",
+    "com.dashlane.dashlanephonefinal",
+    "org.keepassxc.keepassxc",
+    "com.apple.coreservices.uiagent",
+})
+
+
+def hidden_from_capture(bundle: str, name: str = "", *, refused: frozenset[str] = frozenset()) -> bool:
+    """Whether an application's windows stay out of a picture that is kept or sent to a model."""
+    key = (bundle or "").strip().lower()
+    names = {candidate for candidate in (key, (name or "").strip().lower()) if candidate}
+    return key.startswith(OWN_PREFIX) or key in SENSITIVE_BUNDLES or bool(names & refused)
+
+
+__all__ = ["CREDENTIAL_BUNDLES", "OWN_PREFIX", "SENSITIVE_BUNDLES", "hidden_from_capture"]

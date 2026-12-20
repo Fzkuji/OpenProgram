@@ -107,6 +107,9 @@ type CacheableRow = {
   updated_at?: number;
   agent_id?: unknown;
   source?: unknown;
+  origin?: unknown;
+  machine_id?: unknown;
+  status?: unknown;
   peer_display?: unknown;
   channel?: unknown;
   harness?: unknown;
@@ -131,6 +134,12 @@ function toCacheSummary(row: CacheableRow): Record<string, unknown> {
   if (row.updated_at !== undefined) out.updated_at = row.updated_at;
   if (row.agent_id !== undefined) out.agent_id = row.agent_id;
   if (row.source !== undefined) out.source = row.source;
+  if (row.origin !== undefined) out.origin = row.origin;
+  if (row.machine_id !== undefined) out.machine_id = row.machine_id;
+  // Persist durable lifecycle statuses (`needs_input`, `done`, `failed`, `idle`)
+  // so cold-cache-to-live startup never flickers status dots, while omitting
+  // transient `"running"` markers that may have settled while the app was closed.
+  if (row.status !== undefined && row.status !== "running") out.status = row.status;
   if (row.peer_display !== undefined) out.peer_display = row.peer_display;
   if (row.channel !== undefined) out.channel = row.channel;
   if (row.harness !== undefined) out.harness = row.harness;

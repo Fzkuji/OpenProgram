@@ -11,12 +11,15 @@ Both need an administrator: macOS asks for the password in its own dialog.
 """
 from __future__ import annotations
 
+import logging
 import plistlib
 import shlex
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 NAME = "OpenProgramUnlock"
 BUNDLE = f"{NAME}.bundle"
@@ -55,12 +58,29 @@ def build(destination: Path) -> Path:
     return destination
 
 
+def _enclosing_app_bundle(candidate: str | Path | None) -> Path | None:
+    if not candidate:
+        return None
+    for raw in (Path(candidate), Path(candidate).resolve()):
+        for current in (raw, *raw.parents):
+            if current.suffix == ".app" and current.is_dir():
+                return current
+    return None
+
+
 def runtime_app() -> Path | None:
     """The runtime's identity App this worker runs as, else ``None``."""
-    executable = Path(sys.executable).resolve()
-    for parent in executable.parents:
-        if parent.suffix == ".app":
-            return parent
+    found = _enclosing_app_bundle(sys.executable)
+    if found is not None:
+        return found
+    try:
+        from openprogram.host._platform.runtime_layout import current_runtime
+
+        rt = current_runtime()
+        if rt is not None:
+            return _enclosing_app_bundle(rt.layout.launcher())
+    except Exception:
+        _log.debug("resolving runtime launcher app bundle failed", exc_info=True)
     return None
 
 

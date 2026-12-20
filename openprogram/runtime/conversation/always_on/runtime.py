@@ -509,13 +509,21 @@ def add_goal_turn_spend(session_id: str, execution_id: str, now: float | None = 
 def _start_check_in(session_id: str, spec, config: dict, state: dict, now: float,
                     reason: str) -> dict[str, Any]:
     tools = list(CHECK_IN_TOOLS) + (list(ACT_TOOLS) if config.get("autonomy") == "act" else [])
+    session = _db().get_session(session_id) or {}
+    model = _non_harness_model_ref(config.get("check_in_model")) or _conversation_model(session)
+    if model is None and _session_uses_harness(session):
+        _log.info(
+            "skipping always-on check-in for %s: conversation runs on an external harness "
+            "with no native fallback model configured",
+            session_id,
+        )
+        return _record(session_id, spec.id, config, now, reason, "skipped")
     prompt = check_in_prompt(config, state.get("last_check_in_at"), now,
                              reports=store.load_reports(session_id, PRIOR_REPORTS),
                              preferences=store.load_preferences(spec.id),
                              other_reports=_other_reports(session_id, spec.id, config),
                              versions=other_versions(session_id))
     msg_id = uuid.uuid4().hex
-    session = _db().get_session(session_id) or {}
     store.update_state(session_id, last_check_in_at=now, check_in={
         "msg_id": msg_id, "at": now, "reason": reason, "boot": _BOOT,
         "since": state.get("last_check_in_at"),
@@ -524,7 +532,6 @@ def _start_check_in(session_id: str, spec, config: dict, state: dict, now: float
         "previous_wake_step": int(state.get("wake_step") or 0),
     })
     result = _record(session_id, spec.id, config, now, reason, "check_in")
-    model = config.get("check_in_model") or _conversation_model(session)
     recall = recall_query(session_id, config)
     _spawn(lambda: _run_check_in(session_id, spec.id, prompt, tools, model, msg_id, recall),
            name=f"always-on-{session_id}")
@@ -555,31 +562,130 @@ def recall_query(session_id: str, config: dict) -> str:
     return "\n".join(part for part in parts if part)
 
 
-def _conversation_model(session: dict) -> str | None:
-    """The model picked for the conversation (``provider/model``), if any."""
+def _parsed_session_meta(session: dict) -> tuple[dict, dict]:
+    """Return ``(branch_cfg, extra_meta)`` for ``session``."""
     meta = session.get("extra_meta") or {}
     if isinstance(meta, str):
         import json
+
         try:
             meta = json.loads(meta)
         except ValueError:
             meta = {}
-    provider, model = meta.get("provider_override"), meta.get("model_override")
+    if not isinstance(meta, dict):
+        meta = {}
+    try:
+        from openprogram.state.store.session.branch_config import config_for_branch
+
+        branch_cfg = config_for_branch(session, session.get("active_branch_id"))
+        if not isinstance(branch_cfg, dict):
+            branch_cfg = {}
+    except Exception:  # noqa: BLE001
+        branch_cfg = {}
+    return branch_cfg, meta
+
+
+def _non_harness_model_ref(ref: Any) -> str | None:
+    """Return ``ref`` only when it names a native non-harness model."""
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    text = ref.strip()
     from openprogram.runtime.harness_link import is_harness_provider
-    if provider and is_harness_provider(provider):
+
+    if "/" in text:
+        prov, _, mod = text.partition("/")
+        if is_harness_provider(prov) or not mod.strip():
+            return None
+        return f"{prov.strip()}/{mod.strip()}"
+    if is_harness_provider(text):
+        return None
+    return text
+
+
+def _session_uses_harness(session: dict) -> bool:
+    """True when the session's active branch is configured for an external harness."""
+    from openprogram.runtime.harness_link import is_harness_provider
+
+    branch_cfg, meta = _parsed_session_meta(session)
+    if branch_cfg.get("harness") or session.get("harness") or meta.get("harness"):
+        return True
+    provider = (
+        branch_cfg.get("provider_override")
+        or meta.get("provider_override")
+        or session.get("provider_override")
+    )
+    if isinstance(provider, str) and is_harness_provider(provider):
+        return True
+    model = (
+        branch_cfg.get("model_override")
+        or meta.get("model_override")
+        or session.get("model_override")
+    )
+    if isinstance(model, str) and "/" in model and is_harness_provider(model.partition("/")[0]):
+        return True
+    return False
+
+
+def _native_fallback_model(agent_id: Any) -> tuple[str | None, str | None]:
+    """Resolve a valid native ``(provider, model)`` for always-on check-ins."""
+    from openprogram.runtime.harness_link import is_harness_provider
+    from openprogram.runtime.conversation.session_settings.session_model import new_session_chat_model
+
+    provider, model = new_session_chat_model(agent_id)
+    if provider and model and not is_harness_provider(provider):
+        return provider, model
+    try:
+        from openprogram.runtime.agent_registry.builtin_agents import utility_tier_model
+
+        pair = utility_tier_model(None)
+        if pair and pair[0] and pair[1] and not is_harness_provider(pair[0]):
+            return pair[0], pair[1]
+    except Exception:  # noqa: BLE001
+        _log.debug("utility tier fallback lookup skipped", exc_info=True)
+    try:
+        from openprogram.models.providers.catalog.last_used import read_last_used_model
+
+        pair = read_last_used_model()
+        if pair and pair[0] and pair[1] and not is_harness_provider(pair[0]):
+            return pair[0], pair[1]
+    except Exception:  # noqa: BLE001
+        _log.debug("last used model fallback lookup skipped", exc_info=True)
+    return None, None
+
+
+def _conversation_model(session: dict) -> str | None:
+    """The model picked for the conversation (``provider/model``), if any."""
+    branch_cfg, meta = _parsed_session_meta(session)
+    provider = (
+        branch_cfg.get("provider_override")
+        or meta.get("provider_override")
+        or session.get("provider_override")
+    )
+    model = (
+        branch_cfg.get("model_override")
+        or meta.get("model_override")
+        or session.get("model_override")
+    )
+    if not provider and isinstance(model, str) and "/" in model:
+        prov_part, _, mod_part = model.partition("/")
+        if prov_part and mod_part:
+            provider, model = prov_part, mod_part
+    from openprogram.runtime.harness_link import is_harness_provider
+    if (provider and is_harness_provider(provider)) or branch_cfg.get("harness") or meta.get("harness") or session.get("harness"):
         # The conversation runs in an outside agent (Codex, Claude Code). A check-in stays on
         # OpenProgram's own loop, which has no such model: it takes the model the conversation
-        # had before it moved there, else the one a new conversation of its Agent starts on.
-        kept = meta.get("harness_return") if isinstance(meta.get("harness_return"), dict) else {}
+        # had before it moved there, else a valid native model for its Agent or utility tier.
+        kept = branch_cfg.get("harness_return")
+        if not isinstance(kept, dict):
+            kept = meta.get("harness_return") if isinstance(meta.get("harness_return"), dict) else {}
         provider, model = kept.get("provider_override"), kept.get("model_override")
         if not (provider and model) or is_harness_provider(provider):
-            from openprogram.runtime.conversation.session_settings.session_model import new_session_chat_model
-            provider, model = new_session_chat_model(session.get("agent_id"))
+            provider, model = _native_fallback_model(session.get("agent_id"))
         if not (provider and model) or is_harness_provider(provider):
             return None
     if provider and model:
         return f"{provider}/{model}"
-    return model or None
+    return _non_harness_model_ref(model)
 
 
 def _with_web_choice(tools: list[str], agent_tools: Any, conversation_choice: bool | None) -> list[str]:
@@ -613,7 +719,19 @@ def _run_turn(session_id: str, agent_id: str, text: str, tools: list[str], model
     from openprogram.state.authority import runtime_authority
     from openprogram.runtime.permissions.rule import load_merged_rules
 
-    head = (_db().get_session(session_id) or {}).get("head_id")
+    session_doc = _db().get_session(session_id) or {}
+    head = session_doc.get("head_id")
+    # Prevent ``freeze_branch_request`` from copying ``<harness>-harness/...``
+    # from the active branch onto a native ``tools_override`` check-in turn.
+    effective_model = _non_harness_model_ref(model)
+    if effective_model is None and tools:
+        effective_model = _conversation_model(session_doc)
+        if effective_model is None and _session_uses_harness(session_doc):
+            _log.info(
+                "skipping native check-in turn for %s: external-harness session has no native model",
+                session_id,
+            )
+            return None, None
     # The check-in's side branch leaves from the selected branch's tip and
     # takes that branch's settings, through the one resolver and its one
     # fallback order (permission: branch, project, product default).
@@ -626,7 +744,7 @@ def _run_turn(session_id: str, agent_id: str, text: str, tools: list[str], model
         background=True, quiet_finish=True, recall_query=recall,
         permission_mode=resolved_permission_mode(run_config, session_id),
         tools_override=_with_web_choice(tools, agent.tools if agent else None, run_config.web_search),
-        model_override=model, thinking_effort=run_config.thinking_effort,
+        model_override=effective_model, thinking_effort=run_config.thinking_effort,
         permission_rules=load_merged_rules(session_id),
         additional_working_dirs=run_config.additional_working_dirs, **authority,
     )

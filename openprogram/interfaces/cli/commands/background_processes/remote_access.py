@@ -99,5 +99,5 @@ def dispatch_remote_access(args, parser) -> int:
             anywhere=getattr(args, "anywhere", None),
             as_json=as_json,
         )
-    parser.print_help()
+    parser.print_commands()
     return 2

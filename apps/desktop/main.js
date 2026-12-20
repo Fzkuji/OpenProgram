@@ -559,6 +559,19 @@ function initializeDesktopUpdates() {
 
 function registerOwnerAuthIpc() {
   ipcMain.handle("owner-auth:refresh", async (event) => {
+    const hasOwnerCheck = typeof contextForSender === "function" || typeof liveControlBar !== "undefined";
+    if (event?.sender && hasOwnerCheck) {
+      const known = (typeof contextForSender === "function" && contextForSender(event))
+        || (typeof liveControlBar !== "undefined" && liveControlBar?.ownsSender?.(event));
+      if (!known) return null;
+    }
+    if (
+      event?.sender
+      && (event.senderFrame !== undefined || event.sender.mainFrame !== undefined)
+      && (!event.senderFrame || !event.sender.mainFrame || event.senderFrame !== event.sender.mainFrame)
+    ) {
+      return null;
+    }
     const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || "";
     try {
       if (new URL(senderUrl).origin !== UI_ORIGIN) return null;
@@ -689,8 +702,33 @@ function registerUpdateIpc() {
   });
 }
 
-function appDocumentWindow(sender) {
-  return BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && win.webContents === sender) || null;
+function isMainAppDocumentSender(event, win) {
+  const sender = event?.sender;
+  if (!sender || !win || win.isDestroyed() || sender !== win.webContents) return false;
+  if (event.senderFrame !== undefined && (!event.senderFrame || event.senderFrame !== sender.mainFrame)) {
+    return false;
+  }
+  const senderUrl = event.senderFrame?.url || sender.getURL?.() || "";
+  if (senderUrl) {
+    try {
+      if (new URL(senderUrl).origin !== UI_ORIGIN) return false;
+    } catch (_error) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function appDocumentWindow(eventOrSender) {
+  const event = eventOrSender && typeof eventOrSender === "object" && "sender" in eventOrSender
+    ? eventOrSender
+    : { sender: eventOrSender };
+  const sender = event.sender;
+  if (!sender) return null;
+  const win = BrowserWindow.getAllWindows().find(
+    (candidate) => !candidate.isDestroyed() && candidate.webContents === sender,
+  ) || null;
+  return win && isMainAppDocumentSender(event, win) ? win : null;
 }
 
 function playSystemSound(name) {
@@ -748,22 +786,28 @@ function registerAttentionIpc() {
       attention.forgetSender(id);
     });
   };
-  ipcMain.handle("attention:get-prefs", () => attention.getPrefs());
-  ipcMain.handle("attention:sounds", () => attention.getSounds());
+  ipcMain.handle("attention:get-prefs", (event) => {
+    if (!appDocumentWindow(event)) return null;
+    return attention.getPrefs();
+  });
+  ipcMain.handle("attention:sounds", (event) => {
+    if (!appDocumentWindow(event)) return [];
+    return attention.getSounds();
+  });
   ipcMain.handle("attention:preview-sound", (event, sound) => {
-    if (!appDocumentWindow(event.sender)) return false;
+    if (!appDocumentWindow(event)) return false;
     return attention.previewSound(sound);
   });
   ipcMain.handle("attention:set-prefs", (event, patch) => {
-    if (!appDocumentWindow(event.sender)) return attention.getPrefs();
+    if (!appDocumentWindow(event)) return attention.getPrefs();
     return attention.setPrefs(patch);
   });
   ipcMain.on("attention:notify", (event, request) => {
-    if (!appDocumentWindow(event.sender)) return;
+    if (!appDocumentWindow(event)) return;
     attention.notify(event.sender.id, request);
   });
   ipcMain.on("attention:busy", (event, busy) => {
-    if (!appDocumentWindow(event.sender)) return;
+    if (!appDocumentWindow(event)) return;
     track(event.sender);
     attention.reportBusy(event.sender.id, Boolean(busy));
   });
@@ -1589,14 +1633,15 @@ const tabTransfers = makeTransferCoordinator();
 let embeddedWindows = null;
 let screenshots = null;
 let quickEntry = null;
+let liveControlBar = null;
 let appQuitting = false;
 
 function contextForSender(event) {
-  const win = event?.sender
-    ? BrowserWindow.fromWebContents(event.sender)
-    : null;
+  const sender = event?.sender;
+  const win = sender ? BrowserWindow.fromWebContents(sender) : null;
   const ctx = win ? contextsByBrowserWindowId.get(win.id) : null;
-  return ctx && !ctx.win.isDestroyed() ? ctx : null;
+  if (!ctx || !isMainAppDocumentSender(event, ctx.win)) return null;
+  return ctx;
 }
 
 function focusedContext() {
@@ -2186,7 +2231,7 @@ function registerWebTabIpc() {
     handleControlOverlayEvent(event, payload);
   });
   ipcMain.on("native:action-cue", (event, cue) => {
-    if (!contextForSender(event)) return;
+    if (!contextForSender(event) && !liveControlBar?.ownsSender?.(event)) return;
     agentControl.showAction(cue);
   });
   ipcMain.on("keybindings:set", (event, payload) => {
@@ -2194,7 +2239,7 @@ function registerWebTabIpc() {
     keybindings.set(payload);
   });
   ipcMain.on("native:control", (event, data) => {
-    if (!contextForSender(event)) return;
+    if (!contextForSender(event) && !liveControlBar?.ownsSender?.(event)) return;
     agentControl.showControl(data);
   });
   ipcMain.on("agent-control:ready", (event) => {
@@ -2388,6 +2433,11 @@ function registerWebTabIpc() {
   });
   ipcMain.handle("system-access:relaunch", async (event) => {
     if (!contextForSender(event)) return false;
+    try {
+      await embeddedWindows?.releaseAll?.();
+    } catch (_error) {
+      /* best effort release before stopping worker / app.exit(0) */
+    }
     invalidateWorkerStartUrlCache();
     if (shellContext?.stopWorker) {
       await shellContext.stopWorker().catch(() => {});
@@ -2676,8 +2726,8 @@ function buildMenu() {
       // every web view; the renderer reloads the active page instead.
       label: "View",
       submenu: [
-        // The sidebar's bell: the list switches to Activity and back.
-        { label: "Activity", accelerator: keys("app.toggleActivity"), click: shortcut({ action: "toggle-activity" }) },
+        // The sidebar's list shows only the unread chats, and all again.
+        { label: "Unread Chats", accelerator: keys("app.toggleActivity"), click: shortcut({ action: "toggle-activity" }) },
         { type: "separator" },
         { label: "Reload", accelerator: keys("app.reload"), click: send("menu:reload") },
         { label: "Force Reload", accelerator: keys("app.forceReload"), click: send("menu:force-reload") },
@@ -3134,6 +3184,38 @@ function initDeferredDesktopServices() {
     BrowserWindow, ipcMain, path, screen: require("electron").screen,
     uiOrigin: overlayUiOrigin, ownsPage,
   });
+  const stopLiveControlSession = async () => {
+    try {
+      const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+      const target = new URL("/api/live-control/stop", START_URL);
+      const mod = target.protocol === "https:" ? https : http;
+      await new Promise((resolve) => {
+        const req = mod.request(target, {
+          method: "POST",
+          timeout: 3000,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": 2,
+            Origin: START_URL,
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        }, (res) => { res.resume(); resolve(); });
+        req.on("timeout", () => { req.destroy(); resolve(); });
+        req.on("error", () => resolve());
+        req.end("{}");
+      });
+    } catch (_error) { /* best effort */ }
+  };
+  if (process.platform === "darwin") {
+    liveControlBar = require("./main/windows/live-control-bar").createLiveControlBar({
+      BrowserWindow, ipcMain, path, screen: require("electron").screen,
+      uiOrigin: overlayUiOrigin, ownsPage,
+      onCloseSession: stopLiveControlSession,
+      ensureMainWindow: () => ensureMainWindow(),
+      targetWindow: () => focusedContext()?.win
+        || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
+    });
+  }
   const requestScreenPermission = async () => {
     try {
       const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
@@ -3204,6 +3286,7 @@ function initDeferredDesktopServices() {
   });
   require("./main/windows/pane-recording").createPaneRecording({
     ipcMain, session: session.defaultSession, fs, path, homeDir: app.getPath("home"),
+    uiOrigin: UI_ORIGIN,
     // Only a window's own page records, never an overlay or an embedded site.
     ownsPage: (event) => {
       const ctx = contextForSender(event);
@@ -3263,10 +3346,13 @@ const registerMainWindow = () => registerSingleMainWindow({
     });
     ipcMain.on("theme:trace", (event, payload) => {
       // Only the app document can write diagnostics, not embedded websites.
-      if (!BrowserWindow.getAllWindows().some((win) => !win.isDestroyed() && win.webContents === event.sender)) return;
+      if (!appDocumentWindow(event)) return;
       themeChrome.recordThemeEvent(app.getPath("userData"), payload);
     });
-    ipcMain.on("theme:set-chrome", (_event, payload) => {
+    ipcMain.on("theme:set-chrome", (event, payload) => {
+      // Only a verified main-window App document can mutate native window chrome
+      // or persist theme preferences, never an embedded webtab or subframe.
+      if (!appDocumentWindow(event)) return;
       applyWindowChrome(payload || {});
     });
     // Pages get the value at creation (main/windows/system-appearance.js);
@@ -3318,6 +3404,7 @@ function createBackgroundTray() {
     open: () => { void ensureMainWindow(); },
     screenshot: () => { void screenshots?.start(); },
     screenshotAccelerator: () => keybindings.accelerator("app.screenshot"),
+    liveControl: process.platform === "darwin" ? () => { liveControlBar?.toggle(); } : undefined,
     stop: async () => {
       invalidateWorkerStartUrlCache();
       if (shellContext) await shellContext.stopWorker();

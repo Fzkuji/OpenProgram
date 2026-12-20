@@ -49,9 +49,14 @@ export interface MachineShell {
   instance_scope: string;
 }
 
+/** The system a computer runs, as it says itself. */
+export type MachineSystem = "windows" | "macos" | "linux";
+
 export interface MachineInfo {
   id: string;
   name: string;
+  /** Left out while the computer has not said. */
+  system?: MachineSystem;
   enabled: boolean;
   discovered?: boolean;
   /** Its connection state, checked by the worker behind each listing. */

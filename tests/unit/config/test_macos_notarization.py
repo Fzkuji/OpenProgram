@@ -337,3 +337,65 @@ def test_sign_turns_library_validation_off_only_for_the_worker_interpreters(monk
         assert granted(worker)['com.apple.security.automation.apple-events'] is True
     for other in (app, node):
         assert 'com.apple.security.cs.disable-library-validation' not in granted(other), other
+
+
+def test_build_launcher_macos_builds_unlock_plugin_bundle(monkeypatch, tmp_path):
+    import runpy
+
+    ns = runpy.run_path(str(ROOT / 'scripts/release/build-launcher.py'))
+    plugin_targets = []
+    commands = []
+
+    monkeypatch.setattr(ns['subprocess'], 'check_output', lambda *a, **kw: '/usr/include/python3.12\n')
+    monkeypatch.setattr(ns['subprocess'], 'run', lambda cmd, **kw: commands.append(cmd))
+    monkeypatch.setitem(ns['build_macos'].__globals__, 'build_unlock_plugin',
+                        lambda resources: plugin_targets.append(resources) or (resources / 'OpenProgramUnlock.bundle'))
+
+    bundle = ns['build_macos'](Path('/usr/bin/python3'), tmp_path, None)
+    assert bundle == tmp_path / 'OpenProgram.app'
+    assert plugin_targets == [bundle / 'Contents' / 'Resources']
+
+
+def test_resign_tar_gz_and_zip_sign_nested_bundles_bottom_up(monkeypatch, tmp_path):
+    import tarfile
+    import zipfile
+
+    ns = runpy.run_path(str(ROOT / 'scripts/release/sign-macos-release.py'))
+    macho = bytes.fromhex('feedfacf') + b'\0' * 16
+
+    src = tmp_path / 'tree'
+    plugin_bin = (
+        src / 'helper' / 'OpenProgram.app' / 'Contents' / 'Resources'
+        / 'OpenProgramUnlock.bundle' / 'Contents' / 'MacOS' / 'OpenProgramUnlock'
+    )
+    app_bin = src / 'helper' / 'OpenProgram.app' / 'Contents' / 'MacOS' / 'OpenProgram'
+    for p in (plugin_bin, app_bin):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(macho)
+
+    tar_path = tmp_path / 'seed.tar.gz'
+    with tarfile.open(tar_path, 'w:gz') as tar:
+        for item in sorted(src.rglob('*')):
+            tar.add(item, arcname=str(item.relative_to(src)), recursive=False)
+
+    zip_path = tmp_path / 'seed.zip'
+    with zipfile.ZipFile(zip_path, 'w') as zf:
+        for item in sorted(src.rglob('*')):
+            if item.is_file():
+                zf.write(item, arcname=str(item.relative_to(src)))
+
+    for fn_name, archive in (('resign_tar_gz', tar_path), ('resign_zip', zip_path)):
+        calls = []
+
+        def command(*args, **kw):
+            if args and args[0] == 'codesign':
+                calls.append(args)
+            return ''
+
+        monkeypatch.setitem(ns[fn_name].__globals__, 'run', command)
+        ns[fn_name](archive, 'Developer ID Application: Example')
+        targets = [Path(c[-1]).name for c in calls]
+        assert targets.index('OpenProgramUnlock') < targets.index('OpenProgramUnlock.bundle')
+        assert targets.index('OpenProgramUnlock.bundle') < targets.index('OpenProgram.app')
+        assert all('--options' in c and 'runtime' in c for c in calls)
+

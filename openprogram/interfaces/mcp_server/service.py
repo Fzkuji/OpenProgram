@@ -5,6 +5,7 @@ import inspect
 import logging
 import math
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -29,6 +30,26 @@ from openprogram.models.providers.types import TextContent
 
 
 _log = logging.getLogger(__name__)
+
+_LIVE_ANNOTATE_LOCK = threading.Lock()
+_LIVE_ANNOTATE_TIMESTAMPS: list[float] = []
+_LIVE_ANNOTATE_MAX_PER_MIN = 20
+_LIVE_ANNOTATE_WINDOW_S = 60.0
+_LIVE_ANNOTATE_TTL_S = 5.0
+_LIVE_REQUEST_LOCK = threading.Lock()
+_LIVE_REQUEST_PENDING = False
+_LIVE_REQUEST_TIMEOUT_S = 60.0
+_LIVE_REQUEST_MAX_TASK_CHARS = 500
+
+
+def _live_monotonic() -> float:
+    return time.monotonic()
+
+
+def _default_live_control_service():
+    from openprogram.programs._host import services as _services
+
+    return _services.lookup("live_control")
 
 
 @dataclass(frozen=True)
@@ -299,6 +320,7 @@ class MCPService:
         org_id: str | None = None,
         bound_session: str | None = None,
         is_wildcard: bool = True,
+        live_control_service_getter: Callable[[], Any] | None = None,
     ) -> None:
         self.context = context
         self._session_db = session_db or default_db()
@@ -307,6 +329,9 @@ class MCPService:
         self._bound_session = bound_session.strip() if isinstance(bound_session, str) and bound_session.strip() else None
         self._is_wildcard = bool(is_wildcard)
         self._config_getter = config_getter or _default_config
+        self._live_control_service_getter = (
+            live_control_service_getter or _default_live_control_service
+        )
         self._registry_get = registry_get or _default_registry_get
         self._registry_exposed_names = (
             registry_exposed_names or _default_registry_exposed_names
@@ -634,6 +659,25 @@ class MCPService:
             asyncio.run(self._finish_close(request_ids))
         else:
             raise RuntimeError("MCPService.close() requires await aclose()")
+
+    def close_idle(self) -> None:
+        """Synchronously close an idle service with no in-flight requests.
+
+        Safe to call inside a running event loop after read-only metadata
+        queries because no active requests require async cancellation.
+        """
+        with self._active_lock:
+            if self._closed:
+                return
+            if self._active_by_request:
+                raise RuntimeError(
+                    "MCPService.close_idle() requires await aclose() while requests are active"
+                )
+            self._closed = True
+            unsubscribe = self._unsubscribe_questions
+            self._unsubscribe_questions = None
+        if unsubscribe is not None:
+            _best_effort(unsubscribe)
 
     async def prompt_send(
         self,
@@ -1499,6 +1543,269 @@ class MCPService:
         if execution_failed:
             return _execution_error()
         return detached
+
+    # ------------------------------------------------------------------ Live Control (local HTTP MCP only)
+
+    def live_control_enabled(self) -> bool:
+        """Whether ``mcp_server.live_control`` is explicitly enabled (default False)."""
+        try:
+            cfg = self._config_getter()
+        except Exception:
+            return False
+        if not isinstance(cfg, Mapping):
+            return False
+        section = cfg.get("mcp_server")
+        if not isinstance(section, Mapping):
+            return False
+        return section.get("live_control") is True
+
+    def _active_live_control_session(self):
+        try:
+            svc = self._live_control_service_getter()
+        except Exception:
+            return None
+        if svc is None:
+            return None
+        active_fn = getattr(svc, "active", None)
+        if not callable(active_fn):
+            return None
+        try:
+            sess = active_fn()
+        except Exception:
+            return None
+        if sess is None or getattr(sess, "state", "stopped") == "stopped":
+            return None
+        return sess
+
+    def live_status(self) -> AgentToolResult:
+        """Report only whether Live Control is running and its current mode."""
+        sess = self._active_live_control_session()
+        if sess is None:
+            return json_result({"running": False, "mode": None})
+        mode = getattr(sess, "mode", None)
+        return json_result({"running": True, "mode": str(mode) if mode else None})
+
+    def live_annotate(
+        self,
+        x: float,
+        y: float,
+        *,
+        width: float = 0.0,
+        height: float = 0.0,
+        label: str = "",
+        kind: str = "pin",
+    ) -> AgentToolResult:
+        """Draw a temporary 5-second screen annotation attributed to ``context.client_id``."""
+        sess = self._active_live_control_session()
+        if sess is None:
+            return json_result({"status": "not_running", "message": "Live Control is not running."})
+
+        now_mono = _live_monotonic()
+        with _LIVE_ANNOTATE_LOCK:
+            cutoff = now_mono - _LIVE_ANNOTATE_WINDOW_S
+            _LIVE_ANNOTATE_TIMESTAMPS[:] = [ts for ts in _LIVE_ANNOTATE_TIMESTAMPS if ts > cutoff]
+            if len(_LIVE_ANNOTATE_TIMESTAMPS) >= _LIVE_ANNOTATE_MAX_PER_MIN:
+                return json_result(
+                    {
+                        "status": "rate_limited",
+                        "message": "Annotation rate limit exceeded (max 20 per minute).",
+                    }
+                )
+            _LIVE_ANNOTATE_TIMESTAMPS.append(now_mono)
+
+        clean_label = str(label or "").strip()[:120]
+        attributed = f"[{self.context.client_id}] {clean_label}" if clean_label else f"[{self.context.client_id}]"
+        # LiveControlSession prunes annotations after ANNOTATION_TTL_S (default 8.0 s); offset `at` so
+        # MCP annotations expire after exactly 5.0 seconds.
+        import sys as _sys
+
+        sess_mod = _sys.modules.get(type(sess).__module__)
+        sess_ttl = float(getattr(sess_mod, "ANNOTATION_TTL_S", 8.0)) if sess_mod is not None else 8.0
+        ann_at = time.time() - max(0.0, sess_ttl - _LIVE_ANNOTATE_TTL_S)
+        payload = {
+            "x": float(x),
+            "y": float(y),
+            "width": max(0.0, float(width or 0.0)),
+            "height": max(0.0, float(height or 0.0)),
+            "label": attributed[:160],
+            "kind": "box" if kind == "box" else "pin",
+            "at": ann_at,
+        }
+        on_ann = getattr(sess, "_on_annotation", None)
+        if callable(on_ann):
+            on_ann(payload)
+        else:
+            return json_result({"status": "not_running", "message": "Live Control is not running."})
+        return json_result({"status": "annotated", "message": "Annotation displayed for 5 seconds."})
+
+    async def live_request(
+        self,
+        task: str,
+        *,
+        timeout_s: float = _LIVE_REQUEST_TIMEOUT_S,
+    ) -> AgentToolResult:
+        """Submit a plain-text Live Control task after physical user click approval on the floating bar."""
+        global _LIVE_REQUEST_PENDING
+
+        plain_task = str(task or "").strip()
+        if not plain_task or len(plain_task) > _LIVE_REQUEST_MAX_TASK_CHARS:
+            raise _mcp_error(mcp_types.INVALID_PARAMS, "invalid arguments at $.task: length")
+
+        sess = self._active_live_control_session()
+        if sess is None:
+            return json_result({"status": "not_running", "message": "Live Control is not running."})
+
+        with _LIVE_REQUEST_LOCK:
+            if _LIVE_REQUEST_PENDING:
+                return json_result(
+                    {
+                        "status": "busy",
+                        "message": "Another Live Control request is already awaiting approval.",
+                    }
+                )
+            _LIVE_REQUEST_PENDING = True
+
+        confirm_id = "cfm_mcp_" + uuid.uuid4().hex[:10]
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[bool] = loop.create_future()
+        wait_s = max(0.05, float(timeout_s))
+        deadline = time.time() + wait_s
+        monitor = getattr(sess, "input_monitor", None)
+        mon_clock = getattr(monitor, "_clock", None)
+        shown_at = float(mon_clock()) if callable(mon_clock) else time.monotonic()
+        client_id = self.context.client_id
+        display_prompt = f"{client_id} wants to: {plain_task}"
+        current_mode = str(getattr(sess, "mode", "dry-run"))
+        reason = f"External MCP request from {client_id} (plain text; runs in current mode {current_mode})"
+        entry = {
+            "id": confirm_id,
+            "command": display_prompt,
+            "app": f"MCP ({client_id})",
+            "reason": reason,
+            "risk": 1.0,
+            "shown_at": shown_at,
+            "deadline_at": deadline,
+            "timeout_s": wait_s,
+            "future": fut,
+            "loop": loop,
+        }
+
+        sess_lock = getattr(sess, "_lock", None)
+        pending_map = getattr(sess, "_pending_confirms", None)
+        if not isinstance(pending_map, dict):
+            with _LIVE_REQUEST_LOCK:
+                _LIVE_REQUEST_PENDING = False
+            return json_result({"status": "not_running", "message": "Live Control is not running."})
+
+        prev_state = str(getattr(sess, "state", "idle"))
+        if sess_lock is not None:
+            with sess_lock:
+                pending_map[confirm_id] = entry
+                prev_state = str(getattr(sess, "state", "idle"))
+                if prev_state != "stopped":
+                    sess.state = "confirming"
+        else:
+            pending_map[confirm_id] = entry
+            if prev_state != "stopped":
+                sess.state = "confirming"
+
+        signal_fn = getattr(sess, "_signal", None)
+        broadcast_fn = getattr(sess, "_broadcast_overlay", None)
+        if callable(signal_fn):
+            signal_fn(
+                "confirmation.requested",
+                id=confirm_id,
+                command=display_prompt,
+                app=entry["app"],
+                reason=reason,
+                risk=1.0,
+                timeout_s=wait_s,
+                deadline_at=deadline,
+            )
+        if callable(broadcast_fn):
+            broadcast_fn()
+
+        approved = False
+        timed_out = False
+        try:
+            approved = bool(await asyncio.wait_for(fut, timeout=wait_s))
+        except (TimeoutError, asyncio.TimeoutError):
+            approved = False
+            timed_out = True
+        except asyncio.CancelledError:
+            approved = False
+            raise
+        finally:
+            if sess_lock is not None:
+                with sess_lock:
+                    pending_map.pop(confirm_id, None)
+                    if getattr(sess, "state", None) == "confirming":
+                        sess.state = prev_state if prev_state not in ("stopped", "confirming") else "idle"
+            else:
+                pending_map.pop(confirm_id, None)
+                if getattr(sess, "state", None) == "confirming":
+                    sess.state = prev_state if prev_state not in ("stopped", "confirming") else "idle"
+            if callable(signal_fn):
+                signal_fn("confirmation.resolved", id=confirm_id, approved=bool(approved))
+            if callable(broadcast_fn):
+                broadcast_fn()
+            with _LIVE_REQUEST_LOCK:
+                _LIVE_REQUEST_PENDING = False
+
+        if not approved:
+            msg = (
+                "The Live Control request timed out without approval."
+                if timed_out
+                else "The Live Control request was denied."
+            )
+            return json_result({"status": "denied", "message": msg})
+
+        # Fail closed if the running session does not enforce D6 physical approval inside resolve_confirmation().
+        if not callable(getattr(sess, "verify_physical_approval", None)):
+            consume = getattr(monitor, "consume_physical_approval", None)
+            if not callable(consume):
+                return json_result(
+                    {
+                        "status": "denied",
+                        "message": "Physical approval verification is unavailable.",
+                    }
+                )
+            ok, _code, _reason = consume(
+                shown_at=shown_at,
+                is_own_point=lambda _pt: False,
+                is_hud_focused=lambda: False,
+            )
+            if not ok:
+                return json_result(
+                    {
+                        "status": "denied",
+                        "message": "The Live Control request requires physical user confirmation.",
+                    }
+                )
+
+        if getattr(sess, "state", "stopped") == "stopped":
+            return json_result({"status": "not_running", "message": "Live Control is not running."})
+
+        try:
+            outcome = await sess.submit_utterance(plain_task, final=True)
+        except Exception:
+            return json_result({"status": "failed", "message": "The Live Control task failed to start."})
+
+        if not isinstance(outcome, Mapping) or not outcome.get("accepted"):
+            return json_result({"status": "failed", "message": "Live Control did not accept the task."})
+
+        task_handle = getattr(sess, "_task", None)
+        if outcome.get("action") == "started" and task_handle is not None and inspect.isawaitable(task_handle):
+            try:
+                plan_res = await task_handle
+            except Exception:
+                return json_result({"status": "failed", "message": "The Live Control task failed."})
+            status_val = str(getattr(plan_res, "status", "") or "")
+            if status_val == "done":
+                return json_result({"status": "done", "message": "The Live Control task completed."})
+            return json_result({"status": "failed", "message": "The Live Control task did not complete."})
+
+        return json_result({"status": "accepted", "message": "The task was accepted by Live Control."})
 
 
 __all__ = ["ActiveMCPRequest", "MCPClientContext", "MCPService"]

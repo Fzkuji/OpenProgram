@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ExternalLink, X } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
@@ -20,7 +20,7 @@ import {
   useBrowserResourceStore,
   viewedBranchFor,
 } from "@/lib/chat/resources/session-resources";
-import { nativeWindowFrameUrl, useNativeWindows } from "@/lib/browser/control/native-window-store";
+import { nativeWindowFrameUrl, useNativeWindows, watchNativeWindowSession } from "@/lib/browser/control/native-window-store";
 import { useUsedApplications } from "@/lib/chat/resources/used-applications";
 import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { embedAvailable } from "@/lib/desktop/embedded-window/embedded-window";
@@ -72,6 +72,9 @@ export function AppPreviewPip() {
 
   const owner = tabs.find(tab => tab.id === activeId && tab.kind === "session");
   const sessionId = owner?.kind === "session" ? owner.sessionId || null : null;
+  useEffect(() => {
+    if (sessionId && !owner?.draft) watchNativeWindowSession(sessionId);
+  }, [owner?.draft, sessionId]);
   const branchId = sessionId ? viewedBranchFor(sessionId) : null;
   const pref = sessionId ? getPreviewPreference(sessionId, branchId) : null;
   const target = sessionId ? appPreviewTarget(sessionId, branchId) : null;
@@ -125,7 +128,7 @@ export function AppPreviewPip() {
   };
   const openInTab = () => {
     const store = useCenterTabs.getState();
-    if (appWindow) store.openWindowTabFor({ id: appWindow.windowId, app: appWindow.appName, title: appWindow.appName });
+    if (appWindow) store.openWindowTabFor({ id: appWindow.windowId, app: appWindow.appName, title: appWindow.windowTitle || appWindow.appName });
     else if (application) store.openApplicationTab(application.applicationId, application.instanceId, title, sessionId);
     else if (shownTerminal) store.openTerminalResourceTab(shownTerminal.terminal_id, title, sessionId);
   };

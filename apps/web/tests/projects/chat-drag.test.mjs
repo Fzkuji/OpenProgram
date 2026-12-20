@@ -63,7 +63,7 @@ test('a chat row slides with the pointer, the lists make room, and a drop names 
   await fire('s1', 'pointermove', 10, 42);
   assert.equal(last.draggingChat, null, 'a 2px wiggle is not a drag');
   await fire('s1', 'pointermove', 10, 120);
-  assert.deepEqual(last.draggingChat, { id: 's1', dy: 80 });
+  assert.deepEqual(last.draggingChat, { id: 's1', dx: 0, dy: 80 });
   assert.equal(row('s1').style.transform, 'translateY(80px)', 'the row itself slides with the pointer');
   assert.ok(row('s1').hasAttribute('data-dragging'));
   assert.equal(document.querySelector('[class*=Ghost]'), null, 'no separate label follows the pointer');
@@ -201,16 +201,16 @@ test('projects the list does not draw have their places too', () => {
   const root = document.createElement('div');
   root.innerHTML = '<div data-project-id="a"><div data-project-header=""></div></div><div data-undrawn="projects"></div><div data-project-id="d"></div>';
   const [a, box, d] = root.children;
-  const at = (element, top, height) => { element.getBoundingClientRect = () => ({ top, bottom: top + height, height }); };
+  const at = (element, top, height) => { element.getBoundingClientRect = () => ({ top, bottom: top + height, height, left: 0, right: 200 }); };
   at(a, 0, 30); at(a.firstElementChild, 0, 30); at(box, 31, 30 + 1 + 92); at(d, 155, 30);
   standsFor(box, { projects: [
     { id: 'b', height: 30, header: 30, row: 30, rows: [] },
     { id: 'c', height: 92, header: 30, row: 30, rows: [{ id: 's1' }, { id: 's2' }] },
   ] });
   assert.deepEqual(projectPlaces(root), [
-    { id: 'a', top: 0, height: 30, header: 30, rows: [] },
-    { id: 'b', top: 31, height: 30, header: 30, rows: [] },
-    { id: 'c', top: 62, height: 92, header: 30, rows: [{ id: 's1', top: 93, bottom: 123 }, { id: 's2', top: 124, bottom: 154 }] },
-    { id: 'd', top: 155, height: 30, header: 0, rows: [] },
+    { id: 'a', left: 0, right: 200, top: 0, height: 30, header: 30, rows: [] },
+    { id: 'b', left: 0, right: 200, top: 31, height: 30, header: 30, rows: [] },
+    { id: 'c', left: 0, right: 200, top: 62, height: 92, header: 30, rows: [{ id: 's1', top: 93, bottom: 123 }, { id: 's2', top: 124, bottom: 154 }] },
+    { id: 'd', left: 0, right: 200, top: 155, height: 30, header: 0, rows: [] },
   ]);
 });

@@ -9,7 +9,8 @@ import { Kbd } from "@/components/ui/kbd";
 /** Names a control on hover with the app's own tip, never the system's.
  *  - A collapsed rail shows icons only, so each row names itself, as the
  *    Dock does: its own label (hidden while collapsed), or `data-rail-tip`.
- *    The rail toggles name themselves open too.
+ *    The rail toggles name themselves open too, and so does a wide
+ *    sidebar's one line of destinations, which may be icons only.
  *  - Any other control with a `title` (or `data-tip`) shows that instead
  *    of the native tooltip: the title moves to `data-tip` on first hover,
  *    and becomes the aria-label when the control has none.
@@ -20,7 +21,7 @@ import { Kbd } from "@/components/ui/kbd";
  *  and no element carries a native `title`. Every tip waits
  *  `HOVER_TIP_DELAY_MS` before showing (no instant carry across controls),
  *  so passing a pointer across controls never flashes tips. */
-const RAIL = ".sidebar.collapsed :is(.sidebar-nav-item, [data-rail-tip]), .sidebar .sidebar-toggle";
+const RAIL = ".sidebar.collapsed :is(.sidebar-nav-item, [data-rail-tip]), .sidebar .sidebar-toggle, [data-nav-line] .sidebar-nav-item";
 // An explicit `data-tip` opts any element in: a clickable row built from a
 // div, or a glyph-only mark (a capability icon, a status dot) whose meaning
 // is otherwise invisible.
@@ -54,6 +55,7 @@ function placeTip(el: HTMLElement, label: string): Tip {
 
 function anchor(el: HTMLElement): Omit<Tip, "label" | "keys"> {
   const r = el.getBoundingClientRect();
+  if (el.closest("[data-nav-line]")) return { x: r.left + r.width / 2, y: r.bottom + 6, side: "bottom" };
   if (el.closest(".sidebar")) {
     const right = !!el.closest(".right-sidebar");
     return { y: r.top + r.height / 2, x: right ? r.left - 10 : r.right + 10, side: right ? "left" : "right" };
@@ -87,7 +89,8 @@ export function ControlTips() {
     const canHover = window.matchMedia("(hover: hover)");
     const over = (e: PointerEvent) => {
       const target = e.target as Element | null;
-      const el = target?.closest?.<HTMLElement>(RAIL) ?? target?.closest?.<HTMLElement>(CONTROL) ?? null;
+      // A chat of the sidebar shows its details at the sidebar's foot (sidebar/sessions/session-detail.tsx).
+      const el = target?.closest?.("[data-conv-row], [data-square]") ? null : target?.closest?.<HTMLElement>(RAIL) ?? target?.closest?.<HTMLElement>(CONTROL) ?? null;
       if (el === current) return;
       hide();
       // A touch screen has no hover: WebKit also sends a mouse-typed over

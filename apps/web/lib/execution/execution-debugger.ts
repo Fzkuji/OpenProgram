@@ -146,7 +146,7 @@ export type RevisionDraft = {
 export type DurableWait = {
   wait_id: string;
   execution_id: string;
-  kind: "ask" | "confirm" | "approval" | "form" | "ask_many";
+  kind: "ask" | "confirm" | "approval" | "form" | "ask_many" | "human_takeover";
   request_ref: string;
   request_hash: string;
   claim_generation: number;

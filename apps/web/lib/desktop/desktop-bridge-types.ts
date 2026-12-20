@@ -133,10 +133,11 @@ export interface DesktopWebTabApi {
   resolve?(id: string): Promise<string | null>;
   /** Read the exact native Page target and live metadata without revealing it. */
   inspect?(id: string): Promise<{
-    target_id: string;
+    target_id: string | null;
     input_scale?: number;
     url: string;
     title: string;
+    asleep?: boolean;
   } | null>;
   /** Bounded DOM/ARIA preview. Default is the currently visible native view. */
   preview(id: string, allowBackground?: boolean): Promise<{

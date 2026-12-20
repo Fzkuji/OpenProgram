@@ -11,10 +11,13 @@
  * find match inside a closed row opens it.
  */
 import { useEffect, useState } from "react";
+import { ArrowUpRight } from "lucide-react";
 
 import type { ChatMsg, NoticeItem } from "@/lib/session-store";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
+import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import {
   MAIN_CONVERSATION,
@@ -22,11 +25,51 @@ import {
   type Receipt,
 } from "@/lib/chat/transcript/agent-notices";
 import { onFindReveal } from "@/lib/chat/transcript/conversation-find";
+import { openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
 import { useRowSessionId } from "../list/transcript-view-scope";
 
-function AgentEventRow({ msgId, findId, icon, label, detail, failed = false }: {
+interface PeerJumpTarget {
+  sessionId: string;
+  headId?: string;
+}
+
+function parsePeerTarget(
+  address: string | undefined,
+  currentSessionId: string | null | undefined,
+): PeerJumpTarget | null {
+  if (!address || !currentSessionId) return null;
+  const [rawSid, rawHead] = address.split(":");
+  const targetSid = (rawSid || "").trim();
+  if (!targetSid || targetSid === currentSessionId) return null;
+  const head = (rawHead || "").trim();
+  return {
+    sessionId: targetSid,
+    headId: head && head !== "?" ? head : undefined,
+  };
+}
+
+const STOPPED_REASONS = new Set([
+  "user",
+  "timeout",
+  "spend cap",
+  "idle limit",
+  "cost limit",
+  "token limit",
+]);
+
+function AgentEventRow({
+  msgId,
+  findId,
+  icon,
+  label,
+  detail,
+  failed = false,
+  tone,
+  jumpTarget = null,
+  currentSessionId,
+}: {
   msgId: string;
   /** The stored message this row is part of, as find names it. */
   findId: string;
@@ -34,8 +77,12 @@ function AgentEventRow({ msgId, findId, icon, label, detail, failed = false }: {
   label: string;
   detail: string;
   failed?: boolean;
+  tone?: "warn" | "muted";
+  jumpTarget?: PeerJumpTarget | null;
+  currentSessionId?: string | null;
 }) {
   useMarkdownReady();
+  const { text } = useTranslation();
   const [open, setOpen] = useState(false);
   useEffect(() => (detail ? onFindReveal(findId, () => setOpen(true)) : undefined), [findId, detail]);
   const head = (
@@ -45,20 +92,54 @@ function AgentEventRow({ msgId, findId, icon, label, detail, failed = false }: {
     </>
   );
   return (
-    <div className="message agent-event" data-msg-id={msgId} data-failed={failed ? "1" : "0"}>
-      {detail ? (
-        <button
-          type="button"
-          className="agent-event-head"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {head}
-          <SolarIcon name={open ? "alt-arrow-down" : "alt-arrow-right"} size={12} motionPreset="none" />
-        </button>
-      ) : (
-        <div className="agent-event-head">{head}</div>
-      )}
+    <div
+      className="message agent-event"
+      data-msg-id={msgId}
+      data-failed={failed ? "1" : "0"}
+      data-tone={tone}
+    >
+      <div className="agent-event-bar">
+        {detail ? (
+          <button
+            type="button"
+            className="agent-event-head"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            {head}
+            <SolarIcon name={open ? "alt-arrow-down" : "alt-arrow-right"} size={12} motionPreset="none" />
+          </button>
+        ) : (
+          <div className="agent-event-head">{head}</div>
+        )}
+        {jumpTarget ? (
+          <HoverTip
+            label={
+              <TipBody
+                title={text("Open conversation", "打开会话")}
+                detail={text("⌘/Ctrl-click to open in split view", "按住 ⌘/Ctrl 点击以分屏打开")}
+              />
+            }
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="agent-event-jump text-text-muted hover:text-text-primary"
+              aria-label={text("Open conversation", "打开会话")}
+              onClick={(e) => {
+                e.stopPropagation();
+                void openSessionAtBranch(jumpTarget.sessionId, jumpTarget.headId, {
+                  currentSessionId,
+                  split: e.metaKey || e.ctrlKey,
+                });
+              }}
+            >
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </Button>
+          </HoverTip>
+        ) : null}
+      </div>
       {detail ? (
         <MotionDrawer open={open}>
           <div
@@ -73,7 +154,7 @@ function AgentEventRow({ msgId, findId, icon, label, detail, failed = false }: {
 
 function shortAddress(address: string): string {
   const [sid, head] = address.split(":");
-  return head ? `${sid.slice(0, 8)}:${head.slice(0, 8)}` : address.slice(0, 17);
+  return head && head !== "?" ? `${sid.slice(0, 8)}:${head.slice(0, 8)}` : sid.slice(0, 17);
 }
 
 export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeItem[] }) {
@@ -83,9 +164,52 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
     <>
       {items.map((item, i) => {
         const name = item.name || (item.kind === "report" || item.kind === "stalled" ? "" : shortAddress(item.address));
+        const elsewhere = !!sessionId && !!item.address && item.address.split(":")[0] !== sessionId;
+        const stopped = item.status === "stopped" || (!!item.reason && STOPPED_REASONS.has(item.reason));
         let label: string;
         let icon: SolarIconName;
-        if (item.kind === "report") {
+        let tone: "warn" | "muted" | undefined;
+        if (stopped) {
+          const subjectEn = !name
+            ? "A sub-agent"
+            : item.kind === "reply" && !elsewhere
+              ? `Branch “${name}”`
+              : `“${name}”`;
+          const subjectZh = !name
+            ? "子 agent"
+            : item.kind === "reply" && !elsewhere
+              ? `分支「${name}」`
+              : `「${name}」`;
+          switch (item.reason) {
+            case "timeout":
+              icon = "clock-circle";
+              tone = "warn";
+              label = text(`${subjectEn} stopped (time limit)`, `${subjectZh}因超时停止`);
+              break;
+            case "spend cap":
+            case "cost limit":
+              icon = "stop";
+              tone = "warn";
+              label = text(`${subjectEn} stopped (spend cap)`, `${subjectZh}因达到花费上限停止`);
+              break;
+            case "token limit":
+              icon = "stop";
+              tone = "warn";
+              label = text(`${subjectEn} stopped (token limit)`, `${subjectZh}因达到 Token 上限停止`);
+              break;
+            case "idle limit":
+              icon = "clock-circle";
+              tone = "warn";
+              label = text(`${subjectEn} stopped (idle limit)`, `${subjectZh}因空闲过久停止`);
+              break;
+            case "user":
+            default:
+              icon = "stop";
+              tone = "muted";
+              label = text(`${subjectEn} was stopped`, `${subjectZh}已停止`);
+              break;
+          }
+        } else if (item.kind === "report") {
           icon = item.failed ? "danger-triangle" : "ghost";
           const who = name || text("A sub-agent", "子 agent");
           label = item.failed
@@ -94,7 +218,6 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
         } else if (item.kind === "reply") {
           icon = item.failed ? "danger-triangle" : "chat-round-dots";
           // An address in another conversation is that conversation's agent, not a branch here.
-          const elsewhere = !!sessionId && !!item.address && item.address.split(":")[0] !== sessionId;
           if (elsewhere) {
             label = item.failed
               ? text(`“${name}” failed to reply`, `「${name}」回复失败`)
@@ -106,11 +229,14 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
           }
         } else if (item.kind === "stalled") {
           icon = "danger-triangle";
+          tone = "warn";
           const who = name || text("A sub-agent", "子 agent");
           label = text(`${who} has stalled; it is still running`, `${who} 停滞了，仍在运行`);
         } else {
           icon = "check-circle";
-          label = text(`Branch “${name}” is idle`, `分支「${name}」空闲了`);
+          label = elsewhere
+            ? text(`“${name}” is idle`, `「${name}」空闲了`)
+            : text(`Branch “${name}” is idle`, `分支「${name}」空闲了`);
         }
         return (
           <AgentEventRow
@@ -120,7 +246,10 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
             icon={icon}
             label={label}
             detail={noticeDetail(msg.content || "", items, i)}
-            failed={item.failed || item.kind === "stalled"}
+            failed={item.failed}
+            tone={tone}
+            jumpTarget={elsewhere ? parsePeerTarget(item.address, sessionId) : null}
+            currentSessionId={sessionId}
           />
         );
       })}
@@ -128,32 +257,60 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
   );
 }
 
-export function ReceivedMessageRow({ msg, receipt }: { msg: ChatMsg; receipt: Receipt }) {
+export function ReceivedMessageRow({
+  msg,
+  receipt,
+  steered = false,
+  sessionIdOverride,
+}: {
+  msg: ChatMsg;
+  receipt: Receipt;
+  steered?: boolean;
+  sessionIdOverride?: string;
+}) {
   const { text } = useTranslation();
+  const sessionId = useRowSessionId(sessionIdOverride);
+  const isSteer = Boolean(steered || msg.steering);
   const task = receipt.kind === "task";
   let label: string;
-  if (receipt.kind === "reply") {
+  let icon: SolarIconName;
+  if (isSteer) {
+    icon = "forward";
+    if (receipt.from === MAIN_CONVERSATION) {
+      label = text("Steered by the main conversation", "主对话中途引导");
+    } else if (receipt.from) {
+      label = text(`Steered by “${receipt.from}”`, `「${receipt.from}」中途引导`);
+    } else {
+      label = text("Steered by another agent", "其他 agent 中途引导");
+    }
+  } else if (receipt.kind === "reply") {
+    icon = "chat-round-dots";
     label = receipt.from
       ? text(`“${receipt.from}” replied`, `「${receipt.from}」回复了`)
       : text("Received a reply", "收到回复");
   } else if (receipt.from === MAIN_CONVERSATION) {
+    icon = task ? "checklist" : "plain-2";
     label = task
       ? text("Task from the main conversation", "主对话派来任务")
       : text("Message from the main conversation", "主对话发来消息");
   } else if (receipt.from) {
+    icon = task ? "checklist" : "plain-2";
     label = task
       ? text(`Task from “${receipt.from}”`, `「${receipt.from}」派来任务`)
       : text(`Message from “${receipt.from}”`, `「${receipt.from}」发来消息`);
   } else {
+    icon = task ? "checklist" : "plain-2";
     label = task ? text("Received a task", "收到任务") : text("Received a message", "收到消息");
   }
   return (
     <AgentEventRow
       msgId={msg.id}
       findId={msg.id}
-      icon={task ? "checklist" : receipt.kind === "reply" ? "chat-round-dots" : "plain-2"}
+      icon={icon}
       label={label}
       detail={receipt.body.trim()}
+      jumpTarget={parsePeerTarget(receipt.address, sessionId)}
+      currentSessionId={sessionId}
     />
   );
 }

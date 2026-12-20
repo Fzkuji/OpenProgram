@@ -1,15 +1,19 @@
 "use client";
 
 import { memo, useContext } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
 import type { ConversationGroup, ConversationView } from "@/lib/session-store/conversation-views";
 import type { ConvSummary } from "@/lib/session-store/types";
+import { layoutName } from "@/lib/projects/project-columns";
 import type { EditableProject } from "../projects/project-editor";
 import { ProjectMenu } from "../projects/project-menu";
 import styles from "../sidebar.module.css";
 import { ProjectGroupHeader } from "./project-group-header";
+import { useListColumns } from "../use-wide-list";
 import { ListContext } from "./list-context";
+import { projectColumns } from "./project-columns";
+import type { ActivityState } from "./activity";
+import { ProjectSquares } from "./project-squares";
 import { drawRun, GAP, INITIAL_ROWS, useRun, type Metrics } from "./list-window";
 import { RowRun } from "./row-run";
 import { standsFor, type UndrawnProject } from "./undrawn";
@@ -50,7 +54,7 @@ export interface ProjectActions {
 const shortened = new WeakMap<ConversationGroup, { cap: number; openId: string | null; rows: readonly ConvSummary[] }>();
 
 /** The chats a project shows: the first `cap`, and past them the ones that
- *  are pinned, running, waiting or unread, and the open one. */
+ *  are running, waiting or unread, and the open one. */
 export function shownRows(view: ConversationView, group: ConversationGroup, cap: number, openId: string | null): readonly ConvSummary[] {
   if (group.rows.length <= cap) return group.rows;
   const open = openId && view.groupOf(openId) === group.key ? openId : null;
@@ -78,23 +82,32 @@ export interface ProjectBodyProps {
   /** Chats of the project that `rows` leaves out: here, and on the server. */
   hidden: number;
   unloaded: number;
+  /** Of those, the ones that are on their way: as squares they have their places already. */
+  pending?: number;
   /** "Show less" folds the list back to its first rows. */
   canFold: boolean;
   /** The project's list ends in a footer: "Show more", "Show less". */
   footer: boolean;
   /** How far the header moved aside for a carried chat. */
   headerOffset: number;
+  /** The project stands under its computer's heading, so its own header names none. */
+  underMachine?: boolean;
+  /** The folder it is in, when another project of this computer has its name. */
+  parent?: string;
+  /** The state that speaks for the project's chats. */
+  state?: ActivityState;
+  /** The chats as squares instead of rows. */
+  squares?: boolean;
   actions: ProjectActions;
 }
 
 const ProjectGroupBody = memo(function ProjectGroupBody({
-  project, rows, start, expanded, hidden, unloaded, canFold, footer, headerOffset, actions,
+  project, parent, rows, start, expanded, hidden, unloaded, pending = 0, canFold, footer, headerOffset, underMachine, state, squares, actions,
 }: ProjectBodyProps) {
   const { text } = useTranslation();
-  const reducedMotion = useReducedMotion();
   const { id } = project;
   const header = actions.headerProps(id);
-  const remaining = hidden + unloaded;
+  const remaining = hidden + unloaded - pending;
   return (
     <>
       <ProjectMenu project={project}
@@ -111,95 +124,112 @@ const ProjectGroupBody = memo(function ProjectGroupBody({
           onMove={(direction) => actions.move(id, direction)}
           reorderHint={text("Drag to reorder; Alt+Up/Down to move", "拖动排序；Alt+上下方向键移动")}
           name={project.name}
+          parent={parent}
           path={project.path}
-          machineId={project.is_default ? undefined : project.machine_id}
+          machineId={underMachine || project.is_default ? undefined : project.machine_id}
           collapsed={!expanded}
           onToggle={() => actions.toggle(id)}
           onNewSession={() => actions.newSession(id)}
           newSessionTitle={text("New session in this project", "在此项目新建会话")}
+          count={rows.length + hidden + unloaded}
+          state={state}
         />}
       </ProjectMenu>
-      <AnimatePresence initial={false}>
-        {expanded && rows.length > 0 ? (
-          // Level-2 block: dense rows joined by the 1px vertical
-          // guide (see .convMarker in the module CSS).
-          // Expands / collapses by height; clipped only while
-          // moving, since the guide pokes 4px above the block.
-          <motion.div
-            key="kids"
-            initial={{ height: 0, opacity: 0, overflow: "hidden" }}
-            animate={{ height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } }}
-            exit={{ height: 0, opacity: 0, overflow: "hidden" }}
-            transition={reducedMotion
-              ? { duration: 0 }
-              : { height: { duration: 0.24, ease: [0.2, 0.7, 0.2, 1] }, opacity: { duration: 0.16 } }}
-          >
-            <RowRun rows={rows} start={start} className={styles.projectKids} hasMore={footer}>
-              {footer ? (
-                <div
-                  data-project-more={id}
-                  className="flex items-center justify-between pl-[36px] pr-[8px] py-[4px] text-fs-xs text-text-muted"
-                >
-                  {remaining > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.showMore(id, hidden === 0 && unloaded > 0)}
-                      className="text-left hover:text-text-primary transition-colors cursor-pointer"
-                    >
-                      {text(`Show ${remaining} more…`, `显示其余 ${remaining} 个…`)}
-                    </button>
-                  ) : <span />}
-                  {canFold && rows.length + hidden > PROJECT_PREVIEW ? (
-                    <button
-                      type="button"
-                      onClick={() => actions.showLess(id)}
-                      className="hover:text-text-primary transition-colors cursor-pointer"
-                    >
-                      {text("Show less", "收起")}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </RowRun>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      {/* Level-2 block: dense rows joined by the 1px vertical guide (see
+          .convMarker in the module CSS). What it opens or folds moves with
+          the rest of the list (moves.tsx). */}
+      {expanded && rows.length > 0 ? (
+        <div data-flip={`in:${id}`} data-flip-wipe="">
+          {squares ? <ProjectSquares rows={rows} pending={pending} /> : <RowRun rows={rows} start={start} className={styles.projectKids} />}
+        </div>
+      ) : null}
+      {/* Beside the chats, not among them: they are uncovered down to it. */}
+      {expanded && rows.length > 0 && footer ? (
+        <div
+          data-project-more={id}
+          data-flip={`more:${id}`}
+          data-flip-wipe=""
+          className={`${styles.more} flex items-center justify-between py-[4px] text-fs-xs text-text-muted`}
+        >
+          {remaining > 0 ? (
+            <button
+              type="button"
+              onClick={() => actions.showMore(id, hidden === 0 && unloaded > 0)}
+              className="text-left hover:text-text-primary transition-colors cursor-pointer"
+            >
+              {text(`Show ${remaining} more…`, `显示其余 ${remaining} 个…`)}
+            </button>
+          ) : <span />}
+          {canFold ? (
+            <button
+              type="button"
+              onClick={() => actions.showLess(id)}
+              className="hover:text-text-primary transition-colors cursor-pointer"
+            >
+              {text("Show less", "收起")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </>
   );
 }, (a, b) => (Object.keys(b) as (keyof ProjectBodyProps)[]).every((key) => key === "start" || a[key] === b[key]));
 
 export interface ProjectGroupProps extends ProjectBodyProps {
-  /** What is above the box in the list. */
-  place: string;
   /** Px the box moved for a project being dragged. */
   offset: number;
+  /** Px the carried box moved sideways, where projects stand in columns. */
+  offsetX: number;
+  /** In columns, the edge where the carried project would land. */
+  dropSide?: "before" | "after";
   dragging: boolean;
   /** Set while a chat carried here would land in this project. */
   dropGrow: { top: number; bottom: number } | null;
+  /** The list is laid out in columns: the project is a card. */
+  wide: boolean;
+  /** The card may go undrawn while it is out of view; `height` stands for it. */
+  skip?: boolean;
 }
 
 /**
- * One project of the list: its header and chats, in a box that slides to a
- * new place when the list around it changes. The box renders when its place
- * does; what is in it, only when that changed.
+ * One project of the list: its header and chats. The box renders when its
+ * place does; what is in it, only when that changed.
  */
-const ProjectGroup = memo(function ProjectGroup({ place, offset, dragging, dropGrow, ...body }: ProjectGroupProps) {
-  const reducedMotion = useReducedMotion();
+const ProjectGroup = memo(function ProjectGroup({ offset, offsetX, dropSide, dragging, dropGrow, wide, skip, ...body }: ProjectGroupProps) {
   return (
-    <motion.div layout="position" layoutDependency={place} data-project-id={body.project.id}
-      className={`${styles.projectGroup} flex flex-col gap-px`}
-      animate={{ y: offset, scale: dragging ? 1.02 : 1 }}
-      transition={reducedMotion || dragging ? { duration: 0 } : { type: "spring", stiffness: 600, damping: 40 }}
+    <div data-project-id={body.project.id} data-flip={`project:${body.project.id}`}
+      // In a wide sidebar's columns each project is a card.
+      className={`${styles.projectGroup} flex flex-col gap-px`
+        // Every card of a wide list is in the page; one out of view costs no layout or paint.
+        // Painting is clipped to the card then, so not while a drag draws past it.
+        + (skip ? " wide:[content-visibility:auto]" : "")}
       style={{ zIndex: dragging ? 5 : undefined,
+        transform: offset || offsetX || dragging ? `translate(${offsetX}px, ${offset}px)${dragging ? " scale(1.02)" : ""}` : undefined,
+        ...(skip ? { containIntrinsicBlockSize: `${cardHeight(body)}px` } : null),
         // The drop frame (::after) reaches past the box to take in the gap the rows opened.
         ...(dropGrow ? { "--drop-grow-top": `${dropGrow.top}px`, "--drop-grow-bottom": `${dropGrow.bottom}px` } as React.CSSProperties : {}) }}
       data-dragging={dragging || undefined}
+      data-drop-side={dropSide}
       data-drop-target={dropGrow ? true : undefined}
     >
+      {wide ? <i aria-hidden="true" data-flip={`card:${body.project.id}`} data-flip-size="scale" className={styles.card} /> : null}
       <ProjectGroupBody {...body} />
-    </motion.div>
+    </div>
   );
 });
+
+/** How high a card is: its header, rows, footer and the card's own inset. It
+ *  stands for a card out of view, so it has to be right: the cards under it
+ *  would move as it comes into view. */
+const cardHeight = ({ rows, expanded, footer }: ProjectBodyProps): number =>
+  38 + (expanded && rows.length ? rows.length * 31 + (footer ? 25 : 0) : 0);
+/** About as many squares as stand side by side in a card, and the height of a line of them. */
+const SQUARES_IN_LINE = 15;
+const SQUARES_LINE_PX = 14;
+/** What a card's column reckons with. */
+const columnHeight = (item: ProjectGroupProps): number => 8 + (item.squares && item.expanded
+  ? 38 + Math.ceil((item.rows.length + (item.pending ?? 0)) / SQUARES_IN_LINE) * SQUARES_LINE_PX + 10 + (item.footer ? 25 : 0)
+  : cardHeight(item));
 
 const heightOf = ({ rows, expanded, footer }: ProjectGroupProps, metrics: Metrics): number =>
   metrics.header + (expanded && rows.length ? rows.length * (metrics.row + GAP) + (footer ? metrics.footer + GAP : 0) : 0);
@@ -208,9 +238,18 @@ const heightOf = ({ rows, expanded, footer }: ProjectGroupProps, metrics: Metric
 const shapeOf = (items: readonly ProjectGroupProps[]): string =>
   items.map(({ project, rows, expanded, footer }) => `${project.id}:${expanded ? rows.length : -1}:${footer ? 1 : 0}`).join(" ");
 
-/** The projects of one section, of which those near the view are drawn (list-window.ts). */
-export function ProjectRun({ items }: { items: readonly ProjectGroupProps[] }) {
+/** The card of the chats that are in no project here, among the projects' of its columns. */
+const LOOSE_CHATS = "chats";
+
+/** The projects of one section, of which those near the view are drawn (list-window.ts).
+ *  `name` and `filter` say which section and what of it is shown; `chats`
+ *  belong to no project here and stand before them: rows in a narrow list, in
+ *  a wide one a card at the head of the first column. */
+export function ProjectRun({ items, name, filter, chats }: {
+  items: readonly ProjectGroupProps[]; name: string; filter: string; chats?: { rows: readonly ConvSummary[]; start: number };
+}) {
   const { window: list, windowed, keep, view } = useContext(ListContext);
+  const columns = useListColumns();
   const [element, shown] = useRun(list, "data-project-id",
     () => items.filter((item, index) => item.start + index < INITIAL_ROWS).length,
     (run, metrics) => {
@@ -237,7 +276,31 @@ export function ProjectRun({ items }: { items: readonly ProjectGroupProps[] }) {
     const ids = new Set([shown.focused, ...keep.map((id) => view.groupOf(id))]);
     return items.flatMap((item, index) => (item.dragging || ids.has(item.project.id) ? [index] : []));
   };
+  const loose = chats ? (
+    <div key="chats" className={`${styles.projectGroup} ${styles.looseChats}`} data-flip="project:chats" data-loose-chats={items.length}>
+      {columns ? <i aria-hidden="true" data-flip="card:pinned" data-flip-size="scale" className={styles.card} /> : null}
+      <RowRun rows={chats.rows} start={chats.start} />
+    </div>
+  ) : null;
+  if (columns && !windowed) {
+    // Dragged wide, the sidebar lays a section's projects out in columns, each
+    // still a header over its chats and each in a column of its own choosing.
+    const byId = new Map(items.map((item) => [item.project.id, item]));
+    const stacks = projectColumns().arrange(layoutName(name, columns, filter), columns,
+      [...(chats ? [{ id: LOOSE_CHATS, height: 16 + chats.rows.length * 31, column: 0 }] : []),
+        ...items.map((item) => ({ id: item.project.id, height: columnHeight(item) }))]);
+    return (
+      <div ref={element} className="flex items-start gap-[8px]" data-project-columns="">
+        {stacks.map((ids, column) => (
+          <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">{ids.map((id) => id === LOOSE_CHATS ? loose : draw(byId.get(id)!))}</div>
+        ))}
+      </div>
+    );
+  }
   return (
+    <>
+    {loose}
+    {/* A windowed run stays one column: its undrawn stretches are measured as a single stack. */}
     <div ref={element} className="flex flex-col gap-px">
       {windowed ? drawRun(items.length, shown, kept(), (index) => draw(items[index]), (from, to) => {
         const { header, row } = shown.metrics;
@@ -257,5 +320,6 @@ export function ProjectRun({ items }: { items: readonly ProjectGroupProps[] }) {
         );
       }) : items.map(draw)}
     </div>
+    </>
   );
 }

@@ -206,5 +206,5 @@ def dispatch_models(args, parser) -> int:
             clear=bool(getattr(args, "clear", False)),
             as_json=as_json,
         )
-    parser.print_help()
+    parser.print_commands()
     return 2

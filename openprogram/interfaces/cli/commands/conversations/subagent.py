@@ -112,11 +112,12 @@ def _cmd_subagent_spawn(
     the same session. It sees only the prompt; the reply becomes an
     independent DAG tree alongside the original conversation.
     """
+    from openprogram.interfaces.server.routes.sessions import _session_meta
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import run_agent_turn
 
     db = default_db()
-    sess = db.get_session(session) if session else None
+    sess = _session_meta(db, session) if session else None
     if sess is None:
         _print({"error": f"unknown session: {session}"}, as_json=as_json)
         return 2
@@ -163,6 +164,129 @@ def _cmd_subagent_spawn(
     return 1 if result.failed else 0
 
 
+def _resolve_base_peer(
+    base_spec: int | str | None,
+    raw_tokens: list[str],
+    peers: list[dict[str, Any]],
+) -> tuple[int | None, str | None]:
+    if base_spec is None or base_spec == "":
+        return None, None
+    idx: int | None = None
+    if isinstance(base_spec, int) and not isinstance(base_spec, bool):
+        idx = base_spec
+    elif isinstance(base_spec, str) and base_spec.strip().isdigit():
+        idx = int(base_spec.strip())
+    elif isinstance(base_spec, str):
+        needle = base_spec.strip()
+        idx = next(
+            (
+                i for i, (tok, p) in enumerate(zip(raw_tokens, peers))
+                if tok == needle
+                or p["session_id"] == needle
+                or f"{p['session_id']}:{p.get('head_id') or ''}" == needle
+            ),
+            None,
+        )
+        if idx is None:
+            return None, f"--base {needle!r} does not match a peer index or peer address"
+    if idx is not None and not (0 <= idx < len(peers)):
+        return None, f"--base index {idx} out of range (0..{len(peers) - 1})"
+    return idx, None
+
+
+def run_merge_via_worker_or_local(
+    *,
+    target: str,
+    branches: list[str],
+    message: str,
+    agent_id: str = "main",
+    base_spec: int | str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Run a cross-session/branch merge via the live Worker when up, with local fallback."""
+    from openprogram.interfaces.cli.commands.conversations.sessions import (
+        _try_worker_endpoint,
+        _worker_http,
+    )
+
+    clean_branches = [str(b).strip() for b in (branches or []) if str(b or "").strip()]
+    if not clean_branches:
+        return 2, {"error": "no branches given"}
+
+    endpoint = _try_worker_endpoint()
+    if endpoint is not None:
+        code, resp = _worker_http(
+            endpoint,
+            "POST",
+            "/api/sessions/cross/merge",
+            {
+                "target": target,
+                "peers": clean_branches,
+                "message": message,
+                "agent_id": agent_id,
+                "base": base_spec,
+            },
+            timeout=600.0,
+        )
+        if code != 0 and isinstance(resp, dict):
+            if code in (400, 404):
+                return 2, {"error": str(resp.get("error") or "invalid merge arguments")}
+            if code == 409 or resp.get("failed"):
+                return 1, resp
+            return 0, resp
+
+    from openprogram.interfaces.server.routes.sessions import (
+        _session_meta,
+        resolve_cross_target,
+        resolve_session_by_id_or_title,
+    )
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.conversation.peer_agents.merge import process_merge_turn
+
+    db = default_db()
+    target_row, t_err = resolve_session_by_id_or_title(db, target, include_archived=True)
+    if t_err or target_row is None:
+        return 2, {"error": f"unknown target session: {target}"}
+    target_sid = str(target_row["id"])
+
+    peers: list[dict[str, Any]] = []
+    for token in clean_branches:
+        if ":" in token:
+            sid, head_id = token.split(":", 1)
+            if _session_meta(db, sid.strip()) is not None:
+                peers.append({"session_id": sid.strip(), "head_id": head_id.strip() or None})
+                continue
+        if _session_meta(db, token) is not None:
+            peers.append({"session_id": token, "head_id": None})
+            continue
+        p_sid, p_tip, p_err = resolve_cross_target(db, token, target_sid, allow_archived=True)
+        if p_err or not p_sid:
+            return 2, {"error": p_err or f"unknown peer branch: {token}"}
+        peers.append({"session_id": p_sid, "head_id": p_tip or None})
+
+    base_idx, base_err = _resolve_base_peer(base_spec, clean_branches, peers)
+    if base_err:
+        return 2, {"error": base_err}
+
+    result = process_merge_turn(
+        target_session_id=target_sid,
+        peers=peers,
+        message=message,
+        agent_id=agent_id,
+        base_peer=base_idx,
+    )
+    out = {
+        "session_id": target_sid,
+        "target_assistant_id": result.target_assistant_id,
+        "commit_id": result.commit_id,
+        "commit_parents": list(result.commit_parents),
+        "final_text": result.final_text,
+        "failed": result.failed,
+        "error": result.error,
+        "base_branch": result.base_peer,
+    }
+    return (1 if result.failed else 0), out
+
+
 def _cmd_subagent_merge(
     target: str,
     branches: list[str],
@@ -174,55 +298,15 @@ def _cmd_subagent_merge(
 ) -> int:
     """Merge ``branches`` onto ``target`` with the given instruction.
 
-    Each item in ``branches`` is ``sid`` (= that session's HEAD) or
-    ``sid:head_id`` (a specific branch tip — same-session or
-    cross-session). Writes a multi-parent ContextCommit on target.
-
-    ``base_branch`` (0-based index into ``branches``) optionally marks
-    one branch as the merge base — the merge agent writes its reply as
-    a continuation of that branch, with the others as supplemental
-    context. Equivalent to attach-style merging."""
-    from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.conversation.peer_agents.merge import process_merge_turn
-
-    db = default_db()
-    if db.get_session(target) is None:
-        _print({"error": f"unknown target session: {target}"}, as_json=as_json)
-        return 2
-
-    if not branches:
-        _print({"error": "no branches given"}, as_json=as_json)
-        return 2
-
-    peers: list[dict] = []
-    for s in branches:
-        s = (str(s) or "").strip()
-        if not s:
-            continue
-        if ":" in s:
-            sid, head_id = s.split(":", 1)
-            peers.append({
-                "session_id": sid.strip(),
-                "head_id": head_id.strip() or None,
-            })
-        else:
-            peers.append({"session_id": s, "head_id": None})
-
-    result = process_merge_turn(
-        target_session_id=target,
-        peers=peers,
+    Routes through the live Worker when running so open Desktop App windows
+    update immediately, falling back to local ``process_merge_turn`` when
+    the Worker is stopped."""
+    code, out = run_merge_via_worker_or_local(
+        target=target,
+        branches=branches,
         message=message,
         agent_id=agent_id,
-        base_peer=base_branch,
+        base_spec=base_branch,
     )
-    out = {
-        "target_assistant_id": result.target_assistant_id,
-        "commit_id": result.commit_id,
-        "commit_parents": list(result.commit_parents),
-        "final_text": result.final_text,
-        "failed": result.failed,
-        "error": result.error,
-        "base_branch": result.base_peer,
-    }
     _print(out, as_json=as_json)
-    return 1 if result.failed else 0
+    return code

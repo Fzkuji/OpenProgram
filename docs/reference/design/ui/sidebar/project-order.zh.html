@@ -8,7 +8,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">置顶</th><td>项目列表上方单独的顶层列表，标题样式和缩进相同，折叠状态独立。每个项目只出现一次。默认的用户目录项目一开始就置顶，让人知道不在项目里开的对话存在哪里；取消后保持取消。为空时省略。</td></tr>
+<tr><th scope="row">置顶</th><td>和电脑一样的一个分组，任何宽度下都在最上面，依次放会话、项目和整台电脑。置顶的会话仍显示自己状态的标记。置顶的东西只出现在这里。它单独折叠，为空时省略。默认的用户目录项目一开始就置顶，让人知道不在项目里开的对话存在哪里；取消后保持取消。</td></tr>
+<tr><th scope="row">置顶存在哪里</th><td>会话的置顶随会话保存，所有窗口一致。项目和电脑的置顶存在这个浏览器的列表视图里（<code translate="no">pinnedProjects</code>、<code translate="no">pinnedMachines</code>）</td></tr>
 <tr><th scope="row">项目</th><td>标题即使为空也保留，用于过滤。自定义分区是平级列表，为空时仍可管理。</td></tr>
 <tr><th scope="row">项目排序</th><td>最近活动（最新会话）、最早活动、字母顺序，拖动后为手动。与会话排序相互独立。</td></tr>
 <tr><th scope="row">会话排序</th><td>明确的升序或降序</td></tr>
@@ -24,7 +25,7 @@
 <h2>拖动</h2>
 <dl class="pairs">
 <dt>开始</dt><dd>指针捕获和 6px 移动阈值，无额外依赖</dd>
-<dt>动效</dt><dd>分组纵向跟随指针，相邻分组用收藏程序的弹簧移动（stiffness 600、damping 40）。没有插入线或名称预览。减少动态时去掉弹簧。</dd>
+<dt>动效</dt><dd>分组纵向跟随指针，相邻分组用弹簧移动（stiffness 600、damping 40）。没有插入线或名称预览。减少动态时去掉弹簧。</dd>
 <dt>放下</dt><dd>保存顺序并切到手动排序；分区和置顶位置随目标变化。会话随项目移动。</dd>
 <dt>取消</dt><dd>按 Escape 或放到列表外不做改变</dd>
 <dt>键盘</dt><dd><code translate="no">Alt+ArrowUp</code> 和 <code translate="no">Alt+ArrowDown</code> 保持焦点并播报结果</dd>
@@ -35,7 +36,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">置顶、取消置顶</th><td>只在这里；行上没有置顶按钮</td></tr>
+<tr><th scope="row">置顶、取消置顶</th><td>只在这里，会话和电脑的菜单里也有同一项；行上没有置顶按钮</td></tr>
 <tr><th scope="row">编辑</th><td>名称、纯文本图标或 emoji、描述、源文件夹。与项目设置共用一个编辑器。</td></tr>
 <tr><th scope="row">分区</th><td>本地视图偏好。删除分区后其项目回到默认分区。</td></tr>
 <tr><th scope="row">在文件管理器中显示</th><td>平台文件管理器操作</td></tr>

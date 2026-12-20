@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HTMLAttributes } from "react";
-import { projectPlaces } from "./undrawn";
+import { inColumns, projectPlaces } from "./undrawn";
+import { viewBottom } from "../view-bottom";
 
 type Drop = { id: string; side: "before" | "after" };
-type Slot = { id: string; top: number; height: number; center: number };
+type Slot = { id: string; left: number; right: number; top: number; height: number; center: number };
 type Drag = {
   id: string; pointerId: number; element: HTMLElement;
   startX: number; startY: number; x: number; y: number; active: boolean;
   scroller: HTMLElement; scrollTop: number; slots: Slot[];
+  /** The projects stand side by side: the pointer picks a column first. */
+  columns: boolean;
 };
 
 /** Pointer capture keeps project ordering independent of the OS drag session. */
@@ -26,10 +29,13 @@ export function useProjectDrag(
 
   function dropAt(drag: Drag): Drop | null {
     const rect = drag.scroller.getBoundingClientRect();
-    if (drag.x < rect.left || drag.x > rect.right || drag.y < rect.top || drag.y > rect.bottom) return null;
+    if (drag.x < rect.left || drag.x > rect.right || drag.y < rect.top || drag.y > viewBottom(drag.scroller)) return null;
     // Use the original layout so animated neighbors never change the hit test.
     const y = drag.y + drag.scroller.scrollTop - drag.scrollTop;
-    const slot = drag.slots.find((item, index) => y < (drag.slots[index + 1]?.top ?? Infinity));
+    const slots = drag.columns
+      ? drag.slots.filter(({ left, right }) => drag.x >= left - 4 && drag.x <= right + 4).sort((a, b) => a.top - b.top)
+      : drag.slots;
+    const slot = slots.find((item, index) => y < (slots[index + 1]?.top ?? Infinity));
     if (!slot || slot.id === drag.id) return null;
     return { id: slot.id, side: y < slot.center ? "before" : "after" };
   }
@@ -69,7 +75,7 @@ export function useProjectDrag(
     if (!scroller) return;
     const rect = scroller.getBoundingClientRect();
     if (drag.x >= rect.left && drag.x <= rect.right) {
-      const delta = drag.y < rect.top + 28 ? -8 : drag.y > rect.bottom - 28 ? 8 : 0;
+      const delta = drag.y < rect.top + 28 ? -8 : drag.y > viewBottom(scroller) - 28 ? 8 : 0;
       if (delta) {
         const previous = scroller.scrollTop;
         scroller.scrollTop += delta;
@@ -93,9 +99,9 @@ export function useProjectDrag(
         const sidebar = element.closest<HTMLElement>("#sidebar");
         const scroller = element.closest<HTMLElement>(".overflow-y-auto");
         if (!sidebar || !scroller) return;
-        const slots = projectPlaces(sidebar).map(({ id: project, top, height, header }) =>
-          ({ id: project, top, height, center: top + header / 2 }));
-        current.current = { id, element, pointerId: event.pointerId, scroller, scrollTop: scroller.scrollTop, slots,
+        const slots = projectPlaces(sidebar).map(({ id: project, left, right, top, height, header }) =>
+          ({ id: project, left, right, top, height, center: top + header / 2 }));
+        current.current = { id, element, pointerId: event.pointerId, scroller, scrollTop: scroller.scrollTop, slots, columns: inColumns(slots),
           startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false };
         event.currentTarget.setPointerCapture(event.pointerId);
       },
@@ -134,7 +140,8 @@ export function useProjectDrag(
     const drag = current.current;
     if (!drag?.active) return 0;
     if (id === drag.id) return drag.y - drag.startY + drag.scroller.scrollTop - drag.scrollTop;
-    if (!projectDrop) return 0;
+    // In columns the others stay put and a line marks the place (projectDropSide).
+    if (!projectDrop || drag.columns) return 0;
     const source = drag.slots.findIndex(slot => slot.id === drag.id);
     const target = drag.slots.findIndex(slot => slot.id === projectDrop.id);
     const index = drag.slots.findIndex(slot => slot.id === id);
@@ -147,5 +154,14 @@ export function useProjectDrag(
     if (destination <= index && index < source) return distance;
     return 0;
   }
-  return { draggingProject, projectDrop, projectOffset, headerProps };
+  /** How far the carried project moved sideways: only in columns. */
+  function projectOffsetX(id: string): number {
+    const drag = current.current;
+    return drag?.active && drag.columns && id === drag.id ? drag.x - drag.startX : 0;
+  }
+  /** In columns, the edge of this project where the carried one would land. */
+  function projectDropSide(id: string): Drop["side"] | undefined {
+    return current.current?.columns && projectDrop?.id === id ? projectDrop.side : undefined;
+  }
+  return { draggingProject, projectDrop, projectOffset, projectOffsetX, projectDropSide, headerProps };
 }

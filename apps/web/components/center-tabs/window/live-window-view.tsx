@@ -10,13 +10,13 @@
  *  view shows its live picture fitted whole and, where the platform allows,
  *  forwards input scaled to the window. Several views may show one window. */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import {
   attachWindow, detachWindow, embedHost, fittedFrame, fittedPoint, followWindow, frameCoalesced, heldModifiers,
-  hostRect, inputQueue, layoutWindow, registerEmbedded, watchPlacement, windowPoint, windowState, wheelPixels,
-  UNFOLLOWED_LOOK_MS, type EmbedHost, type EmbedMode, type PanelRect,
+  holdShortcutCapture, hostRect, inputQueue, layoutWindow, registerEmbedded, watchPlacement, windowPoint, windowState,
+  wheelPixels, UNFOLLOWED_LOOK_MS, type EmbedHost, type EmbedMode, type PanelRect,
 } from "@/lib/desktop/embedded-window/embedded-window";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -27,10 +27,18 @@ export type LiveWindowProblem =
   /** The window's id now names another application's window (a restored tab). */
   | { kind: "replaced" };
 
+function nextHolderId(place: boolean): string {
+  const uid = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${place ? "tab" : "view"}:${uid}`;
+}
+
 export function LiveWindowView({
   windowId,
   app,
   place,
+  active = true,
   className,
   onTitle,
   onProblem,
@@ -38,17 +46,22 @@ export function LiveWindowView({
   windowId: number;
   app?: string;
   place: boolean;
+  active?: boolean;
   className?: string;
   onTitle?: (title: string) => void;
   onProblem: (problem: LiveWindowProblem) => void;
 }) {
   const { text } = useTranslation();
-  const holder = `${place ? "tab" : "view"}:${useId()}`;
+  const holderRef = useRef<string>("");
+  if (!holderRef.current) holderRef.current = nextHolderId(place);
+  const holder = holderRef.current;
   const boxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const typingRef = useRef<HTMLTextAreaElement>(null);
   const hostRef = useRef<EmbedHost | null>(null);
   const queueRef = useRef<ReturnType<typeof inputQueue> | null>(null);
+  const pressedKeysRef = useRef<Map<string, string>>(new Map());
+  const releaseShortcutsRef = useRef<(() => void) | null>(null);
   const titleRef = useRef(onTitle);
   const problemRef = useRef(onProblem);
   titleRef.current = onTitle;
@@ -59,6 +72,31 @@ export function LiveWindowView({
   const [frame, setFrame] = useState<[number, number, number, number] | null>(null);
   const [box, setBox] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [notice, setNotice] = useState("");
+
+  const send = useCallback((event: Record<string, unknown>) => {
+    queueRef.current?.push(event);
+  }, []);
+
+  const setShortcutCapture = useCallback((capturing: boolean) => {
+    if (capturing) {
+      if (!releaseShortcutsRef.current) releaseShortcutsRef.current = holdShortcutCapture();
+      return;
+    }
+    const release = releaseShortcutsRef.current;
+    releaseShortcutsRef.current = null;
+    release?.();
+  }, []);
+
+  const releaseFocusState = useCallback(() => {
+    setShortcutCapture(false);
+    if (pressedKeysRef.current.size > 0) {
+      const held = [...pressedKeysRef.current.entries()];
+      pressedKeysRef.current.clear();
+      for (const [code, key] of held) {
+        send({ type: "key", code, key, down: false, mods: [] });
+      }
+    }
+  }, [send, setShortcutCapture]);
 
   const measure = useCallback((): { rect: PanelRect; visible: boolean } => {
     const el = boxRef.current;
@@ -148,6 +186,7 @@ export function LiveWindowView({
       if (!host) return;
       if (busy) { again = true; return; }
       const { rect, visible } = measure();
+      if (!visible) releaseFocusState();
       const target = hostRect(host, rect);
       const forced = force;
       force = false;
@@ -175,7 +214,7 @@ export function LiveWindowView({
         if (!next.open) problemRef.current({ kind: "closed" });
         else {
           if (next.title) titleRef.current?.(next.title);
-          if (!place && next.frame) setFrame(next.frame);
+          if (next.frame) setFrame(next.frame);
           recapture();
         }
       } catch {
@@ -260,6 +299,7 @@ export function LiveWindowView({
 
     return () => {
       disposed = true;
+      releaseFocusState();
       stops.forEach((stop) => stop());
       if (retryTimer) clearTimeout(retryTimer);
       queue.dispose();
@@ -268,24 +308,30 @@ export function LiveWindowView({
       unregister?.();
       void detachWindow(windowId, holder).catch(() => {});
     };
-  }, [app, holder, measure, place, text, windowId]);
+  }, [app, holder, measure, place, releaseFocusState, text, windowId]);
 
   const zoom = hostRef.current?.zoom || 1;
-  const fit = !place && frame ? fittedFrame(box, frame) : null;
-  const local = (event: { clientX: number; clientY: number }) => {
+  const fit = useMemo(() => (!place && frame ? fittedFrame(box, frame) : null), [box, frame, place]);
+  const local = useCallback((event: { clientX: number; clientY: number }) => {
     const area = boxRef.current?.getBoundingClientRect();
     const host = hostRef.current;
     if (!area || !host) return null;
     const x = event.clientX - area.left;
     const y = event.clientY - area.top;
     if (!place) return fit ? fittedPoint(fit, x, y) : null;
-    return windowPoint(host, x, y);
-  };
-  const send = (event: Record<string, unknown>) => queueRef.current?.push(event);
+    return windowPoint(host, x, y, frame);
+  }, [fit, frame, place]);
 
   // Pointer, wheel and keys go to the window wherever the view forwards them;
   // a placed native child window takes them itself.
   const forward = live && input;
+  useEffect(() => {
+    if (!active || !forward) {
+      typingRef.current?.blur();
+      releaseFocusState();
+    }
+  }, [active, forward, releaseFocusState]);
+
   useEffect(() => {
     const el = boxRef.current;
     if (!el || !forward) return;
@@ -299,7 +345,7 @@ export function LiveWindowView({
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  });
+  }, [fit, forward, local, send]);
 
   const showPicture = !place || mode === "stream";
   const pictureStyle: React.CSSProperties = fit
@@ -358,12 +404,14 @@ export function LiveWindowView({
             event.preventDefault();
             // The App's own shortcuts stay out of the way while typing into the window.
             event.stopPropagation();
+            if (event.code) pressedKeysRef.current.set(event.code, event.key);
             send({ type: "key", code: event.code, key: event.key, down: true, mods: heldModifiers(event) });
           }}
           onKeyUp={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             event.stopPropagation();
+            if (event.code) pressedKeysRef.current.delete(event.code);
             send({ type: "key", code: event.code, key: event.key, down: false, mods: heldModifiers(event) });
           }}
           onCompositionEnd={(event) => {
@@ -378,7 +426,13 @@ export function LiveWindowView({
             event.currentTarget.value = "";
             if (value) send({ type: "text", text: value });
           }}
-          onFocus={() => send({ type: "focus" })}
+          onFocus={() => {
+            setShortcutCapture(true);
+            send({ type: "focus" });
+          }}
+          onBlur={() => {
+            releaseFocusState();
+          }}
         />
       )}
       {notice && live && (

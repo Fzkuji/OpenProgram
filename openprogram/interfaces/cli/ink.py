@@ -104,8 +104,9 @@ def packaged_tui() -> tuple[Path, Path] | None:
 def _resolve_cli_entry() -> Path:
     """Return path to the built Ink TUI bundle, building it if needed.
 
-    Fast path: ``apps/cli/dist/index.js`` already exists → return immediately
-    (one stat call). Cold path (first run on a fresh clone, any platform):
+    Fast path: ``apps/cli/dist/index.js`` is newer than its source → return it.
+    Older than its source (a pull, an edit) → compile it again first, which
+    takes under a second. Cold path (first run on a fresh clone, any platform):
     transparently verify root workspace dependencies and build ``apps/cli/`` and
     return the new bundle. Progress is streamed to the user's saved tty
     so they see it even after the TUI startup stdio redirect.
@@ -136,6 +137,8 @@ def _resolve_cli_entry() -> Path:
     cli_dir = project_root / "apps" / "cli"
     candidate = cli_dir / "dist" / "index.js"
     if candidate.exists():
+        if _bundle_is_stale(cli_dir, candidate):
+            _refresh_ink_bundle(cli_dir)
         return candidate
 
     if not cli_dir.exists():
@@ -156,6 +159,28 @@ def _resolve_cli_entry() -> Path:
             "Inspect the npm output above and re-run."
         )
     return candidate
+
+
+def _bundle_is_stale(cli_dir: Path, bundle: Path) -> bool:
+    built = bundle.stat().st_mtime
+    return any(
+        (Path(folder) / name).stat().st_mtime > built
+        for folder, _dirs, names in os.walk(cli_dir / "src") for name in names
+    )
+
+
+def _refresh_ink_bundle(cli_dir: Path) -> None:
+    """Compile a checkout's changed TUI source; the old bundle stays if that fails."""
+    npm = shutil.which("npm")
+    if npm is None:
+        return
+    done = subprocess.run(
+        node_tool_cmd([npm, "run", "build", "--workspace", "apps/cli"]),
+        cwd=str(cli_dir.parents[1]), capture_output=True, text=True, errors="replace",
+    )
+    if done.returncode != 0:
+        _tty_write("openprogram: the terminal UI's source changed but did not build; "
+                   f"starting the previous build.\n{done.stderr.strip()[-800:]}\n")
 
 
 def _build_ink_bundle(cli_dir: Path, expected_bundle: Path) -> None:

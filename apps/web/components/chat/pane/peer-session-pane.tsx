@@ -287,7 +287,7 @@ export const PeerSessionPane = memo(function PeerSessionPane({
             />
           ) : null}
           {showSkeleton ? (
-            <TranscriptSkeleton />
+            <TranscriptSkeleton sessionId={sessionId} />
           ) : ids.length === 0 ? (
             <div
               style={{

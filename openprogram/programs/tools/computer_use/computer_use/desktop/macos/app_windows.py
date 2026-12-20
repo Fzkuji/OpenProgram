@@ -1,11 +1,14 @@
 """An application's windows: picking one, windows on other Spaces, and the system file dialogs."""
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 from ..cross_platform.base import ComputerUseError, Report, check_cancelled as _check_cancelled
 from ..cross_platform.tree import role_name
@@ -19,11 +22,25 @@ from . import skylight
 class AppWindows:
     """Which window of an application a call means, and the file dialogs that belong to it."""
 
+    def _is_system_overlay_chrome(self, window) -> bool:
+        """ScreenCaptureKit attaches a tiny non-modal AXDialog badge (e.g. 52x20
+        ``WindowSharingSessionButton``) to a captured app's ``AXWindows``. It is
+        OS indicator chrome, never an application window or dialog."""
+        if str(self._attr(window, "AXSubrole") or "") not in _DIALOG_SUBROLES:
+            return False
+        if self._attr(window, "AXModal") is True:
+            return False
+        if self._panel_element(window):
+            return False
+        frame = self._frame(window)
+        return frame is not None and (frame[2] < 80 or frame[3] < 60)
+
     def _windows(self, root) -> list[Any]:
         # Some apps (QuickTime Player with no document open) list the
         # application element itself among their windows.
         windows = [w for w in self._attr(root, "AXWindows") or []
-                   if w != root and self._attr(w, "AXRole") == "AXWindow"]
+                   if w != root and self._attr(w, "AXRole") == "AXWindow"
+                   and not self._is_system_overlay_chrome(w)]
         windows += self._other_space_windows(root, windows)
         return windows + self._service_panel_windows(root, windows)
 
@@ -182,15 +199,30 @@ class AppWindows:
         # out-of-process file dialog leaves its document window focused.
         for window in windows:
             if self._window_key(window) not in previous.window_keys and (
-                    str(self._attr(window, "AXSubrole") or "") in _DIALOG_SUBROLES or self._file_panel(window)):
+                    str(self._attr(window, "AXSubrole") or "") in _DIALOG_SUBROLES
+                    or self._file_panel(window, previous.pid)):
                 return window
         return None
 
-    def _panel_element(self, element) -> bool:
+    def _panel_element(self, element, pid: int | None = None) -> bool:
         """Whether ``element`` is itself the system Open or Save dialog."""
         if str(self._attr(element, "AXIdentifier") or "") in _FILE_PANELS:
             return True
-        live = [p for panels in self.__dict__.get("_live_panels", {}).values() for p in panels]
+        panels_by_pid = self.__dict__.get("_live_panels", {})
+        if not panels_by_pid:
+            return False
+        if pid is None and frameworks._Frameworks._loaded is not None:
+            try:
+                _, ax, _, _ = frameworks._frameworks_cached()
+                code, elem_pid = ax.AXUIElementGetPid(element, None)
+                if code == 0 and elem_pid and not self._is_panel_service(int(elem_pid)):
+                    pid = int(elem_pid)
+            except Exception:
+                _log.debug("resolving panel element pid failed", exc_info=True)
+        if pid is not None:
+            live = list(panels_by_pid.get(int(pid)) or ())
+        else:
+            live = [p for panels in panels_by_pid.values() for p in panels]
         if not live:
             return False
         wid = self._ax_window_id(element)
@@ -199,18 +231,18 @@ class AppWindows:
         frame = self._frame(element)
         return frame is not None and any(_same_frame(frame, bounds) for _, bounds in live)
 
-    def _file_panel(self, window) -> bool:
+    def _file_panel(self, window, pid: int | None = None) -> bool:
         """Whether ``window`` is the system Open or Save dialog, or holds one as a sheet or child window."""
-        return self._panel_in(window) is not None
+        return self._panel_in(window, pid) is not None
 
-    def _panel_in(self, window):
+    def _panel_in(self, window, pid: int | None = None):
         """The file dialog ``window`` is or holds (as a sheet or child window), else None."""
         if window is None:
             return None
-        if self._panel_element(window):
+        if self._panel_element(window, pid):
             return window
         for child in self._attr(window, "AXChildren") or []:
-            if self._attr(child, "AXRole") in ("AXSheet", "AXWindow") and self._panel_element(child):
+            if self._attr(child, "AXRole") in ("AXSheet", "AXWindow") and self._panel_element(child, pid):
                 return child
         return None
 
@@ -218,23 +250,33 @@ class AppWindows:
         """The app's open file dialog, True when one is on screen that Accessibility does not reach, else None."""
         _, ax, _, _ = frameworks._frameworks()
         for window in self._windows(ax.AXUIElementCreateApplication(pid)):
-            panel = self._panel_in(window)
+            panel = self._panel_in(window, pid)
             if panel is not None:
                 return panel
         return True if self.__dict__.get("_live_panels", {}).get(pid) else None
+
+    def _has_file_panel(self, pid: int) -> bool:
+        """Whether ``pid`` currently shows a system file dialog (sheet, modal window, or out-of-process panel)."""
+        _, ax, _, _ = frameworks._frameworks()
+        root = ax.AXUIElementCreateApplication(pid)
+        return bool(
+            self._file_panel(self._attr(root, "AXFocusedWindow"), pid)
+            or any(self._panel_element(w, pid) for w in self._windows(root))
+            or self.__dict__.get("_live_panels", {}).get(pid)
+        )
 
     def _refuse_file_panel(self, app, pid: int) -> None:
         """Keys posted to the app are dropped while its file dialog is open; say so instead of sending them.
 
         That is a dialog in or over the focused window, or one standing as a
         window of its own (app-modal); a sheet on another document window
-        leaves keys to the focused one alone.
+        leaves keys to the focused one alone. Skipped while the window is
+        intentionally in the foreground for a single keyboard step.
         """
-        _, ax, _, _ = frameworks._frameworks()
-        root = ax.AXUIElementCreateApplication(pid)
-        if (self._file_panel(self._attr(root, "AXFocusedWindow"))
-                or any(self._panel_element(w) for w in self._windows(root))
-                or self.__dict__.get("_live_panels", {}).get(pid)):
+        in_foreground = getattr(self, "_in_foreground_delivery", None)
+        if callable(in_foreground) and in_foreground(pid):
+            return
+        if self._has_file_panel(pid):
             raise ComputerUseError(
                 f"{app.localizedName()} has the system file dialog open, and macOS does not deliver keys sent in "
                 "the background to it, nor to the window under it. To open a file, call open_file(app, path) with "

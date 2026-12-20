@@ -23,13 +23,47 @@ const OVERLAY_TITLE = "OpenProgram agent overlay";
 // Room around the window for the glow (window_watch.GLOW_MARGIN).
 const MARGIN = 32;
 const FADE_MS = 360;
+const MAX_ENDED_SESSIONS = 256;
+const COMPANION_STATES = new Set(["idle", "listening", "thinking", "working", "confirming", "paused", "error", "stopped"]);
 
 function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path, setTimeout, clearTimeout }) {
   const overlays = new Map();
+  const endedSessions = new Set();
   const seen = [];
+
+  function markSessionEnded(sessionId) {
+    endedSessions.delete(sessionId);
+    endedSessions.add(sessionId);
+    while (endedSessions.size > MAX_ENDED_SESSIONS) {
+      const oldest = endedSessions.values().next().value;
+      if (oldest === undefined) break;
+      endedSessions.delete(oldest);
+    }
+  }
 
   const finite = (value) => typeof value === "number" && Number.isFinite(value);
   const rect = (value) => Array.isArray(value) && value.length === 4 && value.every(finite) ? value : null;
+  const sanitizeAnnotations = (raw, bounds) => {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw.slice(0, 12)) {
+      if (!item || typeof item !== "object") continue;
+      if (!finite(item.x) || !finite(item.y)) continue;
+      const width = finite(item.width) && item.width >= 0 ? item.width : 0;
+      const height = finite(item.height) && item.height >= 0 ? item.height : 0;
+      const kind = item.kind === "box" && width > 0 && height > 0 ? "box" : "pin";
+      out.push({
+        id: typeof item.id === "string" && item.id ? item.id.slice(0, 40) : `ann_${out.length}`,
+        x: item.x - bounds.x,
+        y: item.y - bounds.y,
+        width,
+        height,
+        label: typeof item.label === "string" ? item.label.slice(0, 160) : "",
+        kind,
+      });
+    }
+    return out;
+  };
 
   function overlaySender(event) {
     for (const entry of overlays.values()) {
@@ -66,7 +100,7 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     // The page sets its own title; keep the one the worker looks for.
     win.on?.("page-title-updated", (event) => event.preventDefault());
     const entry = { sessionId, win, ready: false, frame: null, bounds: null, place: null, cursor: null, closing: null,
-      floating: false };
+      floating: false, ended: false };
     win.on("closed", () => {
       if (overlays.get(sessionId) === entry) overlays.delete(sessionId);
     });
@@ -111,19 +145,22 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
 
   /** Put the overlay right above the controlled window in the stack. */
   function orderAbove(entry, windowId) {
+    const canOrder = Number.isInteger(windowId) && windowId > 0 && typeof entry.win.moveAbove === "function";
+    if (entry.floating && canOrder) {
+      try { entry.win.setAlwaysOnTop(false); } catch { /* gone */ }
+      entry.floating = false;
+    }
     let placed = false;
-    if (Number.isInteger(windowId) && windowId > 0 && typeof entry.win.moveAbove === "function") {
+    if (canOrder) {
       try {
         entry.win.moveAbove(`window:${windowId}:0`);
         placed = true;
       } catch { /* not a window the server can order against */ }
     }
-    if (placed === !entry.floating) return;
-    entry.floating = !placed;
-    try {
-      if (entry.floating) entry.win.setAlwaysOnTop(true, "floating");
-      else entry.win.setAlwaysOnTop(false);
-    } catch { /* gone */ }
+    if (!placed && !entry.floating) {
+      entry.floating = true;
+      try { entry.win.setAlwaysOnTop(true, "floating"); } catch { /* gone */ }
+    }
   }
 
   /** A report of the controlled window's place, or of the end of control. */
@@ -131,17 +168,26 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     if (!data || typeof data !== "object" || typeof data.session_id !== "string" || !data.session_id) return false;
     let entry = overlays.get(data.session_id);
     if (data.active !== true) {
-      if (entry) close(entry);
+      markSessionEnded(data.session_id);
+      if (entry) {
+        entry.ended = true;
+        close(entry);
+      }
       return true;
     }
+    endedSessions.delete(data.session_id);
     const frame = rect(data.frame);
     if (!frame || frame[2] < 1 || frame[3] < 1) {
       // Minimized or on another Space: nothing to draw over until it is back.
       if (entry?.win && !entry.win.isDestroyed?.()) entry.win.hide();
-      if (entry) entry.frame = null;
+      if (entry) {
+        entry.ended = false;
+        entry.frame = null;
+      }
       return true;
     }
     entry = entry ? reopen(entry) : create(data.session_id);
+    entry.ended = false;
     const [x, y, w, h] = frame;
     const bounds = { x: Math.round(x - MARGIN), y: Math.round(y - MARGIN), width: Math.round(w + 2 * MARGIN), height: Math.round(h + 2 * MARGIN) };
     const moved = !entry.bounds || ["x", "y", "width", "height"].some((key) => entry.bounds[key] !== bounds[key]);
@@ -152,6 +198,10 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     entry.frame = frame;
     const buttons = rect(data.buttons);
     const occluders = Array.isArray(data.occluders) ? data.occluders.map(rect).filter(Boolean).slice(0, 32) : [];
+    const annotations = Array.isArray(data.annotations) ? sanitizeAnnotations(data.annotations, bounds) : undefined;
+    const companionState = typeof data.companionState === "string" && COMPANION_STATES.has(data.companionState)
+      ? data.companionState
+      : undefined;
     entry.place = {
       margin: MARGIN,
       width: bounds.width,
@@ -159,6 +209,9 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
       appName: typeof data.app_name === "string" ? data.app_name.slice(0, 120) : "",
       buttons: buttons ? [buttons[0] + MARGIN, buttons[1] + MARGIN, buttons[2], buttons[3]] : null,
       occluders: occluders.map(([ox, oy, ow, oh]) => [ox - bounds.x, oy - bounds.y, ow, oh]),
+      ...(typeof data.glow === "boolean" ? { glow: data.glow } : {}),
+      ...(annotations !== undefined ? { annotations } : {}),
+      ...(companionState !== undefined ? { companionState } : {}),
     };
     if (entry.cursor && entry.cursor.screen) {
       entry.cursor = { ...entry.cursor, x: entry.cursor.screen.x - x, y: entry.cursor.screen.y - y, screen: null };
@@ -177,13 +230,13 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     if (!cue || typeof cue !== "object" || typeof cue.session_id !== "string" || !cue.session_id) return false;
     const { x, y, sequence, at } = cue;
     if (![x, y, sequence, at].every(finite)) return false;
+    let entry = overlays.get(cue.session_id);
+    if (endedSessions.has(cue.session_id) || (entry && (entry.closing || entry.ended))) return false;
     const key = `${cue.session_id}:${sequence}:${at}`;
     if (seen.includes(key)) return false;
     seen.push(key);
     if (seen.length > 64) seen.shift();
-    let entry = overlays.get(cue.session_id);
     if (!entry) entry = create(cue.session_id);
-    reopen(entry);
     const action = typeof cue.action === "string" ? cue.action.slice(0, 40) : "";
     // Kept relative to the window, so the cursor moves with it.
     entry.cursor = entry.frame
@@ -193,7 +246,16 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     return true;
   }
 
-  return { showControl, showAction, markReady, overlaySender, OVERLAY_TITLE, MARGIN };
+  function closeAll() {
+    endedSessions.clear();
+    for (const entry of [...overlays.values()]) {
+      if (entry.closing) clearTimeout(entry.closing);
+      overlays.delete(entry.sessionId);
+      try { entry.win.destroy(); } catch { /* gone */ }
+    }
+  }
+
+  return { showControl, showAction, markReady, overlaySender, closeAll, OVERLAY_TITLE, MARGIN };
 }
 
 module.exports = { createAgentControl, OVERLAY_TITLE, MARGIN };

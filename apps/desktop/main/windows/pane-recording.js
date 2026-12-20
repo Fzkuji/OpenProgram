@@ -13,12 +13,28 @@
 const ARM_MS = 5000;
 const ID = /^[0-9a-f]{8,32}$/;
 
-function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage }) {
+function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage, uiOrigin }) {
   const armed = new Map();   // "process:routing" of a main frame -> timer
   const files = new Map();   // "webContents:id" -> { stream, target, part, bytes, failed }
 
   const frameKey = (frame) => (frame ? `${frame.processId}:${frame.routingId}` : "");
   const fileKey = (sender, id) => `${sender.id}:${id}`;
+
+  function trustedRecordingSender(event) {
+    const sender = event?.sender;
+    if (!sender || !ownsPage(event)) return false;
+    if (!event.senderFrame || event.senderFrame !== sender.mainFrame) return false;
+    const senderUrl = event.senderFrame.url || sender.getURL?.() || "";
+    if (uiOrigin || senderUrl) {
+      if (!uiOrigin || !senderUrl) return false;
+      try {
+        if (new URL(senderUrl).origin !== uiOrigin) return false;
+      } catch (_error) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   session.setDisplayMediaRequestHandler((request, callback) => {
     const key = frameKey(request.frame);
@@ -90,7 +106,7 @@ function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage }) 
   }
 
   ipcMain.handle("pane-recording:arm", (event) => {
-    if (!ownsPage(event) || event.senderFrame !== event.sender.mainFrame) return false;
+    if (!trustedRecordingSender(event)) return false;
     const key = frameKey(event.senderFrame);
     clearTimeout(armed.get(key));
     armed.set(key, setTimeout(() => armed.delete(key), ARM_MS));
@@ -98,7 +114,7 @@ function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage }) 
   });
 
   ipcMain.handle("pane-recording:open", (event, id, value) => {
-    if (!ownsPage(event) || !ID.test(String(id))) return false;
+    if (!trustedRecordingSender(event) || !ID.test(String(id))) return false;
     const target = allowedTarget(value);
     const key = fileKey(event.sender, id);
     if (!target || files.has(key)) return false;
@@ -117,6 +133,7 @@ function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage }) 
   });
 
   ipcMain.handle("pane-recording:write", (event, id, chunk) => {
+    if (!trustedRecordingSender(event)) return false;
     const file = files.get(fileKey(event.sender, id));
     if (!file || file.failed) return false;
     const data = chunk instanceof ArrayBuffer ? Buffer.from(chunk) : ArrayBuffer.isView(chunk)
@@ -126,8 +143,10 @@ function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage }) 
     return new Promise((resolve) => file.stream.write(data, (error) => resolve(!error)));
   });
 
-  ipcMain.handle("pane-recording:close", (event, id, discard) =>
-    finish(fileKey(event.sender, id), discard === true));
+  ipcMain.handle("pane-recording:close", (event, id, discard) => {
+    if (!trustedRecordingSender(event)) return Promise.resolve(null);
+    return finish(fileKey(event.sender, id), discard === true);
+  });
 
   return { allowedTarget };
 }

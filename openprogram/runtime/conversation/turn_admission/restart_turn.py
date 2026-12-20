@@ -105,18 +105,50 @@ def start_recovery_turn(store, execution, event):
             recovery_from=(current.execution_id, current.status_version),
         )
 
+    owner_msg_id = request["user_msg_id"]
+
     def activate():
-        latest = store.get_execution(admission.execution_id)
-        if latest.status is not ExecutionStatus.QUEUED or latest.current_attempt_id:
+        from openprogram.runtime.conversation.run_control import is_worker_stopping, run_slot
+
+        def queued() -> bool:
+            latest = store.get_execution(admission.execution_id)
+            return (
+                latest is not None
+                and latest.status is ExecutionStatus.QUEUED
+                and not latest.current_attempt_id
+            )
+
+        if not queued():
             return  # Startup's checkpoint consumer owns already recovered admissions.
+        if not run_slot.hold_admitted(
+            execution.session_id,
+            owner_msg_id,
+            execution_id=admission.execution_id,
+            status_version=getattr(admission, "status_version", 0),
+            branch_id=branch_id,
+            runner=threading.current_thread(),
+            still_wanted=lambda: not is_worker_stopping() and queued(),
+        ):
+            return
         try:
             asyncio.run(adapter.activate(admission))
         except Exception:
             # A concurrent activation/CAS must never fail the winning owner.
             latest = store.get_execution(admission.execution_id)
-            if latest.status is ExecutionStatus.QUEUED and latest.current_attempt_id is None:
+            if latest is not None and latest.status is ExecutionStatus.QUEUED and latest.current_attempt_id is None:
                 adapter.fail_admission(admission, reason_code="restart_activation_failed")
                 restart.not_continued(store, latest)
             return
-    threading.Thread(target=activate, name="chat-restart", daemon=True).start()
+        finally:
+            run_slot.finish(execution.session_id, owner_msg_id, execution_id=admission.execution_id)
+            run_slot.release(execution.session_id, owner_msg_id)
+
+    try:
+        threading.Thread(target=activate, name="chat-restart", daemon=True).start()
+    except Exception:
+        adapter.fail_admission(admission, reason_code="restart_activation_failed")
+        latest = store.get_execution(admission.execution_id)
+        if latest is not None:
+            restart.not_continued(store, latest)
+        raise
     return "new_turn_admitted"

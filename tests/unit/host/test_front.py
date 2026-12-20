@@ -280,3 +280,247 @@ def test_a_browser_is_told_by_its_executable_off_macos(monkeypatch):
     monkeypatch.setattr(front, "desktop", lambda: screen)
     operated = front.programs("chrome", "google-chrome")
     assert operated(AGENT) and not operated(USER)
+
+
+def test_paired_windowserver_and_appkit_activation_events_are_all_dropped_without_dropping_mid_pair():
+    """macOS sends both raw WindowServer (19/20) and AppKit (13/1, 13/2) events for each transition;
+    all 8 events of a suppressed pair must be dropped cleanly regardless of user/agent interleaving."""
+    screen = Screen(USER, [(USER, 1), (AGENT, 3)])
+    keep, watch = keeper(screen)
+    screen.front_pid = AGENT
+
+    sequence = [
+        (LOST, 0, USER),
+        (APPKIT, front.APPKIT_DEACTIVATED, USER),
+        (GAINED, 0, AGENT),
+        (GAINED, 0, USER),  # USER's GAINED arrives BEFORE AGENT's APPKIT_ACTIVATED!
+        (APPKIT, front.APPKIT_ACTIVATED, AGENT),
+        (LOST, 0, AGENT),
+        (APPKIT, front.APPKIT_DEACTIVATED, AGENT),
+        (APPKIT, front.APPKIT_ACTIVATED, USER),
+    ]
+    dropped = [keep.event(kind, sub, pid) for kind, sub, pid in sequence]
+    assert dropped == [True] * 8
+    assert len(watch.taken) == 1 and screen.front_pid == USER
+
+
+def test_mac_event_tap_retains_and_releases_cfrunloop_under_lock(monkeypatch):
+    """stop() racing with run() exit must never call CFRunLoopStop on a released CFRunLoopRef."""
+    import ctypes
+    import threading
+    from types import SimpleNamespace
+
+    retains, releases, stops = [], [], []
+    wake_run = threading.Event()
+    released_loop = threading.Event()
+
+    def cf_release(ref):
+        val = ref.value if hasattr(ref, "value") else ref
+        releases.append(val)
+        if val == 0x7001:
+            released_loop.set()
+
+    def cf_stop(loop):
+        val = loop.value if hasattr(loop, "value") else loop
+        assert val not in releases, "Use-After-Free: CFRunLoopStop called after CFRelease!"
+        stops.append(val)
+        wake_run.set()
+
+    def cf_run(mode, seconds, ret):
+        wake_run.wait(seconds)
+
+    fake_services = SimpleNamespace(AXIsProcessTrusted=lambda: 1)
+    fake_graphics = SimpleNamespace(
+        CGEventTapCreate=lambda *args: 0x5001,
+        CGEventTapEnable=lambda port, enabled: None,
+        CGEventGetIntegerValueField=lambda ev, field: 0,
+    )
+    fake_Foundation = SimpleNamespace(
+        kCFRunLoopCommonModes=ctypes.c_void_p(0x1),
+        kCFRunLoopDefaultMode=ctypes.c_void_p(0x2),
+        CFMachPortCreateRunLoopSource=lambda alloc, port, order: 0x6001,
+        CFMachPortInvalidate=lambda port: None,
+        CFRunLoopGetCurrent=lambda: 0x7001,
+        CFRetain=lambda ref: retains.append(ref) or ref,
+        CFRelease=cf_release,
+        CFRunLoopAddSource=lambda loop, source, mode: None,
+        CFRunLoopRunInMode=cf_run,
+        CFRunLoopStop=cf_stop,
+    )
+
+    class FakeCTypes:
+        c_ubyte = ctypes.c_ubyte
+        c_void_p = ctypes.c_void_p
+        c_uint32 = ctypes.c_uint32
+        c_uint64 = ctypes.c_uint64
+        c_bool = ctypes.c_bool
+        c_int64 = ctypes.c_int64
+        c_long = ctypes.c_long
+        c_double = ctypes.c_double
+        CFUNCTYPE = staticmethod(lambda *sig: lambda fn: fn)
+
+        @staticmethod
+        def CDLL(path):
+            if "CoreGraphics" in path:
+                return fake_graphics
+            return fake_Foundation
+
+    monkeypatch.setattr(ctypes.c_void_p, "in_dll", staticmethod(lambda dll, name: getattr(dll, name)))
+    mac = front._MacDesktop.__new__(front._MacDesktop)
+    mac._ctypes = FakeCTypes
+    mac._services = fake_services
+
+    stop_fn = mac.listen(lambda k, s, p: False)
+    assert stop_fn is not None
+    assert retains == [0x7001]
+    stop_fn()
+    assert stops == [0x7001]
+    assert released_loop.wait(2.0)
+    assert 0x7001 in releases
+    # Calling stop_fn() again after thread exited and released loop must be a safe no-op!
+    stop_fn()
+    assert stops == [0x7001]
+
+
+def test_macos_named_matches_noted_pids_browser_shorthands_and_display_names(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(front.sys, "platform", "darwin")
+    monkeypatch.setattr(front, "_noted", set())
+
+    class FakeURL:
+        def __init__(self, p):
+            self._p = p
+
+        def path(self):
+            return self._p
+
+    apps = {
+        101: SimpleNamespace(
+            bundleIdentifier=lambda: "com.google.Chrome",
+            localizedName=lambda: "Google Chrome",
+            bundleURL=lambda: FakeURL("/Applications/Google Chrome.app"),
+        ),
+        102: SimpleNamespace(
+            bundleIdentifier=lambda: "com.microsoft.VSCode",
+            localizedName=lambda: "Code",
+            bundleURL=lambda: FakeURL("/Applications/Visual Studio Code.app"),
+        ),
+    }
+    bundles = {
+        "/Applications/Visual Studio Code.app": SimpleNamespace(
+            objectForInfoDictionaryKey_=lambda k: {"CFBundleDisplayName": "Visual Studio Code", "CFBundleName": "Code"}.get(k)
+        ),
+    }
+    fake_appkit = SimpleNamespace(
+        NSRunningApplication=SimpleNamespace(runningApplicationWithProcessIdentifier_=lambda pid: apps.get(pid)),
+        NSBundle=SimpleNamespace(bundleWithPath_=lambda p: bundles.get(p)),
+        NSFileManager=SimpleNamespace(
+            defaultManager=lambda: SimpleNamespace(displayNameAtPath_=lambda p: p.rsplit("/", 1)[-1])
+        ),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "AppKit", fake_appkit)
+
+    assert front.named("chrome")(101) is True
+    assert front.named("chrome")(102) is False
+    assert front.named("Visual Studio Code")(102) is True
+    assert front.named("Code")(102) is True
+
+    # Noted PID is matched on Darwin as well, scoped when named or unscoped when bare:
+    front.note(303)
+    assert front.named("Anything")(303) is True
+
+
+def test_macos_resolve_app_wraps_launch_with_front_starting_and_notes_pid(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        apps as mac_apps,
+        computer as macos_comp,
+    )
+
+    comp = macos_comp.MacComputer()
+    started_calls = []
+    noted_calls = []
+    launched = []
+
+    fake_app = SimpleNamespace(
+        processIdentifier=lambda: 777,
+        bundleIdentifier=lambda: "com.tinyspeck.slackmacgap",
+        localizedName=lambda: "Slack",
+        isFinishedLaunching=lambda: True,
+    )
+    lookups = {"n": 0}
+
+    def fake_running_match(q):
+        lookups["n"] += 1
+        return None if lookups["n"] == 1 else fake_app
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fake_starting(operated=None, **kw):
+        started_calls.append(operated)
+        yield
+
+    monkeypatch.setattr(comp, "_running_match", fake_running_match)
+    monkeypatch.setattr(comp, "_installed_match", lambda q: {
+        "bundle_id": "com.tinyspeck.slackmacgap", "display_name": "Slack", "name": "Slack", "path": "/Applications/Slack.app",
+    })
+    monkeypatch.setattr(comp, "_wait_for_window", lambda pid, secs: None)
+    monkeypatch.setattr(comp, "_refuse", lambda b, n: None)
+    monkeypatch.setattr(mac_apps.subprocess, "run", lambda cmd, **kw: launched.append(cmd))
+    monkeypatch.setattr(front, "starting", fake_starting)
+    monkeypatch.setattr(front, "note", lambda pid, *names: noted_calls.append((pid, names)))
+
+    resolved = comp.resolve_app("Slack", launch=True)
+    assert resolved is fake_app
+    assert len(started_calls) == 1 and started_calls[0] is not None
+    assert launched == [["/usr/bin/open", "-g", "-b", "com.tinyspeck.slackmacgap"]]
+    assert noted_calls == [(777, ("Slack", "com.tinyspeck.slackmacgap", "Slack"))]
+
+
+def test_launch_linger_is_12s_and_kept_registers_keeper_before_thread_runs(monkeypatch):
+    """_start() must register the keeper in _active_keepers synchronously before thread.start() returns,
+    so entering front.starting(operated) immediately inside front.kept(...) never misses the keeper
+    even when the background thread has not entered _Keeper.run() yet."""
+    import threading
+
+    assert front.LAUNCH_LINGER_SECONDS == 12.0
+
+    screen = Screen(USER, [(USER, 1)])
+    monkeypatch.setattr(front, "desktop", lambda: screen)
+    monkeypatch.setattr(front, "_active_keepers", [])
+
+    allow_run = threading.Event()
+    finished_run = threading.Event()
+    real_run = front._Keeper.run
+
+    def delayed_run(self, stop_event):
+        allow_run.wait(2.0)
+        # Immediately expire once unblocked so the daemon thread exits cleanly in tests
+        self.until = 0.0
+        try:
+            real_run(self, stop_event)
+        finally:
+            finished_run.set()
+
+    monkeypatch.setattr(front._Keeper, "run", delayed_run)
+    launched_pred = lambda pid: pid == 999
+
+    try:
+        with front.kept(lambda pid: pid == AGENT):
+            # Thread is blocked before real_run starts! Keeper MUST already be in _active_keepers.
+            assert len(front._active_keepers) == 1
+            active_keeper = front._active_keepers[0]
+            with front.starting(launched_pred):
+                assert active_keeper.linger == 12.0
+                assert launched_pred in active_keeper.extra_operated
+            assert active_keeper.linger == 12.0
+            assert launched_pred in active_keeper.extra_operated
+    finally:
+        allow_run.set()
+        assert finished_run.wait(2.0)
+    assert front._active_keepers == []
+
+
+

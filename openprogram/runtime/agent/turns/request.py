@@ -178,9 +178,10 @@ class TurnRequest:
     # it continues, which is the one the chain saved.
     resumes_message_id: Optional[str] = None
     # Why a turn nobody typed started; ``"handoff"`` marks a turn of a handoff
-    # chain, ``"reminder"`` a reminder's wake, ``"automatic_goal"`` what an
-    # automatic Goal's turn started for itself. Written on its user message.
-    # Kept in the admitted input, so its continuations stay marked.
+    # chain, ``"live_control"`` a Live Control task handoff, ``"reminder"`` a
+    # reminder's wake, ``"automatic_goal"`` what an automatic Goal's turn
+    # started for itself. Written on its user message. Kept in the admitted
+    # input, so its continuations stay marked.
     automation: Optional[str] = None
     # The turn's end leaves the unread dot alone (a failure still sets
     # it): whatever the owner should see, the turn marks unread itself.

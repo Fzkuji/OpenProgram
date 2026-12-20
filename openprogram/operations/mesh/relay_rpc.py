@@ -54,6 +54,7 @@ _WS_ACTION_DISPATCHER: MeshWsActionDispatcherHook | None = None
 _MESH_WS_READ_ACTIONS = frozenset({
     "get_run_state",
     "get_running_sessions",
+    "get_session_glance",
     "list_branches",
     "list_projects",
     "list_project_sessions",

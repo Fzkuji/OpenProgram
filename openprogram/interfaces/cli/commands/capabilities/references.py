@@ -40,5 +40,5 @@ def run(args) -> int:
     except references.ReferenceError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    args._cmd_parser.print_help()
+    args._cmd_parser.print_commands()
     return 2

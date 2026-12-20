@@ -23,12 +23,14 @@ Most register with `@function` on import; a tool package with
 
 The built-in applications are `browser` (the web browser the Agent operates
 through `computer_use`),
+`live_control` (real-time voice and continuous screen control behind the
+floating Live Control HUD),
 `workflow_recording` (the demonstration recorder behind the composer's
 **Record a workflow**), `office_editor` (the ONLYOFFICE editor behind Word,
 Excel and PowerPoint documents in the document window) and `meeting` (call
 audio recorded on this computer, transcribed and summarized). Each loads through a
 `ProgramContext` owned by `application:<name>`, provides the service the core
-reaches it through (`browser`, `workflow_recording`, `office_editor`,
+reaches it through (`browser`, `live_control`, `workflow_recording`, `office_editor`,
 `meeting`) and can
 be enabled and disabled from the Applications page. Only built-in applications live
 here; applications and harnesses the user installs live in

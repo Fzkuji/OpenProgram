@@ -22,6 +22,7 @@ import { handleChatResponse, offSelectedBranch, selectBranch } from './wsHandler
 import { branchDeletedOutcome, type BranchDeletedData } from './wsHandlers/branchDeleted.js';
 import { attachTodoBoard, changedTask } from './wsHandlers/streamingHelpers.js';
 import { handleChannelTurn } from './wsHandlers/handleChannelTurn.js';
+import { applyListFrame, type ConversationList } from './conversationList.js';
 import { decisionFromFrame, enqueueDecision } from './questionDecision.js';
 import type { SettingRow } from '../../components/SettingsPanel.js';
 import type {
@@ -30,7 +31,6 @@ import type {
   BranchRow,
   ChannelAccountRow,
   ChannelActivity,
-  PastConversation,
   PendingAttach,
   PendingDecision,
   PermissionMode,
@@ -163,7 +163,9 @@ export interface WsEventsCtx {
   setJobsList: React.Dispatch<React.SetStateAction<JobRow[]>>;
   setSelectedJob: React.Dispatch<React.SetStateAction<JobRow | null>>;
   setChannelAccounts: React.Dispatch<React.SetStateAction<ChannelAccountRow[]>>;
-  setPastConversations: React.Dispatch<React.SetStateAction<PastConversation[]>>;
+  /** The /resume list is open: its frames are taken in only then, and opening it asks for all of it. */
+  listOpen: boolean;
+  setConversations: React.Dispatch<React.SetStateAction<ConversationList>>;
   setQrAscii: React.Dispatch<React.SetStateAction<string | undefined>>;
   setQrStatus: React.Dispatch<React.SetStateAction<string | undefined>>;
   setPickerKind: React.Dispatch<React.SetStateAction<PickerKind>>;
@@ -299,7 +301,9 @@ export function handleOperationErrorEnvelope(
   const action = safeOperationMetadata(ev.data?.action) ?? '?';
   const unknownAction = ev.data?.code === 'unknown_action'
     || (ev.type === 'action_error' && !ev.data?.code);
-  const text = unknownAction
+  const text = action === 'load_session' && ev.data?.code === 'session_not_found'
+    ? 'This conversation no longer exists.'
+    : unknownAction
     ? `error: unknown action ${action}`
     : `error: action ${action} failed`;
   ctx.setCommitted((turns) => [
@@ -342,6 +346,7 @@ export function useWsEvents(ctx: WsEventsCtx): void {
 
     const off = client.on((ev: WsEnvelope) => {
       const c = ctxRef.current;
+      if (c.listOpen) c.setConversations((list) => applyListFrame(list, ev));
       const markSessionLive = (convId?: string) => {
         if (!convId) return;
         c.setSessionLiveByConv((m) => ({ ...m, [convId]: true }));
@@ -464,12 +469,6 @@ export function useWsEvents(ctx: WsEventsCtx): void {
         } else {
           c.pushSystem(`Failed to add account: ${data?.error ?? 'unknown error'}`);
         }
-      } else if (ev.type === 'sessions_list') {
-        // Reply to {action:'list_sessions'} (also broadcast when a
-        // session is created elsewhere). Rows carry id/title/created_at
-        // plus `source` ("wechat"/"telegram"/…) and `peer_display` so
-        // /resume can tag channel-bound rows.
-        c.setPastConversations(ev.data ?? []);
       } else if (ev.type === 'spawn_job_result') {
         const d = ev.data as { job_id?: string; status?: string; error?: string };
         c.pushSystem(d.error

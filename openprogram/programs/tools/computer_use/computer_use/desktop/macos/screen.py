@@ -20,6 +20,7 @@ calls, and a capture or an event without them fails.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import math
 import os
 import platform
@@ -29,7 +30,22 @@ from typing import Any, Callable, Iterable
 
 from ..cross_platform import keys as keymap
 from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
+from .skylight import SYNTHETIC_EVENT_USER_DATA, tag_synthetic_event
 from .window_watch import OVERLAY_TITLE
+
+_log = logging.getLogger(__name__)
+
+_HOLD_MODIFIERS: dict[str, tuple[str, int, int]] = {
+    "shift": ("shift", keymap.SHIFT, 56),
+    "ctrl": ("ctrl", keymap.CONTROL, 59),
+    "control": ("ctrl", keymap.CONTROL, 59),
+    "opt": ("opt", keymap.OPTION, 58),
+    "option": ("opt", keymap.OPTION, 58),
+    "alt": ("opt", keymap.OPTION, 58),
+    "cmd": ("cmd", keymap.COMMAND, 55),
+    "command": ("cmd", keymap.COMMAND, 55),
+    "super": ("cmd", keymap.COMMAND, 55),
+}
 
 # Both OpenProgram Apps (stable and Dev) and the worker's runtime share this bundle id prefix.
 OWN_PREFIX = "ai.openprogram."
@@ -111,11 +127,13 @@ def hit_row(rows: Iterable[dict], point: tuple[float, float],
     return None
 
 
-def scroll_ticks(direction: str, pages: float, pixels: float) -> tuple[int, int, int, bool]:
+def scroll_ticks(direction: str, pages: float, pixels: float, scale: float = 1.0) -> tuple[int, int, int, bool]:
     """``(ticks, dy, dx, in_pixels)`` of a wheel scroll; a positive delta reveals content above or to the left."""
     if pixels:
-        ticks = max(1, int(math.ceil(pixels / PIXELS_PER_EVENT)))
-        step, in_pixels = int(round(pixels / ticks)), True
+        ratio = float(scale) if scale and float(scale) > 0 else 1.0
+        points = float(pixels) / ratio
+        ticks = max(1, int(math.ceil(points / PIXELS_PER_EVENT)))
+        step, in_pixels = max(1, int(round(points / ticks))), True
     else:
         ticks = max(1, int(round(pages * TICKS_PER_PAGE)))
         step, in_pixels = LINES_PER_TICK, False
@@ -138,9 +156,18 @@ class MacScreen:
     system = SYSTEM
     select_all = SELECT_ALL
     submit = SUBMIT
+    _takes_scroll_scale = True
 
-    def __init__(self) -> None:
+    def __init__(self, *, event_tag: int = SYNTHETIC_EVENT_USER_DATA) -> None:
         self._lock = threading.Lock()
+        self._event_tag = int(event_tag)
+        self._state_lock = threading.Lock()
+        self._held: dict[str, tuple[int, int]] = {}
+        self._held_mouse: tuple[tuple[float, float], str] | None = None
+        self._abort = threading.Event()
+        self._abort_gen: int = 0
+        self._cg_provider: Callable[[], Any] | None = None
+        self._pointer_provider: Callable[[], tuple[float, float]] | None = None
 
     # -- what it can do now ---------------------------------------------------
 
@@ -190,33 +217,18 @@ class MacScreen:
         The applications ``hidden`` names are left out whole; what lies beneath
         their windows shows instead. The pointer is not drawn.
         """
-        from .accessibility import _await
-        appkit, _, _, sc = _frameworks()
-        content = _await(lambda cb: sc.SCShareableContent
-                               .getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
-                                   False, True, cb))
-        match = next((item for item in content.displays() if int(item.displayID()) == display.id), None)
-        if match is None:
-            raise NotDispatched(f"display {display.id} is no longer connected; call list_displays.")
-        excluded = [app for app in content.applications()
-                    if hidden(Owner(int(app.processID()), str(app.bundleIdentifier() or ""),
-                                    str(app.applicationName() or "")))]
-        rx, ry, rw, rh = region if region else (0.0, 0.0, *display.size)
-        config = sc.SCStreamConfiguration.alloc().init()
-        if region:
-            config.setSourceRect_(((rx, ry), (rw, rh)))
-        config.setWidth_(max(1, int(round(rw * scale))))
-        config.setHeight_(max(1, int(round(rh * scale))))
-        config.setShowsCursor_(False)
-        content_filter = sc.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_(
-            match, excluded, [])
-        image = _await(lambda cb: sc.SCScreenshotManager
-                             .captureImageWithFilter_configuration_completionHandler_(content_filter, config, cb))
-        bitmap = appkit.NSBitmapImageRep.alloc().initWithCGImage_(image)
-        data = bitmap.representationUsingType_properties_(appkit.NSBitmapImageFileTypePNG, {})
-        if data is None:
-            raise ComputerUseError("the screenshot could not be encoded")
-        return bytes(data)
+        _frameworks()
+        from . import capture as mac_capture
+
+        image = mac_capture.display_image(
+            display.id,
+            display.size,
+            scale,
+            hidden=hidden,
+            region=region,
+            cursor=False,
+        )
+        return mac_capture.png(image)
 
     def _owner(self, pid: int, name: str = "") -> Owner:
         appkit, _, _, _ = _frameworks()
@@ -291,38 +303,98 @@ class MacScreen:
         return False
 
     def pointer(self) -> tuple[float, float]:
-        _, _, cg, _ = _frameworks()
+        provider = getattr(self, "_pointer_provider", None)
+        if provider is not None:
+            return provider()
+        cg = self._cg()
         location = cg.CGEventGetLocation(cg.CGEventCreate(None))
         return float(location.x), float(location.y)
 
     # -- sending, at the HID tap ----------------------------------------------
 
+    def _cg(self):
+        provider = getattr(self, "_cg_provider", None)
+        if provider is not None:
+            return provider()
+        _, _, cg, _ = _frameworks()
+        return cg
+
+    def _event_user_data(self) -> int:
+        return int(getattr(self, "_event_tag", SYNTHETIC_EVENT_USER_DATA))
+
+    def _held_flags(self) -> int:
+        state_lock = getattr(self, "_state_lock", None)
+        held = getattr(self, "_held", None)
+        if state_lock is None or not held:
+            return 0
+        with state_lock:
+            flags = 0
+            for flag, _code in held.values():
+                flags |= flag
+            return flags
+
+    def _source(self, cg):
+        source = cg.CGEventSourceCreate(cg.kCGEventSourceStateHIDSystemState)
+        if source is not None and hasattr(cg, "CGEventSourceSetUserData"):
+            cg.CGEventSourceSetUserData(source, self._event_user_data())
+        return source
+
     def _post(self, cg, event) -> None:
         cg.CGEventPost(cg.kCGHIDEventTap, event)
 
-    def _mouse(self, cg, kind, point, button, flags: int = 0, click_state: int = 0):
-        source = cg.CGEventSourceCreate(cg.kCGEventSourceStateHIDSystemState)
+    @staticmethod
+    def _mouse_kinds(cg, button: str) -> tuple[int, int, int, int]:
+        if button not in ("left", "right", "middle"):
+            raise BadArgument(f"unknown mouse button {button!r}")
+        return {
+            "left": (cg.kCGEventLeftMouseDown, cg.kCGEventLeftMouseUp, cg.kCGMouseButtonLeft, cg.kCGEventLeftMouseDragged),
+            "right": (
+                cg.kCGEventRightMouseDown,
+                cg.kCGEventRightMouseUp,
+                cg.kCGMouseButtonRight,
+                getattr(cg, "kCGEventRightMouseDragged", cg.kCGEventLeftMouseDragged),
+            ),
+            "middle": (
+                cg.kCGEventOtherMouseDown,
+                cg.kCGEventOtherMouseUp,
+                cg.kCGMouseButtonCenter,
+                getattr(cg, "kCGEventOtherMouseDragged", cg.kCGEventLeftMouseDragged),
+            ),
+        }[button]
+
+    def _mouse(self, cg, kind, point, button, flags: int = 0, click_state: int = 0,
+               *, include_held: bool = True):
+        source = self._source(cg)
         event = cg.CGEventCreateMouseEvent(source, kind, point, button)
-        if flags:
-            cg.CGEventSetFlags(event, flags)
+        effective_flags = (flags | self._held_flags()) if include_held else flags
+        if effective_flags:
+            cg.CGEventSetFlags(event, effective_flags)
         if click_state:
             cg.CGEventSetIntegerValueField(event, cg.kCGMouseEventClickState, click_state)
+        tag_synthetic_event(cg, event, self._event_user_data())
         self._post(cg, event)
 
-    def _key(self, cg, keycode: int, down: bool, flags: int, text: str = "") -> None:
-        source = cg.CGEventSourceCreate(cg.kCGEventSourceStateHIDSystemState)
+    def _key(self, cg, keycode: int, down: bool, flags: int, text: str = "",
+             timestamp_ns: int | None = None, *, include_held: bool = True) -> None:
+        source = self._source(cg)
         event = cg.CGEventCreateKeyboardEvent(source, keycode, down)
-        cg.CGEventSetFlags(event, flags)
+        effective_flags = (flags | self._held_flags()) if include_held else flags
+        cg.CGEventSetFlags(event, effective_flags)
         if text:
             cg.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
+        if timestamp_ns is not None and hasattr(cg, "CGEventSetTimestamp"):
+            cg.CGEventSetTimestamp(event, int(timestamp_ns))
+        tag_synthetic_event(cg, event, self._event_user_data())
         self._post(cg, event)
 
     def _holding(self, cg, flags: int, body: Callable[[], None]) -> None:
         """Hold the modifier keys of ``flags`` down around ``body``, releasing them whatever happens."""
+        with self._state_lock:
+            already_codes = {code for _flag, code in self._held.values()}
         held, now = [], 0
         try:
             for flag, code in keymap.MODIFIER_KEYCODES.items():
-                if flags & flag:
+                if (flags & flag) and code not in already_codes:
                     now |= flag
                     self._key(cg, code, True, now)
                     held.append((flag, code))
@@ -334,24 +406,115 @@ class MacScreen:
                 self._key(cg, code, False, now)
                 time.sleep(0.008)
 
-    def move(self, point: tuple[float, float]) -> None:
-        _, _, cg, _ = _frameworks()
+    def hold(self, key: str) -> None:
+        """Press and hold a modifier key until :meth:`release` or :meth:`release_all`."""
+        entry = _HOLD_MODIFIERS.get(str(key).strip().lower())
+        if entry is None:
+            raise BadArgument(f"unsupported modifier key for hold: {key!r}")
+        norm, flag, keycode = entry
+        cg = self._cg()
+        with self._state_lock:
+            gen = self._abort_gen
         with self._lock:
-            self._mouse(cg, cg.kCGEventMouseMoved, point, cg.kCGMouseButtonLeft)
+            self._key(cg, keycode, True, flag)
+        with self._state_lock:
+            aborted = self._abort_gen != gen
+            if not aborted:
+                self._held[norm] = (flag, keycode)
+        if aborted:
+            self._key(cg, keycode, False, 0, include_held=False)
+
+    def release(self, key: str) -> None:
+        """Release one held modifier key."""
+        entry = _HOLD_MODIFIERS.get(str(key).strip().lower())
+        if entry is None:
+            return
+        norm = entry[0]
+        with self._state_lock:
+            removed = self._held.pop(norm, None)
+        if removed is not None:
+            cg = self._cg()
+            with self._lock:
+                self._key(cg, removed[1], False, 0)
+
+    def mouse_down(self, point: tuple[float, float], button: str = "left") -> None:
+        """Press and hold a mouse button at ``point`` until :meth:`mouse_up` or :meth:`release_all`."""
+        cg = self._cg()
+        down, up, code, _ = self._mouse_kinds(cg, button)
+        with self._state_lock:
+            gen = self._abort_gen
+        with self._lock:
+            self._mouse(cg, down, point, code, click_state=1)
+        with self._state_lock:
+            aborted = self._abort_gen != gen
+            if not aborted:
+                self._held_mouse = (point, button)
+        if aborted:
+            self._mouse(cg, up, point, code, flags=0, click_state=1, include_held=False)
+
+    def mouse_up(self, point: tuple[float, float] | None = None, button: str | None = None) -> None:
+        """Release a held mouse button at ``point`` (or the current pointer position)."""
+        with self._state_lock:
+            held = self._held_mouse
+            self._held_mouse = None
+        btn = button or (held[1] if held is not None else "left")
+        pt = point or (held[0] if held is not None else None)
+        if pt is None:
+            pt = self.pointer()
+        cg = self._cg()
+        _, up, code, _ = self._mouse_kinds(cg, btn)
+        with self._lock:
+            self._mouse(cg, up, pt, code, click_state=1)
+
+    def release_all(self) -> None:
+        """Abort active loops and release all depressed keys and mouse buttons without waiting on ``_lock``."""
+        self._abort.set()
+        with self._state_lock:
+            self._abort_gen += 1
+            held_mouse = self._held_mouse
+            self._held_mouse = None
+            keys_to_release = list(reversed(list(self._held.values())))
+            self._held.clear()
+        if held_mouse is None and not keys_to_release:
+            return
+        try:
+            cg = self._cg()
+            if held_mouse is not None:
+                pt, btn = held_mouse
+                try:
+                    pt = self.pointer()
+                except Exception:
+                    _log.debug("pointer lookup failed during MacScreen.release_all", exc_info=True)
+                _, up, code, _ = self._mouse_kinds(cg, btn)
+                self._mouse(cg, up, pt, code, flags=0, click_state=1, include_held=False)
+            for _flag, keycode in keys_to_release:
+                self._key(cg, keycode, False, 0, include_held=False)
+        except Exception:
+            _log.debug("MacScreen.release_all failed", exc_info=True)
+
+    def move(self, point: tuple[float, float]) -> None:
+        cg = self._cg()
+        with self._lock:
+            with self._state_lock:
+                held_mouse = self._held_mouse
+            if held_mouse is not None:
+                _, _, code, drag_kind = self._mouse_kinds(cg, held_mouse[1])
+                self._mouse(cg, drag_kind, point, code, click_state=1)
+                with self._state_lock:
+                    if self._held_mouse is not None:
+                        self._held_mouse = (point, held_mouse[1])
+            else:
+                self._mouse(cg, cg.kCGEventMouseMoved, point, cg.kCGMouseButtonLeft)
         time.sleep(0.02)
 
     def click(self, point: tuple[float, float], button: str, count: int, modifiers: str = "",
               hold: float = 0.0) -> None:
-        _, _, cg, _ = _frameworks()
+        cg = self._cg()
         try:
             flags = keymap.modifier_flags(modifiers)
         except keymap.KeyNameError as exc:
             raise BadArgument(str(exc)) from None
-        down, up, code = {
-            "left": (cg.kCGEventLeftMouseDown, cg.kCGEventLeftMouseUp, cg.kCGMouseButtonLeft),
-            "right": (cg.kCGEventRightMouseDown, cg.kCGEventRightMouseUp, cg.kCGMouseButtonRight),
-            "middle": (cg.kCGEventOtherMouseDown, cg.kCGEventOtherMouseUp, cg.kCGMouseButtonCenter),
-        }[button]
+        down, up, code, _ = self._mouse_kinds(cg, button)
 
         def gesture() -> None:
             self._mouse(cg, cg.kCGEventMouseMoved, point, cg.kCGMouseButtonLeft, flags)
@@ -367,45 +530,84 @@ class MacScreen:
             self._holding(cg, flags, gesture)
 
     def drag(self, start: tuple[float, float], end: tuple[float, float], seconds: float) -> None:
-        _, _, cg, _ = _frameworks()
+        cg = self._cg()
         left = cg.kCGMouseButtonLeft
         distance = math.hypot(end[0] - start[0], end[1] - start[1])
         steps = max(2, min(MAX_DRAG_STEPS, int(distance / 12) + 1))
+        self._abort.clear()
         with self._lock:
+            if self._abort.is_set():
+                return
             self._mouse(cg, cg.kCGEventMouseMoved, start, left)
             time.sleep(0.03)
+            if self._abort.is_set():
+                return
             self._mouse(cg, cg.kCGEventLeftMouseDown, start, left, click_state=1)
+            with self._state_lock:
+                self._held_mouse = (start, "left")
             try:
                 time.sleep(0.12)
                 for step in range(1, steps + 1):
+                    if self._abort.is_set():
+                        break
                     t = step / steps
                     point = (start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t)
                     self._mouse(cg, cg.kCGEventLeftMouseDragged, point, left, click_state=1)
+                    with self._state_lock:
+                        if self._held_mouse is not None:
+                            self._held_mouse = (point, "left")
+                    if self._abort.is_set():
+                        break
                     time.sleep(max(0.012, seconds / steps))
-                time.sleep(0.08)
+                if not self._abort.is_set():
+                    time.sleep(0.08)
             finally:
                 # The button never stays down, also when the drag was cancelled halfway.
-                self._mouse(cg, cg.kCGEventLeftMouseUp, end, left, click_state=1)
+                with self._state_lock:
+                    still_down = self._held_mouse is not None
+                    self._held_mouse = None
+                if still_down:
+                    self._mouse(cg, cg.kCGEventLeftMouseUp, end, left, click_state=1)
 
-    def scroll(self, point: tuple[float, float] | None, direction: str, pages: float, pixels: float) -> None:
+    def _display_scale(self, point: tuple[float, float] | None) -> float:
+        try:
+            displays = self.displays()
+            if not displays:
+                return 1.0
+            target = point if point is not None else self.pointer()
+            for display in displays:
+                if display.contains(target):
+                    return max(1.0, float(display.backing))
+            return max(1.0, float(displays[0].backing))
+        except Exception:
+            return 1.0
+
+    def scroll(self, point: tuple[float, float] | None, direction: str, pages: float, pixels: float,
+               *, scale: float | None = None) -> None:
         """Wheel events where the pointer is, after moving it to ``point``: the wheel goes to the window under it."""
-        _, _, cg, _ = _frameworks()
-        ticks, dy, dx, in_pixels = scroll_ticks(direction, pages, pixels)
+        cg = self._cg()
+        effective_scale = (self._display_scale(point) if scale is None else float(scale)) if pixels else 1.0
+        ticks, dy, dx, in_pixels = scroll_ticks(direction, pages, pixels, scale=effective_scale)
         unit = cg.kCGScrollEventUnitPixel if in_pixels else cg.kCGScrollEventUnitLine
+        tag = self._event_user_data()
+        self._abort.clear()
         with self._lock:
             if point is not None:
                 self._mouse(cg, cg.kCGEventMouseMoved, point, cg.kCGMouseButtonLeft)
                 time.sleep(0.03)
             for _ in range(ticks):
+                if self._abort.is_set():
+                    break
                 check_cancelled()
-                source = cg.CGEventSourceCreate(cg.kCGEventSourceStateHIDSystemState)
+                source = self._source(cg)
                 event = cg.CGEventCreateScrollWheelEvent(source, unit, 2, dy, dx)
+                tag_synthetic_event(cg, event, tag)
                 self._post(cg, event)
                 time.sleep(0.03)
 
     def press(self, chord: str, hold: float = 0.0) -> None:
         """A key chord in our spelling (``super+shift+z``) to the front application."""
-        _, _, cg, _ = _frameworks()
+        cg = self._cg()
         try:
             parsed = keymap.parse_chord(chord)
         except keymap.KeyNameError as exc:
@@ -423,18 +625,39 @@ class MacScreen:
 
     def type(self, text: str) -> None:
         """Characters to the front application as typed, a newline as Return and a tab as Tab."""
-        _, _, cg, _ = _frameworks()
+        from .keyboard import UNMAPPED_KEYCODE, character_key
+
+        cg = self._cg()
+        normalized = text.replace("\r\n", "\n")
+        ts_ns = time.monotonic_ns()
+        prev_char = ""
+        self._abort.clear()
         with self._lock:
-            for index, char in enumerate(text):
+            for index, char in enumerate(normalized):
+                if self._abort.is_set():
+                    break
                 if index % 40 == 0:
                     check_cancelled()
-                if char in "\n\t":
-                    code = 36 if char == "\n" else 48
-                    self._key(cg, code, True, 0)
-                    self._key(cg, code, False, 0)
+                ts_ns += 4_000_000
+                if char in ("\n", "\r"):
+                    self._key(cg, 36, True, 0, timestamp_ns=ts_ns)
+                    self._key(cg, 36, False, 0, timestamp_ns=ts_ns + 1_000_000)
+                elif char == "\t":
+                    self._key(cg, 48, True, 0, timestamp_ns=ts_ns)
+                    self._key(cg, 48, False, 0, timestamp_ns=ts_ns + 1_000_000)
+                elif char == " ":
+                    if prev_char == " ":
+                        ts_ns += 1_000_000_000
+                        code, flags = UNMAPPED_KEYCODE, 0
+                    else:
+                        code, flags = 49, 0
+                    self._key(cg, code, True, flags, " ", timestamp_ns=ts_ns)
+                    self._key(cg, code, False, flags, " ", timestamp_ns=ts_ns + 1_000_000)
                 else:
-                    self._key(cg, 0, True, 0, char)
-                    self._key(cg, 0, False, 0, char)
+                    code, flags = character_key(char)
+                    self._key(cg, code, True, flags, char, timestamp_ns=ts_ns)
+                    self._key(cg, code, False, flags, char, timestamp_ns=ts_ns + 1_000_000)
+                prev_char = char
                 time.sleep(0.004)
 
     def paste(self, text: str) -> None:

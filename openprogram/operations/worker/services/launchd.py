@@ -359,6 +359,10 @@ def uninstall() -> int:
     return 0
 
 
+def is_installed() -> bool:
+    return _plist_path().is_file()
+
+
 def status() -> int:
     plist_file = _plist_path()
     print(f"launchd plist: {plist_file}")

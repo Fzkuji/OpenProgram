@@ -283,3 +283,72 @@ def test_disabling_the_application_withdraws_the_service_and_stops_a_recording(r
     finally:
         assert registry.sync_builtin_application("workflow_recording") is not None
     assert _services.lookup(SERVICE) is not None
+
+
+def test_discard_evicts_from_memory_so_status_route_returns_404_and_finished_cache_is_capped(root, monkeypatch):
+    with _client(monkeypatch, root) as client:
+        started = client.post("/api/recordings", json={"purpose": "workflow"}).json()
+        rid = started["id"]
+        assert client.get(f"/api/recordings/{rid}").status_code == 200
+        assert client.post(f"/api/recordings/{rid}/discard").status_code == 200
+        assert session.get(rid) is None
+        assert client.get(f"/api/recordings/{rid}").status_code == 404
+
+    for _ in range(40):
+        r = session.start("workflow", capture_factory=FakeCapture, root=root)
+        r.finish("done")
+    assert len(session._recordings) <= 32
+
+
+def test_macos_recording_checks_input_monitoring_drains_queue_on_stop_and_avoids_nsscreen_off_main(root, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.applications.workflow_recording import macos as mac_rec
+
+    fake_ax = SimpleNamespace(
+        AXIsProcessTrusted=lambda: True,
+        AXUIElementCreateSystemWide=lambda: "sys",
+        AXUIElementCreateApplication=lambda pid: "app",
+        AXUIElementCopyElementAtPosition=lambda sys_el, x, y, _o: (0, "btn"),
+        AXUIElementGetPid=lambda el, _o: (0, 222),
+        AXUIElementCopyAttributeValue=lambda el, attr, _o: (0, "Window Title" if attr == "AXTitle" else None),
+        AXUIElementCopyMultipleAttributeValues=lambda el, names, _f, _o: (0, ["AXButton", "", "OK", "", "", "", "", ""]),
+    )
+    fake_cg = SimpleNamespace(
+        CGPreflightListenEventAccess=lambda: False,
+        CGPreflightScreenCaptureAccess=lambda: True,
+        CGDisplayPixelsWide=lambda did: 3024 if did == 7 else 0,
+        CGDisplayBounds=lambda did: SimpleNamespace(size=SimpleNamespace(width=1512.0)),
+    )
+    fake_appkit = SimpleNamespace(
+        NSScreen=SimpleNamespace(screens=lambda: (_ for _ in ()).throw(AssertionError("NSScreen.screens called off main thread"))),
+        NSRunningApplication=SimpleNamespace(
+            runningApplicationWithProcessIdentifier_=lambda pid: SimpleNamespace(
+                bundleIdentifier=lambda: "com.apple.Calculator",
+                localizedName=lambda: "Calculator",
+            ),
+        ),
+    )
+    monkeypatch.setattr(mac_rec._Frameworks, "get", classmethod(lambda cls: (fake_appkit, fake_ax, fake_cg, SimpleNamespace())))
+
+    with pytest.raises(session.RecordingError) as exc_info:
+        mac_rec.check_access()
+    assert exc_info.value.capability == "input_monitoring"
+
+    fake_cg.CGPreflightListenEventAccess = lambda: True
+    rec = session.Recording(root / "abcdef123456", "workflow", None)
+    (rec.directory / "images").mkdir(parents=True)
+    rec._file = open(rec.directory / "events.jsonl", "a", encoding="utf-8")
+    cap = mac_rec.Capture(rec)
+    try:
+        display = SimpleNamespace(displayID=lambda: 7)
+        assert cap._display_backing_scale(display, 1512.0) == 2.0
+
+        # Enqueue an event right before stopping; _run_work must drain it before exiting.
+        cap.queue.put({"kind": mac_rec._LEFT_DOWN, "t": 12, "point": (100.0, 200.0), "flags": 0, "count": 1})
+        cap.stopping.set()
+        cap._run_work()
+    finally:
+        rec._file.close()
+        rec._file = None
+    events = _events(rec)
+    assert len(events) == 1 and events[0]["type"] == "click"

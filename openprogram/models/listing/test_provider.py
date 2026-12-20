@@ -46,6 +46,20 @@ def test_provider(
     ).to_connectivity()
 
 
+def _chatgpt_account_from_store(provider_id: str) -> str:
+    try:
+        from openprogram.models.auth.store import get_store
+        for row in get_store().get(provider_id).credentials:
+            if not row.enabled:
+                continue
+            acct = (row.identity or {}).get("account_id") or (row.metadata or {}).get("account_id")
+            if isinstance(acct, str) and acct.strip():
+                return acct.strip()
+    except Exception:
+        return ""
+    return ""
+
+
 def _codex_ping(
     provider_id: str, model: str | None, timeout: float
 ) -> dict[str, Any]:
@@ -99,7 +113,7 @@ def _codex_ping(
             }
     if api_key:
         from openprogram.models.providers.adapters.openai_codex.oauth import _get_account_id_from_jwt
-        account_id = _get_account_id_from_jwt(api_key) or ""
+        account_id = _get_account_id_from_jwt(api_key) or _chatgpt_account_from_store(provider_id)
         if account_id:
             headers["chatgpt-account-id"] = account_id
     if api_key:

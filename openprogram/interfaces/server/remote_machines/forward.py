@@ -13,6 +13,10 @@ page is this computer's, and the lists it sees are the merged ones from
 ``links``. A frame that names one of this computer's conversations is
 dropped. A conversation first seen in a reply (a new one started there)
 belongs to that machine from then on.
+
+The other Worker sends conversations as the page reads them: a page that
+reads turns (history protocol 3) says so in its ``list_sessions``, which is
+answered here, so each connection repeats it before its first action.
 """
 from __future__ import annotations
 
@@ -123,9 +127,19 @@ class Upstream:
         routes, token = credential(machine)
         known = links.route_of(self.machine_id)
         try:
-            _, self.socket = await links.open_best_socket(routes, token, preferred=known)
+            _, socket = await links.open_best_socket(routes, token, preferred=known)
         except Exception:
             return False
+        protocol = getattr(self.page, "_history_protocol", 0)
+        if protocol:
+            # The shortest action that carries it; its reply, a list, is dropped by ``_relay``.
+            try:
+                await socket.send(json.dumps({
+                    "action": "list_sessions", "local_only": True, "limit": 1, "history_version": protocol}))
+            except Exception:
+                await links._close_quietly(socket)
+                return False
+        self.socket = socket
         self.reader = asyncio.create_task(self._read(), name=f"remote-forward-{self.machine_id}")
         return True
 

@@ -9,6 +9,7 @@ privacy grants; Windows and Linux get one executable.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import plistlib
@@ -19,6 +20,18 @@ import sys
 NAME = "OpenProgram"
 IDENTIFIER = "ai.openprogram.runtime"
 SOURCE = Path(__file__).with_name("runtime-launcher.c")
+UNLOCK_PLUGIN = (
+    Path(__file__).resolve().parents[2]
+    / "openprogram/programs/tools/computer_use/computer_use/desktop/macos/locked_use/plugin.py"
+)
+
+
+def build_unlock_plugin(resources: Path) -> Path:
+    """Build OpenProgramUnlock.bundle into ``resources`` so thin macOS helpers carry it too."""
+    spec = importlib.util.spec_from_file_location("openprogram_unlock_plugin", UNLOCK_PLUGIN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.build(resources / module.BUNDLE)
 
 
 def _include_directory(python: Path) -> str:
@@ -48,6 +61,7 @@ def build_macos(python: Path, output: Path, icon: Path | None) -> Path:
     if icon is not None:
         shutil.copyfile(icon, resources / "icon.icns")
         properties["CFBundleIconFile"] = "icon.icns"
+    build_unlock_plugin(resources)
     with (bundle / "Contents" / "Info.plist").open("wb") as stream:
         plistlib.dump(properties, stream, sort_keys=True)
     subprocess.run(

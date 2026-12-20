@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row">Planning: task</th><td>A hand-kept plan: a named task and its steps. Editing runs nothing.</td><td><code translate="no">task_start</code>, <code translate="no">task_step</code>, <code translate="no">task_list</code></td></tr>
 <tr><th scope="row">Execution: job</th><td>An admitted record with <code translate="no">execution_id</code>, state and result</td><td><code translate="no">read_conversation(execution_id)</code>, <code translate="no">list_agents</code>, <code translate="no">close_agent</code>; <code translate="no">execution.cancel</code> is a command for the UI and API</td></tr>
-<tr><th scope="row">Entities: agent</th><td>A running conversation branch. A saved <code translate="no">AgentSpec</code> is separate configuration chosen by <code translate="no">agent</code>.</td><td><code translate="no">agent</code>, <code translate="no">list_agents</code>, <code translate="no">close_agent</code></td></tr>
+<tr><th scope="row">Entities: agent</th><td>A running conversation branch or standalone session. A saved <code translate="no">AgentSpec</code> is separate configuration chosen by <code translate="no">agent</code>.</td><td><code translate="no">agent</code>, <code translate="no">list_agents</code>, <code translate="no">close_agent</code>, <code translate="no">manage_session</code></td></tr>
 <tr><th scope="row">Communication: message</th><td>Continues a branch or reads its history</td><td><code translate="no">send_message</code>, <code translate="no">read_conversation</code></td></tr>
 </tbody>
 </table>
@@ -20,10 +20,10 @@
 <table class="stack">
 <thead><tr><th scope="col">Action</th><th scope="col">Call</th><th scope="col">Effect</th><th scope="col">Returns</th></tr></thead>
 <tbody>
-<tr><th scope="row">Create</th><td><code translate="no">agent(prompt, description, …)</code></td><td>New branch named by <code translate="no">description</code>; runs <code translate="no">prompt</code>; admits a Job</td><td>Foreground: waits, final result. <code translate="no">run_in_background=true</code>: <code translate="no">execution_id</code>.</td></tr>
-<tr><th scope="row">Assign</th><td><code translate="no">send_message(to="name", message=…)</code></td><td>Existing branch, conversation or Agent; admits a Job; queues if busy</td><td><code translate="no">execution_id</code></td></tr>
-<tr><th scope="row">Wait</th><td><code translate="no">send_message(to="name", notify_when_idle=true)</code></td><td>Delivers nothing; one notice when the target is idle</td><td>The latest reply now, or a watch</td></tr>
-<tr><th scope="row">Query</th><td><code translate="no">list_agents</code>, <code translate="no">read_conversation</code>, <code translate="no">task_list</code></td><td>Read-only, starts nothing</td><td>Text</td></tr>
+<tr><th scope="row">Create</th><td><code translate="no">agent(prompt, description, new_session=…, …)</code></td><td>New branch or standalone session named by <code translate="no">description</code>; runs <code translate="no">prompt</code>; admits a Job</td><td>Foreground: waits, final result. <code translate="no">run_in_background=True</code>: <code translate="no">execution_id</code>.</td></tr>
+<tr><th scope="row">Assign</th><td><code translate="no">send_message(to="name", message=…, steer=…, wait_for_reply=…)</code></td><td>O(1) target resolution; admits a Job; FIFO inbox queue when busy or exact mid-turn steer (<code translate="no">steer=True</code>)</td><td><code translate="no">execution_id</code>, or inline reply when <code translate="no">wait_for_reply=True</code></td></tr>
+<tr><th scope="row">Wait</th><td><code translate="no">send_message(to="name", notify_when_idle=True)</code></td><td>Delivers nothing; routes one idle notice to <code translate="no">caller_msg_id</code> once the target settles (empty-head sessions included)</td><td>The latest reply now, or a watch</td></tr>
+<tr><th scope="row">Query and configure</th><td><code translate="no">list_agents</code>, <code translate="no">read_conversation</code>, <code translate="no">manage_session</code>, <code translate="no">task_list</code></td><td>O(1) metadata listing, history or Job read, or validated session and harness setup</td><td>Text</td></tr>
 </tbody>
 </table>
 <p class="note">Foreground creation goes through <code translate="no">run_agent_turn</code> and <code translate="no">runner.spawn_job(wait=True)</code>: waiting neither exempts it from admission and resource limits nor removes its execution identity.</p>
@@ -32,24 +32,24 @@
 <table class="stack">
 <thead><tr><th scope="col">Guarantee</th><th scope="col"><code translate="no">send_message</code></th><th scope="col"><code translate="no">agent()</code></th></tr></thead>
 <tbody>
-<tr><th scope="row">Who may initiate</th><td>An enabled sender, to a resolvable unarchived branch</td><td>An enabled caller; output ownership and control authority constrain the resulting <code translate="no">execution_id</code></td></tr>
-<tr><th scope="row">Execution ID</th><td>Always, queued or direct</td><td>Always; foreground returns the result instead</td></tr>
-<tr><th scope="row">Result</th><td colspan="2">Background work tells its sender automatically when it ends (below). An explicit <code translate="no">send_message</code> reply is optional. Terminal outcome: result, error or cancellation.</td></tr>
-<tr><th scope="row">Cancel</th><td>Cancelling cannot withdraw a recorded message; its admitted execution follows canonical authority. A receipt is not an execution ID.</td><td><code translate="no">execution.cancel</code> with <code translate="no">execution_id</code> and <code translate="no">expected_version</code>: queued work is withdrawn, running work enters cancellation</td></tr>
+<tr><th scope="row">Who may initiate</th><td>An enabled sender, to a non-archived <code translate="no">addressable_conversation</code> or branch (<code translate="no">SID</code>, <code translate="no">SID:HEAD</code>, name)</td><td>An enabled caller; output ownership and control authority constrain the resulting <code translate="no">execution_id</code></td></tr>
+<tr><th scope="row">Execution ID</th><td>Always, queued or direct; <code translate="no">wait_for_reply=True</code> awaits completion inline</td><td>Always; foreground returns the result instead</td></tr>
+<tr><th scope="row">Result</th><td colspan="2">Background work queues a unified <code translate="no">agent_notice</code> (<code translate="no">report</code>, <code translate="no">reply</code>, <code translate="no">idle</code>, <code translate="no">stalled</code>, with <code translate="no">status</code> and <code translate="no">reason</code>). Inline reads mark <code translate="no">notices.answered</code> immediately; <code translate="no">agent(run_in_background=True)</code> holds upstream relays via <code translate="no">hold_for_relay</code>.</td></tr>
+<tr><th scope="row">Cancel</th><td>Cancelling cannot withdraw a recorded message; <code translate="no">MAX_PENDING</code> inbox eviction cancels the pre-admitted Job</td><td><code translate="no">execution.cancel</code> with <code translate="no">execution_id</code> and <code translate="no">expected_version</code>: queued work is withdrawn, running work enters cancellation</td></tr>
 <tr><th scope="row">Cascade</th><td colspan="2">Follows the execution-parent relationship: stopping a task stops all it spawned</td></tr>
-<tr><th scope="row">Someone else's task</th><td>A known execution ID grants no control</td><td><code translate="no">read_conversation</code> and <code translate="no">close_agent</code> allow the target execution session, the caller session or a qualifying ancestor. Control separately checks owner, project, session, action and expected version.</td></tr>
-<tr><th scope="row">Concurrent</th><td>A receipt acknowledges delivery or queueing, not completion</td><td>A busy target queues the task and is not interrupted</td></tr>
+<tr><th scope="row">Someone else's task</th><td><code translate="no">manage_session</code> enforces <code translate="no">MODE_RANK</code> so non-owners cannot widen <code translate="no">permission_mode</code></td><td><code translate="no">read_conversation</code> and <code translate="no">close_agent</code> allow the execution session, caller session, ancestor lineage or <code translate="no">session-manager</code> / owner orchestrator (<code translate="no">_ownership.py</code>). <code translate="no">close_agent(..., stop_only=True)</code> on a side branch stops only non-terminal Jobs on that tip.</td></tr>
+<tr><th scope="row">Concurrent</th><td><code translate="no">inbox.drain</code> dispatches at most one <code translate="no">scope="session"</code> entry per pass behind an activation fence (<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>); <code translate="no">steer=True</code> never falls back to unrelated branches</td><td>A busy target queues the task without forking stray siblings; active-branch runs expose live <code translate="no">run_active</code> occupancy and Stop control</td></tr>
 </tbody>
 </table>
 
 <details id="completion">
 <summary>Automatic completion notice</summary>
 <ul>
-<li>Every path ending a job goes through <code translate="no">_update_attach_card</code>: patches the card, finalizes <code translate="no">archive_when_done</code>, then <code translate="no">notices.queue(job)</code>.</li>
-<li>A finished, failed or stopped background agent, or the reply to a <code translate="no">send_message</code>, starts a notice turn in the sending conversation, in one result shape. Nothing is said for an agent the sender closed with <code translate="no">close_agent</code>.</li>
-<li>A mid-turn conversation gets it when the foreground turn ends; everything finished meanwhile shares one notice. Pending notices live in <code translate="no">&lt;caller-session-dir&gt;/notices.json</code> and survive a restart.</li>
-<li>The notice lands at the delivery session's HEAD and advances it, so results form one serial chain. A spawn's report is in context through its attach pointer; a delivery to an existing branch carries the reply inline.</li>
-<li><code translate="no">send_message(to=…, notify_when_idle=true)</code> with no message rides the same queue and reports the target's latest reply once it goes idle.</li>
+<li>Every path ending a job goes through <code translate="no">_update_attach_card</code>: patches the card (calling <code translate="no">mark_merged</code> only when <code translate="no">card_session == target_session</code>), finalizes <code translate="no">archive_when_done</code>, then calls <code translate="no">notices.queue(job)</code>.</li>
+<li>Finished, failed, stalled or stopped background agents, and <code translate="no">send_message</code> replies, queue notice items carrying <code translate="no">status</code> and <code translate="no">reason</code>. Self-stops via <code translate="no">close_agent</code> suppress notices; inline reads via <code translate="no">wait_for_reply=True</code> or <code translate="no">read_conversation(execution_id)</code> mark <code translate="no">notices.answered</code> immediately.</li>
+<li><code translate="no">run_job_notices</code> checks <code translate="no">parent_job_id</code> in <code translate="no">deliver_session_of(job)</code> so <code translate="no">job_followup</code> never races a running parent job; pending notices live in <code translate="no">&lt;caller-session-dir&gt;/notices.json</code> and survive restarts.</li>
+<li><code translate="no">_dispatch_followup</code> re-binds <code translate="no">chain_ancestors</code> (excluding <code translate="no">deliver_session</code> itself when receiving its own reply) and advances the delivery branch linearly.</li>
+<li><code translate="no">send_message(to=…, notify_when_idle=True)</code> persists <code translate="no">caller_msg_id</code> and settles cleanly once the target goes idle, even when an empty-head session finishes with no tip (<code translate="no">head_id=""</code>).</li>
 </ul>
 </details>
 
@@ -73,15 +73,32 @@ openprogram config set agent.max_spawn_fanout 8</code></pre>
 </ul>
 
 <h2 id="archive">Archiving</h2>
-<p>Branches stay in the session DAG. Archiving writes <code translate="no">archived: true</code> into the branch's shared metadata, seen by every sender. Set by <code translate="no">archive_agent(to="name")</code> or by <code translate="no">agent(archive_when_done=true)</code> on completion.</p>
+<p>Branches stay in the session DAG. Archiving writes <code translate="no">archived: true</code> on a branch (<code translate="no">close_agent</code>, <code translate="no">archive_agent</code>, or <code translate="no">agent(archive_when_done=True)</code>) or on a whole conversation (<code translate="no">close_agent</code>, <code translate="no">manage_session</code>, or <code translate="no">sessions update --archive</code>; whole-session archive is reversible with <code translate="no">--unarchive</code>, whereas branch archive is permanent).</p>
 <table class="grid">
-<thead><tr><th scope="col">Call on an archived branch</th><th scope="col">Result</th></tr></thead>
+<thead><tr><th scope="col">Call on an archived branch or session</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">send_message(to=…)</code></th><td class="deny">Refused by the shared address resolver, once the address resolves to the tip</td></tr>
-<tr><th scope="row"><code translate="no">list_agents</code> default view</th><td>Left out</td></tr>
-<tr><th scope="row"><code translate="no">list_agents(scope="archived")</code></th><td>Listed</td></tr>
+<tr><th scope="row"><code translate="no">send_message(to=…)</code></th><td class="deny">Refused uniformly across <code translate="no">SID</code>, <code translate="no">SID:HEAD</code> and branch names (live tip snapping runs before <code translate="no">merged_heads</code>)</td></tr>
+<tr><th scope="row"><code translate="no">list_agents</code> default view</th><td>Left out; a session whose branches are all archived reports <code translate="no">(all branches archived)</code></td></tr>
+<tr><th scope="row"><code translate="no">list_agents(scope="archived")</code></th><td>Listed for the current session</td></tr>
 <tr><th scope="row"><code translate="no">read_conversation(…)</code></th><td>Full transcript</td></tr>
-<tr><th scope="row"><code translate="no">agent(start_from="SID:MSG_ID")</code></th><td>Forks a new branch. This is the only way on; there is no unarchive.</td></tr>
+<tr><th scope="row"><code translate="no">agent(start_from="SID:MSG_ID")</code></th><td>Forks a new branch without unarchiving the original</td></tr>
+</tbody>
+</table>
+
+<h2 id="cli">Headless CLI</h2>
+<p>The non-UI CLI suite <code translate="no">openprogram sessions &lt;verb&gt;</code> drives cross-session workflows from terminals and scripts. When the local Worker is running, commands route through <code translate="no">/api/sessions/*</code> into the live <code translate="no">JobRunner</code>, <code translate="no">inbox</code> and <code translate="no">notices</code> so open Desktop App windows update in 0 ms; when stopped, read and merge operations fall back to the local store.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Command</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">sessions list</code><span class="arg"><code translate="no">--chat</code>, <code translate="no">--all</code> | <code translate="no">--archived</code>, <code translate="no">--harness &lt;h&gt;</code>, <code translate="no">--status busy|idle</code>, <code translate="no">--query &lt;q&gt;</code>, <code translate="no">--json</code></span></th><td>O(1) metadata listing without cold-opening JSONL DAGs: reports <code translate="no">id</code>, <code translate="no">harness/model</code>, <code translate="no">busy</code> or <code translate="no">idle</code> (<code translate="no">queued=N</code>), <code translate="no">workdir</code> and <code translate="no">title</code></td></tr>
+<tr><th scope="row"><code translate="no">sessions branches &lt;session_or_title&gt;</code><span class="arg"><code translate="no">--archived</code>, <code translate="no">--json</code></span></th><td>Lists <code translate="no">SID:HEAD</code>, branch name, turn count, active marker and tip preview</td></tr>
+<tr><th scope="row"><code translate="no">sessions send &lt;to&gt; &lt;message&gt;</code><span class="arg"><code translate="no">--from &lt;caller_sid&gt;</code>, <code translate="no">--wait</code> | <code translate="no">--no-wait</code>, <code translate="no">--steer</code>, <code translate="no">--timeout &lt;sec&gt;</code>, <code translate="no">--json</code></span></th><td>Sends or mid-turn steers (<code translate="no">--steer</code>) into any <code translate="no">SID</code>, <code translate="no">SID:HEAD</code>, title, branch name or saved Agent via the live Worker; defaults to <code translate="no">--wait</code> to return the reply directly, or prints <code translate="no">execution_id</code> immediately with <code translate="no">--no-wait</code></td></tr>
+<tr><th scope="row"><code translate="no">sessions read &lt;target&gt;</code><span class="arg"><code translate="no">--head &lt;head_id&gt;</code>, <code translate="no">--start-turn &lt;N&gt;</code>, <code translate="no">--end-turn &lt;M&gt;</code>, <code translate="no">--last &lt;K&gt;</code>, <code translate="no">--no-tools</code>, <code translate="no">--max-chars &lt;N&gt;</code>, <code translate="no">--json</code></span></th><td>Reads a conversation transcript, <code translate="no">SID:HEAD</code>, title (snapping stale tips unless <code translate="no">--head</code> pins a node) or <code translate="no">execution_id</code> status and output</td></tr>
+<tr><th scope="row"><code translate="no">sessions watch &lt;target&gt;</code><span class="arg"><code translate="no">--timeout &lt;sec&gt;</code>, <code translate="no">--json</code></span></th><td>Waits until a busy conversation or branch settles to idle and outputs its status and latest reply</td></tr>
+<tr><th scope="row"><code translate="no">sessions stop &lt;target&gt;</code><span class="arg"><code translate="no">--archive</code>, <code translate="no">--reason &lt;text&gt;</code>, <code translate="no">--json</code></span></th><td>Stops running work on a conversation, <code translate="no">SID:HEAD</code> or <code translate="no">execution_id</code> via the live Worker, archiving when <code translate="no">--archive</code> is set</td></tr>
+<tr><th scope="row"><code translate="no">sessions update &lt;target&gt;</code><span class="arg"><code translate="no">--title &lt;t&gt;</code>, <code translate="no">--cwd &lt;dir&gt;</code>, <code translate="no">--harness &lt;h&gt;</code>, <code translate="no">--model &lt;m&gt;</code>, <code translate="no">--agent &lt;a&gt;</code>, <code translate="no">--permission-mode &lt;p&gt;</code>, <code translate="no">--archive</code> | <code translate="no">--unarchive</code>, <code translate="no">--json</code></span></th><td>Updates conversation settings, rebinds project and workdir (<code translate="no">project_workdir_for</code>), and broadcasts <code translate="no">session_updated</code> and <code translate="no">agent_settings_changed</code></td></tr>
+<tr><th scope="row"><code translate="no">sessions merge &lt;target&gt; &lt;peers...&gt;</code><span class="arg"><code translate="no">-m &lt;message&gt;</code>, <code translate="no">--base &lt;index_or_peer&gt;</code>, <code translate="no">--json</code></span></th><td>Merges cross-session branches via the live Worker (matching <code translate="no">subagent merge</code> and <code translate="no">/merge</code>; <a href="../dag/branch-collaboration.html#merge">Branch collaboration</a>)</td></tr>
+<tr><th scope="row"><code translate="no">sessions new</code><span class="arg"><code translate="no">--title &lt;t&gt;</code>, <code translate="no">--agent &lt;a&gt;</code>, <code translate="no">--project &lt;id&gt;</code>, <code translate="no">--cwd &lt;dir&gt;</code>, <code translate="no">--harness &lt;h&gt;</code>, <code translate="no">--model &lt;m&gt;</code>, <code translate="no">--json</code></span></th><td>Creates an empty conversation, writes <code translate="no">--harness</code> and <code translate="no">--model</code> onto its active branch config without conflict, and notifies the Worker</td></tr>
 </tbody>
 </table>
 
@@ -118,42 +135,44 @@ openprogram config set agent.max_spawn_fanout 8</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Interface</th><th scope="col">Contract</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent</code></th><td>Create and run a branch, or dispatch with <code translate="no">to</code>. Saved AgentSpec creation is a different operation.</td></tr>
-<tr><th scope="row"><code translate="no">read_conversation(execution_id)</code></th><td>Status, and the reply once terminal, without waiting</td></tr>
-<tr><th scope="row"><code translate="no">close_agent(target)</code></th><td>Stops an owned execution with its descendants and archives its branch</td></tr>
-<tr><th scope="row"><code translate="no">execution.cancel</code></th><td>The Web UI submits execution ID, expected status version and command ID through the control endpoint</td></tr>
-<tr><th scope="row"><code translate="no">list_agents</code></th><td>Conversation branches and running work, not the AgentSpec registry</td></tr>
+<tr><th scope="row"><code translate="no">agent</code></th><td>Create and run a branch or standalone session (<code translate="no">new_session=True</code>); <code translate="no">to</code> is refused with a pointer to <code translate="no">send_message</code></td></tr>
+<tr><th scope="row"><code translate="no">manage_session</code></th><td>Inspect, create, update or sync local sessions and external harnesses under <code translate="no">MODE_RANK</code> authority</td></tr>
+<tr><th scope="row"><code translate="no">read_conversation(execution_id)</code></th><td>Status, and the reply once terminal, without waiting; marks <code translate="no">notices.answered</code></td></tr>
+<tr><th scope="row"><code translate="no">close_agent(target, stop_only=…)</code></th><td>Stops an owned execution, side branch or session, archiving unless <code translate="no">stop_only=True</code></td></tr>
+<tr><th scope="row"><code translate="no">execution.cancel</code></th><td>The Desktop App and CLI submit execution ID, expected status version and command ID through the control endpoint</td></tr>
+<tr><th scope="row"><code translate="no">list_agents</code></th><td>Addressable conversation branches and running work from lightweight metadata, not the AgentSpec registry</td></tr>
 </tbody>
 </table>
 <p class="note">The <a href="agent-collab-comparison.html">comparison</a> is design context; external tool names are not aliases.</p>
 
-<h2 id="attach">Attach cards</h2>
-<p>A call at message A in source session S creating a branch in T persists an attach node in S with <code translate="no">predecessor=A</code>, <code translate="no">extra.attach.session_id=T</code>, <code translate="no">extra.attach.head_id=H</code>. Stream <code translate="no">data.session_id=S</code> picks the conversation; <code translate="no">card_id</code> is stable. There is no <code translate="no">attach.caller_session_id</code>.</p>
+<h2 id="attach">Attach cards and navigation</h2>
+<p>A call at message A in source session S creating a branch in T persists an attach node in S with <code translate="no">predecessor=A</code>, <code translate="no">extra.attach.session_id=T</code>, <code translate="no">extra.attach.head_id=H</code>, while mirroring the Job to S with <code translate="no">Job.parent_session_id=T</code> and <code translate="no">caller_session_id=S</code> (never calling <code translate="no">mark_merged</code> on T). In T, the root node carries <code translate="no">spawned_from_session=S</code> (<code translate="no">spawnedFrom.sessionId</code> and <code translate="no">caller_session_id</code>, suppressing synthetic <code translate="no">"ROOT"</code>).</p>
 <table class="stack">
 <thead><tr><th scope="col">Operation</th><th scope="col">Session</th><th scope="col">Locator</th></tr></thead>
 <tbody>
-<tr><th scope="row">Load or update the card</th><td>S, from a transcript read or <code translate="no">transcript_update</code></td><td>Attach node ID</td></tr>
+<tr><th scope="row">Load or update the card</th><td>S, from a transcript read or <code translate="no">transcript_update</code></td><td>Attach node ID; follow-up lookup scans after <code translate="no">calledBy</code> matching <code translate="no">jobId</code> or <code translate="no">targetHead</code></td></tr>
 <tr><th scope="row">Place at the call site</th><td>S</td><td><code translate="no">predecessor</code>; live <code translate="no">tool_call_id</code>, legacy ordered fallback</td></tr>
-<tr><th scope="row">Inspect the branch</th><td>T = <code translate="no">attach.session_id</code></td><td><code translate="no">attach.head_id</code>; absent while a background branch runs</td></tr>
+<tr><th scope="row">Open or split-view the branch</th><td>T = <code translate="no">attach.session_id</code></td><td><code translate="no">openSessionAtBranch(T, H, { split })</code> checks out <code translate="no">H</code> in T (lazy <code translate="no">fetchBranches(T)</code> resolves names) and opens in place or in a Desktop App split pane</td></tr>
+<tr><th scope="row">Jump back to caller</th><td>S = <code translate="no">spawned_from_session</code></td><td><code translate="no">SpawnedFromCard</code> and <code translate="no">AgentBranchBanner</code> call <code translate="no">openSessionAtBranch(S, caller_id)</code></td></tr>
 <tr><th scope="row">Status or cancel</th><td>Execution authority, independent of placement</td><td><code translate="no">job_id</code>; canonical <code translate="no">execution_id</code> and <code translate="no">status_version</code></td></tr>
 </tbody>
 </table>
-<p class="note">The mapper attaches cards to caller messages in S; AssistantBubble separates same-session and external cards. A cross-session target is not a DAG node in S: resolve H in T, never search S for H or move the card.</p>
+<p class="note"><code translate="no">AttachCard</code>, <code translate="no">SubAgentStep</code>, <code translate="no">AgentEventRow</code> and Activity <code translate="no">RunningPanel</code> all share <code translate="no">openSessionAtBranch</code>: a cross-session target resolves H in T without searching S or moving the card.</p>
 
 <h2 id="status">Implementation status</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">State</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Verified</th><td>Tool inventory, identifier compatibility, Job admission, message delivery and receipts, attach fields, manual and <code translate="no">archive_when_done</code> archive, automatic completion notice, output reads after message-budget exhaustion</td></tr>
-<tr><th scope="row">Open</th><td>Archiving an address with <code translate="no">close_agent</code> has no creator check: any local session with the tool may archive another branch. <code translate="no">read_conversation</code> has no target-level owner or project ACL. The full AttachCard's cross-session Open navigates to T without selecting H, while the execution strip checks out T and H; both should open the same branch and show an unavailable target without moving the card.</td></tr>
+<tr><th scope="row">Verified</th><td>O(1) metadata addressing, single-entry FIFO <code translate="no">inbox.drain</code> fence, strict <code translate="no">steer=True</code>, relay-safe inline consumption, cross-session Job mirroring without foreign <code translate="no">mark_merged</code>, unified <code translate="no">openSessionAtBranch</code> split-pane navigation, <code translate="no">asked_in_session</code> approval persistence, live <code translate="no">run_active</code> occupancy, and headless <code translate="no">openprogram sessions &lt;verb&gt;</code> CLI</td></tr>
+<tr><th scope="row">Open</th><td><code translate="no">read_conversation</code> reads the local session store without a per-Agent owner ACL; provider-scoped concurrency caps and program <code translate="no">output_schema</code> on <code translate="no">agent</code> remain deferred</td></tr>
 </tbody>
 </table>
 <details>
 <summary>Code</summary>
 <ul>
-<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/agent/__init__.py">Registered model tools</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/agent/job_output/job_output.py">job_output</a></li>
-<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/conversation/peer_agents/sub_agent_run.py">Attach nodes</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/chat/messages/cards/attach-card.tsx">AttachCard</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/interfaces/server/transcript/rows.py">row projection</a></li>
-<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/progress.py">Job completion</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/notices.py">notices</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/dispatch.py">dispatch</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/borrowed.py">borrowed claims</a></li>
-<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/send_message/send_message/send_message.py">Message delivery</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/knowledge/read_conversation.py">history reading</a></li>
+<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/agent/__init__.py">Registered model tools</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/send_message/manage_session/manage_session.py">manage_session</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/interfaces/cli/commands/conversations/sessions.py">headless sessions CLI</a></li>
+<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/conversation/peer_agents/sub_agent_run.py">Attach nodes</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/chat/messages/cards/attach-card.tsx">AttachCard</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/lib/runtime-bridge/session/conversations.ts">openSessionAtBranch</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/interfaces/server/transcript/rows.py">row projection</a></li>
+<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/progress.py">Job completion</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/notices.py">notices</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/dispatch.py">dispatch</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/execution/projections/foreground.py">foreground occupancy</a></li>
+<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/send_message/send_message/send_message.py">Message delivery</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/conversation/peer_agents/inbox.py">FIFO inbox</a>, <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/knowledge/read_conversation.py">history reading</a></li>
 </ul>
 </details>

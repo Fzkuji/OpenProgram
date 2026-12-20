@@ -121,6 +121,11 @@ class UserBrowser(Browser):
         return [("list_tabs", {})]
 
     def approval(self, subject, steps):
+        if any(action == "upload_file" for action, _ in steps):
+            uploads = [str(step.get("path") or "").strip() for action, step in steps if action == "upload_file"]
+            named = ", ".join(path for path in uploads if path)
+            what = f"local file {named!r}" if named else "a local file"
+            return Approval(f"computer_use uploads {what} to a website in your {self.name}")
         return Approval(f"computer_use controls your {self.name}", self.target)
 
     def authority(self, steps, code):

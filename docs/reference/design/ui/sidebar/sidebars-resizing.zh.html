@@ -5,7 +5,7 @@
 <table class="stack">
 <thead><tr><th scope="col">状态</th><th scope="col">宽度</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">左侧展开</th><td>180–480px，窗口宽于 900px 时不超过窗口的 30%</td><td>从右边缘拖动；到极限停止。窗口变窄只限制显示，不改存下的宽度，窗口放大后宽度恢复</td></tr>
+<tr><th scope="row">左侧展开</th><td>200–1200px，窗口宽于 900px 时不超过窗口的 60%</td><td>从右边缘拖动；到极限停止，比最窄处再往里拖 60px 就收成图标栏。窗口变窄只限制显示，不改存下的宽度，窗口放大后宽度恢复</td></tr>
 <tr><th scope="row">右侧展开</th><td>240–800px，窗口宽于 900px 时不超过窗口的 55%</td><td>从左边缘拖动；到极限停止。窗口变窄只限制显示，不改存下的宽度，窗口放大后宽度恢复</td></tr>
 <tr><th scope="row">折叠</th><td>62px：8px 边距内的 46px 卡片</td><td>两侧相同的 200ms 宽度动画</td></tr>
 <tr><th scope="row">再次展开</th><td>折叠前的有效宽度</td><td>相同动画；保留最近调整的宽度</td></tr>
@@ -26,6 +26,46 @@
 </tbody>
 </table>
 
+<h2 id="left-width-levels">左侧栏在不同宽度下显示什么</h2>
+<p>列表按自己的宽度判断，不看窗口宽度。<code translate="no">components/sidebar/use-wide-list.ts</code> 把列表自己的宽度换算成列数，列数变化时所有部件在同一次渲染里一起变。</p>
+<table class="stack">
+<thead><tr><th scope="col">列表宽度</th><th scope="col">显示</th></tr></thead>
+<tbody>
+<tr><th scope="row">折叠</th><td>导航图标和排在后面的置顶程序、需要处理的会话数，以及每台电脑上运行中的会话数。电脑只在没连上时才有圆点。点其中一个会打开侧栏并定位过去，点铃铛则直接显示需要处理的会话。</td></tr>
+<tr><th scope="row">520px 以下</th><td>一列：导航链接，History 下面紧接着置顶的程序；然后是电脑、项目、会话。</td></tr>
+<tr><th scope="row">520px 及以上</th><td>导航收成一行，置顶的程序排在 History 后面。项目是至少 214px 宽的卡片，排成两列或更多列，可以显示会话列表，也可以每个会话一个色块。</td></tr>
+</tbody>
+</table>
+<p>置顶的程序就是导航里的一行，logo 画成 18px，看起来和 20px 的线条图标一样大：拖动只改变它们之间的先后，菜单可以打开它、在 Applications 里查看或取消置顶。搜索在这一行里至少留 180px，放不下的程序收进末尾的 ⋯ 菜单。</p>
+<p>工具栏下面的列表只有分组：置顶和每台电脑，标题、数量和折叠都一样（<code translate="no">sessions/group-heading.tsx</code>）。分列时每组有一圈边线；置顶的电脑放在置顶的边线里，自己不再画一圈。只有一台电脑又没有置顶时，不显示标题。</p>
+<p>分列时，任何两样东西之间都隔 8px：分组之间、分组的边线和卡片之间、卡片之间、最后一组和详情之间。标题和折叠的卡片一样高，四周同样隔 8px。卡片里的行向内 4px。外圆角等于内圆角加两者的间距：行内按钮 4px，行 8px，卡片 12px，分组 20px（<code translate="no">sidebar.module.css</code>）。</p>
+<p>分列时，所有东西离侧栏左右边缘都是 8px：标志、新建会话、标题、筛选按钮、分组的边线、详情和头像。只有一列时，行的外框离边缘 8px，文字再往里 8px。卡片里的文件夹、色块和数量，离卡片左右边缘都是 12px。</p>
+<p>只有一列时，列表上面的功能排也是一行：高度、左右边缘和圆角都和行一样，外框只在指针移上去时显示，按钮嵌在里面，离框 4px。它和各台电脑之间隔 1px，和所有行一样。展开的列表后面的下一台电脑，以及分组标题的文字，离上面的内容 16px。任何宽度下每个会话都有标记，空闲时是灰点。</p>
+<p>卡片第一次出现时放进最短的一列，之后一直留在那一列，所以折叠一张只会移动它下面的卡片（<code translate="no">lib/projects/project-columns.ts</code>）。启动后会读完全部会话（最多 2000 个），项目的位置按 15 分钟一档跟随活动时间，滚动时不会有东西移位。</p>
+<p>工具栏的按钮上下各留 8px。列表滚到它下面时，它下方有一条侧边栏的分隔线，内容不做渐隐。</p>
+<p>任何宽度下，列表上方都是同一条工具栏：全部、运行中、需要处理、未读，然后是筛选。里面的每一项都作用于整个列表。</p>
+<p>电脑标题用它所属系统的标志和它自己的名称。电脑和项目的标记取其中最紧急的状态：等待用户、失败、运行中。连不上的电脑默认折叠，可以重试。<code translate="no">openprogram sessions overview</code> 在终端里列出同样的内容。</p>
+<p>列表下方、侧栏里面是会话详情：指针或键盘所在的会话，没有时是打开的那个。内容是状态和时长、当前步骤、最近的消息，以及所在电脑、项目和 agent。它是盖在列表底部的抽屉，不管显示什么高度都不变，可以折叠到只剩第一行。</p>
+<p>抽屉怎么动，列表的框都不变；列表末尾留出和抽屉一样高的空间，最后一个会话可以滚到抽屉上方。抽屉的每一部分都有侧边栏自己的底色，不会透出后面的列表。状态和时间在第一行与下一行之间移动。</p>
+<p>侧边栏窄于 340px 时，折叠后的第一行只在标题旁留时间，状态由圆点表示。</p>
+<p>Tab 键展开或收起左侧边栏（<code translate="no">app.toggleSidebar</code>，可以在设置里换成别的键）。在消息输入框以外的输入框里、菜单或对话框里、输入框有建议可以采用时，以及用键盘逐个走控件时（Shift+Tab 开始），Tab 仍做原来的事。</p>
+<p>运行中的会话每 2 秒更新一次详情，数据来自 <code translate="no">get_session_glance</code>（<code translate="no">sidebar/sessions/session-detail.tsx</code>）。</p>
+
+<h2 id="what-stays-moves">一直在的东西移动过去</h2>
+<p>任何形式的切换，切换前后都在的东西会移动到新位置；只有新出现的淡入，只有离开的淡出。列表与色块、分列、分组、筛选、置顶、折叠、拖放、开合都是如此。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">身份</th><td>由 <code translate="no">data-flip</code> 的键决定，不看元素：同一个会话先画成一行、再画成色块，是同一个东西。两者之间只有标记移动，文字在原处淡入淡出。</td></tr>
+<tr><th scope="row">嵌套</th><td>卡片移动，里面的会话跟着卡片移动。从一个分组或项目去到另一个的，画在沿途所有东西之上，有自己的底色。跟在移动的行下面新出现的行，和它一起移动。</td></tr>
+<tr><th scope="row">折叠</th><td>一节里的内容不淡入淡出：收起时由这一节的下边缘盖住，展开时由它露出，下一节紧跟着这条边。筛选从中间拿走的会话在 70ms 内淡出。内容用 <code translate="no">data-flip-wipe</code> 标出。</td></tr>
+<tr><th scope="row">只有一个的</th><td>打开的会话、当前链接、选中的筛选各只有一个高亮，从旧位置移到新位置。</td></tr>
+<tr><th scope="row">节奏</th><td>240ms；开合沿用侧栏的 200ms。移动中再次切换，从当前位置接着走。系统要求减少动态效果时不做动画。</td></tr>
+<tr><th scope="row">开销</th><td>带文字的部件只用 <code translate="no">translate</code> 和 <code translate="no">opacity</code>，只动看得见的部分。</td></tr>
+</tbody>
+</table>
+<p>引擎是 <code translate="no">lib/motion/moves.ts</code>。部件用 <code translate="no">&lt;MovesOn form&gt;</code>（<code translate="no">components/sidebar/moves.tsx</code>）声明自己的哪些状态算一种形式。</p>
+
 <h2 id="opening-and-closing">开合</h2>
 <p>每个部件在两种状态下都存在：开合时不在侧栏内挂载、卸载或改变 <code translate="no">display</code>，方向相反或中途再次切换也一样。外壳宽度在点击那一帧开始变化，<code translate="no">.collapsed</code> 在同一次渲染里切换。规则见 <code translate="no">app/styles/base/layout.css</code> 的 “Opening and closing”。</p>
 <table class="stack">
@@ -33,7 +73,7 @@
 <tbody>
 <tr><th scope="row">一个位置</th><td>左侧栏的新建对话按钮和链接图标</td><td>贴着不动的左边缘布局。每行的盒子跟着卡片移动的边缘，内缩 8px。</td></tr>
 <tr><th scope="row">两个位置</th><td>两个开关、右侧面板的视图行、左下角头像</td><td>开关在展开时距移动边缘 8px，折叠时在卡片内居中。右侧面板的行始终一列，跟着移动的左边缘。头像左内边距从 16px 滑到 5px，右内边距从 16px 到 27px，名称宽度不变。</td></tr>
-<tr><th scope="row">仅展开时</th><td>字标、文字标签、能力刷新按钮、收藏、对话列表、滚动分隔线、页脚名称和箭头、右侧面板的视图（文件、活动、资源、详情、上下文）</td><td>两种状态都按展开宽度布局并被卡片裁切，不会重新换行。只靠透明度淡入淡出，时长和曲线与宽度相同（页脚名称用自己的 160ms 曲线）。从关闭结束到下一次点击打开期间不可达。文字标签和页脚名称在折叠侧栏保留的行里仍可访问。</td></tr>
+<tr><th scope="row">仅展开时</th><td>字标、文字标签、能力刷新按钮、对话列表、滚动分隔线、页脚名称和箭头、右侧面板的视图（文件、活动、资源、详情、上下文）</td><td>两种状态都按展开宽度布局并被卡片裁切，不会重新换行。只靠透明度淡入淡出，时长和曲线与宽度相同（页脚名称用自己的 160ms 曲线）。从关闭结束到下一次点击打开期间不可达。文字标签和页脚名称在折叠侧栏保留的行里仍可访问。</td></tr>
 </tbody>
 </table>
 
@@ -49,7 +89,8 @@
 <ul>
 <li>开关的两个图形（隐藏、显示）始终挂载并交叉淡入淡出。</li>
 <li><code translate="no">data-rail-closed</code> 表示关闭已结束。只有看不见的东西依赖它：窄布局回到分栏画布旁的文档流、左侧列表重置滚动。</li>
-<li>左侧栏滚动时关闭，链接随宽度滑到顶部（一个 transform 的 Web Animation），结束时在同一帧重置滚动。</li>
+<li>左侧栏滚动后关闭，链接从点击那一帧起就归到顶部，盖在列表上面移动过去；结束时在同一帧重置滚动。</li>
+<li>分列时关闭，链接从那一行移到折叠后的位置，画在列表上面；列表在原处淡出，不移动。</li>
 <li>右侧面板的视图只在打开时工作：折叠期间暂停活动、资源的进程、页面截图和终端读取。</li>
 <li>已保存为关闭的左侧栏在首帧按 <code translate="no">html[data-sidebar-closed]</code> 画成折叠，没有过渡，仅展开部件靠 <code translate="no">content-visibility: hidden</code> 不可达，直到侧栏挂载后自己隐藏它们。</li>
 <li>再次挂载的左侧栏（所有者登录完成后外壳会再挂载一次）直接以稳定状态开始，不从打开开始，所以手机上加载页面时不会看到抽屉盖在页面上再滑走。</li>
@@ -60,7 +101,8 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">文件</th><th scope="col">职责</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">sidebar/sidebar.tsx</code></th><td>左侧外壳、持久化开关、新建对话、收藏和会话组合</td></tr>
+<tr><th scope="row"><code translate="no">sidebar/sidebar.tsx</code></th><td>左侧外壳、持久化开关、新建对话和会话组合</td></tr>
+<tr><th scope="row"><code translate="no">sidebar/sessions/favorites-list.tsx</code></th><td>置顶的程序：导航里的行、菜单和顺序</td></tr>
 <tr><th scope="row"><code translate="no">sidebar/sidebar-primary-nav.tsx</code></th><td>固定导航、路由高亮、导航图标动画、Programs 刷新</td></tr>
 <tr><th scope="row"><code translate="no">right-sidebar/right-sidebar.tsx</code></th><td>右侧外壳、文件入口、视图容器</td></tr>
 <tr><th scope="row"><code translate="no">right-sidebar/detail-panel.tsx</code></th><td>详情和上下文切换，选中 DAG 节点的详情渲染</td></tr>

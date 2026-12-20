@@ -58,6 +58,8 @@ _lock = threading.Lock()
 # Sessions that may hold a pending notice. Seeded from disk on the first
 # sweep, then kept by queue()/consume().
 _due: set[str] = set()
+# Job ids whose notice followup turn was dispatched and has not yet called answered().
+_inflight_followups: set[str] = set()
 _seeded = False
 
 
@@ -107,13 +109,17 @@ def _write(path, entries: list[dict[str, Any]], done: list[str],
 def answered(session_id: str, job_ids: list[str]) -> None:
     """A notice turn in ``session_id`` about these jobs has ended: a reply
     held for them (``hold``) can go on now."""
-    path = _path(session_id)
-    if path is None or not job_ids:
+    if not job_ids:
         return
+    path = _path(session_id)
     with _lock:
-        entries, done = _load(path) if path.exists() else ([], [])
-        seen = _answered(path) if path.exists() else []
-        _write(path, entries, done, seen + [j for j in job_ids if j not in seen])
+        _inflight_followups.difference_update(job_ids)
+        if path is not None:
+            entries, done = _load(path) if path.exists() else ([], [])
+            seen = _answered(path) if path.exists() else []
+            _write(path, entries, done, seen + [j for j in job_ids if j not in seen])
+    if path is None:
+        return
     # A reply held for these jobs (``hold``) may go on now.
     announce_due()
 
@@ -149,6 +155,8 @@ def hold(passing_on: Job, *, waits_on: Job) -> bool:
         _write(path, entries, done)
         _due.add(session_id)
         announce_due()
+    from openprogram.host._platform import changes
+    changes.signal("roster", session_id)
     return True
 
 
@@ -185,6 +193,8 @@ def queue(job: Job) -> bool:
         _write(path, entries, done)
         _due.add(session_id)
         announce_due()
+    from openprogram.host._platform import changes
+    changes.signal("roster", session_id)
     return True
 
 
@@ -250,7 +260,9 @@ def stalled_told(job: Job) -> bool:
 def watch(
     *, sender_session_id: str, target_session_id: str, target_head_id: str,
     label: str, agent_id: str, chain_messages: int, chain_generations: int,
-    authority: dict[str, Any],
+    authority: dict[str, Any], caller_msg_id: str = "",
+    parent_job_id: Optional[str] = None,
+    chain_ancestors: Optional[list[str]] = None,
 ) -> bool:
     """Tell the sender once when ``target_session_id:target_head_id`` goes
     idle. False when the sender's session cannot hold the watch."""
@@ -259,18 +271,52 @@ def watch(
     path = _path(sender_session_id)
     if path is None:
         return False
+    if not caller_msg_id:
+        try:
+            from openprogram.state.store import _current_turn_id
+            raw_turn = _current_turn_id.get() or ""
+            if "|node:" in raw_turn:
+                raw_turn = raw_turn.rsplit("|node:", 1)[-1]
+            if raw_turn and raw_turn != "ROOT":
+                caller_msg_id = raw_turn
+        except Exception:
+            caller_msg_id = ""
+    if parent_job_id is None:
+        try:
+            from openprogram.runtime.jobs.runner import _current_job_id
+            parent_job_id = _current_job_id.get()
+        except Exception:
+            parent_job_id = None
+    if chain_ancestors is None:
+        try:
+            from openprogram.runtime.jobs.chain_budgets import current_chain_ancestors
+            chain_ancestors = list(current_chain_ancestors()) or None
+        except Exception:
+            chain_ancestors = None
     with _lock:
         entries, done = _load(path) if path.exists() else ([], [])
-        if any(e.get("kind") == "watch" and e.get("target_session_id") == target_session_id
-               and e.get("target_head_id") == target_head_id for e in entries):
-            return True
-        entries.append({
+        for existing in entries:
+            if (existing.get("kind") == "watch"
+                    and existing.get("target_session_id") == target_session_id
+                    and existing.get("target_head_id") == target_head_id):
+                if caller_msg_id and not existing.get("caller_msg_id"):
+                    existing["caller_msg_id"] = caller_msg_id
+                    _write(path, entries, done)
+                return True
+        record: dict[str, Any] = {
             "kind": "watch", "id": f"watch_{uuid.uuid4().hex[:12]}",
             "target_session_id": target_session_id, "target_head_id": target_head_id,
             "label": label, "agent_id": agent_id,
             "chain_messages": int(chain_messages), "chain_generations": int(chain_generations),
             "queued_at": time.time(), **normalize_authority(authority),
-        })
+        }
+        if caller_msg_id:
+            record["caller_msg_id"] = caller_msg_id
+        if parent_job_id:
+            record["parent_job_id"] = parent_job_id
+        if chain_ancestors:
+            record["chain_ancestors"] = list(chain_ancestors)
+        entries.append(record)
         _write(path, entries, done)
         _due.add(sender_session_id)
         announce_due()
@@ -293,14 +339,26 @@ def _idle_watch_job(session_id: str, entry: dict[str, Any]) -> Optional[Job]:
     from openprogram.state.authority import normalize_authority
     inbox = conversation_link.inbox()
     target = str(entry.get("target_session_id") or "")
-    tip = inbox._branch_tip(target, entry.get("target_head_id"))  # noqa: SLF001
-    if not target or not tip or inbox.target_busy(target, tip, session_id):
+    if not target:
         return None
+    raw_head = str(entry.get("target_head_id") or "")
+    tip = inbox._branch_tip(target, raw_head) or (_session_head(target) if not raw_head else None)  # noqa: SLF001
+    if tip and not raw_head:
+        tip = inbox._branch_tip(target, tip) or tip  # noqa: SLF001
+    if inbox.target_busy(target, tip, session_id):
+        return None
+    if raw_head and not tip:
+        return None
+    head_id = tip or ""
+    reply = (tip_reply(target, head_id) if head_id else "") or "(no text)"
     return Job(
         id=str(entry["id"]), parent_session_id=target,
         caller_session_id=session_id if target != session_id else None,
+        caller_msg_id=str(entry.get("caller_msg_id") or "") or None,
+        parent_job_id=str(entry.get("parent_job_id") or "") or None,
+        chain_ancestors=list(entry.get("chain_ancestors") or []) or None,
         prompt="", agent_id=str(entry.get("agent_id") or "main"),
-        status=JobStatus.COMPLETED, head_id=tip, result_text=tip_reply(target, tip),
+        status=JobStatus.COMPLETED, head_id=head_id, result_text=reply,
         label=str(entry.get("label") or "") or None, source="idle_watch",
         chain_messages=int(entry.get("chain_messages") or 0),
         caller_chain_generations=int(entry.get("chain_generations") or 0),
@@ -349,8 +407,21 @@ def _relayed_job(session_id: str, entry: dict[str, Any]) -> tuple[bool, Optional
             if not qualifies(waited):
                 continue  # no notice reaches the passer; nothing to wait for
         path = _path(passer)
-        if path is None or wait_id not in (_answered(path) if path.exists() else []):
+        if path is None or not path.exists():
             return False, None
+        with _lock:
+            passer_entries, passer_done = _load(path)
+            answered_set = set(_answered(path))
+            inflight = set(_inflight_followups)
+        if wait_id not in answered_set:
+            settled_without_followup = (
+                wait_id in passer_done
+                and wait_id not in inflight
+                and not any((e.get("job_id") or e.get("id")) == wait_id for e in passer_entries)
+                and not inbox.target_busy(passer, None, session_id)
+            )
+            if not settled_without_followup:
+                return False, None
         relayed = True
     if not qualifies(job):
         return True, None
@@ -373,25 +444,34 @@ def _session_head(session_id: str) -> Optional[str]:
 
 
 def consume(job: Job) -> None:
-    """The sender read ``job``'s result itself; drop its notice."""
+    """The sender read ``job``'s result itself; drop its notice and mark it answered."""
     session_id = deliver_session_of(job)
     path = _path(session_id) if session_id else None
     if path is None:
         return
     with _lock:
-        _settle(path, {job.id})
+        entries, done = _load(path) if path.exists() else ([], [])
+        seen = _answered(path) if path.exists() else []
+        _write(
+            path,
+            [e for e in entries if (e.get("job_id") or e.get("id")) != job.id],
+            done + ([job.id] if job.id not in done else []),
+            seen + ([job.id] if job.id not in seen else []),
+        )
+    announce_due()
 
 
 def consume_reply(session_id: str, target_session_id: str, head_id: str) -> None:
     """The sender read the reply at ``target_session_id:head_id`` itself
     (an idle watch answers with it); drop notices of finished jobs that
-    ended on that node, which would only repeat it."""
+    ended on that node, which would only repeat it, and mark them answered."""
     from openprogram.runtime.jobs.store import load_job
     path = _path(session_id)
     if path is None or not path.exists():
         return
+    settled_any = False
     with _lock:
-        entries, _done = _load(path)
+        entries, done = _load(path)
         ids = set()
         for e in entries:
             if e.get("kind") == "watch" or str(e.get("job_session_id") or session_id) != target_session_id:
@@ -400,7 +480,16 @@ def consume_reply(session_id: str, target_session_id: str, head_id: str) -> None
             if job is not None and job.head_id == head_id:
                 ids.add(job.id)
         if ids:
-            _settle(path, ids)
+            seen = _answered(path)
+            _write(
+                path,
+                [e for e in entries if (e.get("job_id") or e.get("id")) not in ids],
+                done + sorted(ids - set(done)),
+                seen + [jid for jid in sorted(ids) if jid not in seen],
+            )
+            settled_any = True
+    if settled_any:
+        announce_due()
 
 
 def _pending_jobs(session_id: str, entries: list[dict[str, Any]]) -> tuple[list[Job], set[str]]:
@@ -458,7 +547,10 @@ def _busy(session_id: str, jobs: list[Job]) -> bool:
     from openprogram.runtime.jobs.store import load_job
     for job in jobs:
         if job.parent_job_id:
-            parent = load_job(job.parent_session_id, job.parent_job_id)
+            parent = (
+                load_job(session_id, job.parent_job_id)
+                or load_job(job.parent_session_id, job.parent_job_id)
+            )
             if parent is not None and not is_terminal(parent.status):
                 return True
     return False
@@ -476,12 +568,23 @@ def deliver(session_id: str) -> bool:
     jobs, ids = _pending_jobs(session_id, entries)
     if jobs and _busy(session_id, jobs):
         return False
+    had_relay = any(e.get("kind") == "relay" and (e.get("id") in ids or e.get("job_id") in ids) for e in entries)
     with _lock:
+        if jobs:
+            _inflight_followups.update(j.id for j in jobs)
         _settle(path, ids)
+    if had_relay:
+        from openprogram.host._platform import changes
+        changes.signal("roster", session_id)
     if not jobs:
         return len(ids) == len(entries)
     from openprogram.runtime.jobs import get_runner
-    get_runner()._dispatch_followup(*jobs)
+    try:
+        get_runner()._dispatch_followup(*jobs)
+    except Exception:
+        with _lock:
+            _inflight_followups.difference_update(j.id for j in jobs)
+        raise
     return True
 
 
@@ -577,16 +680,24 @@ def _first_line(job: Job) -> str:
 
 def notice_items(jobs: list[Job]) -> list[dict[str, Any]]:
     """What the notice says, per job, for the chat to draw one row each:
-    ``kind`` (report / reply / idle), the agent or branch ``name`` (empty
-    when it has none), whether it ``failed``, its ``address``, and the
-    ``line`` that starts its part of the notice text."""
+    ``kind`` (report / reply / idle / stalled), the agent or branch ``name``
+    (empty when it has none), whether it ``failed``, its ``status`` and
+    ``reason``, its ``address``, and the ``line`` that starts its part of
+    the notice text."""
     from openprogram.runtime.jobs.agent_result import status_of
-    return [{
-        "kind": _kind(job), "name": job.label or "",
-        "failed": job.status == JobStatus.ERRORED,
-        "status": status_of(job, stalled=_stalled(job))[0],
-        "address": _address(job), "line": _first_line(job),
-    } for job in jobs]
+    items: list[dict[str, Any]] = []
+    for job in jobs:
+        status, reason = status_of(job, stalled=_stalled(job))
+        items.append({
+            "kind": _kind(job),
+            "name": job.label or "",
+            "failed": job.status == JobStatus.ERRORED,
+            "status": status,
+            "reason": reason or "",
+            "address": _address(job),
+            "line": _first_line(job),
+        })
+    return items
 
 
 def notice_text(jobs: list[Job]) -> str:

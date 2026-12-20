@@ -38,6 +38,7 @@ A host that runs conversation turns from Python imports what it needs here:
 - **`memory_execution.py`** — Bind a turn's memory policy for the length of its execution
 - **`model_tools.py`** — Agent-profile → Model + tools + history resolution
 - **`open_work.py`** — Open work: what a conversation's agent still owes the user
+- **`overview.py`** — Every conversation by computer and project, with what each is doing now
 - **`process_notices.py`** — Tell the agent when a command it left running in the background ends
 - **`process_question_bridge.py`** — The parent side of a child process's questions to the user
 - **`process_runner.py`** — Run a turn's Agent method tools in an isolated subprocess

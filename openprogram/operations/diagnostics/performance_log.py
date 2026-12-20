@@ -16,6 +16,8 @@ profile's state folder, and nothing of it ever reaches the screen:
     An HTTP reply whose headers left more than 100 ms after the request.
 ``ws``
     A WebSocket action that ran more than 100 ms.
+``computer_use``
+    A structured, privacy-safe summary of one ``computer_use`` tool call.
 
 ``record`` never blocks its caller: it puts the line on a queue that one
 thread writes. Each kind is capped per minute, so a page stuck in long
@@ -26,7 +28,9 @@ keeps :data:`BACKUPS` older files, so the log never holds more than about
 """
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import queue
 import threading
 import time
@@ -39,7 +43,15 @@ LOG_NAME = "performance.jsonl"
 MAX_BYTES = 4 * 1024 * 1024
 BACKUPS = 3
 #: Lines per kind per minute; a kind not listed gets :data:`DEFAULT_PER_MINUTE`.
-PER_MINUTE = {"frame": 60, "lag": 60, "gc": 60, "http": 120, "ws": 120, "ws_load": 120}
+PER_MINUTE = {
+    "frame": 60,
+    "lag": 60,
+    "gc": 60,
+    "http": 120,
+    "ws": 120,
+    "ws_load": 120,
+    "computer_use": 240,
+}
 DEFAULT_PER_MINUTE = 60
 #: Lines waiting for the writer; a full queue drops (and counts) the next one.
 QUEUE_SIZE = 1000
@@ -68,6 +80,7 @@ class PerfLog:
         # Per kind: the minute being counted, lines in it, lines dropped since the last one written.
         self._windows: dict[str, list[int]] = {}
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._closed = threading.Event()
         self._thread: threading.Thread | None = None
         if start:
@@ -145,15 +158,16 @@ class PerfLog:
 
     def _write(self, lines: list[str]) -> None:
         data = ("\n".join(lines) + "\n").encode("utf-8")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            size = self.path.stat().st_size
-        except FileNotFoundError:
-            size = 0
-        if size and size + len(data) > self._max_bytes:
-            self._rotate()
-        with open(self.path, "ab") as stream:
-            stream.write(data)
+        with self._write_lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                size = self.path.stat().st_size
+            except FileNotFoundError:
+                size = 0
+            if size and size + len(data) > self._max_bytes:
+                self._rotate()
+            with open(self.path, "ab") as stream:
+                stream.write(data)
 
     def _rotate(self) -> None:
         for index in range(self._backups - 1, 0, -1):
@@ -168,18 +182,34 @@ class PerfLog:
 
 _shared: PerfLog | None = None
 _shared_lock = threading.Lock()
+_atexit_registered = False
 
 
 def shared() -> PerfLog:
     """This process's log, under the profile's ``logs`` folder."""
-    global _shared
+    global _shared, _atexit_registered
     if _shared is None:
         with _shared_lock:
             if _shared is None:
                 from openprogram.state.paths import get_logs_dir
 
-                _shared = PerfLog(get_logs_dir() / LOG_NAME)
+                start_writer = not os.environ.get("PYTEST_CURRENT_TEST")
+                _shared = PerfLog(get_logs_dir() / LOG_NAME, start=start_writer)
+                if start_writer and not _atexit_registered:
+                    atexit.register(flush)
+                    _atexit_registered = True
     return _shared
+
+
+def flush() -> bool:
+    """Write every queued line in this process's log now; never raises."""
+    try:
+        log = _shared
+        if log is not None:
+            log.flush()
+        return True
+    except Exception:  # noqa: BLE001 - the log must never break shutdown or callers
+        return False
 
 
 def record(kind: str, **fields: Any) -> bool:

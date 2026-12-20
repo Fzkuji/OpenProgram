@@ -92,6 +92,7 @@ WS_READ_ACTIONS = frozenset({
     "get_run_state",
     "get_running_sessions",
     "get_security_posture",
+    "get_session_glance",
     "get_settings",
     "get_worktree",
     "git_folder_status",

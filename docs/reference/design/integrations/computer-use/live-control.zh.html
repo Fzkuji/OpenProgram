@@ -1,0 +1,90 @@
+<title>实时控制</title>
+<meta name="description" content="macOS 上的实时语音与连续屏幕控制：流式命令、快速决策模型、安全门控、屏幕标注与悬浮控制条。">
+<meta name="covers" content="openprogram/programs/applications/live_control/ openprogram/interfaces/server/routes/execution/live_control.py apps/desktop/main/windows/live-control-bar.js">
+<h1>实时控制</h1>
+
+<p>实时控制为 OpenProgram 提供低延迟的“语音 + 屏幕”桌面操控循环。用户边说或边输入，内存中的帧差屏幕流持续更新。</p>
+<p>任意已配置模型逐行输出指令并即时并发执行，快速决策模型重叠完成风险与进度判定，同时通过屏幕标注与悬浮控制条确保用户始终掌握控制权。</p>
+
+<h2 id="现状与缺口">现状与已验证缺口</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">能力</th><th scope="col">OpenProgram 已有基础</th><th scope="col">已验证缺口</th></tr></thead>
+<tbody>
+<tr><th scope="row">macOS 后台与整屏输入</th><td><code translate="no">MacComputer</code>（Accessibility + SkyLight）、<code translate="no">MacScreen</code>（HID）、<code translate="no">front.kept</code> 无感恢复前台、<code translate="no">window_watch</code> ScreenCaptureKit 标识</td><td>缺少驱动流式逐行动作循环的帧差连续抓屏环</td></tr>
+<tr><th scope="row">快速决策模型</th><td><code translate="no">openprogram/models/gateway/decisions.py</code>（<code translate="no">serve</code>）与 <code translate="no">systemone.py</code>（OpenAI <code translate="no">gpt-6-luna</code>、Google <code translate="no">gemini-decision-1</code>、TypeSafe <code translate="no">jev</code>、百炼、火山方舟、OpenRouter、Ollama）</td><td>尚未接入并发动作风险评估、<code translate="no">is_for_me</code> 语音判定、<code translate="no">step_done</code> 与 <code translate="no">needs_replan</code> 检查</td></tr>
+<tr><th scope="row">流式模型与实时会话</th><td>全提供商统一的 <code translate="no">stream_simple</code> / <code translate="no">complete_simple</code>，以及 <code translate="no">openprogram/models/gateway/realtime.py</code></td><td>缺少流式命令 DSL 循环、部分转写提前启动、执行中语音改向与实时工具桥接</td></tr>
+<tr><th scope="row">桌面浮层与语音</th><td><code translate="no">agent-control.js</code> 浮层窗口、<code translate="no">recording-bar.js</code> 悬浮条、<code translate="no">speech_to_text.py</code>、<code translate="no">VoiceRecorder</code></td><td>缺少实时控制悬浮条、可穿透屏幕高亮标注，以及双击 Esc 或物理输入急停开关</td></tr>
+</tbody>
+</table>
+
+<h2 id="对比">与 OpenAI Skydive 和 Freefall 的对比</h2>
+<table class="stack">
+<thead><tr><th scope="col">维度</th><th scope="col">OpenAI Skydive（2026 年 12 月）</th><th scope="col">Freefall（MIT）</th><th scope="col">OpenProgram 实时控制</th></tr></thead>
+<tbody>
+<tr><th scope="row">模型支持</th><td>仅限 OpenAI（通过 LiveKit WebRTC 使用 GPT-6.1 Terra）</td><td>任意厂商 HTTP 适配器；OpenAI Decisions 或 TypeSafe <code translate="no">jev</code></td><td>任意已配置 OpenProgram 模型（OpenAI、Anthropic、Gemini、OpenRouter、Ollama、本地模型）+ Gateway Decisions / System One</td></tr>
+<tr><th scope="row">执行速度</th><td>连续桌面视频流 + 音频 token</td><td>帧差门控抓屏、逐行流式 DSL、并发决策器</td><td>内存帧差环、逐行流式 DSL、进程内 <code translate="no">decisions.serve</code> 并发判定，另附预览版 Realtime 适配器</td></tr>
+<tr><th scope="row">控制模式</th><td>前台光标 + 屏幕浮层</td><td>Dry-run、Background（AX/PID）、Drive（HID）</td><td>Dry-run、Background（<code translate="no">MacComputer</code> + <code translate="no">front.kept</code>）、Drive（需显式授权的 <code translate="no">MacScreen</code>）</td></tr>
+<tr><th scope="row">视觉引导</th><td>Metal 屏幕标注与光标</td><td>伴随图标与倒计时胶囊</td><td>复用 <code translate="no">agent-control</code> 窗口光晕 + 滑行光标 + 高亮标注 + 状态环 + 悬浮控制条</td></tr>
+<tr><th scope="row">人工接管</th><td>移动鼠标 / 按 Esc 结束</td><td>双击 <code translate="no">Esc</code> 终止；物理输入暂停</td><td>1 秒内双击 <code translate="no">Esc</code> 全面终止；物理输入暂停 Drive 模式并释放所有按住的键鼠</td></tr>
+</tbody>
+</table>
+
+<h2 id="设计取舍">采纳、修改与拒绝的方案</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">方案</th><th scope="col">结论</th><th scope="col">边界与原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">逐行流式命令 DSL</th><td>采纳</td><td>规划模型每行输出一条指令；每完成一行立即解析并进入风控评估，无需等待整段回复结束。</td></tr>
+<tr><th scope="row">并发快速决策器 + 本地回退</th><td>修改后采纳</td><td>进程内直接调用 OpenProgram 的 <code translate="no">decisions.serve</code> 避免额外网络开销，超时或无密钥时自动回退到结构化 JSON 或本地启发式规则。</td></tr>
+<tr><th scope="row">屏幕标注与悬浮 HUD</th><td>采纳并修改</td><td>在现有 <code translate="no">agent-control</code> 鼠标穿透浮层上扩展视觉标注框与状态环，而非额外维护独立 Swift 应用。</td></tr>
+<tr><th scope="row">解耦内建应用</th><td>修改后采纳</td><td>作为内建应用实现，核心层仅通过 <code translate="no">services.lookup</code> 访问，禁用即全路由关闭。</td></tr>
+<tr><th scope="row">绑定单一厂商与落盘截屏</th><td>拒绝</td><td>支持全部已配置模型；截屏仅驻留内存环形缓冲区，绝不写入磁盘。</td></tr>
+</tbody>
+</table>
+
+<h2 id="目标架构">目标架构与信任边界</h2>
+<figure>
+<ol class="flow">
+  <li><strong>屏幕与语音输入</strong><small>帧差变化图像（长边限制为 1568 px，自动选择 <code translate="no">target_app</code> 所在显示器）基于 64×36 亮度网格变化比例进入内存环形缓冲；麦克风音频经 <code translate="no">speech_to_text.py</code> 转写或通过 WebSocket 流式传输 PCM16。</small></li>
+  <li><strong>快速决策与流式规划</strong><small>感知当前控制模式的规划器通过 <code translate="no">stream_simple</code> 流式调用模型，附带原生 <code translate="no">inspect</code> 局部放大裁剪图与持久化 <code translate="no">note</code> 记忆；增量解析器逐行即时分发命令，同时由感知 <code translate="no">supports_images</code> 能力的决策器执行 <code translate="no">risk</code>、<code translate="no">is_for_me</code>、<code translate="no">step_done</code> 与 <code translate="no">needs_replan</code> 判定。</small></li>
+  <li><strong>安全门控与确认</strong><small>跨单条指令与 256 字符滚动输入缓冲区硬拦截拆分或完整的危险 Shell 文本（<code translate="no">rm -r … -f</code>、<code translate="no">sudo</code>、<code translate="no">curl|sh</code>）；对 <code translate="no">drag</code>、粘贴、关闭/删除/提交快捷键及高风险动作弹出 HUD 倒计时确认。</small></li>
+  <li><strong>分模式执行与急停开关</strong><small><code translate="no">dry-run</code> 仅预览提示且不加锁；<code translate="no">background</code> 申请与 <code translate="no">AppProvider.lock()</code> 一致的共享机器锁与独占应用锁（<code translate="no">Cmd+C</code>/<code translate="no">X</code>/<code translate="no">V</code> 额外申请 <code translate="no">local:clipboard</code>），随后走 <code translate="no">MacComputer</code> + <code translate="no">SkyLight.focus_without_raise</code> + <code translate="no">front.kept</code>；<code translate="no">drive</code> 需显式授权并持有独占 <code translate="no">machine/local</code> 锁（系统级 <code translate="no">hold</code> 期间保持锁直至 <code translate="no">release</code>、<code translate="no">release_all()</code> 或切换模式），发送带 <code translate="no">0x4F504C43</code> 标记的合成 HID 事件。双击 <code translate="no">Esc</code> 或未标记的真实物理操作立即中止，不等待任何锁并补发物理 <code translate="no">KeyUp</code> / <code translate="no">MouseUp</code> 释放事件。</small></li>
+  <li class="flow-end"><strong>屏幕浮层、Realtime 与 Nova HUD</strong><small>带自动过期定时器的屏幕标注与伴随状态同时经 <code translate="no">agent-control</code> 与 SSE 广播，仅开启托盘而关闭主窗口时仍可渲染浮层；全桌面与全屏空间可见的 Nova HUD 支持回合中途语音改向、精确匹配本地语音口令（<code translate="no">voice_commands.py</code>），以及基于 OpenAI Realtime GA（<code translate="no">GatewayRealtimeBackend</code>）或 Google Gemini Live（<code translate="no">GeminiLiveBackend</code>，<code translate="no">gemini-live-1</code>）的全双工实时音频会话。</small></li>
+</ol>
+</figure>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">边界</th><th scope="col">安全保证</th></tr></thead>
+<tbody>
+<tr><th scope="row">访问授权、懒加载与平台门控</th><td>所有 HTTP 与 WebSocket 路由将首次 Programs 加载卸载至后台线程以避免阻塞事件循环，并通过 <code translate="no">require_local_owner_request</code> 限制为本机所有者；<code translate="no">/api/system/features</code> 仅探测框架模块而不触发 <code translate="no">NSApplication</code> 或 TCC 权限查询；桌面桥接、托盘与菜单入口仅在 macOS 上启用。</td></tr>
+<tr><th scope="row">敏感目标隔离</th><td>抓屏屏蔽 OpenProgram 自身窗口、<code translate="no">Keychain Access</code>、<code translate="no">Passwords</code>、<code translate="no">loginwindow</code>、<code translate="no">SecurityAgent</code> 及密码管理器；<code translate="no">drive</code> 与 <code translate="no">background</code> 执行器在投递指针或键盘事件前均校验目标进程 Bundle ID 与焦点 <code translate="no">AXSecureTextField</code>。</td></tr>
+<tr><th scope="row">Drive 授权与单会话限制</th><td>未显式传入 <code translate="no">drive_consent</code> 为 true 时拒绝切换至 <code translate="no">drive</code> 模式；同一时间仅允许存在一个活动会话（否则返回 409）。</td></tr>
+<tr><th scope="row">物理确认门控</th><td>确认操作与任务交接要求卡片展示满 0.5 秒后收到本机未标记的物理点击（或聚焦时的回车/空格）；监听未运行时一律返回 403 拒绝。该机制阻止模型或程序误点，无法阻止外部脚本故意构造无标记点击；需要防篡改批准的高风险操作须使用触控 ID 或系统密码。</td></tr>
+<tr><th scope="row">跨进程执行锁</th><td><code translate="no">LiveExecutor</code> 在工作线程通过 <code translate="no">routing/locks.py</code> 与 <code translate="no">computer_use</code> 互斥（上限 3 秒；冲突返回 <code translate="no">screen_busy</code>，暂停/停止/切模式返回 <code translate="no">stopped</code>）：<code translate="no">dry-run</code> 不加锁；<code translate="no">drive</code> 独占 <code translate="no">machine/local</code>；<code translate="no">background</code> 申请共享 <code translate="no">machine/local</code>、独占 <code translate="no">application/local/&lt;key&gt;</code>（<code translate="no">Cmd+C</code>/<code translate="no">X</code>/<code translate="no">V</code> 加 <code translate="no">local:clipboard</code>），随后复查安全性与目标归属（变更返回 <code translate="no">target_changed</code>）。文件锁先于 <code translate="no">MacScreen._lock</code> / <code translate="no">MacComputer._lock</code>；<code translate="no">release_all()</code> 永不阻塞。</td></tr>
+<tr><th scope="row">取消与资源清理</th><td>关闭 HUD、停止会话或禁用应用时同步终止抓屏线程、规划流、实时连接、标注定时器与 <code translate="no">CGEventTap</code> 监听，向系统补发全部已按下键鼠的释放事件，清空内存 <code translate="no">FrameRing</code>，且最多仅保留最近 5 条已停止会话的元数据快照。</td></tr>
+<tr><th scope="row">OpenAI Realtime GA 与凭据</th><td><code translate="no">GatewayRealtimeBackend</code> 采用 OpenAI Realtime GA 格式（<code translate="no">session.type="realtime"</code>，不发 <code translate="no">OpenAI-Beta</code>，10 秒等待 <code translate="no">session.updated</code>，仅从 <code translate="no">response.output_item.done</code> 读工具调用，用 <code translate="no">conversation.item.delete</code> 删除旧图，跟踪活动回复）。支持 <code translate="no">openai</code>、<code translate="no">azure-*</code> 及兼容端点，仅限 API 密钥：拒绝 Codex/ChatGPT 订阅登录，DashScope 直接提示暂不支持。</td></tr>
+<tr><th scope="row">打断、重连与节流</th><td>收到 <code translate="no">barge_in</code> 时先停止音频播放并清空待执行队列，当前步完成后再调用 <code translate="no">release_all()</code>（双击 <code translate="no">Esc</code> 急停立即释放）。断线重试最多 3 次（0.5/1/2 秒，最多缓存 2 秒音频，优先 <code translate="no">resume_handle</code> 或补入最近 6 轮历史），绝不重做执行中动作。精确匹配 <code translate="no">voice_commands.py</code> 处理暂停/恢复/退出；暂停停发音频与画面，截图仅在开说、批次完成或执行期间每 2 秒最多发一张。</td></tr>
+<tr><th scope="row">Gemini Live 数据与启用边界</th><td><code translate="no">GeminiLiveBackend</code> 默认 <code translate="no">gemini-live-1</code>（16 kHz 上行 / 24 kHz 下行、滑动窗口压缩、跨 <code translate="no">GoAway</code> 与 100 秒静默断开的 <code translate="no">session_resumption</code>、<code translate="no">thinking_level="minimal"</code>、<code translate="no">BLOCKING</code> / <code translate="no">NON_BLOCKING</code>+<code translate="no">SILENT</code> 工具），通过 <code translate="no">media._key("google")</code> 鉴权；Google 免费额度内容会被用于改进产品，在真实密钥验证前保持按需选用。</td></tr>
+</tbody>
+</table>
+
+<h2 id="验收标准">验收标准</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">领域</th><th scope="col">可观测结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">状态与发现</th><td><code translate="no">LiveControlService.support()</code> 仅检查 Darwin 平台与 PyObjC 模块而不调用 TCC 或 <code translate="no">NSApplication</code>；<code translate="no">/api/live-control/status</code> 返回 TCC 授权状态、活动会话摘要、语音状态及规划/决策模型列表；禁用时返回 404，非本机请求返回 403。</td></tr>
+<tr><th scope="row">会话生命周期、改向与 Realtime</th><td>支持在 <code translate="no">dry-run</code>、<code translate="no">background</code> 或已授权 <code translate="no">drive</code> 模式下以 <code translate="no">cascaded</code> 或 <code translate="no">realtime</code> 传输启动会话；收到新完整话语时立即中断旧流并转向执行；按模型路由至 <code translate="no">GeminiLiveBackend</code>（Google/Gemini）或 <code translate="no">GatewayRealtimeBackend</code>（OpenAI 兼容），在 <code translate="no">/ws/live-control/{id}</code> 上支持全双工音频输出、工具调用、会话恢复与语音打断。</td></tr>
+<tr><th scope="row">流式规划、决策器与安全门控</th><td>执行 <code translate="no">inspect</code> 后下一轮附带原生 JPEG 裁剪图并持久化 <code translate="no">note</code> 笔记；对纯文本 System One 决策器自动省略 <code translate="no">input_image</code>；回合中屏幕变化超过 0.45 时触发即时重规划；256 字符滚动缓冲区拦截拆分危险指令；发送带 <code translate="no">0x4F504C43</code> 标记的合成 HID 事件，不误触发人工接管或双击 <code translate="no">Esc</code>。</td></tr>
+<tr><th scope="row">Nova HUD、<code translate="no">agent-control</code> 与应用页</th><td>macOS 悬浮 HUD 基于共享 Nova UI 组件（<code translate="no">Button</code>、<code translate="no">Input</code>、<code translate="no">ToggleGroup</code>、<code translate="no">MotionDrawer</code>、<code translate="no">MorphLabel</code>），在请求与 SSE 前完成所有者鉴权初始化，随 <code translate="no">drivePrompt</code>、确认卡片与展开步骤动态调整高度，无主窗口托盘模式下正常转发浮层标注，并可从应用页或输入框的选项菜单打开。</td></tr>
+</tbody>
+</table>
+
+<h2 id="实现状态">实现状态</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">状态</th><th scope="col">范围</th></tr></thead>
+<tbody>
+<tr><th scope="row">已实现</th><td>内建应用 <code translate="no">openprogram/programs/applications/live_control/</code>（命令 DSL、精确匹配 <code translate="no">voice_commands.py</code>、<code translate="no">FrameRing</code>、macOS 抓屏、决策器、<code translate="no">SafetyGate</code>、急停开关、<code translate="no">LiveExecutor</code>、<code translate="no">LivePlanner</code>、OpenAI Realtime GA <code translate="no">GatewayRealtimeBackend</code>、<code translate="no">GeminiLiveBackend</code>、<code translate="no">RealtimeLiveSession</code> 与 <code translate="no">LiveControlSession</code>）、异步路由 <code translate="no">live_control.py</code>、桌面悬浮 HUD <code translate="no">live-control-bar.js</code>、<code translate="no">agent-control</code> 标注，以及 Nova UI 悬浮页 <code translate="no">live-control/page.tsx</code>。</td></tr>
+<tr><th scope="row">未在线基准测试</th><td>可选在线冒烟测试（<code translate="no">test_openai_realtime_smoke.py</code>、<code translate="no">test_gemini_live_smoke.py</code>）在配置密钥后验证厂商握手；线上端到端延迟基准不在离线测试套件内，且 Gemini Live 在真实 Google API 密钥验证前不设为默认。</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="interface.zh.html">操控电脑的界面</a></p>

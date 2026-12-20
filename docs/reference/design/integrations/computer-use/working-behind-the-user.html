@@ -101,6 +101,25 @@
 </tbody>
 </table>
 
+<h2 id="brief-foreground-delivery">Optional brief foreground delivery (macOS)</h2>
+<p>macOS drops background keys to windows on another Space or to open system file dialogs. The default <code translate="no">computer_use.delivery_mode = "background"</code> never activates an app; setting <code translate="no">foreground_when_needed</code> lets one keyboard step briefly take the front only when <code translate="no">_keys_reach()</code> is false or a file dialog is open.</p>
+<ol class="flow">
+<li>Inside <code translate="no">front.forward()</code> (both polling and the event tap stand aside), wait up to 10 s if physical input occurred within 2 s; otherwise return <code translate="no">SCREEN_BUSY</code> without sending.</li>
+<li>Record the front application, focused window and window stack.</li>
+<li>Activate the target application and raise its window.</li>
+<li>Wait up to 1 s until both front application and focused window match the target; otherwise jump to restore and return unsent.</li>
+<li>Re-check screen lock, foreground ownership, sensitive/refused applications and password fields, then send the single step (<code translate="no">press_key</code>, plain <code translate="no">type_text</code> or <code translate="no">paste</code>).</li>
+<li class="flow-end">In <code translate="no">finally</code>, restore the window stack, focused window and front application unless the user switched to another application meanwhile.</li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Locking</th><td><code translate="no">AppProvider.lock()</code> checks foreground need before locking and takes exclusive <code translate="no">machine_key("local")</code> directly (no shared-to-exclusive upgrade). One step per call.</td></tr>
+<tr><th scope="row">Forbidden contexts</th><td>Never used when locked, in scheduled runs (<code translate="no">cron</code> / <code translate="no">scheduler</code>), or in unattended turns (<code translate="no">identity.unattended()</code>).</td></tr>
+<tr><th scope="row">Failure &amp; fallback</th><td>Post-send errors return <code translate="no">OUTCOME_UNKNOWN</code> with no retry while still restoring. Two consecutive failed restores revert <code translate="no">computer_use.delivery_mode</code> to <code translate="no">background</code> for the worker's lifetime and notify the user. Results record <code translate="no">delivery=foreground</code>.</td></tr>
+</tbody>
+</table>
+
 <h2 id="linux-and-windows">Linux and Windows</h2>
 <p>Neither system has a place where the events can be held, so the front is read, given back, and the windows put back in order.</p>
 <table class="stack fixed">

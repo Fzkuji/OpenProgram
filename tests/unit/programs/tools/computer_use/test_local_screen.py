@@ -166,10 +166,17 @@ def test_off_until_the_owner_turns_it_on(monkeypatch):
 
 
 def test_providers_only_where_a_driver_exists(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.linux.screen import LinuxScreen
+    from openprogram.programs.tools.computer_use.computer_use.desktop.windows.screen import WindowsScreen
+
     machine = Machine("local", "This computer")
+    monkeypatch.setattr(platform, "system", lambda: "FreeBSD")
+    assert local_screen.providers(machine, "conv") == []
     monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(LinuxScreen, "support", staticmethod(lambda: {"available": False, "reason": "wayland"}))
     assert local_screen.providers(machine, "conv") == []
     monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(WindowsScreen, "support", staticmethod(lambda: {"available": False, "reason": "old"}))
     assert local_screen.providers(machine, "conv") == []
     monkeypatch.setattr(screen_shots, "_driver_for", lambda system: FakeDriver)
     found = local_screen.providers(machine, "conv")
@@ -527,6 +534,75 @@ def test_scroll_ticks_reveal_content_in_the_direction_asked():
     assert in_pixels and dx < 0 and dy == 0 and ticks * abs(dx) == 200
 
 
+@pytest.mark.parametrize(
+    ("scale", "expected_total"),
+    [
+        (2.0, 50),
+        (1.037, 96),
+        (0.817, 124),
+        (0.613, 165),
+    ],
+)
+def test_scroll_ticks_scales_pixels_including_sub_unit_ratios(scale, expected_total):
+    ticks, dy, dx, in_pixels = scroll_ticks("down", 0.0, 100.0, scale=scale)
+    assert in_pixels is True
+    assert dx == 0 and dy < 0
+    total = ticks * abs(dy)
+    assert total == expected_total
+    assert abs(total - (100.0 / scale)) <= ticks
+
+
+def test_scroll_ticks_guards_non_positive_scale_and_background_scroll_matches(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as fw_mod, pointer as ptr_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import WindowState
+
+    # Zero or negative scale falls back to 1.0
+    assert scroll_ticks("down", 0.0, 100.0, scale=0.0) == scroll_ticks("down", 0.0, 100.0, scale=1.0)
+    assert scroll_ticks("down", 0.0, 100.0, scale=-2.0) == scroll_ticks("down", 0.0, 100.0, scale=1.0)
+
+    # _background_scroll delegates to scroll_ticks so sub-unit scales match exactly
+    wheel_events: list[tuple[int, int, int]] = []
+
+    class FakeCG:
+        kCGEventSourceStateHIDSystemState = 1
+        kCGEventMouseMoved = 5
+        kCGMouseButtonLeft = 0
+        kCGScrollEventUnitPixel = 0
+        kCGScrollEventUnitLine = 1
+
+        def CGEventSourceCreate(self, _state):
+            return object()
+
+        def CGEventCreateMouseEvent(self, _src, _kind, _pt, _btn):
+            return {"kind": "move"}
+
+        def CGEventCreateScrollWheelEvent(self, _src, unit, _count, dy, dx):
+            ev = {"kind": "scroll", "unit": unit, "dy": dy, "dx": dx}
+            return ev
+
+        def CGEventSetLocation(self, _ev, _pt):
+            return None
+
+    fake_sky = SimpleNamespace(
+        available=True,
+        next_group=lambda: 1,
+        stamp_mouse=lambda *a, **kw: None,
+        post=lambda _pid, ev: wheel_events.append((ev["unit"], ev["dy"], ev["dx"])) if ev.get("kind") == "scroll" else None,
+    )
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, None, FakeCG(), None))
+    monkeypatch.setattr(ptr_mod.skylight, "skylight", lambda: fake_sky)
+
+    ptr = ptr_mod.Pointer()
+    state = WindowState(pid=42, window_title="T", window_id=10, origin=(0.0, 0.0), size=(2560.0, 1440.0), scale=0.613)
+    ptr._background_scroll(state, 42, (100.0, 100.0), "down", 0.0, 100.0)
+    ticks, dy, dx, in_pixels = scroll_ticks("down", 0.0, 100.0, scale=0.613)
+    assert in_pixels is True
+    assert len(wheel_events) == ticks
+    assert sum(abs(ev[1]) for ev in wheel_events) == ticks * abs(dy) == 165
+    assert all(ev[1] == dy and ev[2] == dx for ev in wheel_events)
+
+
 # -- the guide --------------------------------------------------------------------
 
 def test_the_guide_has_one_line_per_action_in_the_spec_names():
@@ -539,3 +615,190 @@ def test_the_guide_has_one_line_per_action_in_the_spec_names():
         assert f"- {name}(" not in guide
     # Shortcuts differ by system; they are in the target note.
     assert "super+" not in guide
+
+
+def test_mac_screen_hold_release_chinese_layout_double_space_shift_drag_and_mid_drag_abort(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import keyboard as kb_mod, screen as screen_mod
+
+    posted: list[dict] = []
+    on_post_hook = [None]
+
+    class FakeCG:
+        kCGEventSourceStateHIDSystemState = 1
+        kCGHIDEventTap = 0
+        kCGEventMouseMoved = 5
+        kCGEventLeftMouseDown = 1
+        kCGEventLeftMouseUp = 2
+        kCGEventRightMouseDown = 3
+        kCGEventRightMouseUp = 4
+        kCGEventOtherMouseDown = 25
+        kCGEventOtherMouseUp = 26
+        kCGEventLeftMouseDragged = 6
+        kCGMouseButtonLeft = 0
+        kCGMouseButtonRight = 1
+        kCGMouseButtonCenter = 2
+        kCGMouseEventClickState = 1
+        kCGEventSourceUserData = 42
+
+        def CGEventSourceCreate(self, _state):
+            return {"user_data": 0}
+
+        def CGEventCreateMouseEvent(self, _src, kind, point, button):
+            return {"kind": "mouse", "etype": kind, "point": point, "button": button, "flags": 0, "tag": 0}
+
+        def CGEventCreateKeyboardEvent(self, _src, keycode, down):
+            return {"kind": "key", "keycode": keycode, "down": down, "flags": 0, "text": "", "ts": 0, "tag": 0}
+
+        def CGEventSetFlags(self, ev, flags):
+            ev["flags"] = flags
+
+        def CGEventSetIntegerValueField(self, ev, field, val):
+            if field == self.kCGEventSourceUserData:
+                ev["tag"] = val
+            else:
+                ev[f"field_{field}"] = val
+
+        def CGEventKeyboardSetUnicodeString(self, ev, _length, text):
+            ev["text"] = text
+
+        def CGEventSetTimestamp(self, ev, ts):
+            ev["ts"] = ts
+
+        def CGEventPost(self, _tap, ev):
+            posted.append(ev)
+            if on_post_hook[0] is not None:
+                on_post_hook[0](ev)
+
+        def CGEventCreate(self, _src):
+            return object()
+
+        def CGEventGetLocation(self, _ev):
+            return SimpleNamespace(x=150.0, y=150.0)
+
+    fake_cg = FakeCG()
+    monkeypatch.setattr(screen_mod, "_frameworks", lambda: (None, None, fake_cg, None))
+
+    mac = screen_mod.MacScreen(event_tag=0x4F504C43)
+
+    # 1. Typing ASCII letters under a non-US / Chinese layout uses character_key() layout mapping (not keycode 0)
+    monkeypatch.setattr(kb_mod, "_layout_table", lambda: {"a": (0, 0), "b": (11, 0), "z": (6, 0)})
+    mac.type("bz")
+    key_downs = [e for e in posted if e["kind"] == "key" and e["down"]]
+    assert [(e["keycode"], e["text"], e["tag"]) for e in key_downs] == [
+        (11, "b", 0x4F504C43),
+        (6, "z", 0x4F504C43),
+    ]
+
+    # 2. Consecutive spaces guard: second space uses UNMAPPED_KEYCODE and jumps timestamp by +1s
+    posted.clear()
+    mac.type("a  b")
+    space_downs = [e for e in posted if e["kind"] == "key" and e["down"] and e["text"] == " "]
+    assert len(space_downs) == 2
+    assert space_downs[0]["keycode"] == 49
+    assert space_downs[1]["keycode"] == kb_mod.UNMAPPED_KEYCODE
+    assert space_downs[1]["ts"] - space_downs[0]["ts"] >= 1_000_000_000
+
+    # 3. Hold Shift + drag carries SHIFT flag on every drag event, and release clears it
+    posted.clear()
+    mac.hold("shift")
+    mac.drag((10.0, 10.0), (100.0, 10.0), 0.1)
+    drag_mouse = [e for e in posted if e["kind"] == "mouse"]
+    assert drag_mouse and all((e["flags"] & keymap.SHIFT) != 0 for e in drag_mouse)
+    assert all(e["tag"] == 0x4F504C43 for e in drag_mouse)
+    mac.release("shift")
+    assert not mac._held
+
+    # 4. Emergency stop (release_all) mid-drag: does not block on _lock, stops remaining steps, posts MouseUp
+    posted.clear()
+    drag_count = [0]
+
+    def abort_mid_drag(ev):
+        if ev["kind"] == "mouse" and ev["etype"] == fake_cg.kCGEventLeftMouseDragged:
+            drag_count[0] += 1
+            if drag_count[0] == 1:
+                mac.release_all()
+
+    on_post_hook[0] = abort_mid_drag
+    mac.drag((0.0, 0.0), (400.0, 0.0), 0.2)
+    on_post_hook[0] = None
+    dragged_events = [e for e in posted if e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseDragged]
+    up_events = [e for e in posted if e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseUp]
+    assert len(dragged_events) == 1
+    assert len(up_events) == 1
+
+    # 5. mouse_down + move emits drag event, and release_all releases without acquiring _lock
+    posted.clear()
+    mac.mouse_down((20.0, 30.0), "left")
+    mac.move((50.0, 60.0))
+    assert any(e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseDragged for e in posted)
+    posted.clear()
+    with mac._lock:
+        mac.release_all()
+    assert any(e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseUp for e in posted)
+
+
+def test_mac_computer_public_point_and_key_methods(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.host._platform import front
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base as cu_base
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        computer as comp_mod,
+        frameworks as fw_mod,
+        skylight as sky_mod,
+    )
+
+    calls: list[tuple] = []
+    focused: list[tuple[int, int]] = []
+    window_rows = [
+        {
+            "kCGWindowOwnerPID": 4242,
+            "kCGWindowLayer": 0,
+            "kCGWindowNumber": 202,
+            "kCGWindowName": "Window Two",
+            "kCGWindowAlpha": 1.0,
+            "kCGWindowBounds": {"X": 600, "Y": 0, "Width": 500, "Height": 400},
+        }
+    ]
+    fake_cg = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda _opt, _wid: window_rows,
+    )
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, None, fake_cg, None))
+    monkeypatch.setattr(
+        sky_mod,
+        "skylight",
+        lambda: SimpleNamespace(available=True, focus_without_raise=lambda pid, wid: focused.append((pid, wid)) or True),
+    )
+    monkeypatch.setattr(front, "desktop", lambda: None)
+
+    comp = comp_mod.MacComputer()
+    monkeypatch.setattr(comp, "_background_click", lambda st, pid, pt, btn, cnt, flg: calls.append(("click", st.window_id, st.window_title, pt, btn, cnt, flg)))
+    monkeypatch.setattr(comp, "_background_drag", lambda st, pid, s, e: calls.append(("drag", st.window_id, s, e)))
+    monkeypatch.setattr(comp, "_background_scroll", lambda st, pid, pt, d, pg, px: calls.append(("scroll", st.window_id, st.scale, pt, d, px)))
+    monkeypatch.setattr(comp, "_refuse_secure_input", lambda: None)
+    monkeypatch.setattr(comp, "_focused_element", lambda _pid: "el")
+    monkeypatch.setattr(comp, "_attr", lambda _el, _a: "AXTextField")
+    monkeypatch.setattr(comp, "_insert", lambda _pid, _t: False)
+    monkeypatch.setattr(comp, "_post_text", lambda pid, t: calls.append(("text", pid, t)))
+    monkeypatch.setattr(comp, "_post_chord", lambda pid, ch: calls.append(("chord", pid, ch.keycode, ch.flags)))
+
+    comp.click_point(4242, 202, (750.0, 120.0), button="right", count=2, flags=0x20000)
+    comp.drag_points(4242, 202, (610.0, 10.0), (700.0, 90.0))
+    comp.scroll_point(4242, 202, (650.0, 50.0), "down", 120.0)
+    comp.type_into(4242, "hello", window_id=202)
+    comp.press_in(4242, "super+a", window_id=202)
+
+    assert calls[0] == ("click", 202, "Window Two", (750.0, 120.0), "right", 2, 0x20000)
+    assert calls[1] == ("drag", 202, (610.0, 10.0), (700.0, 90.0))
+    assert calls[2] == ("scroll", 202, 1.0, (650.0, 50.0), "down", 120.0)
+    assert calls[3] == ("text", 4242, "hello")
+    assert calls[4][0] == "chord" and calls[4][1] == 4242 and calls[4][3] != 0
+    assert (4242, 202) in focused
+
+    # Focused AXSecureTextField is refused by type_into / press_in
+    monkeypatch.setattr(comp, "_attr", lambda _el, a: "AXSecureTextField" if a == "AXRole" else "")
+    with pytest.raises(cu_base.ComputerUseError, match="AXSecureTextField"):
+        comp.type_into(4242, "secret")

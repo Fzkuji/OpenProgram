@@ -31,9 +31,9 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">控件</th><td>角色、标题、描述、占位符、值、标识符，加最多两层祖先标签，各截断到 160 字符。角色命名与 computer use 相同（<code translate="no">text field</code>、<code translate="no">button</code>）。</td></tr>
-<tr><th scope="row">截图</th><td>指针所在显示器，排除 OpenProgram 窗口；JPEG，长边最多 1440 px；点击处有圆环。最多 60 张，之后的步骤无截图。</td></tr>
+<tr><th scope="row">截图</th><td>指针所在显示器，排除 OpenProgram、密码管理器、钥匙串访问、系统凭据弹窗以及 <code translate="no">computer_use.refused_apps</code> 中应用的窗口；每次截图都重新枚举应用，枚举失败时跳过截图并保留事件。JPEG，长边最多 1440 px；点击处有圆环。最多 60 张，之后的步骤无截图。</td></tr>
 <tr><th scope="row">讲解</th><td>悬浮条录音、按停顿切分，用设置 → 语音选的引擎转写。音频不保存。</td></tr>
-<tr><th scope="row">隐私</th><td>安全输入框：<code translate="no">type</code> 带 <code translate="no">secure: true</code>，无文字。OpenProgram、密码管理器、钥匙串访问和系统凭据弹窗里的事件都丢弃。录制留在本机。</td></tr>
+<tr><th scope="row">隐私</th><td>安全输入框：<code translate="no">type</code> 带 <code translate="no">secure: true</code>，无文字。事件丢弃与截图排除共用同一规则（<code translate="no">protected_bundles.hidden_from_capture</code>）：OpenProgram、密码管理器、钥匙串访问、系统凭据弹窗以及 <code translate="no">computer_use.refused_apps</code>（录制开始时读取一次，录制中途修改设置在下一次录制生效）。限制：浏览器里的密码管理器扩展弹窗属于浏览器窗口，无法按应用排除。录制留在本机。</td></tr>
 <tr><th scope="row">限制</th><td>同时一个，最长十分钟；到时如同按了<strong>完成</strong></td></tr>
 </tbody>
 </table>

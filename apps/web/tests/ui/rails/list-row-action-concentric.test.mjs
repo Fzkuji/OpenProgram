@@ -35,7 +35,7 @@ test('list-row.css defines concentric action classes and focus/open title-fade r
   );
   assert.match(
     listRowCss,
-    /\.group:hover \.title-fade,\s*\.group:focus-within \.title-fade,\s*\.group\[data-menu-open\] \.title-fade/,
+    /\.group:hover \.title-fade,\s*\.group\[data-key-focus\] \.title-fade,\s*\.group\[data-menu-open\] \.title-fade/,
   );
   // A :has() here costs every DOM change on the page a restyle; the rows
   // mark their open menu themselves.
@@ -54,7 +54,9 @@ test('sidebar row trailing actions use shared concentric classes and 22px action
   assert.doesNotMatch(convItem, /size-\(--ui-button-h-xs\)/);
 
   const favoritesList = read('components/sidebar/sessions/favorites-list.tsx');
-  assert.match(favoritesList, /ui-list-item-action\s+ui-list-item-action-slot/);
+  // Its slot is measured from the label it stands in, not from the row (sidebar.module.css).
+  assert.match(favoritesList, /styles\.programMenu, `ui-list-item-action /);
+  assert.match(read('components/sidebar/sidebar.module.css'), /\.programMenu \{ right: calc\(var\(--ui-list-action-inset\) - 9px\); \}/);
   assert.match(favoritesList, /size-\(--ui-list-action-size\)/);
   assert.doesNotMatch(favoritesList, /\bright-\[3px\]/);
   assert.doesNotMatch(favoritesList, /\brounded-sm\b/);

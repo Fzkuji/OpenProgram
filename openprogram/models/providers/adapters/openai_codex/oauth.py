@@ -28,15 +28,24 @@ _SCOPES = "openid email profile offline_access model.request model.read organiza
 
 
 def _get_account_id_from_jwt(access_token: str) -> str | None:
-    """Extract account ID from a JWT token's claims."""
+    """Extract ChatGPT account ID (``chatgpt_account_id``) from a JWT token's claims."""
+    if not isinstance(access_token, str) or not access_token:
+        return None
     try:
         parts = access_token.split(".")
-        if len(parts) < 2:
+        if len(parts) != 3:
             return None
         padded = parts[1] + "=" * (-len(parts[1]) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded))
-        auth_info = payload.get("https://api.openai.com/auth", {})
-        return auth_info.get("user_id") or auth_info.get("sub")
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        auth_info = payload.get("https://api.openai.com/auth") or {}
+        if not isinstance(auth_info, dict):
+            return None
+        account_id = auth_info.get("chatgpt_account_id")
+        if isinstance(account_id, str) and account_id.strip():
+            return account_id.strip()
+        return None
     except Exception:
         return None
 

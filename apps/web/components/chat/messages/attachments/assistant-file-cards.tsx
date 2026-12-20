@@ -66,7 +66,7 @@ function FileCard({ file, kind, meta, sessionId, project, open }: { file: FileOu
   const details = [cardMeta(meta, file.name),
     info.pages ? text(`${info.pages} pages`, `${info.pages} 页`) : "",
     info.files !== undefined ? text(`${info.files} files`, `${info.files} 个文件`) : ""].filter(Boolean).join(" · ");
-  const download = <Button asChild variant="elevated" size="xs"><a href={src} download={file.name}><Download aria-hidden />{text("Download", "下载")}</a></Button>;
+  const download = <Button asChild variant="elevated" size="xs"><a href={src} download={file.name}><Download aria-hidden /><span className={styles.words}>{text("Download", "下载")}</span></a></Button>;
   const reveal = async () => {
     if (!(await revealAbsolutePath(file.path, sessionId))) showToast(text("Couldn't show this file.", "无法显示该文件。"), { tone: "error" });
   };
@@ -86,7 +86,7 @@ function FileCard({ file, kind, meta, sessionId, project, open }: { file: FileOu
   const actions = <span className={`${styles.actions} flex shrink-0 items-center gap-[6px]`}>
     {openable ? <Button type="button" variant="elevated" size="xs" onClick={open}><ArrowUpRight aria-hidden />{text("Open", "打开")}</Button> : download}
     {canRevealFiles()
-      ? <Button type="button" variant="elevated" size="xs" onClick={() => void reveal()}><Folder aria-hidden />{revealLabel(text)}</Button>
+      ? <Button type="button" variant="elevated" size="xs" title={revealLabel(text)} onClick={() => void reveal()}><Folder aria-hidden /><span className={styles.words}>{revealLabel(text)}</span></Button>
       : openable && download}
   </span>;
   // A preview stays clean: the name is one quiet line under the card and

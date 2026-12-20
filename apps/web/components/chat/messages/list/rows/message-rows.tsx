@@ -47,14 +47,19 @@ function dispatch(kind: RowKind, msg: ChatMsg, scope: TranscriptScope): ReactNod
     case "silent":
       return null;
     case "user":
+      if (!scope.embedded && msg.origin === "agent_delivery") {
+        return <ReceivedMessageRow msg={msg} receipt={receiptOf(msg)} sessionIdOverride={sessionId} />;
+      }
       return scope.embedded ? <PromptTurn msg={msg} /> : <UserBubble msg={msg} sessionIdOverride={sessionId} />;
     case "received_message":
-      return scope.embedded ? <PromptTurn msg={msg} /> : <ReceivedMessageRow msg={msg} receipt={receiptOf(msg)} />;
+      return scope.embedded ? <PromptTurn msg={msg} /> : <ReceivedMessageRow msg={msg} receipt={receiptOf(msg)} sessionIdOverride={sessionId} />;
     case "spawned_root":
       return scope.embedded ? <PromptTurn msg={msg} /> : (
         <>
           <SpawnedFromCard msg={msg} />
-          <UserBubble msg={msg} sessionIdOverride={sessionId} />
+          {msg.origin === "agent_delivery" || readReceipt(msg.content || "") !== null
+            ? <ReceivedMessageRow msg={msg} receipt={receiptOf(msg)} sessionIdOverride={sessionId} />
+            : <UserBubble msg={msg} sessionIdOverride={sessionId} />}
         </>
       );
     case "agent_notice":

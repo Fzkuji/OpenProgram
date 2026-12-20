@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8"><title>命令行的全部状态</title>
+<meta name="description" content="OpenProgram 命令行的每一种输出，平铺在一页里；点任何一个终端，走到下一个状态。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light;--bg:#e7e6e3;--ink:#1d1d1f;--ink2:#5d5d63;--bar:#fff;--barline:#0000001f;--hit:#e4572e;
+--side:#fff;--hover:#0a0a0f0d;--press:#0a0a0f17;--tert:#ebebef;--line:#0a0a0f17;--t1:#3a3a40;--t2:#5c5c64;--t3:#8c8c94;--tb:#131317;--blue:#2563eb;--orange:#2563eb;--folder:#3f9fe8;--shadow:0 2px 8px #0a0a0f0f;--menu:0 0 0 1px #0a0a0f14,0 8px 24px #0a0a0f24;--red:#c24e42;
+--work:#3fb950;--need:#ffd014;--fail:#f2615a;--unread:#5aa6f2;--k:1}
+:root[data-ui=dark]{color-scheme:dark;--bg:#111113;--ink:#f1f1f3;--ink2:#a5a5ad;--bar:#232326;--barline:#ffffff24;--hit:#ff8a5c;
+--side:#2a2a2e;--hover:#ffffff0f;--press:#ffffff1c;--tert:#39393f;--line:#ffffff14;--t1:#b6b6bb;--t2:#92929a;--t3:#7f7f88;--tb:#ededf0;--blue:#6ea8fe;--orange:#6ea8fe;--folder:#64b2f4;--shadow:0 4px 12px #0000004d;--menu:0 0 0 1px #ffffff1a,0 8px 24px #00000080}
+*{box-sizing:border-box}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;text-align:start;cursor:pointer}
+:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+
+/* The page's own bar */
+.bar{position:sticky;top:0;display:flex;align-items:center;gap:6px 14px;padding:8px 14px;background:var(--bar);border-bottom:1px solid var(--barline);z-index:60;flex-wrap:wrap}
+.bar h1{font-size:16px;line-height:1.3;margin:0;font-weight:650;white-space:nowrap}
+.bar .go{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;flex:1 1 320px;min-width:0}
+.bar button{flex:none;height:32px;padding:0 10px;border-radius:8px;font-size:14px;color:var(--ink2);white-space:nowrap}
+.bar button:hover{background:var(--hover);color:var(--ink)}
+.bar button[aria-pressed=true]{background:var(--press);color:var(--ink)}
+.bar .set{display:flex;align-items:center;gap:2px}
+.bar .set+.set{border-left:1px solid var(--barline);padding-left:8px}
+
+/* The page */
+#world{position:relative;padding:28px 32px 80px}
+#links{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:40}
+#links path{fill:none;stroke:var(--hit);stroke-width:4;stroke-linecap:round}
+.sec{margin-bottom:72px}
+.sec>h2{font-size:28px;line-height:1.25;margin:0 0 6px;font-weight:700}
+.sec>p{font-size:16px;line-height:1.55;margin:0 0 22px;color:var(--ink2);max-width:1000px}
+.row{display:flex;flex-wrap:wrap;gap:36px 40px;align-items:flex-start}
+.tile{margin:0;position:relative;z-index:0}
+.tile.top{z-index:20}
+.tile>.cap{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;margin:0 8px 4px;height:56px;align-content:flex-start}
+.cap b{flex:0 0 100%;white-space:nowrap}
+.cap b{font-size:16px;line-height:1.4;font-weight:650}
+.cap .now{font-size:15px;color:var(--hit);white-space:nowrap}
+.cap .now[data-go]{cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.cap .back{font-size:14px;color:var(--ink2);padding:2px 10px;border-radius:7px;background:var(--bar);white-space:nowrap}
+.tile:not(.moved) :is(.now,.back){display:none}
+.note{margin:6px 8px 0;font-size:15px;line-height:1.45;color:var(--ink2);max-width:420px}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 8px 0}
+.acts button{font-size:14px;line-height:1.35;padding:6px 11px;border-radius:9px;background:var(--bar);box-shadow:0 0 0 1px var(--barline)}
+.acts button:hover{box-shadow:0 0 0 1.5px var(--hit)}
+.acts button i{font-style:normal;color:var(--ink2)}
+.fr{position:relative}
+.fr::after{content:"";position:absolute;inset:2px;border-radius:22px;border:3px solid transparent;pointer-events:none;transition:border-color .25s}
+.tile.hit .fr::after{border-color:var(--hit)}
+.hdl{position:absolute;right:-6px;top:0;bottom:0;width:14px;cursor:ew-resize;touch-action:none;z-index:9}
+.hdl::after{content:"";position:absolute;left:3px;top:50%;width:5px;height:40px;margin-top:-20px;border-radius:3px;background:var(--ink2);opacity:.35}
+.hdl:hover::after{opacity:1;background:var(--blue)}
+
+/* Narrower than a state: that row scrolls by itself. */
+@media(max-width:1060px){#world{padding:20px 12px 60px}.row{flex-wrap:nowrap;overflow-x:auto;padding-bottom:16px;gap:24px}.tile{flex:none}.bar .go{order:9;flex-basis:100%}}
+@media print{.bar{position:static}.acts,.hdl{display:none}}
+
+@keyframes turn{to{rotate:360deg}}
+@media(prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}}
+
+/* A terminal */
+:root{--term:#fdfdfc;--ti:#2b2b30;--td:#77777f;--tg:#1a7f37;--ty:#9a6700;--tr:#c2362e;--tu:#1f63c9}
+:root[data-ui=dark]{--term:#1b1b1f;--ti:#dcdce0;--td:#8b8b95;--tg:#4fc765;--ty:#f2c230;--tr:#ff7b72;--tu:#79b0ff}
+.fr{cursor:pointer}
+.fr::after{inset:-5px;border-radius:17px}
+.tm{height:100%;border-radius:12px;background:var(--term);color:var(--ti);box-shadow:inset 0 0 0 1px var(--barline);padding:14px 16px;font:13px/20px ui-monospace,"SF Mono",Menlo,Consolas,monospace;overflow:hidden;font-variant-ligatures:none}
+.tm div{white-space:pre;min-height:20px}
+.tm .cmd b{font-weight:600}
+.tm .cmd i{font-style:normal;color:var(--td)}
+.d{color:var(--td)}.b{font-weight:600}.g{color:var(--tg)}.y{color:var(--ty)}.r{color:var(--tr)}.u{color:var(--tu)}
+.mono :is(.d,.g,.y,.r,.u,.cmd i){color:inherit}
+.c{display:inline-block;white-space:pre;vertical-align:top}
+.rt{text-align:right}
+.mk{display:inline-block;width:1ch;height:20px;vertical-align:top;text-align:center;overflow:visible}
+.mk.sp{animation:turn 1s steps(8) infinite;transform-origin:50% 50%}
+.mono .mk.sp,.still .mk.sp{animation:none}
+.cur{display:inline-block;width:1ch;height:17px;vertical-align:-3px;background:currentColor;opacity:.6;animation:blink 1s steps(2,jump-none) infinite}
+@keyframes blink{to{opacity:0}}
+.code{font-size:14px;color:var(--ink2);margin:6px 8px 0;font-variant-numeric:tabular-nums}
+.wrap div{white-space:pre-wrap;word-break:break-all}
+</style></head><body>
+<header class="bar"><h1>命令行的全部状态</h1><nav class="go" aria-label="分区"></nav>
+<div class="set" role="group" aria-label="动画速度"><button type="button" data-speed="1" aria-pressed="true">原速</button><button type="button" data-speed="0.5" aria-pressed="false">½</button><button type="button" data-speed="0.2" aria-pressed="false">⅕</button></div>
+<div class="set"><button type="button" id="ui">深色</button></div></header>
+<main id="world"><svg id="links" aria-hidden="true"></svg></main>
+<script>
+Element.prototype.box=function(){return this.getBoundingClientRect()};
+/* ---------- How a line is written ---------- */
+const wide=/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60]/,cells=t=>[...t].reduce((n,x)=>n+(wide.test(x)?2:1),0);
+const cut=(t,w)=>{if(cells(t)<=w)return t;let o='',n=0;for(const x of t){const s=cells(x);if(n+s>w-1)break;o+=x;n+=s}return o+'…'};
+/** `t` in exactly `w` cells of the terminal. */
+const C=(t,w,k='')=>`<span class="c ${k}" style="width:${w}ch">${cut(String(t),w)}</span>`,R=(t,w,k='')=>C(t,w,k+' rt');
+const mark=(x,k)=>`<span class="mk ${k}">${x}</span>`;
+const MK={w:mark('◐','g sp'),n:mark('!','y b'),f:mark('✕','r b'),u:mark('●','u'),i:mark('·','d'),ok:mark('✓','g b')},AS={w:'*',n:'!',f:'x',u:'o',i:'-',ok:'+'};
+const clock=s=>s<60?s+'s':Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s';
+const put=s=>s.replace(/\{(\w+)\}/g,(a,k)=>MK[k]??a).replace(/\{([td]):(\d+)\}/g,(a,k,s)=>`<span data-t="${s}" data-from="${k}${s}">${clock(+s)}</span>`).replace(/\[([dbgyru])\|([^\]]*)\]/g,'<span class="$1">$2</span>');
+const HINT=t=>`  [d|→] [b|${t}]`;
+
+/* ---------- What the commands would show ---------- */
+const L=[['w','画出逐小时降水图','Weather app','Claude Code','now','7c1e'],['n','Check the release notes','Weather app','Antigravity','2m','b930'],['f','压缩图片体积','Paper drafts','ChatGPT','12m','51af'],['w','Draft the reply to reviewers','Paper drafts','Claude Code','4m','a41c'],['w','统计上个月的开销','Game mods','Claude Code','1m','e07d'],['n','整理本周的会议记录','Photo library','Claude Code','31m','38c2'],['u','Dark mode for the map','Weather app','ChatGPT','1h','c6b4'],['u','Move the footer links','Paper drafts','Antigravity','2h','0d95'],['i','定位启动变慢的原因','Weather app','Antigravity','3h','f21b'],['i','Rename the settings page','Trip to Kyoto','Claude Code','1d','9c02']];
+const HEAD='[b|83] conversations   {w} 3 running   {n} 3 need you';
+const listRow=([s,t,p,a,w,id],bare)=>`${bare?AS[s]:MK[s]} ${C(t,34,s==='n'||s==='f'?'b':'')} ${C(p,16,'d')} ${C(a,13,'d')} ${R(w,4,'d')}  ${C(id,4,'d')}`;
+const LIST=L.map(r=>listRow(r)),THEAD='  '+C('title',34,'d')+' '+C('project',16,'d')+' '+C('agent',13,'d')+' '+R('last',4,'d')+'  '+C('id',4,'d');
+const OLDL=[['local_2f8a1c77-90be-5d1e-a4c3-71d0be52a9e6','claude-code/claude-opus-5-5','~/Projects/weather-app','画出逐小时降水图'],['local_b930d4e1-03ac-5b7f-9e21-c5a08f4417db','antigravity/gemini-4','~/Projects/weather-app','Check the release notes'],['cli','openprogram','','Rename the settings page'],['local_51af6b20-7d18-5c42-8e0b-2a96f1c3d475','codex/gpt-6','~/Projects/paper-drafts','压缩图片体积']];
+const pair=(a,b)=>a.map((x,i)=>x+'   '+(b[i]??'')),G=44;
+const ph=(n,k,c)=>`${C(n,G-(k?2:0)-String(c).length-1,'b')}${k?' '+MK[k]:''} [d|${c}]`,pr=(s,t,w)=>`${MK[s]} ${C(t,G-7,s==='n'||s==='f'?'b':'')}${R(w,5,'d')}`;
+function over({rain='w',draft='w',off=0,gone=0}={}){const run=1+(rain==='w')+(draft==='w'),need=3+(rain==='n'),W={w:'now',n:'now',u:'now'};
+  return [gone?'[b|83] conversations':`[b|83] conversations   {w} ${run} running   {n} ${need} need you`,...(gone?['[d|OpenProgram is not running: what runs now is not known. Waiting for it…]']:[]),'',
+   `[b|This computer]  [d|53]  ${gone?'':`{w} ${run-1}  {n} ${need-1}`}`,'',
+   ...pair([ph('Weather app',gone?'':rain==='n'||rain==='u'?'n':'w',14),pr(gone?'i':rain,'画出逐小时降水图',W[rain]),pr(gone?'i':'n','Check the release notes','2m'),pr(gone?'i':'u','Dark mode for the map','1h'),C('  11 more',G,'d')],
+           [ph('Paper drafts',gone?'':draft==='w'?'w':'f',23),pr(gone?'i':'f','压缩图片体积','12m'),pr(gone?'i':draft,'Draft the reply to reviewers',draft==='w'?'4m':'now'),pr(gone?'i':'u','Move the footer links','2h'),C('  20 more',G,'d')]),'',
+   `[b|Studio PC]  [d|23]  ${off?'[d|not connected · trying again in] {d:8}':gone?'':'{w} 1  {n} 1'}`,'',
+   ...pair([ph('Game mods',off||gone?'':'w',19),pr(off||gone?'i':'w','统计上个月的开销','1m')],[ph('Photo library',off||gone?'':'n',4),pr(off||gone?'i':'n','整理本周的会议记录','31m')]),'',`[d|14:0${off?9:rain==='w'?6:8}  Ctrl+C to leave]`]}
+const ST=(a)=>['Download','Install what changed','Build','Try it in a copy','Restart','Check the running one'].map((n,i)=>{const s=a[i];return s==null?`{i} [d|${n}]`:s[0]==='w'?`{w} ${C(n,24,'b')} {t:${s[1]}}${s[2]?'   [d|'+s[2]+']':''}`:s[0]==='f'?`{f} ${C(n,24,'b')} ${clock(s[1])}   ${s[2]}`:`{ok} ${C(n,24)} [d|${clock(s[1])}]`});
+const REPLY=['The hourly rain chart is in, under the daily one. It reads the','same forecast, so there is no second request, and on a narrow','screen it shows every third hour. All 42 tests pass.'].map(s=>({s}));
+const DID=(t,s,x='')=>`{ok} ${C(t,26)}${x||C('',8)}${R(clock(s),6,'d')}`,STEPS=[DID('Read 3 files',1),DID('Edited src/Chart.tsx',9,C('+48',4,'g')+C('−3',4,'r'))];
+const P='openprogram -p "Add an hourly rain chart"',LS='openprogram sessions list',OV='openprogram sessions overview --watch',WA='openprogram sessions watch "Draft the reply"',UP='openprogram upgrade',DEL='openprogram sessions delete 9c02';
+const bar=(p,k)=>`[${k}|${'█'.repeat(Math.round(p/10))}][d|${'░'.repeat(10-Math.round(p/10))}]`;
+const prov=(m,n,s,k,q,u)=>`${MK[m]} ${C(n,14,'b')} ${C(s,20,k)} ${q==null?C('no limit',20,'d'):bar(q,q<15?'y':'g')+' '+C(q+'% left',9)} ${C(u,14,'d')}`;
+/** id: [name, command, lines, exit code (null: still runs), what can happen next, {note, next, c: cells, look}] */
+const S={
+pStart:['刚开始',P,['{w} Starting   [d|Weather app · claude-opus-5-5 ·] {t:0}'],null,[['play:pStart','▶ 从头播放整轮'],['pThink','开始思考'],['pFail','钥匙失效']],{next:['pThink',1200]}],
+pThink:['思考中',P,['{w} Thinking   {t:4}'],null,[['pTool','开始用工具'],['pStop','按 Ctrl+C']],{next:['pTool',1800]}],
+pTool:['用工具',P,[...STEPS,'{w} Running npm test   {t:38}   [d|step 3 of 4]'],null,[['pAns','开始回答'],['pDeny','工具被拒绝'],['pKey','额度用完，换钥匙'],['pStop','按 Ctrl+C']],{next:['pAns',2200],note:'做完的步骤各留一行，只有最后一行在原地更新。'}],
+pAns:['回答流出来',P,[...STEPS,DID('Ran npm test',41),'',...REPLY,'','{w} Answering   {t:52}'],null,[['pDone','说完了']],{next:['pDone',900]}],
+pDone:['完成',P,[...STEPS,DID('Ran npm test',41),'',...REPLY,'','{ok} [d|Done in 1m 12s · 1 file changed · 18.4k tokens · conversation] 7c1e'],0,[['play:pStart','▶ 从头播放整轮'],['pPipe','把回答存进文件']]],
+pDeny:['工具被拒绝',P,[...STEPS,'{n} Not allowed: npm install d3','  [d|Nobody can answer a question here, so it was refused.]',HINT('add --permission-mode auto to allow it'),'{w} Thinking   {t:44}'],null,[['pAns','它换个办法，继续']]],
+pKey:['换了一把钥匙',P,[...STEPS,'{i} [d|Anthropic: the first key is out of quota, going on with the second]','{w} Running npm test   {t:38}   [d|step 3 of 4]'],null,[['pAns','开始回答']]],
+pFail:['失败',P,['{f} Failed after 3s: Anthropic refused the key',HINT('openprogram providers login anthropic')],1,[['pStart','登录后重新运行']],{note:'先说发生了什么，再给一条能直接用的命令。'}],
+pStop:['正在停止',P,[...STEPS,'{w} Stopping   {t:1}   [d|Ctrl+C again to leave at once]'],null,[['pStopped','停下来了']],{next:['pStopped',900]}],
+pStopped:['已停止',P,[...STEPS,'{f} Stopped after 23s. One file was already changed: src/Chart.tsx','  [d|Go on:] [b|openprogram -p "go on" --resume 7c1e]'],130,[['pStart','重新运行']]],
+pPipe:['回答存进文件',P+' > reply.txt',[...STEPS,DID('Ran npm test',41),'{ok} [d|Done in 1m 12s · 1 file changed · 18.4k tokens · conversation] 7c1e'],0,[['pCi','在脚本里运行']],{note:'进度写到 stderr，回答写到 stdout：文件里只有回答。'}],
+pCi:['脚本或定时任务里',P+' 2>run.log | wc -w',['      34'],0,[['pDone','回到终端里运行']],{note:'不在终端里就不写进度，输出只有回答。'}],
+
+lNew:['最近的会话',LS,[HEAD,'',THEAD,...LIST,'','[d|  73 more:] [b|--all]'],0,[['lRun','只看运行中'],['lNeed','只看需要你的'],['lAll','看全部'],['lFind','搜索'],['lNarrow','把窗口拉窄'],['lJson','给程序用']],{note:'标记、标题、项目在前，编号缩短到 4 位，用这 4 位就能指定会话。'}],
+lRun:['只看运行中',LS+' --running',['{w} 3 running','',THEAD,...L.filter(r=>r[0]==='w').map(r=>listRow(r))],0,[['lNew','看最近的'],['lNeed','只看需要你的']]],
+lNeed:['只看需要你的',LS+' --attention',['{n} 3 need you','',THEAD,...L.filter(r=>'nf'.includes(r[0])).map(r=>listRow(r))],0,[['lNew','看最近的'],['lRun','只看运行中']]],
+lAll:['看全部',LS+' --all',[HEAD,'',THEAD,...LIST,'','[d|1–10 of 83   Space: next   /: search   q: leave]'],null,[['lNew','按 q 离开']],{note:'放不下一屏才分页；输出到管道时全部打印，不分页。'}],
+lFind:['搜索，没有结果','openprogram sessions search "invoice"',['No conversation mentions "invoice".','  [d|Archived ones are left out. Look there too:] [b|--archived]'],0,[['lNew','看最近的']]],
+lEmpty:['一个会话都没有',LS,['No conversations yet.',HINT('openprogram -p "What does this project do?"')],0,[['lNew','有了会话之后']]],
+lNarrow:['窄窗口',LS,['[b|83] chats  {w} 3  {n} 3','',...L.slice(0,9).map(([s,t,,,w,id])=>`${MK[s]} ${C(t,28,s==='n'||s==='f'?'b':'')} ${R(w,4,'d')}  ${C(id,4,'d')}`),'','[d|  74 more:] [b|--all]'],0,[['lNew','把窗口拉宽']],{c:46,note:'少列，不折行：项目和执行者先让位。'}],
+lJson:['给程序用',LS+' --json',['{','  "total": 83, "running": 3, "attention": 3,','  "sessions": [','    { "id": "2f8a1c77-90be-5d1e-a4c3-71d0be52a9e6", "short": "7c1e",','      "title": "画出逐小时降水图", "project": "Weather app",','      "state": "working", "updated_at": 1797700000 },','    …'].map(s=>s.replace(/[[\]]/g,x=>`&#${x.charCodeAt()};`)),0,[['lNew','给人看']],{note:'完整编号都在，字段不随界面改动。'}],
+
+wAll:['都在运行',OV,over(),null,[['wNeed','一个会话问你问题'],['wDone','一个会话做完了'],['wOff','一台电脑断开'],['wGone','OpenProgram 关了'],['wNarrow','把窗口拉窄']],{next:['wNeed',2200],note:'运行标记会转，断开的电脑显示几秒后重试。'}],
+wNeed:['有一个需要你',OV,over({rain:'n'}),null,[['wAll','回答后它继续'],['wDone','它做完了']],{next:['wDone',2200]}],
+wDone:['做完，还没看',OV,over({rain:'u',draft:'w'}),null,[['wAll','又开始运行']]],
+wOff:['一台电脑断开',OV,over({off:1}),null,[['wAll','连上了']],{note:'那台电脑上的会话变暗，但留在原位。'}],
+wGone:['OpenProgram 没在运行',OV,over({gone:1}),null,[['wAll','它又启动了']],{note:'不退出，等它回来后自动接着更新。'}],
+wNarrow:['窄窗口',OV,['[b|83] chats  {w} 3  {n} 3','','[b|This computer]  [d|53]  {w} 2  {n} 2','',ph('Weather app','w',14),pr('w','画出逐小时降水图','now'),pr('n','Check the release notes','2m'),'[d|  12 more]','',ph('Paper drafts','f',23),pr('f','压缩图片体积','12m'),pr('w','Draft the reply to reviewers','4m'),'[d|  21 more]','','[b|Studio PC]  [d|23]  {w} 1  {n} 1','[d|14:06  Ctrl+C to leave]'],null,[['wAll','把窗口拉宽']],{c:46}],
+
+sWait:['等待中',WA,['{w} Draft the reply to reviewers   [d|a41c]','  {t:252}   [d|Writing the second answer]'],null,[['sDone','它说完了'],['sNeed','它需要你回答'],['sLate','等了 5 分钟']],{next:['sDone',2500]}],
+sDone:['它说完了',WA,['{ok} Draft the reply to reviewers   [d|a41c · 5m 03s]','',{s:'Both answers are in reply.md. The second one now cites the new'},{s:'table, and it is 40 words shorter than the limit.'}],0,[['play:sWait','▶ 从等待开始播放']]],
+sNeed:['它需要你回答',WA,['{n} Draft the reply to reviewers   [d|a41c]','  Reviewer 2 asks for the old figure. Keep it, or use the new one?','',HINT('openprogram sessions send a41c "use the new one"')],3,[['sSend','照着回答它']],{note:'不再干等到超时。退出码要新增一个，脚本能分得出来。'}],
+sSend:['回答它','openprogram sessions send a41c "use the new one"',['{ok} Sent to Draft the reply to reviewers. It goes on.',HINT('openprogram sessions watch a41c')],0,[['sWait','继续等它']]],
+sLate:['等太久',WA,['{i} Still running after 5m, so this stopped waiting. The run goes on.',HINT('openprogram sessions watch a41c --timeout 1800')],1,[['sWait','接着等']]],
+
+uStart:['正在下载',UP,['1.15.12 → [b|1.15.13]','',...ST([['w',2,'18 of 64 MB']])],null,[['play:uStart','▶ 从头播放'],['uBuild','下载完了'],['uLatest','已经是最新']],{next:['uBuild',1500],note:'一开始就列出全部步骤，知道还剩多少。'}],
+uBuild:['正在构建',UP,['1.15.12 → [b|1.15.13]','',...ST([['ok',4],['ok',11],['w',48,'usually about 1m 30s']])],null,[['uLast','构建完了'],['uFail','构建失败']],{next:['uLast',2000]}],
+uLast:['正在重启',UP,['1.15.12 → [b|1.15.13]','',...ST([['ok',4],['ok',11],['ok',92],['ok',6],['w',2,'2 running conversations go on afterwards']])],null,[['uDone','起来了'],['uBack','起不来']],{next:['uDone',1600]}],
+uDone:['完成',UP,['1.15.12 → [b|1.15.13]','',...ST([['ok',4],['ok',11],['ok',92],['ok',6],['ok',5],['ok',1]]),'','{ok} Now running 1.15.13   [d|1m 59s]'],0,[['play:uStart','▶ 从头播放']]],
+uFail:['构建失败',UP,['1.15.12 → [b|1.15.13]','',...ST([['ok',4],['ok',11],['f',51,'npm ran out of memory']]),'','{f} Nothing changed: 1.15.12 is still running.','  [d|Full log:] ~/.openprogram/logs/upgrade.log'],1,[['uStart','再试一次']]],
+uBack:['起不来，自动退回',UP,['1.15.12 → [b|1.15.13]','',...ST([['ok',4],['ok',11],['ok',92],['ok',6],['f',30,'it did not answer within 30s']]),'','{f} Went back: 1.15.12 is running again.','  [d|Full log:] ~/.openprogram/logs/upgrade.log'],1,[['uStart','再试一次']]],
+uLatest:['已经是最新',UP,['{ok} 1.15.13 is the latest version.'],0,[['uStart','有新版本时']]],
+
+eNew:['打错命令','openprogram update',['{f} There is no command "update".','  Closest: [b|upgrade]  [d|update the code, then restart]','           [b|self-update]  [d|recover an update started in a chat]','  [d|All commands:] [b|openprogram --help]'],2,[['uStart','运行 upgrade']]],
+eBare:['只打了一半','openprogram sessions',['[b|See]      list  overview  show  read  search  branches','[b|Talk]     new  send  watch  stop  merge','[b|Change]   rename  move  settings  update  archive  unarchive','[b|Remove]   delete','','[d|What one does:] [b|openprogram sessions list --help]'],2,[['lNew','打完整']]],
+eId:['找不到会话','openprogram sessions show 7c1f',['{f} No conversation has the id or title "7c1f".','  Closest: [b|7c1e]  画出逐小时降水图   [d|Weather app]','  [d|All of them:] [b|openprogram sessions list]'],1,[['lNew','看列表']]],
+eTwo:['对上了两个','openprogram sessions show "the"',['{n} "the" matches 2 conversations. Use an id:','  [b|b930]  Check the release notes    [d|Weather app · 2m]','  [b|a41c]  Draft the reply to reviewers  [d|Paper drafts · 4m]'],2,[['sWait','用编号 a41c 等它']]],
+eOff:['OpenProgram 没在运行','openprogram sessions send a41c "go on"',['{f} Not sent: OpenProgram is not running.',HINT('openprogram restart')],1,[['stNew','启动它再看状态']]],
+eModel:['还没有模型',P,['{f} No model is set up yet.',HINT('openprogram setup'),'  [d|From a script:] [b|openprogram providers login anthropic --api-key-stdin]'],1,[['pStart','设置好后运行']]],
+eVal:['设置值不对','openprogram config set ui.web_port abc',['{f} Frontend port takes a number from 1 to 65535, not "abc".','  [d|It is still] 18100[d|.]'],2,[['cNext','换一个正确的值']]],
+dAsk:['先问一句',DEL,['Delete "Rename the settings page" and its 14 messages for good?','  [d|To hide it instead:] [b|openprogram sessions archive 9c02]','','Type yes to delete: <span class="cur"></span>'],null,[['dYes','输入 yes'],['dNo','直接回车']],{note:'只在终端里问；脚本里加 --yes，否则拒绝并说明。'}],
+dYes:['删除了',DEL,['Delete "Rename the settings page" and its 14 messages for good?','  [d|To hide it instead:] [b|openprogram sessions archive 9c02]','','Type yes to delete: yes','{ok} Deleted.'],0,[['lNew','看列表']]],
+dNo:['没有删除',DEL,['Delete "Rename the settings page" and its 14 messages for good?','  [d|To hide it instead:] [b|openprogram sessions archive 9c02]','','Type yes to delete:','{i} Kept. Nothing was deleted.'],1,[['dAsk','再来一次']]],
+
+stNew:['状态','openprogram status',['{ok} OpenProgram is running   [d|1.15.13 · up 12m]','',...[['Open','http://localhost:18100'],['Now','3 running, 3 need you'],['Computers','2 of 3 connected'],['Channels','none'],['At login','starts by itself'],['Log','~/.openprogram/worker.log']].map(([a,b])=>`  ${C(a,12,'d')}${b}`)],0,[['stOff','关掉它'],['lNeed','看需要你的 3 个']]],
+stOff:['没在运行','openprogram status',['{i} OpenProgram is not running.   [d|Stopped 4m ago with] openprogram stop',HINT('openprogram restart')],1,[['stNew','启动它']]],
+pv:['模型服务','openprogram providers status',[prov('ok','Anthropic','ready','g',72,'30d $14.20'),prov('ok','OpenAI','ready','g',41,'30d $6.85'),prov('ok','DeepSeek','ready','g',null,'30d $0.37')],0,[['pvLow','额度快用完'],['pvOut','登录过期']],{note:'一个服务一行，列对齐。'}],
+pvLow:['额度快用完','openprogram providers status',[prov('n','Anthropic','low, back in 2h 10m','y',8,'30d $14.20'),prov('ok','OpenAI','ready','g',41,'30d $6.85'),prov('ok','DeepSeek','ready','g',null,'30d $0.37')],0,[['pv','额度恢复']]],
+pvOut:['登录过期','openprogram providers status',[prov('f','Anthropic','signed out','r',null,'30d $14.20').replace('no limit','        '),prov('ok','OpenAI','ready','g',41,'30d $6.85'),prov('ok','DeepSeek','ready','g',null,'30d $0.37'),'',HINT('openprogram providers login anthropic')],1,[['pv','重新登录']],{note:'有问题的排最前，下面直接给出命令。'}],
+cLive:['改设置 · 立刻生效','openprogram config set execution.instant_steer false',['{ok} Instant steer: on → [b|off]'],0,[['cNext','改一个要重启的']]],
+cNext:['改设置 · 重启后生效','openprogram config set ui.web_port 18300',['{ok} Frontend port: 18100 → [b|18300]','  [d|Still on 18100 until the next start:] [b|openprogram restart]'],0,[['cLive','改一个立刻生效的']]],
+mc:['电脑','openprogram machines list',['{ok} '+C('This computer',18,'b')+C('macOS',10,'d')+'2 running','{ok} '+C('Studio PC',18,'b')+C('Windows',10,'d')+'1 running','{i} '+C('Build server',18,'b')+C('Linux',10,'d')+'[d|not connected, last seen 2h ago]'],0,[['mcTry','重新连接']]],
+mcTry:['正在连接','openprogram machines connect "Build server"',['{w} Connecting to Build server   {t:3}'],null,[['mcNo','连不上'],['mc','连上后看列表']],{next:['mcNo',1600]}],
+mcNo:['连不上','openprogram machines connect "Build server"',['{f} Build server did not answer within 15s.','  [d|Is it on, and on the same network? It was last seen 2h ago.]'],1,[['mcTry','再试一次']]],
+
+tColor:['彩色终端',LS+' --limit 5',[HEAD,'',...L.slice(0,5).map(r=>listRow(r))],0,[['tMono','关掉颜色'],['tAscii','很旧的终端'],['tRead','用读屏软件'],['tPipe','接到管道里']]],
+tMono:['没有颜色','NO_COLOR=1 '+LS+' --limit 5',[HEAD,'',...L.slice(0,5).map(r=>listRow(r))],0,[['tColor','打开颜色']],{look:'mono',note:'每种状态的标记形状不同，不靠颜色也分得清。'}],
+tAscii:['只支持 ASCII 的终端',LS+' --limit 5',['83 conversations   * 3 running   ! 3 need you','',...L.slice(0,5).map(r=>listRow(r,1))],0,[['tColor','换成新终端']],{look:'mono',note:'旧的 Windows 控制台也不会出现乱码方框。'}],
+tRead:['读屏软件','openprogram --screen-reader sessions list --limit 3',['83 conversations, 3 running, 3 need you.','Running: 画出逐小时降水图, Weather app, now, id 7c1e','Needs you: Check the release notes, Weather app, 2 minutes, id b930','Failed: 压缩图片体积, Paper drafts, 12 minutes, id 51af'],0,[['tColor','关掉读屏']],{look:'mono',note:'用词代替标记，不在原地改写，读到的每一行都完整。'}],
+tPipe:['接到管道里',LS+' --running | grep Paper',[`* ${C('Draft the reply to reviewers',34)} ${C('Paper drafts',16)} ${C('Claude Code',13)} ${R('4m',4)}  a41c`],0,[['tColor','直接在终端里看']],{look:'mono',note:'没有颜色、没有转动的标记，一行一条。'}],
+};
+const SECS=[
+['运行一句话','不打开界面，一条命令跑完一轮。标准输出只有回答；进度写在旁边，只在终端里出现。',13,'pStart pThink pTool pAns pDone pDeny pKey pFail pStop pStopped pPipe pCi'],
+['会话列表','和侧边栏用同一套标记：◐ 运行中，! 需要你，✕ 失败，● 做完未读。',18,'lNew lRun lNeed lAll lFind lEmpty lNarrow lJson'],
+['实时总览','就是侧边栏在终端里的样子。它留在屏幕上，变化的地方原地更新。',19,'wAll wNeed wDone wOff wGone wNarrow'],
+['等一个会话','',8,'sWait sDone sNeed sSend sLate'],
+['长任务','超过一秒的命令都说明正在做什么；列出全部步骤，原地更新。',14,'uStart uBuild uLast uDone uFail uBack uLatest'],
+['出错、帮助和删除','第一行说发生了什么，下面给一条能直接复制的命令。不再打印整页用法。',11,'eNew eBare eId eTwo eOff eModel eVal dAsk dYes dNo'],
+['状态和设置','',11,'stNew stOff pv pvLow pvOut cLive cNext mc mcTry mcNo'],
+['不同的终端','同一条命令，按终端的能力换写法，内容不变。',9,'tColor tMono tAscii tRead tPipe'],
+].map(([h,p,r,l])=>[h,p,r,l.split(' ')]);
+
+/* ---------- A terminal ---------- */
+let SPEED=1;
+const tiles=[],$=s=>document.querySelector(s),world=$('#world'),byId={};
+const nameOf=(t,by)=>(t.sec===by.sec?'':SECS[t.sec][0]+' · ')+t.name,wait=ms=>new Promise(r=>setTimeout(r,ms/SPEED));
+const cols=id=>S[id][5]?.c??(id[0]==='w'?94:84),widthOf=c=>`calc(${c}ch + 32px)`;
+class Tile{
+  constructor(id,rows,sec){const [name,,,,acts,x]=S[id];Object.assign(this,{id,name,acts,rows,sec,S:{},now:id,turn:0,note:x?.note});tiles.push(this);byId[id]=this}
+  build(row){const el=this.el=document.createElement('figure');el.className='tile';
+    el.innerHTML=`<div class="cap"><b>${this.name}</b><span class="now" aria-live="polite"></span><button class="back" type="button">还原</button></div><div class="fr" title="点一下，走到下一个状态"><div class="tm" style="width:${widthOf(cols(this.id))};height:${(this.rows+1)*20+28}px"></div></div><p class="code"></p>${this.note?`<p class="note">${this.note}</p>`:''}<div class="acts"></div>`;
+    row.append(el);this.fr=el.querySelector('.fr');this.tm=el.querySelector('.tm');el.querySelector('.note')?.style.setProperty('max-width','620px');
+    this.set(this.id);el.style.width=this.tm.offsetWidth+'px';this.fr.onclick=()=>this.act(this.after());el.querySelector('.back').onclick=()=>this.act(this.id)}
+  after(){const s=S[this.now];return s[4].find(([a])=>!a.startsWith('play:'))?.[0]??this.id}
+  chips(){const b=this.el.querySelector('.acts');b.innerHTML=this.acts.map(([a,t])=>{const p=a.startsWith('play:'),to=byId[p?'':a];return `<button type="button" data-go="${a}"${to?` data-to="${to.i}"`:''}>${t}${to?` <i>→ ${nameOf(to,this)}</i>`:''}</button>`}).join('');
+    b.onclick=e=>{const x=e.target.closest('button');if(x)this.act(x.dataset.go)};b.onpointerover=e=>light(e.target.closest('[data-to]')?.dataset.to);b.onpointerleave=()=>light()}
+  frame(id){this.tm.className='tm '+(S[id][5]?.look??'');this.tm.style.width=widthOf(cols(id));const c=S[id][3];this.el.querySelector('.code').textContent=c==null?'运行中':'退出码 '+c}
+  /** The state at once, as it ends up. */
+  set(id){this.now=id;this.frame(id);this.tm.innerHTML=html(id)}
+  async act(a){const play=a.startsWith('play:');if(play)a=a.slice(5);const turn=++this.turn,live=()=>turn===this.turn,from=this.now,[,cmd,lines]=S[a],box=this.tm;
+    this.el.classList.toggle('moved',a!==this.id);this.el.classList.toggle('top',cols(a)>cols(this.id));const to=byId[a]===this?null:byId[a];const now=this.el.querySelector('.now');now.textContent=to?'→ '+nameOf(to,this):'';to?now.dataset.go=to.i:delete now.dataset.go;join(this,to);
+    const same=S[from][1]===cmd&&!(play&&from!==a)&&from!==a;this.now=a;this.frame(a);
+    if(CALM.matches){this.set(a);return}
+    if(!same){box.innerHTML='<div class="cmd"></div>';const c=box.firstChild;for(let i=1;i<=cmd.length;i+=2){c.innerHTML=prompt(cmd.slice(0,i+1))+'<span class="cur"></span>';await wait(16);if(!live())return}c.innerHTML=prompt(cmd);await wait(120);if(!live())return}
+    // As a terminal does it: a line that stays is written over in its place, the others follow below.
+    while(box.children.length>lines.length+1)box.lastChild.remove();
+    for(let i=0;i<lines.length;i++){const l=lines[i],old=box.children[i+1],h=put(l.s??l);
+      if(old){if(old.dataset.h!==h){old.innerHTML=h;old.dataset.h=h}continue}
+      const d=document.createElement('div');box.append(d);
+      if(l.s)for(let n=3;n<l.s.length;n+=3){d.textContent=l.s.slice(0,n);await wait(22);if(!live())return}
+      d.innerHTML=h;d.dataset.h=h;await wait(28);if(!live())return}
+    const next=S[a][5]?.next;if(play&&next){await wait(next[1]);if(live())this.follow(next[0])}}
+  follow(id){const s=S[id][5];this.act(id).then(()=>{const t=this.turn,n=s?.next;if(n&&this.now===id)wait(n[1]).then(()=>{if(this.turn===t)this.follow(n[0])})})}
+}
+const prompt=c=>`<i>$ </i><b>${c.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</b>`;
+const html=id=>`<div class="cmd">${prompt(S[id][1])}</div>`+S[id][2].map(l=>{const h=put(l.s??l);return `<div data-h="${h.replace(/&/g,'&amp;').replace(/"/g,'&quot;')}">${h}</div>`}).join('');
+/* Clocks go on while a command runs. */
+(function tick(){setTimeout(()=>{for(const e of document.querySelectorAll('[data-t]')){const k=e.dataset.from[0],from=+e.dataset.from.slice(1);let n=+e.dataset.t+(k==='d'?-1:1);if(n<1||n>from+90)n=from;e.dataset.t=n;e.textContent=clock(n)}tick()},1000/SPEED)})();
+function light(i){for(const t of tiles)t.el.classList.toggle('hit',i!=null&&t.i===+i)}
+world.addEventListener('click',e=>{const b=e.target.closest('.now[data-go]');if(b)goTo(tiles[b.dataset.go].el,'center')});
+let fadeLink;
+/** Shows which of the states on the page this one has become. */
+function join(from,to){const svg=$('#links');svg.innerHTML='';light();clearTimeout(fadeLink);if(!to)return;light(to.i);
+  const w=world.box(),c=t=>{const r=t.fr.box();return {x:r.left-w.left,y:r.top-w.top,w:r.width,h:r.height}},a=c(from),b=c(to),ac=a.x+a.w/2,bc=b.x+b.w/2,down=Math.abs(a.y-b.y)>300;
+  const p=down?[ac,a.y+(b.y>a.y?a.h:0),bc,b.y+(b.y>a.y?0:b.h)]:[bc>ac?a.x+a.w-6:a.x+6,a.y+80,bc>ac?b.x+6:b.x+b.w-6,b.y+80],mx=(p[0]+p[2])/2,my=(p[1]+p[3])/2;
+  svg.innerHTML=`<path d="M${p[0]} ${p[1]}C${down?`${p[0]} ${my} ${p[2]} ${my}`:`${mx} ${p[1]} ${mx} ${p[3]}`} ${p[2]} ${p[3]}"/>`;
+  const path=svg.firstChild,n=path.getTotalLength();if(!CALM.matches)path.animate([{strokeDasharray:`${n} ${n}`,strokeDashoffset:n},{strokeDasharray:`${n} ${n}`,strokeDashoffset:0}],{duration:420,easing:'ease-out'});
+  fadeLink=setTimeout(()=>{svg.innerHTML='';light()},2600)}
+
+/* ---------- Going to a place on the page ---------- */
+const CALM=matchMedia('(prefers-reduced-motion: reduce)');
+const goTo=(el,block='start')=>el.scrollIntoView({block,inline:'nearest',behavior:CALM.matches?'auto':'smooth'});
+world.addEventListener('click',e=>{const t=tiles.find(t=>t.fr?.contains(e.target));if(!t)return;const a=e.target.closest('[data-a]');if(a&&!e.target.closest('input'))t.act(a.dataset.a);else if(t.S.menu&&!t.base.menu)t.act('menu:')});
+world.addEventListener('keydown',e=>{const t=tiles.find(t=>t.fr?.contains(e.target));if(!t)return;if(e.target.matches('input')){if(e.key==='Enter'||e.key==='Escape')t.act('ren:'+t.S.ren)}else if((e.key==='Enter'||e.key===' ')&&e.target.matches('[role=button][data-a]')){e.preventDefault();t.act(e.target.dataset.a)}});
+
+/* ---------- Start ---------- */
+SECS.forEach(([h,p,height,list],i)=>{const s=document.createElement('section');s.className='sec';s.id='s'+(i+1);s.innerHTML=`<h2>${h}</h2><p>${p}</p><div class="row"></div>`;world.append(s);
+  for(const x of list){const t=new Tile(x,height,i);t.i=tiles.length-1;t.build(s.lastChild)}
+  const b=document.createElement('button');b.type='button';b.textContent=h;b.onclick=()=>goTo(s);$('.go').append(b)});
+for(const t of tiles)t.chips();
+document.querySelectorAll('[data-speed]').forEach(b=>b.onclick=()=>{SPEED=+b.dataset.speed;document.documentElement.style.setProperty('--k',1/SPEED);document.querySelectorAll('[data-speed]').forEach(x=>x.setAttribute('aria-pressed',x===b))});
+const root=document.documentElement,night=matchMedia('(prefers-color-scheme: dark)');let mine='';
+const paint=()=>{root.dataset.ui=mine||root.dataset.theme||(night.matches?'dark':'light');$('#ui').textContent=root.dataset.ui==='dark'?'浅色':'深色'};
+$('#ui').onclick=()=>{mine=root.dataset.ui==='dark'?'light':'dark';paint()};night.addEventListener('change',paint);new MutationObserver(paint).observe(root,{attributes:true,attributeFilter:['data-theme']});paint();
+</script></body></html>

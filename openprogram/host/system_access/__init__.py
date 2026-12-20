@@ -569,7 +569,7 @@ def _native_executor() -> str:
     try:
         from openprogram.host.worker.process import worker_executable
         candidate = Path(worker_executable()).resolve()
-        if candidate.is_file() and candidate.name == 'OpenProgram':
+        if candidate.is_file() and candidate.name in {'OpenProgram', 'OpenProgram Dev'}:
             return str(candidate)
     except (OSError, RuntimeError, ImportError):
         _log.debug('named runtime executor unavailable', exc_info=True)
@@ -690,10 +690,19 @@ def _native_probe(request_capability: str | None = None, *, timeout: float = _NA
         if request_capability not in _MAC:
             raise ValueError('unsupported native capability request')
         command.extend(['--request', request_capability])
+    run_kwargs: dict[str, object] = {'capture_output': True, 'text': True, 'timeout': timeout}
+    if platform.system() == 'Darwin':
+        try:
+            from openprogram.host.system_access import macos_identity
+            if macos_identity.responsible_app_bundle() is None:
+                wrapped, extra_env = macos_identity.wrap_with_desktop_app_host(command)
+                if extra_env:
+                    command = wrapped
+                    run_kwargs['env'] = {**os.environ, **extra_env}
+        except Exception:
+            _log.debug('desktop app host wrapper unavailable for native probe', exc_info=True)
     try:
-        result = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout,
-        )
+        result = subprocess.run(command, **run_kwargs)
     except (OSError, subprocess.SubprocessError) as exc:
         _log.debug('fresh native access probe failed to start: %s', exc)
         return None

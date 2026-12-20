@@ -1,3 +1,5 @@
+import type { FocusEvent } from "react";
+
 /**
  * Shared Tailwind class strings for sidebar nav rows + the toggle
  * button. Used by both the left `<Sidebar />` and the right
@@ -86,6 +88,14 @@ export const sidebarNavActionClass = [
   "group-hover:opacity-60",
   "hover:!opacity-100",
 ].join(" ");
+
+/** Marks a row while the keyboard is in it. A row clicked with the mouse keeps
+ *  the focus too, but shows its buttons only under the pointer. An attribute,
+ *  not :has(): see list-row.css. */
+export const keyFocus = {
+  onFocus: (event: FocusEvent<HTMLElement>) => event.currentTarget.toggleAttribute("data-key-focus", event.target.matches(":focus-visible")),
+  onBlur: (event: FocusEvent<HTMLElement>) => event.currentTarget.removeAttribute("data-key-focus"),
+};
 
 /** Consistent hover surfaces for the pin, new-chat and project-options actions. */
 export const sidebarProjectActionClass = [

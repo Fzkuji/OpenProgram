@@ -43,6 +43,7 @@ OpenProgram's gateway keys are never held to some models or a budget
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -417,6 +418,11 @@ class Reply:
     headers: dict[str, str]
     body: AsyncIterator[bytes]
 
+    async def aclose(self) -> None:
+        close = getattr(self.body, "aclose", None)
+        if callable(close):
+            await close()
+
 
 def _client(url: str):
     import httpx
@@ -450,17 +456,20 @@ async def _send(provider: str, method: str, url: str, headers: dict[str, str], b
 
     async def chunks() -> AsyncIterator[bytes]:
         try:
-            async for chunk in response.aiter_bytes():
-                if tap is not None:
-                    tap.write(chunk)
-                yield chunk
+            async with contextlib.aclosing(response.aiter_bytes()) as byte_stream:
+                async for chunk in byte_stream:
+                    if tap is not None:
+                        tap.write(chunk)
+                    yield chunk
         except Exception as exc:  # noqa: BLE001 - the vendor gone: the answer ends where it is
             _log.info("%s's answer on the native route ended early: %s", provider, type(exc).__name__)
         finally:
-            await response.aclose()
-            await client.aclose()
-            if on_end is not None:
-                on_end(response.status_code, tap)
+            try:
+                await response.aclose()
+            finally:
+                await client.aclose()
+                if on_end is not None:
+                    on_end(response.status_code, tap)
     out = {k.lower(): v for k, v in response.headers.items() if k.lower() not in ANSWER_DROPPED}
     return Reply(response.status_code, out, chunks())
 

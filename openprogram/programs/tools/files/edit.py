@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import codecs
+import logging
 import os
+from pathlib import Path
+import re
+import stat
 
 from openprogram.programs._host.runtime import function
 from openprogram.state.store.snapshot.checkpoint.helpers import (
@@ -11,9 +16,117 @@ from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_before_edit,
 )
 from openprogram.state.worktree.path_resolve import resolve_path
-import logging
 
 _log = logging.getLogger(__name__)
+
+_PEP263_ENCODING_RE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)", re.MULTILINE)
+_XML_ENCODING_RE = re.compile(rb"""<\?xml[^>]+encoding=["']([-\w.]+)["']""", re.IGNORECASE)
+_META_CHARSET_RE = re.compile(rb"""<meta[^>]+charset=["']?([-\w.]+)["']?""", re.IGNORECASE)
+
+
+def _detect_declared_encoding(header: bytes) -> str | None:
+    lines = header.splitlines()[:2]
+    first_two = b"\n".join(lines)
+    for pattern in (_PEP263_ENCODING_RE, _XML_ENCODING_RE):
+        m = pattern.search(first_two)
+        if m:
+            candidate = m.group(1).decode("ascii", errors="ignore").strip()
+            try:
+                return codecs.lookup(candidate).name
+            except LookupError:
+                return None
+    m_meta = _META_CHARSET_RE.search(header[:2048])
+    if m_meta:
+        candidate = m_meta.group(1).decode("ascii", errors="ignore").strip()
+        try:
+            return codecs.lookup(candidate).name
+        except LookupError:
+            return None
+    return None
+
+
+def _read_text_preserving_encoding(file_path: str) -> tuple[str | None, str, bytes, str | None]:
+    """Read *file_path* without lossy replacement characters.
+
+    Returns ``(text, encoding_name, bom_bytes, error_message)``.
+    """
+    try:
+        with open(file_path, "rb") as bf:
+            raw = bf.read()
+    except Exception as e:
+        return None, "utf-8", b"", f"Error reading {file_path}: {type(e).__name__}: {e}"
+
+    for bom, enc in (
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF32_LE, "utf-32-le"),
+        (codecs.BOM_UTF32_BE, "utf-32-be"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+    ):
+        if raw.startswith(bom):
+            try:
+                return raw[len(bom) :].decode(enc), enc, bom, None
+            except UnicodeDecodeError as exc:
+                return (
+                    None,
+                    enc,
+                    bom,
+                    f"Error: {file_path} has a {enc} BOM but contains invalid {enc} byte sequences ({exc}); refusing to overwrite with corrupted text.",
+                )
+
+    if b"\x00" in raw[:8192]:
+        return (
+            None,
+            "utf-8",
+            b"",
+            f"Error: {file_path} appears to be a binary file (contains NUL bytes) and cannot be edited as text.",
+        )
+
+    try:
+        return raw.decode("utf-8"), "utf-8", b"", None
+    except UnicodeDecodeError as utf8_exc:
+        declared = _detect_declared_encoding(raw[:4096])
+        if declared:
+            try:
+                return raw.decode(declared), declared, b"", None
+            except UnicodeDecodeError as decl_exc:
+                return (
+                    None,
+                    declared,
+                    b"",
+                    f"Error: {file_path} could not be decoded using its declared encoding {declared!r} ({decl_exc}).",
+                )
+        return (
+            None,
+            "utf-8",
+            b"",
+            f"Error: {file_path} is not valid UTF-8 ({utf8_exc}) and declares no text encoding; refusing to edit to avoid corrupting non-UTF-8 characters.",
+        )
+
+
+def _write_encoded_checked(file_path: str, new_text: str, encoding: str, bom: bytes, payload: bytes) -> None:
+    from openprogram.runtime.permissions.approvals.file_state import (
+        current_files,
+        validate,
+        write_checked,
+        write_checked_atomic,
+    )
+
+    if encoding == "utf-8" and not bom:
+        write_checked(file_path, new_text)
+        return
+    files = current_files()
+    abs_key = os.path.abspath(file_path)
+    expected = files.get(abs_key)
+    if expected is None:
+        Path(file_path).write_bytes(payload)
+        return
+    info = os.lstat(file_path) if os.path.lexists(file_path) else None
+    if info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+        write_checked_atomic(file_path, payload, expected_state=expected, source_state={})
+        return
+    validate({file_path: expected})
+    Path(file_path).write_bytes(payload)
 
 
 _DESCRIPTION = (
@@ -101,11 +214,10 @@ def edit(file_path: str,
         # Fail open: a tracking failure must not block the edit.
         _log.debug("freshness check unavailable for %s", file_path, exc_info=True)
 
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="replace", newline="") as f:
-            text = f.read()
-    except Exception as e:
-        return f"Error reading {file_path}: {type(e).__name__}: {e}"
+    text, file_encoding, file_bom, read_err = _read_text_preserving_encoding(file_path)
+    if read_err is not None:
+        return read_err
+    assert text is not None
 
     from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit
 
@@ -174,14 +286,21 @@ def edit(file_path: str,
         assert new_text is not None
         replaced = match.count
         match_note = match.note()
+    try:
+        encoded_payload = file_bom + new_text.encode(file_encoding)
+    except UnicodeEncodeError as enc_err:
+        return (
+            f"Error: replacement text cannot be encoded using {file_path}'s encoding "
+            f"({file_encoding}): {enc_err}"
+        )
+
     # Back up pre-edit state for turn-scoped revert.
     try:
         prepared = checkpoint_before_edit(file_path)
     except Exception as e:
         return f"Error: mutation journal preparation failed for {file_path}: {e}"
     try:
-        from openprogram.runtime.permissions.approvals.file_state import write_checked
-        write_checked(file_path, new_text)
+        _write_encoded_checked(file_path, new_text, file_encoding, file_bom, encoded_payload)
     except Exception as e:
         if prepared:
             checkpoint_abort_edit(file_path, str(e))

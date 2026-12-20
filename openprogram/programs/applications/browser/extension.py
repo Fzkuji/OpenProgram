@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
@@ -81,6 +82,14 @@ def _data_dir(browser: str) -> Path | None:
     return catalog.data_dir(browser)
 
 
+def _has_extension(browser: str) -> bool:
+    """Whether any profile of ``browser`` holds the Playwright Extension folder on disk."""
+    root = _data_dir(browser)
+    if root is None:
+        return False
+    return any((profile / "Extensions" / EXTENSION_ID).is_dir() for profile in catalog.profiles(root))
+
+
 def installed(browser: str) -> bool:
     """Whether ``browser`` can be reached from here: for a Chromium browser, the Playwright Extension is
     installed in one of its profiles (and its executable is found where no channel finds it); Safari on
@@ -96,10 +105,7 @@ def installed(browser: str) -> bool:
     if kind == "firefox":
         from . import firefox
         return firefox.installed()
-    root = _data_dir(browser)
-    if root is None:
-        return False
-    if not any((profile / "Extensions" / EXTENSION_ID).is_dir() for profile in catalog.profiles(root)):
+    if not _has_extension(browser):
         return False
     return bool(BROWSERS[browser]) or bool(catalog.executable(browser))
 
@@ -150,6 +156,88 @@ def token() -> str:
     except Exception:
         return ""
     return str(value or "").strip()
+
+
+def _scrub_token(text: str) -> str:
+    """Remove any configured extension token before text reaches an error message, log or metric."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    secret = token()
+    if secret:
+        cleaned = cleaned.replace(secret, "[redacted]")
+    return re.sub(r"(PLAYWRIGHT_MCP_EXTENSION_TOKEN\s*[=:]\s*)(\S+)", r"\1[redacted]", cleaned)
+
+
+@dataclass(frozen=True)
+class Stage:
+    """Where connecting to a Chromium browser stopped, and what the user does next."""
+    stage: str
+    message: str
+    missing: str = ""
+
+
+class _ServerError(RuntimeError):
+    """Playwright MCP reported an error before connecting."""
+
+    def __init__(self, server_error: str) -> None:
+        self.server_error = server_error
+        super().__init__(_scrub_token(server_error) or "Playwright MCP did not start")
+
+
+def diagnose(browser: str, *, server_error: str = "", error: BaseException | str | None = None,
+             client: Any = None) -> Stage:
+    """Check what reaching ``browser`` needs, in order, stopping at the first unmet stage.
+
+    Stages: ``node`` -> ``browser`` -> ``extension`` -> ``server`` -> ``confirm`` -> ``connect``.
+    Never includes the extension token in its output.
+    """
+    if browser not in BROWSERS:
+        raise ValueError(f"browser is one of {', '.join(BROWSERS)}, not {browser!r}")
+    name = NAMES[browser]
+    if shutil.which(_PLAYWRIGHT_MCP[0]) is None:
+        return Stage(
+            "node",
+            f"this computer has no Node.js, which reaching your {name} needs",
+            missing="Install Node.js (https://nodejs.org), which brings npx, then call again.",
+        )
+    if not catalog.executable(browser):
+        return Stage(
+            "browser",
+            f"{name} is not installed where OpenProgram looks for it",
+            missing=f"Install {name} in its usual place, then call again.",
+        )
+    if not _has_extension(browser):
+        return Stage(
+            "extension",
+            f"the Playwright Extension is not installed in your {name} ({STORE_URL})",
+            missing=f"Install the Playwright Extension in {name}, then call again.",
+        )
+    raw_server = str(server_error or "").strip()
+    if not raw_server and isinstance(error, _ServerError):
+        raw_server = str(error.server_error or "").strip()
+    if not raw_server and client is not None:
+        raw_server = str(
+            getattr(client, "error", "")
+            or getattr(getattr(client, "_client", None), "error", "")
+            or ""
+        ).strip()
+    if raw_server:
+        detail = _scrub_token(raw_server)
+        return Stage("server", f"your {name} did not connect: Playwright MCP failed to start ({detail})")
+    detail = _scrub_token(str(error)).strip() if error is not None else ""
+    suffix = f" ({detail})" if detail else ""
+    if not token():
+        return Stage(
+            "confirm",
+            f"your {name} did not connect{suffix}. Approve the connection in {name} and share a tab with "
+            "the Playwright Extension, or set a token in Settings > Browser",
+        )
+    return Stage(
+        "connect",
+        f"your {name} did not connect{suffix}. Restart {name} and try again, and check that the "
+        "Playwright Extension is enabled",
+    )
 
 
 def _command(browser: str) -> list[str]:
@@ -262,12 +350,21 @@ class _Client:
                 command=command,
                 env=dict(env or {}),
                 timeout_seconds=timeout,
+                # It drives the user's own signed-in browser; in the sandbox it
+                # waits for a connection that never comes.
+                sandbox="off",
             ))
             self._submit(self._client.start(), timeout + 5)
             if self._client.error:
-                raise RuntimeError("Playwright MCP did not start")
-        except BaseException:
+                raise _ServerError(str(self._client.error))
+        except _ServerError:
             self.close()
+            raise
+        except BaseException as exc:
+            server_error = str(getattr(self._client, "error", "") or "").strip()
+            self.close()
+            if server_error:
+                raise _ServerError(server_error) from exc
             raise
 
     def _run(self) -> None:
@@ -276,7 +373,12 @@ class _Client:
 
     def _submit(self, awaitable, timeout: float = 35.0):
         future = asyncio.run_coroutine_threadsafe(awaitable, self._loop)
-        return future.result(timeout=timeout)
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError as exc:
+            if future.done():  # The call itself raised it, with its own words.
+                raise
+            raise TimeoutError(f"no answer within {timeout:.0f} s") from exc
 
     def call(self, name: str, arguments: dict[str, Any]):
         return self._submit(self._client.call_tool(name, arguments))
@@ -375,12 +477,13 @@ def _failed(result: Any) -> bool:
 class Unavailable(RuntimeError):
     """The browser could not be reached; nothing was sent. ``missing`` names what this computer lacks;
     ``permission`` says where the user turns on what the browser refused (a setting, an operating-system
-    permission)."""
+    permission); ``stage`` names where connecting stopped."""
 
-    def __init__(self, message: str, missing: str = "", permission: str = "") -> None:
+    def __init__(self, message: str, missing: str = "", permission: str = "", stage: str = "") -> None:
         super().__init__(message)
         self.missing = missing
         self.permission = permission
+        self.stage = stage
 
 
 class Lost(RuntimeError):
@@ -420,24 +523,26 @@ class ExtensionBrowser:
         if browser not in BROWSERS:
             raise ValueError(f"browser is one of {', '.join(BROWSERS)}, not {browser!r}")
         self.browser = browser
-        if not BROWSERS[browser] and not catalog.executable(browser):
-            raise Unavailable(f"{NAMES[browser]} is not installed where OpenProgram looks for it",
-                              missing=f"Install {NAMES[browser]} in its usual place, then call again.")
-        if shutil.which(_PLAYWRIGHT_MCP[0]) is None:
-            raise Unavailable(f"this computer has no Node.js, which reaching your {NAMES[browser]} needs",
-                              missing="Install Node.js (https://nodejs.org), which brings npx, then call again.")
+        with _lock:
+            existing = _clients.get((session, browser))
+            if existing is not None and existing.is_alive():
+                self.client = existing
+                return
+        pre = diagnose(browser)
+        if pre.stage in ("node", "browser", "extension"):
+            raise Unavailable(pre.message, missing=pre.missing, stage=pre.stage)
         try:
             self.client = _client(session, browser)
         except Exception as exc:
-            raise Unavailable(
-                f"your {NAMES[browser]} did not connect ({exc}). The Playwright Extension in it connects when a "
-                f"tab is shared with it; it is at {STORE_URL}") from exc
+            found = diagnose(browser, error=exc)
+            raise Unavailable(found.message, missing=found.missing, stage=found.stage) from exc
 
     def _call(self, name: str, arguments: dict[str, Any]) -> tuple[str, list[bytes], bool]:
         try:
             result = self.client.call(name, arguments)
         except Exception as exc:
-            raise Lost(f"the connection to your {NAMES[self.browser]} broke ({exc}). If it did not connect again, "
+            detail = _scrub_token(str(exc))
+            raise Lost(f"the connection to your {NAMES[self.browser]} broke ({detail}). If it did not connect again, "
                        "check that a tab is shared with the Playwright Extension") from exc
         text, images, failed = _text(result), _images(result), _failed(result)
         if failed and name != "browser_file_upload" and _CHOOSER_LEFT_OPEN in text:
@@ -519,9 +624,10 @@ class ExtensionBrowser:
 
     def _run(self, action: str, args: dict[str, Any]) -> dict[str, Any]:
         if action == "create_tab":
-            url = str(args.get("url") or "").strip()
-            if not url:
-                return pa.ActionError("url_required", "create_tab needs url").result()
+            try:
+                url = pa.user_browser_url(args.get("url"), "create_tab")
+            except pa.ActionError as exc:
+                return exc.result()
             # The extension's connection page is not an attached web page: open a working tab beside it.
             return self._result(*self._call("browser_tabs", {"action": "new", "url": url}))
         if action == "close_tab":
@@ -635,9 +741,8 @@ class ExtensionBrowser:
             return self._result(*call("browser_network_requests",
                                       {"filter": str(args["pattern"])} if args.get("pattern") else {}))
         if action == "navigate":
-            if not args.get("url"):
-                raise pa.ActionError("url_required", "navigate needs url")
-            return self._result(*call("browser_navigate", {"url": str(args["url"])}))
+            url = pa.user_browser_url(args.get("url"), "navigate")
+            return self._result(*call("browser_navigate", {"url": url}))
         if action == "back":
             return self._result(*call("browser_navigate_back", {}))
         if action in ("forward", "reload"):
@@ -905,6 +1010,6 @@ def _evaluated(text: str) -> str:
     return (match.group(1) if match else text).strip()
 
 
-__all__ = ["BROWSERS", "ExtensionBrowser", "Lost", "NAMES", "STORE_URL", "Unavailable", "bundles", "close_session",
-           "connect", "connected", "engine", "installed", "installed_browsers", "label", "programs", "status",
-           "token"]
+__all__ = ["BROWSERS", "ExtensionBrowser", "Lost", "NAMES", "STORE_URL", "Stage", "Unavailable", "bundles",
+           "close_session", "connect", "connected", "diagnose", "engine", "installed", "installed_browsers", "label",
+           "programs", "status", "token"]

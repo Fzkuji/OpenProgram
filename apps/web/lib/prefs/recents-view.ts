@@ -32,6 +32,8 @@ export type RecentsActivity = "all" | "1d" | "7d" | "30d";
 /** Origin filter replacing the legacy empty Environment placeholder. */
 export type RecentsSource = "all" | "openprogram" | "external" | "channel";
 
+export type RecentsShow = "all" | "running" | "attention" | "unread";
+
 export interface RecentsView {
   projectOrder: string[];
   projectSort: ProjectSort;
@@ -40,6 +42,8 @@ export interface RecentsView {
    *  pinned until the person unpins it, so the list shows from the start
    *  where such chats go. */
   defaultUnpinned: boolean;
+  /** Pinned computers: each stands whole in the Pinned list. */
+  pinnedMachines: string[];
   projectSectionNames: string[];
   projectSections: Record<string, string>;
   sortDirection: "asc" | "desc";
@@ -58,10 +62,13 @@ export interface RecentsView {
   collapsedGroups: string[];
   /** Older (>7d) date bucket keys explicitly opened by the user. */
   openedOldBuckets: string[];
-  /** The list shows Activity (the bell): conversations from the last 7
-   *  days that run, wait for the user, failed or have an unread result,
-   *  in place of the project or date list. */
-  activity: boolean;
+  /** Only the conversations that run, that need the user, or that have a
+   *  result not looked at; each is one of these at most. It holds for
+   *  this visit: a list found short after a restart would look like lost chats. */
+  show: RecentsShow;
+  /** What a project's card holds in a wide sidebar: its first chats, or a
+   *  square for each of them. */
+  density: "list" | "squares";
 }
 
 export const DEFAULT_RECENTS_VIEW: RecentsView = {
@@ -69,6 +76,7 @@ export const DEFAULT_RECENTS_VIEW: RecentsView = {
   projectSort: "recency",
   pinnedProjects: [],
   defaultUnpinned: false,
+  pinnedMachines: [],
   projectSectionNames: [],
   projectSections: {},
   sortDirection: "desc",
@@ -81,7 +89,8 @@ export const DEFAULT_RECENTS_VIEW: RecentsView = {
   sort: "recency",
   collapsedGroups: [],
   openedOldBuckets: [],
-  activity: false,
+  show: "all",
+  density: "list",
 };
 
 const STORAGE_KEY = "recents_view";
@@ -100,6 +109,7 @@ function _read(): RecentsView {
       projectSort: ["recency", "oldest", "name", "manual"].includes(p.projectSort ?? "") ? p.projectSort! : (Array.isArray(p.projectOrder) && p.projectOrder.length ? "manual" : "recency"),
       pinnedProjects: Array.isArray(p.pinnedProjects) ? [...new Set(p.pinnedProjects.filter((id) => typeof id === "string"))] : [],
       defaultUnpinned: p.defaultUnpinned === true,
+      pinnedMachines: Array.isArray(p.pinnedMachines) ? [...new Set(p.pinnedMachines.filter((id) => typeof id === "string"))] : [],
       projectSectionNames: Array.isArray(p.projectSectionNames) ? [...new Set(p.projectSectionNames.filter((name) => typeof name === "string" && name.trim() && name !== "__pinned__"))] : [],
       projectSections: p.projectSections && typeof p.projectSections === "object" && !Array.isArray(p.projectSections) ? Object.fromEntries(Object.entries(p.projectSections).filter(([, value]) => typeof value === "string")) : {},
       sortDirection: p.sortDirection === "asc" || p.sortDirection === "desc" ? p.sortDirection : p.sort === "title" ? "asc" : "desc",
@@ -112,7 +122,8 @@ function _read(): RecentsView {
       sort: p.sort || DEFAULT_RECENTS_VIEW.sort,
       collapsedGroups: Array.isArray(p.collapsedGroups) ? [...new Set(p.collapsedGroups.filter((k) => typeof k === "string"))] : [],
       openedOldBuckets: Array.isArray(p.openedOldBuckets) ? [...new Set(p.openedOldBuckets.filter((k) => typeof k === "string"))] : [],
-      activity: p.activity === true,
+      show: DEFAULT_RECENTS_VIEW.show,
+      density: p.density === "squares" ? "squares" : "list",
     };
   } catch {
     return DEFAULT_RECENTS_VIEW;
@@ -135,6 +146,11 @@ export function setProjectPinned(id: string, pinned: boolean, isDefault: boolean
     : { pinnedProjects: pinned ? [...rest, id] : rest });
 }
 
+export function setMachinePinned(id: string, pinned: boolean): void {
+  const rest = getRecentsView().pinnedMachines.filter((other) => other !== id);
+  setRecentsView({ pinnedMachines: pinned ? [...rest, id] : rest });
+}
+
 export function getRecentsView(): RecentsView {
   if (_cached === null) _cached = _read();
   return _cached;
@@ -151,9 +167,9 @@ export function setRecentsView(patch: Partial<RecentsView>): void {
   }
 }
 
-/** The bell and ⌘⌥U: switch the list between Activity and the usual list. */
-export function toggleActivityView(): void {
-  setRecentsView({ activity: !getRecentsView().activity });
+/** ⌘⌥U: only the conversations with a result not looked at, and all of them again. */
+export function toggleUnread(): void {
+  setRecentsView({ show: getRecentsView().show === "unread" ? "all" : "unread" });
 }
 
 export function subscribeRecentsView(fn: () => void): () => void {

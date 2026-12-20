@@ -7,7 +7,6 @@ import { runningConversations, subscribeRunningConversations } from "@/lib/chat/
 import { LOCAL_DAY, useNow } from "@/lib/clock/use-now";
 import type { RecentsView } from "@/lib/prefs/recents-view";
 import { inProject, projectOwners, type ProjectGroupSource } from "@/lib/projects/project-groups";
-import { activityView } from "./activity";
 import { listView } from "./sections";
 
 const isRunning = (id: string) => runningConversations().has(id);
@@ -49,16 +48,16 @@ const useLive = (live: LiveView) => useSyncExternalStore(live.subscribe, live.re
  */
 export function useConversationList(view: RecentsView, projects: readonly ProjectGroupSource[]) {
   const today = useNow(LOCAL_DAY) / 1000;
-  const projectMode = view.groupBy === "project" && !view.activity;
+  const projectMode = view.groupBy === "project";
   const owners = useMemo(() => projectOwners(projects), [projects]);
   const defaultId = projects.find((project) => project.is_default)?.id ?? null;
   const projectOf = useCallback((id: string) => owners.get(id) ?? defaultId, [owners, defaultId]);
 
-  const { activity, groupBy, status, source, lastActivity, sort, sortDirection, project } = view;
-  const shown = useMemo(() => new LiveView(activity ? activityView(isRunning) : listView({
-    groupBy, status, source, lastActivity, sort, sortDirection, projectOf, isRunning, today,
+  const { groupBy, status, source, lastActivity, show, sort, sortDirection, project } = view;
+  const shown = useMemo(() => new LiveView(listView({
+    groupBy, status, source, lastActivity, show, sort, sortDirection, projectOf, isRunning, today,
     onlyIn: project && project !== "all" ? inProject(projects, owners, project) : null,
-  })), [activity, groupBy, status, source, lastActivity, sort, sortDirection, project, projects, owners, projectOf, today]);
+  })), [groupBy, status, source, lastActivity, show, sort, sortDirection, project, projects, owners, projectOf, today]);
   const list = useLive(shown);
 
   // A project's place follows every chat it has, also archived and filtered ones.

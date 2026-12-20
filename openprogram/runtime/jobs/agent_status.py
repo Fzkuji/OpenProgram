@@ -80,22 +80,62 @@ def agent_status(job: Job, *, wait_kind: Any = ..., stalled: Optional[bool] = No
     return "running"
 
 
+def _target_session_title(session_id: str) -> Optional[str]:
+    """Human title of ``session_id`` when set, else None."""
+    if not session_id:
+        return None
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        db = default_db()
+        get_meta = getattr(db, "get_session_meta", None)
+        meta = (get_meta(session_id) if callable(get_meta) else None) or db.get_session(session_id) or {}
+        title = str(meta.get("title") or meta.get("label") or "").strip()
+        return title or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _relaying_job_ids(session_id: str) -> set[str]:
+    """Completed outgoing jobs in ``session_id`` whose reply is held on a relay chain."""
+    try:
+        from openprogram.runtime.jobs import notices
+        path = notices._path(session_id)  # noqa: SLF001
+        if path is None or not path.exists():
+            return set()
+        with notices._lock:  # noqa: SLF001
+            entries, _ = notices._load(path)  # noqa: SLF001
+        return {
+            str(entry.get("job_id"))
+            for entry in entries
+            if entry.get("kind") == "relay" and entry.get("job_id")
+        }
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 def outgoing_sends(session_id: str, jobs: Iterable[Job]) -> list[dict[str, Any]]:
     """The messages this conversation sent to other conversations that
     have not been answered yet, oldest first: Activity's "→ Butler" rows."""
+    relaying = _relaying_job_ids(session_id)
     rows = []
     for job in sorted(jobs, key=lambda j: j.created_at or 0.0):
         if (job.message_origin != "agent_delivery" or job.caller_session_id != session_id
-                or job.parent_session_id == session_id
-                or job.status not in (JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RUNNING)):
+                or job.parent_session_id == session_id):
+            continue
+        is_relaying = job.status == JobStatus.COMPLETED and job.id in relaying
+        if not is_relaying and job.status not in (JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RUNNING):
             continue
         rows.append({
             "kind": "outgoing",
             "job_id": job.id,
             "sender": session_id,
             "to_session": job.parent_session_id,
-            "to": job.label or job.agent_id or job.parent_session_id,
-            "status": "waiting" if job.status != JobStatus.RUNNING else agent_status(job),
+            "to_head": job.head_id or job.parent_msg_id or None,
+            "to": job.label or _target_session_title(job.parent_session_id) or job.parent_session_id,
+            "status": (
+                "relaying" if is_relaying
+                else ("waiting" if job.status != JobStatus.RUNNING else agent_status(job))
+            ),
             "sent_at": job.created_at,
         })
     return rows

@@ -155,11 +155,13 @@ class HermesTurn(DshTurn):
 
     def _own_rows(self) -> None:
         """Keep the turns Hermes wrote for this prompt as the engine's own."""
-        if self._row_mark is None or not self.session_id:
+        if self._row_mark is None or not self.session_id or not self.prompt_sent.is_set():
             return
         from openprogram.state.store.session.external_import import hermes
         try:
-            found = hermes.turn_ids(client.state_db(), self.session_id, self._row_mark)
+            home = self._hermes_home()
+            db_path = (home / "state.db") if home is not None else client.state_db()
+            found = hermes.turn_ids(db_path, self.session_id, self._row_mark)
         except Exception:  # noqa: BLE001
             _log.debug("Hermes turns not read for %s", self.session_id, exc_info=True)
             return

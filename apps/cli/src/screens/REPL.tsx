@@ -39,7 +39,6 @@ import type {
   ProjectRow,
   SessionAliasRow,
   ChannelAccountRow,
-  PastConversation,
   RegisterForm,
   SearchResultRow,
   ThinkingEffort,
@@ -53,6 +52,7 @@ import { randomLocalId, renderModel } from './repl/helpers.js';
 import { stopForeground, type PendingSend, type StopState } from './repl/cancelExecution.js';
 import { compactionOperation } from './repl/wsHandlers/handleChatResponse.js';
 import { buildPickerNode } from './repl/pickerRouter.js';
+import { EMPTY_LIST, type ConversationList } from './repl/conversationList.js';
 import { useWsEvents } from './repl/useWsEvents.js';
 import { makeCredentialsClient } from '../utils/providerAccounts.js';
 import { KeybindingsProvider } from '../keybindings/KeybindingsContext.js';
@@ -124,17 +124,7 @@ export const REPL: React.FC<REPLProps> = ({
   const [jobsList, setJobsList] = useState<JobRow[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobRow | null>(null);
   const [branchesList, setBranchesList] = useState<BranchRow[]>([]);
-  const [pastConversations, setPastConversations] = useState<
-    Array<{
-      id?: string;
-      title?: string;
-      created_at?: number;
-      /** Channel name for channel-bound sessions ("wechat", "telegram", …). */
-      source?: string;
-      /** Display name for the bound peer (e.g. WeChat nickname). */
-      peer_display?: string;
-    }>
-  >([]);
+  const [conversations, setConversations] = useState<ConversationList>(EMPTY_LIST);
   const [pickerKind, setPickerKind] = useState<PickerKind>(null);
   // FIFO queue of system "needs a decision" requests (runtime.ask /
   // confirm / approval). The head occupies the input slot as the
@@ -291,7 +281,7 @@ export const REPL: React.FC<REPLProps> = ({
     setTokensByConv, setWindowByConv, setTokenStatsByConv,
     setStats, setModel, setAgent, setAgentsList, setModelsList, setBranchesList,
     setSettingsRows, setJobsList, setSelectedJob,
-    setChannelAccounts, setPastConversations,
+    setChannelAccounts, setConversations, listOpen: pickerKind === 'resume',
     setQrAscii, setQrStatus,
     setPickerKind, setPendingDecisions, setChosenChannel, setChosenAccount,
     setConversationTitle, setConnState,
@@ -304,14 +294,8 @@ export const REPL: React.FC<REPLProps> = ({
   });
 
   // ``openprogram --resume <id>`` seeds the id through the launcher
-  // environment. Setting local state alone only makes subsequent messages use
-  // that id; explicitly load it so the existing transcript and per-session
-  // tools/effort/permission settings are visible before the user types.
-  useEffect(() => {
-    if (initialConversation) {
-      client.send({ action: 'load_session', session_id: initialConversation });
-    }
-  }, [client, initialConversation]);
+  // environment; useWsEvents loads it once the connection is up, so the
+  // transcript and the session's settings show before the user types.
   // Ctrl-C and Esc stop the branch's foreground operation on the first
   // press: a turn that streams or has been sent, else a /compact.
   const stopCurrent = () => stopForeground({
@@ -648,7 +632,7 @@ export const REPL: React.FC<REPLProps> = ({
     chosenChannel, chosenAccount, conversationId,
     modelsList, model, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
     settingsRows, jobsList, selectedJob,
-    registerForm, qrAscii, qrStatus, pastConversations,
+    registerForm, qrAscii, qrStatus, conversations,
     contextSearchQuery, searchResults, searchBaseDraft,
     thinkingEffort, permissionMode,
     accountsProviderId, accountsState, accountSelected, accountPendingAdd, accountLogin,

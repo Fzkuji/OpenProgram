@@ -7,14 +7,11 @@ from .preview import message_preview
 # A journal row in any other stage means the session may be mid-move.
 _MIGRATION_SETTLED = frozenset({"done", "deleted"})
 
-# Any of these in a session directory is user data worth keeping in place.
-_SESSION_DATA = ("main.jsonl", "agents", "events.jsonl")
-
-# The sessions the startup cleanup found with their main log, so it judges
+# The sessions the startup cleanup found with a valid session log, so it judges
 # each session once: a log is never removed from a session that has one.
 _CLEANUP_RECORD = "startup-cleanup.json"
 # Raised when the cleanup's rule changes, so every session is judged again.
-_CLEANUP_VERSION = 1
+_CLEANUP_VERSION = 2
 
 
 def origin_of(imported_from: shared.Any) -> shared.Optional[str]:
@@ -147,14 +144,31 @@ class IndexOperations:
 
     def _forget_location(self, session_id: str) -> None:
         """删会话时移除位置映射（配对 _record_location）。"""
+        removed = False
         with self._session_lock(session_id), shared.registry_file_lock(self.root_path, "locations"):
             snapshot = self._load_locations()
-            if session_id not in snapshot:
-                return
-            snapshot.pop(session_id)
-            self._save_locations(snapshot)
+            if session_id in snapshot:
+                snapshot.pop(session_id)
+                self._save_locations(snapshot)
+                removed = True
             with self._lock:
                 self._locations.pop(session_id, None)
+        reg = getattr(self, "_pg_registry_store", None)
+        if reg is not None and (removed or shared.is_deleted(self.root_path, session_id)):
+            try:
+                with reg.transaction():
+                    if shared.is_deleted(self.root_path, session_id):
+                        reg.execute(
+                            "DELETE FROM session_registry WHERE session_id = ?",
+                            (session_id,),
+                        )
+                    else:
+                        reg.execute(
+                            "UPDATE session_registry SET location_path = NULL, updated_at = ? WHERE session_id = ?",
+                            (shared.time.time(), session_id),
+                        )
+            except Exception as exc:
+                shared._log.debug("session_registry location forget skipped: %s", exc)
 
 
     def _index_path(self) -> shared.Path:
@@ -167,11 +181,28 @@ class IndexOperations:
             try:
                 data = shared.json.loads(shared.read_text_with_retry(p))
                 if isinstance(data, dict):
-                    self._index = data
-                    # Previews saved before they were cleaned of wrapping.
-                    for entry in data.values():
-                        if isinstance(entry, dict) and isinstance(entry.get("preview"), str):
+                    draft_stubs: list[str] = []
+                    for sid, entry in list(data.items()):
+                        if not isinstance(entry, dict):
+                            data.pop(sid, None)
+                            draft_stubs.append(str(sid))
+                            continue
+                        if (
+                            entry.get("created_at") is None
+                            and entry.get("updated_at") is None
+                            and not self.is_created(str(sid))
+                        ):
+                            data.pop(sid, None)
+                            draft_stubs.append(str(sid))
+                            continue
+                        if isinstance(entry.get("preview"), str):
                             entry["preview"] = message_preview(entry["preview"])
+                    self._index = data
+                    if draft_stubs:
+                        with self._index_lock:
+                            self._pruned_ids.update(draft_stubs)
+                            self._index_generation += 1
+                        self._save_index()
                     self._fill_in_origins()
                     self._reset_running_status()
                     self._startup_cleanup()
@@ -192,7 +223,7 @@ class IndexOperations:
         seen: set[str] = set()
         dirs_to_scan: list[shared.Path] = []
         for sid, sdir in shared.iter_session_dirs(self.root_path):
-            if shared.is_deleted(self.root_path, sid):
+            if shared.is_deleted(self.root_path, sid) or not shared.SessionLog(sdir).exists():
                 continue
             dirs_to_scan.append(sdir)
             seen.add(sid)
@@ -200,22 +231,31 @@ class IndexOperations:
             if sid in seen or shared.is_deleted(self.root_path, sid):
                 continue
             p = shared.Path(loc)
-            if shared.session_looks_present(p):
+            if shared.SessionLog(p).exists():
                 dirs_to_scan.append(p)
                 seen.add(sid)
         for sdir in dirs_to_scan:
             try:
                 log = shared.SessionLog(sdir)
+                if not log.exists():
+                    continue
                 meta = log.read_meta()
                 if not meta:
+                    continue
+                if not meta.get("id") and meta.get("created_at") is None and not log.list_history():
+                    # Uncreated draft stub (settings written before create_session / first message).
                     continue
                 sid = meta.get("id") or sdir.name
                 entry = self._meta_to_entry(meta)
                 if not entry.get("created_at"):
-                    try:
-                        entry["created_at"] = log.main_path.stat().st_mtime
-                    except OSError:
-                        pass
+                    writer_mtimes: list[float] = []
+                    for candidate in (log.main_path, *log._agent_files()):
+                        try:
+                            writer_mtimes.append(candidate.stat().st_mtime)
+                        except OSError:
+                            continue
+                    if writer_mtimes:
+                        entry["created_at"] = min(writer_mtimes)
                 # Backfill preview from history.
                 try:
                     text = self.latest_user_text(sid)
@@ -341,7 +381,7 @@ class IndexOperations:
                 continue
             try:
                 sdir = self._session_dir(sid)
-                if (sdir / "main.jsonl").exists():
+                if shared.SessionLog(sdir).exists():
                     found_logged.add(sid)
                     continue
                 if not shared.os.path.lexists(sdir):
@@ -350,12 +390,12 @@ class IndexOperations:
                     if sdir != shared.default_session_dir(self.root_path, sid):
                         continue
                     if present is None:
-                        present = {s for s, _ in shared.iter_session_dirs(self.root_path)}
+                        present = {
+                            s for s, p in shared.iter_session_dirs(self.root_path)
+                            if shared.SessionLog(p).exists()
+                        }
                     if sid not in present:
                         dropped.append(sid)
-                    continue
-                if any(shared.os.path.lexists(sdir / name) for name in _SESSION_DATA):
-                    shared._log.warning("session %s has no main log at %s; retained", sid, sdir)
                     continue
                 if self._quarantine_shell(sid, sdir, now):
                     dropped.append(sid)
@@ -416,7 +456,7 @@ class IndexOperations:
                 session_id, blocking=False,
                 root=self.root_path if self._explicit_root else None,
             ):
-                if any(shared.os.path.lexists(sdir / name) for name in _SESSION_DATA):
+                if shared.SessionLog(sdir).exists():
                     return False
                 dest.mkdir(parents=True)
                 try:
@@ -472,6 +512,8 @@ class IndexOperations:
                                     continue
                                 if sid in snapshot or sid in pruned or shared.is_deleted(self.root_path, sid):
                                     continue
+                                if disk_entry.get("created_at") is None and disk_entry.get("updated_at") is None:
+                                    continue
                                 merged[sid] = dict(disk_entry)
                             for sid, mem_entry in snapshot.items():
                                 disk_entry = disk_data.get(sid)
@@ -498,10 +540,16 @@ class IndexOperations:
                 if self._index_generation == generation:
                     self._index_dirty = False
             reg = getattr(self, "_pg_registry_store", None)
-            if reg is not None and snapshot:
+            if reg is not None and (snapshot or pruned):
                 try:
                     now_ts = shared.time.time()
                     with reg.transaction():
+                        for sid in pruned:
+                            if sid not in snapshot:
+                                reg.execute(
+                                    "DELETE FROM session_registry WHERE session_id = ?",
+                                    (str(sid),),
+                                )
                         for sid, entry in snapshot.items():
                             reg.execute(
                                 """

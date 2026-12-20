@@ -34,6 +34,16 @@
 <li>只安装或重启 <code translate="no">dev</code> worker，作为登录服务（launchd 或 systemd；其他系统直接停止再启动）。最多等 300 秒 <code translate="no">/healthz</code>，再把提交记入 <code translate="no">runtime/source-revision</code>。</li>
 <li>macOS：运行 <code translate="no">scripts/local-instances/install-dev-app.sh</code>。</li>
 </ol>
+<p>每项检查都可以在一台机器上单独关掉。<code translate="no">openprogram dev checks</code> 列出它们；<code translate="no">openprogram dev checks performance off</code> 关掉一项，对之后每次部署都有效，不论由谁发起。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">检查</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">performance</code></th><td>交互场景和包体预算</td></tr>
+<tr><th scope="row"><code translate="no">docs</code></th><td>文档问题；从不中止部署</td></tr>
+<tr><th scope="row"><code translate="no">uncommitted</code></th><td>第 1 步的拒绝；只在直接于 checkout 里运行脚本时有意义</td></tr>
+</tbody>
+</table>
+<p>部署日志会写出哪些关着。选择存在 <code translate="no">~/.openprogram-dev/deploy-checks</code>；发布不读这个文件。</p>
 
 <details>
 <summary>开发版 App</summary>

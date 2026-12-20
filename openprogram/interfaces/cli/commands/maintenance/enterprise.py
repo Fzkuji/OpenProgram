@@ -7,8 +7,8 @@ from openprogram.interfaces.cli.commands._output import emit_error, emit_json, f
 def dispatch_approvals(args, parser) -> int:
     verb = getattr(args, "approvals_verb", None)
     if not verb:
-        parser.print_help()
-        return 0
+        parser.print_commands()
+        return 2
     as_json = bool(getattr(args, "json", False))
     try:
         from openprogram.runtime.execution import default_store
@@ -62,15 +62,15 @@ def dispatch_approvals(args, parser) -> int:
     except Exception as exc:
         emit_error(str(exc), as_json=as_json)
         return 1
-    parser.print_help()
-    return 0
+    parser.print_commands()
+    return 2
 
 
 def dispatch_analytics(args, parser) -> int:
     verb = getattr(args, "analytics_verb", None)
     if not verb:
-        parser.print_help()
-        return 0
+        parser.print_commands()
+        return 2
     as_json = bool(getattr(args, "json", False))
     try:
         from openprogram.models.providers.streaming.routing import get_adaptive_model_router
@@ -171,15 +171,15 @@ def dispatch_analytics(args, parser) -> int:
     except Exception as exc:
         emit_error(str(exc), as_json=as_json)
         return 1
-    parser.print_help()
-    return 0
+    parser.print_commands()
+    return 2
 
 
 def dispatch_compliance(args, parser) -> int:
     verb = getattr(args, "compliance_verb", None)
     if not verb:
-        parser.print_help()
-        return 0
+        parser.print_commands()
+        return 2
     as_json = bool(getattr(args, "json", False))
     try:
         from openprogram.operations.compliance import ComplianceEvidenceBuilder
@@ -236,15 +236,15 @@ def dispatch_compliance(args, parser) -> int:
     except Exception as exc:
         emit_error(str(exc), as_json=as_json)
         return 1
-    parser.print_help()
-    return 0
+    parser.print_commands()
+    return 2
 
 
 def dispatch_routing(args, parser) -> int:
     verb = getattr(args, "routing_verb", None)
     if not verb:
-        parser.print_help()
-        return 0
+        parser.print_commands()
+        return 2
     as_json = bool(getattr(args, "json", False))
     try:
         from openprogram.models.providers.streaming.response_cache import get_gateway_response_cache
@@ -315,15 +315,15 @@ def dispatch_routing(args, parser) -> int:
     except Exception as exc:
         emit_error(str(exc), as_json=as_json)
         return 1
-    parser.print_help()
-    return 0
+    parser.print_commands()
+    return 2
 
 
 def dispatch_policies(args, parser) -> int:
     verb = getattr(args, "policies_verb", None)
     if not verb:
-        parser.print_help()
-        return 0
+        parser.print_commands()
+        return 2
     as_json = bool(getattr(args, "json", False))
     try:
         from openprogram.state.abac_policy import get_abac_policy_engine
@@ -360,15 +360,15 @@ def dispatch_policies(args, parser) -> int:
     except Exception as exc:
         emit_error(str(exc), as_json=as_json)
         return 1
-    parser.print_help()
-    return 0
+    parser.print_commands()
+    return 2
 
 
 def dispatch_quotas(args, parser) -> int:
     verb = getattr(args, "quotas_verb", None)
     if not verb:
-        parser.print_help()
-        return 0
+        parser.print_commands()
+        return 2
     as_json = bool(getattr(args, "json", False))
     try:
         from openprogram.state.tenant_quotas import get_tenant_quota_store
@@ -416,8 +416,8 @@ def dispatch_quotas(args, parser) -> int:
     except Exception as exc:
         emit_error(str(exc), as_json=as_json)
         return 1
-    parser.print_help()
-    return 0
+    parser.print_commands()
+    return 2
 
 
 __all__ = [

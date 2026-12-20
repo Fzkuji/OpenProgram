@@ -6,13 +6,14 @@ core/exec.ts). Provides exec_command() with timeout and cancellation.
 """
 from __future__ import annotations
 
-import logging
 import asyncio
+import contextlib
+from dataclasses import dataclass
+import logging
 import os
 import signal
 import subprocess
 import sys
-from dataclasses import dataclass
 
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
@@ -36,9 +37,67 @@ class ExecResult:
     killed: bool
 
 
+async def _run_windows_taskkill(
+    pid: int,
+    process: asyncio.subprocess.Process | None = None,
+) -> None:
+    """Terminate a Windows process tree asynchronously without blocking the event loop."""
+    try:
+        killer = await asyncio.create_subprocess_exec(
+            "taskkill",
+            "/F",
+            "/T",
+            "/PID",
+            str(pid),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            creationflags=no_window_creation_flags(),
+        )
+        try:
+            await asyncio.wait_for(killer.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                killer.kill()
+            with contextlib.suppress(Exception):
+                await killer.wait()
+    except OSError:
+        _log.debug("taskkill failed for pid %s", pid, exc_info=True)
+        if process is not None and process.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                process.kill()
+
+
+def _signal_posix_group(
+    pgid: int | None,
+    process: asyncio.subprocess.Process | None,
+    sig: signal.Signals,
+) -> None:
+    """Signal a POSIX process group recorded at spawn time, even if the leader exited."""
+    if pgid is not None:
+        try:
+            os.killpg(pgid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    if process is not None and process.returncode is None and process.pid is not None:
+        with contextlib.suppress(ProcessLookupError, OSError):
+            os.kill(process.pid, sig)
+
+
 def _kill_process_tree(pid: int) -> None:
-    """Kill a process and its entire child tree."""
+    """Kill a process and its entire child tree (synchronous fallback helper)."""
     if sys.platform == "win32":
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None and loop.is_running():
+            from openprogram.host._platform.asyncio import run_in_background
+
+            run_in_background(_run_windows_taskkill(pid), what=f"taskkill for pid {pid}")
+            return
         try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
@@ -46,18 +105,20 @@ def _kill_process_tree(pid: int) -> None:
                 creationflags=no_window_creation_flags(),
             )
         except OSError:
-            # taskkill missing or not runnable; nothing more to try.
             _log.debug("taskkill failed for pid %s", pid, exc_info=True)
     else:
         try:
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
+            os.killpg(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-        except Exception:
+        except OSError:
             try:
-                os.kill(pid, signal.SIGTERM)
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
             except ProcessLookupError:
                 pass
+            except OSError:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    os.kill(pid, signal.SIGTERM)
 
 
 async def exec_command(
@@ -80,30 +141,52 @@ async def exec_command(
         kwargs["creationflags"] = no_window_creation_flags()
 
     process = await asyncio.create_subprocess_exec(command, *args, **kwargs)
+    # With start_new_session=True on POSIX, the child starts as its own session
+    # and process-group leader (pgid == process.pid). Recording pgid up front
+    # lets us signal surviving grandchildren even after the leader has exited.
+    pgid: int | None = process.pid if (sys.platform != "win32" and process.pid is not None) else None
 
     killed = False
     timed_out = False
+    win_kill_tasks: set[asyncio.Task] = set()
 
-    def kill_proc():
+    def kill_proc() -> None:
         nonlocal killed
-        if not killed and process.pid is not None:
-            killed = True
-            _kill_process_tree(process.pid)
+        if killed or process.pid is None:
+            return
+        killed = True
+        pid = process.pid
+        if sys.platform == "win32":
+            if process.returncode is None:
+                task = asyncio.create_task(
+                    _run_windows_taskkill(pid, process),
+                    name=f"exec-taskkill:{pid}",
+                )
+                win_kill_tasks.add(task)
+                task.add_done_callback(win_kill_tasks.discard)
+        else:
+            _signal_posix_group(pgid, process, signal.SIGTERM)
 
-            async def _escalate():
-                await asyncio.sleep(5)
-                try:
-                    if sys.platform != "win32":
-                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                    else:
-                        process.kill()
-                except OSError:
-                    # ProcessLookupError: it exited during the grace period.
-                    _log.debug("SIGKILL escalation skipped for pid %s",
-                               process.pid, exc_info=True)
+        async def _escalate() -> None:
+            await asyncio.sleep(5)
+            try:
+                if sys.platform != "win32":
+                    _signal_posix_group(pgid, process, signal.SIGKILL)
+                elif process.returncode is None:
+                    await _run_windows_taskkill(pid, process)
+                    if process.returncode is None:
+                        with contextlib.suppress(ProcessLookupError, OSError):
+                            process.kill()
+            except OSError:
+                _log.debug(
+                    "SIGKILL escalation skipped for pid %s",
+                    pid,
+                    exc_info=True,
+                )
 
-            from openprogram.host._platform.asyncio import run_in_background
-            run_in_background(_escalate(), what=f"SIGKILL escalation for pid {process.pid}")
+        from openprogram.host._platform.asyncio import run_in_background
+
+        run_in_background(_escalate(), what=f"SIGKILL escalation for pid {pid}")
 
     if opts.signal and opts.signal.is_set():
         kill_proc()
@@ -135,6 +218,8 @@ async def exec_command(
             cancel_job.cancel()
         if timeout_task:
             timeout_task.cancel()
+        if win_kill_tasks:
+            await asyncio.gather(*list(win_kill_tasks), return_exceptions=True)
 
     stdout = stdout_bytes.decode("utf-8", errors="replace")
     stderr = stderr_bytes.decode("utf-8", errors="replace")

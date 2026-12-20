@@ -30,6 +30,7 @@ import { useSessionAgentSettings } from "../state/use-session-agent-settings";
 import { ContextBadge } from "../../badges/context-badge";
 import {
   AttachIcon,
+  LiveControlIcon,
   OptionsIcon,
   RecordIcon,
   SandboxIcon,
@@ -43,6 +44,7 @@ import type { ThinkingOption } from "./effort/use-thinking-effort";
 import styles from "../composer.module.css";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useLiveControlBar } from "@/lib/live-control/use-live-control-bar";
 import { useShortcutLabel } from "@/lib/keybindings/use-keybindings";
 
 /** An action's key as the person set it (the screenshot key, apps/desktop/main/windows/screenshot.js). */
@@ -127,6 +129,7 @@ export const ControlsCluster = memo(function ControlsCluster({
   thinkingTriggerRef,
 }: ControlsClusterProps) {
   const { text } = useTranslation();
+  const liveControl = useLiveControlBar(plusMenuOpen);
   const plusIconRef = useRef<AnimatedNavIconHandle>(null);
   const effortIconRef = useRef<AnimatedNavIconHandle>(null);
   // An outside agent searches and runs commands its own way: no web search or sandbox switch.
@@ -209,6 +212,15 @@ export const ControlsCluster = memo(function ControlsCluster({
                     icon={<RecordIcon size={16} />}
                     label={text("Record a workflow", "录制 Workflow")}
                     onSelect={() => onRecord()}
+                  />
+                ) : null}
+                {/* Opens and closes the floating bar; checked while it is open. */}
+                {liveControl.available ? (
+                  <PlusMenuRow
+                    active={liveControl.open}
+                    icon={<LiveControlIcon size={16} />}
+                    label={text("Live Control", "实时控制")}
+                    onSelect={liveControl.toggle}
                   />
                 ) : null}
 

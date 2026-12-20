@@ -18,9 +18,13 @@ changing, for the control overlay (``window_watch``).
 from __future__ import annotations
 
 import contextlib
+import logging
+import os
 import select
 import threading
 from typing import Any, Callable, Iterable
+
+_log = logging.getLogger(__name__)
 
 AX_SUCCESS = 0
 AX_ALREADY_REGISTERED = -25209  # kAXErrorNotificationAlreadyRegistered
@@ -36,9 +40,10 @@ SCREEN_NOTIFICATIONS = ("AXWindowCreated", "AXMoved", "AXResized", "AXUIElementD
 class AXEventLoop:
     """One CFRunLoop thread with an Accessibility observer per process.
 
-    ``on_notification(pid, element, name)`` and ``on_exit(pid)`` run on that
-    thread and must be quick. Raises when the loop cannot start or this
-    process has no Accessibility access.
+    ``on_notification(pid, element, name)`` runs on the CFRunLoop thread and
+    ``on_exit(pid)`` runs on a lightweight kqueue watcher thread; both must be
+    quick. Raises when the loop cannot start or this process has no
+    Accessibility access.
     """
 
     def __init__(self, on_notification: Callable[[int, Any, str], None], on_exit: Callable[[int], None],
@@ -61,45 +66,84 @@ class AXEventLoop:
         self._observers: dict[int, tuple[Any, Any]] = {}   # pid -> (observer, run-loop source)
         self._closed = False
         self._loop: Any = None
-        self._kqueue = select.kqueue()
-        ready = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(ready,), name=name, daemon=True)
-        self._thread.start()
-        if not ready.wait(5) or self._loop is None:
+        self._started = threading.Event()
+        self._wake = threading.Event()
+        self._kqueue: Any = None
+        self._wake_r = -1
+        self._wake_w = -1
+        self._thread: threading.Thread | None = None
+        self._kqueue_thread: threading.Thread | None = None
+        try:
+            self._kqueue = select.kqueue()
+            self._wake_r, self._wake_w = os.pipe()
+            self._kqueue.control(
+                [select.kevent(self._wake_r, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD)],
+                0,
+            )
+            self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+            self._kqueue_thread = threading.Thread(target=self._run_kqueue, name=f"{name}-kqueue", daemon=True)
+            self._thread.start()
+            self._kqueue_thread.start()
+            if not self._started.wait(5) or self._loop is None:
+                raise RuntimeError("The window event loop did not start.")
+        except BaseException:
             self.close()
-            raise RuntimeError("The window event loop did not start.")
+            raise
 
-    def _run(self, ready: threading.Event) -> None:
+    def _run(self) -> None:
         cf = self._cf
         try:
-            self._loop = cf.CFRunLoopGetCurrent()
-            descriptor = cf.CFFileDescriptorCreate(None, self._kqueue.fileno(), False, self._on_exit, None)
-            cf.CFFileDescriptorEnableCallBacks(descriptor, cf.kCFFileDescriptorReadCallBack)
-            source = cf.CFFileDescriptorCreateRunLoopSource(None, descriptor, 0)
-            cf.CFRunLoopAddSource(self._loop, source, cf.kCFRunLoopDefaultMode)
+            loop = cf.CFRunLoopGetCurrent()
+            with self._lock:
+                self._loop = loop
         except Exception:
-            self._loop = None
-            ready.set()
+            _log.debug("AXEventLoop failed to acquire CFRunLoop", exc_info=True)
+            self._started.set()
             return
-        ready.set()
-        while not self._closed:
-            cf.CFRunLoopRun()
-        cf.CFFileDescriptorInvalidate(descriptor)
+        self._started.set()
+        while True:
+            with self._lock:
+                if self._closed:
+                    break
+                has_sources = bool(self._observers)
+            if has_sources:
+                cf.CFRunLoopRunInMode(cf.kCFRunLoopDefaultMode, 0.5, False)
+            else:
+                self._wake.wait(0.5)
+                self._wake.clear()
+
+    def _run_kqueue(self) -> None:
+        while True:
+            with self._lock:
+                if self._closed:
+                    return
+            try:
+                events = self._kqueue.control(None, 16, 0.5)
+            except OSError:
+                with self._lock:
+                    if self._closed:
+                        return
+                _log.debug("AXEventLoop kqueue control failed", exc_info=True)
+                return
+            self._handle_kqueue_events(events)
+
+    def _handle_kqueue_events(self, events) -> None:
+        for event in events:
+            if event.filter == select.KQ_FILTER_READ and event.ident == self._wake_r:
+                with contextlib.suppress(OSError):
+                    os.read(self._wake_r, 64)
+                continue
+            if event.filter == select.KQ_FILTER_PROC:
+                try:
+                    self._on_exit_pid(int(event.ident))
+                except Exception:
+                    _log.debug("AXEventLoop on_exit handler failed pid=%s", event.ident, exc_info=True)
 
     def _on_ax(self, element, notification) -> None:
-        with contextlib.suppress(Exception):
-            self._on_notification(self.pid_of(element), element, str(notification))
-
-    def _on_exit(self, descriptor, _flags, _info) -> None:
         try:
-            events = self._kqueue.control(None, 16, 0)
-        except OSError:
-            events = []
-        for event in events:
-            with contextlib.suppress(Exception):
-                self._on_exit_pid(int(event.ident))
-        # A CFFileDescriptor's callbacks fire once per enable.
-        self._cf.CFFileDescriptorEnableCallBacks(descriptor, self._cf.kCFFileDescriptorReadCallBack)
+            self._on_notification(self.pid_of(element), element, str(notification))
+        except Exception:
+            _log.debug("AXEventLoop notification handler failed notification=%s", notification, exc_info=True)
 
     def pid_of(self, element) -> int:
         try:
@@ -114,10 +158,12 @@ class AXEventLoop:
     # ------------------------------------------------------------------ observers
     def observe(self, pid: int, element: Any, names: Iterable[str]) -> bool:
         """Observe ``names`` on ``element`` of process ``pid``; whether any took."""
-        if pid <= 0 or element is None or self._closed:
+        if pid <= 0 or element is None:
             return False
         ax, cf = self._ax, self._cf
         with self._lock:
+            if self._closed or self._loop is None:
+                return False
             entry = self._observers.get(pid)
             created = entry is None
             if created:
@@ -135,7 +181,9 @@ class AXEventLoop:
                     self._kqueue.control([select.kevent(pid, filter=select.KQ_FILTER_PROC,
                                                         flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
                                                         fflags=select.KQ_NOTE_EXIT)], 0)
-        cf.CFRunLoopWakeUp(self._loop)
+            loop = self._loop
+            self._wake.set()
+        cf.CFRunLoopWakeUp(loop)
         return True
 
     def unobserve(self, pid: int, element: Any, names: Iterable[str]) -> None:
@@ -151,29 +199,53 @@ class AXEventLoop:
         """Stop observing process ``pid`` at all."""
         with self._lock:
             entry = self._observers.pop(pid, None)
+            loop = self._loop
         if entry is None:
             return
-        with contextlib.suppress(Exception):
-            self._cf.CFRunLoopRemoveSource(self._loop, entry[1], self._cf.kCFRunLoopDefaultMode)
-        with contextlib.suppress(OSError):
-            # Gone with the process already when it exited.
-            self._kqueue.control([select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_DELETE)], 0)
+        if loop is not None:
+            with contextlib.suppress(Exception):
+                self._cf.CFRunLoopRemoveSource(loop, entry[1], self._cf.kCFRunLoopDefaultMode)
+        if self._kqueue is not None:
+            with contextlib.suppress(OSError):
+                # Gone with the process already when it exited.
+                self._kqueue.control([select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_DELETE)], 0)
 
     def observed(self) -> set[int]:
         with self._lock:
             return set(self._observers)
 
     def close(self) -> None:
-        self._closed = True
+        if self._thread is not None and self._thread.is_alive():
+            self._started.wait(1.0)
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            loop = self._loop
+            self._wake.set()
+        if self._wake_w >= 0:
+            with contextlib.suppress(OSError):
+                os.write(self._wake_w, b"\x00")
         for pid in list(self.observed()):
             self.drop(pid)
-        if self._loop is not None:
-            self._cf.CFRunLoopStop(self._loop)
-            self._cf.CFRunLoopWakeUp(self._loop)
-        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+        if loop is not None:
+            with contextlib.suppress(Exception):
+                self._cf.CFRunLoopStop(loop)
+                self._cf.CFRunLoopWakeUp(loop)
+        current = threading.current_thread()
+        if self._thread is not None and self._thread.is_alive() and current is not self._thread:
             self._thread.join(2)
-        with contextlib.suppress(OSError):
-            self._kqueue.close()
+        if self._kqueue_thread is not None and self._kqueue_thread.is_alive() and current is not self._kqueue_thread:
+            self._kqueue_thread.join(2)
+        if self._kqueue is not None:
+            with contextlib.suppress(OSError):
+                self._kqueue.close()
+        for fd_attr in ("_wake_r", "_wake_w"):
+            fd = getattr(self, fd_attr, -1)
+            if fd >= 0:
+                setattr(self, fd_attr, -1)
+                with contextlib.suppress(OSError):
+                    os.close(fd)
 
 
 def window_owners(rows: Iterable[dict], own_pid: int) -> set[int]:

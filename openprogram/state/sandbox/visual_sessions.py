@@ -341,22 +341,49 @@ class VisualSessionStore:
         assert row is not None
         return self._row_to_session(row)
 
+    def _recover_expired_row_locked(self, row: Any, ts: float) -> Any:
+        if row is None:
+            return None
+        cur_status = str(row["status"] or "")
+        exp = row["takeover_expires_at"]
+        if cur_status in {"awaiting_human", "human_takeover"} and exp is not None and float(exp) <= ts:
+            vid = str(row["visual_id"])
+            self._store.execute(
+                """
+                UPDATE visual_sessions
+                SET status = 'agent_active',
+                    takeover_token_hash = NULL,
+                    takeover_expires_at = NULL,
+                    wait_id = NULL,
+                    updated_at = ?
+                WHERE visual_id = ? AND status IN ('awaiting_human', 'human_takeover')
+                """,
+                (ts, vid),
+            )
+            refreshed = self._store.fetchone("SELECT * FROM visual_sessions WHERE visual_id = ?", (vid,))
+            if refreshed is not None:
+                return refreshed
+        return row
+
     def get_session(
         self,
         visual_id: str,
         *,
         workspace_id: str | None = None,
         include_token_hash: bool = False,
+        now: float | None = None,
     ) -> dict[str, Any] | None:
         vid = str(visual_id or "").strip()
         if not vid or not _SAFE_VISUAL_ID_RE.fullmatch(vid):
             return None
-        with self._lock:
+        ts = float(now if now is not None else time.time())
+        with self._lock, self._store.transaction():
             row = self._store.fetchone("SELECT * FROM visual_sessions WHERE visual_id = ?", (vid,))
-        if row is None:
-            return None
-        if workspace_id is not None and str(row["workspace_id"] or "default") != str(workspace_id):
-            return None
+            if row is None:
+                return None
+            if workspace_id is not None and str(row["workspace_id"] or "default") != str(workspace_id):
+                return None
+            row = self._recover_expired_row_locked(row, ts)
         return self._row_to_session(row, include_token_hash=include_token_hash)
 
     def list_sessions(
@@ -368,7 +395,9 @@ class VisualSessionStore:
         node_id: str | None = None,
         sandbox_id: str | None = None,
         limit: int = 100,
+        now: float | None = None,
     ) -> list[dict[str, Any]]:
+        ts = float(now if now is not None else time.time())
         clauses: list[str] = []
         params: list[Any] = []
         if workspace_id is not None:
@@ -388,7 +417,21 @@ class VisualSessionStore:
             params.append(str(sandbox_id))
         where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         lim = max(1, min(int(limit), 500))
-        with self._lock:
+        with self._lock, self._store.transaction():
+            self._store.execute(
+                """
+                UPDATE visual_sessions
+                SET status = 'agent_active',
+                    takeover_token_hash = NULL,
+                    takeover_expires_at = NULL,
+                    wait_id = NULL,
+                    updated_at = ?
+                WHERE status IN ('awaiting_human', 'human_takeover')
+                  AND takeover_expires_at IS NOT NULL
+                  AND takeover_expires_at <= ?
+                """,
+                (ts, ts),
+            )
             rows = self._store.fetchall(
                 f"SELECT * FROM visual_sessions {where_sql} ORDER BY updated_at DESC LIMIT ?",
                 (*params, lim),
@@ -417,6 +460,8 @@ class VisualSessionStore:
                 return None
             if workspace_id is not None and str(row["workspace_id"] or "default") != str(workspace_id):
                 return None
+            if str(row["status"] or "") == "closed":
+                raise ValueError(f"visual session is closed: {vid}")
             sets: list[str] = ["updated_at = ?"]
             params: list[Any] = [ts]
             if current_url is not None:
@@ -446,7 +491,7 @@ class VisualSessionStore:
                 params.append(json.dumps(merged, separators=(",", ":"), sort_keys=True))
             params.append(vid)
             self._store.execute(
-                f"UPDATE visual_sessions SET {', '.join(sets)} WHERE visual_id = ?",
+                f"UPDATE visual_sessions SET {', '.join(sets)} WHERE visual_id = ? AND status != 'closed'",
                 tuple(params),
             )
             updated = self._store.fetchone("SELECT * FROM visual_sessions WHERE visual_id = ?", (vid,))
@@ -513,14 +558,14 @@ class VisualSessionStore:
     ) -> dict[str, Any] | None:
         if not isinstance(raw_token, str) or not raw_token.strip():
             return None
-        sess = self.get_session(visual_id, include_token_hash=True)
+        ts = float(now if now is not None else time.time())
+        sess = self.get_session(visual_id, include_token_hash=True, now=ts)
         if sess is None:
             return None
         if sess["status"] not in {"awaiting_human", "human_takeover"}:
             return None
         stored_hash = str(sess.get("takeover_token_hash") or "")
         exp = sess.get("takeover_expires_at")
-        ts = float(now if now is not None else time.time())
         if not stored_hash or exp is None or float(exp) <= ts:
             return None
         candidate_hash = hash_takeover_token(raw_token.strip())
@@ -556,6 +601,8 @@ class VisualSessionStore:
             if workspace_id is not None and str(row["workspace_id"] or "default") != str(workspace_id):
                 raise FileNotFoundError(f"visual session {visual_id!r} not found")
             cur_status = str(row["status"] or "")
+            if cur_status == "closed":
+                raise ValueError("visual session is closed")
             stored_hash = str(row["takeover_token_hash"] or "")
             exp = row["takeover_expires_at"]
             prev_wait_id = str(row["wait_id"]) if row["wait_id"] else None
@@ -599,6 +646,8 @@ class VisualSessionStore:
                 return None
             if workspace_id is not None and str(row["workspace_id"] or "default") != str(workspace_id):
                 return None
+            if str(row["status"] or "") == "closed" and new_status != "closed":
+                raise ValueError("visual session is closed")
             wait_clause = ", wait_id = NULL" if clear_wait_id else ""
             self._store.execute(
                 f"""

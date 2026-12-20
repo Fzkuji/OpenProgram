@@ -374,8 +374,9 @@ def retry_error_text(exc: BaseException | None) -> str | None:
 def _notify(on_retry: RetryNotice | None, **event: Any) -> None:
     if on_retry is None:
         return
+    payload = {"type": "retry", **{k: v for k, v in event.items() if k != "restart" or v is not None}}
     try:
-        on_retry({"type": "retry", **event})
+        on_retry(payload)
     except Exception:
         # Caller-supplied notice callback must not break the retry loop.
         _log.debug("on_retry callback failed", exc_info=True)
@@ -403,6 +404,7 @@ async def retry_stream(
     attempt_fn: Callable[[], Awaitable[None]],
     *,
     is_committed_fn: Callable[[], bool],
+    has_emitted_fn: Callable[[], bool] | None = None,
     max_attempts: int = PROVIDER_STREAM_MAX_ATTEMPTS,
     label: str = "stream",
     provider: Optional[str] = None,
@@ -445,6 +447,7 @@ async def retry_stream(
         try:
             await _retry_attempts(
                 attempt_fn, is_committed_fn=is_committed_fn,
+                has_emitted_fn=has_emitted_fn,
                 max_attempts=max_attempts, label=label, provider=provider,
                 abort_check=abort_check, on_retry=on_retry,
             )
@@ -458,7 +461,8 @@ async def retry_stream(
             ):
                 raise
             back = await _wait_for_network(
-                attempt_fn, exc, is_committed_fn=is_committed_fn, label=label,
+                attempt_fn, exc, is_committed_fn=is_committed_fn,
+                has_emitted_fn=has_emitted_fn, label=label,
                 provider=provider, abort_check=abort_check, on_retry=on_retry,
             )
             if back is None:
@@ -479,6 +483,7 @@ async def _wait_for_network(
     failure: ProviderStreamError,
     *,
     is_committed_fn: Callable[[], bool],
+    has_emitted_fn: Callable[[], bool] | None = None,
     label: str,
     provider: Optional[str],
     abort_check: Callable[[], bool] | None,
@@ -505,8 +510,10 @@ async def _wait_for_network(
         if state is not None and state.phase != "cancelled":
             state.phase = "retrying"
         probe += 1
+        restart = True if (has_emitted_fn is not None and has_emitted_fn()) else None
         _notify(on_retry, attempt=probe, max_attempts=None, reason="network_wait",
-                delay_ms=round(sleep_s * 1000), error=retry_error_text(failure))
+                delay_ms=round(sleep_s * 1000), error=retry_error_text(failure),
+                restart=restart)
         await _sleep_unless_aborted(sleep_s, abort_check)
         try:
             await attempt_fn()
@@ -536,6 +543,7 @@ async def _retry_attempts(
     attempt_fn: Callable[[], Awaitable[None]],
     *,
     is_committed_fn: Callable[[], bool],
+    has_emitted_fn: Callable[[], bool] | None = None,
     max_attempts: int,
     label: str,
     provider: Optional[str],
@@ -624,9 +632,10 @@ async def _retry_attempts(
             "%s stream retry: attempt %s/%s after %.1fs — %s",
             label, attempt + 1, max_attempts, sleep_s, last_exc,
         )
+        restart = True if (has_emitted_fn is not None and has_emitted_fn()) else None
         _notify(on_retry, attempt=attempt + 2, max_attempts=max_attempts,
                 reason="transport", delay_ms=round(sleep_s * 1000),
-                error=retry_error_text(last_exc))
+                error=retry_error_text(last_exc), restart=restart)
         await _sleep_unless_aborted(sleep_s, abort_check)
 
 

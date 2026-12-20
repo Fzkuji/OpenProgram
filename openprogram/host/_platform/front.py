@@ -55,8 +55,10 @@ POLL_SECONDS = 0.05
 SETTLE_SECONDS = 0.5
 SETTLE_POLL_SECONDS = 0.004
 # An application that was started or told to open something may activate
-# itself a moment after the step that caused it has returned.
+# itself a moment after the step that caused it has returned; a newly launched
+# Electron or Chromium application may self-activate several seconds after open -g.
 LINGER_SECONDS = 0.8
+LAUNCH_LINGER_SECONDS = 12.0
 # A step that keeps taking the front is fought this many times, then left.
 MAX_RETURNS = 6
 # How many windows of the old stack are put back in order.
@@ -241,15 +243,21 @@ class _MacDesktop(_Desktop):
         foundation.CFRunLoopAddSource.argtypes = [pointer, pointer, pointer]
         foundation.CFRunLoopRunInMode.argtypes = [pointer, ctypes.c_double, ctypes.c_bool]
         foundation.CFRunLoopStop.argtypes = [pointer]
+        foundation.CFRetain.restype = pointer
+        foundation.CFRetain.argtypes = [pointer]
         foundation.CFRelease.argtypes = [pointer]
         common = pointer.in_dll(foundation, "kCFRunLoopCommonModes")
         default = pointer.in_dll(foundation, "kCFRunLoopDefaultMode")
         tap: dict[str, Any] = {}
+        tap_lock = threading.Lock()
         ready, stopped = threading.Event(), threading.Event()
 
         def received(proxy, kind, event, context):
             if kind >= _TAP_DISABLED:
-                graphics.CGEventTapEnable(tap["port"], True)
+                with tap_lock:
+                    port = tap.get("port")
+                if port:
+                    graphics.CGEventTapEnable(port, True)
                 return event
             try:
                 subtype = graphics.CGEventGetIntegerValueField(event, _FIELD_SUBTYPE) if kind == EVENT_APPKIT else 0
@@ -269,25 +277,40 @@ class _MacDesktop(_Desktop):
                 return
             source = foundation.CFMachPortCreateRunLoopSource(None, port, 0)
             loop = foundation.CFRunLoopGetCurrent()
-            foundation.CFRunLoopAddSource(loop, source, common)
-            tap.update(port=port, loop=loop)
-            ready.set()
-            while not stopped.is_set():
-                foundation.CFRunLoopRunInMode(default, 0.25, False)
-            graphics.CGEventTapEnable(port, False)
-            foundation.CFMachPortInvalidate(port)
-            foundation.CFRelease(source)
-            foundation.CFRelease(port)
+            foundation.CFRetain(loop)
+            try:
+                foundation.CFRunLoopAddSource(loop, source, common)
+                with tap_lock:
+                    tap.update(port=port, loop=loop)
+                ready.set()
+                while not stopped.is_set():
+                    foundation.CFRunLoopRunInMode(default, 0.25, False)
+            finally:
+                with tap_lock:
+                    held_loop = tap.pop("loop", None)
+                    tap.pop("port", None)
+                graphics.CGEventTapEnable(port, False)
+                foundation.CFMachPortInvalidate(port)
+                if source:
+                    foundation.CFRelease(source)
+                foundation.CFRelease(port)
+                if held_loop is not None:
+                    foundation.CFRelease(held_loop)
 
         threading.Thread(target=run, name="computer-use-front-events", daemon=True).start()
         ready.wait(1.0)
-        if "loop" not in tap:
+        with tap_lock:
+            has_loop = tap.get("loop") is not None
+        if not has_loop:
             stopped.set()
             return None
 
         def stop() -> None:
             stopped.set()
-            foundation.CFRunLoopStop(tap["loop"])
+            with tap_lock:
+                loop = tap.get("loop")
+                if loop is not None:
+                    foundation.CFRunLoopStop(loop)
 
         return stop
 
@@ -513,15 +536,44 @@ def desktop() -> _Desktop | None:
 
 # What a backend tells the guard where applications are told apart by process.
 _noted: set[int] = set()
+_noted_names: dict[int, set[str]] = {}
 _standing = {"forward": 0, "starting": 0}
+_starting_operated: list[Operated] = []
+_active_keepers: list["_Keeper"] = []
 _standing_lock = threading.Lock()
+_bundle_names_cache: dict[str, set[str]] = {}
+
+_BROWSER_ALIASES = {
+    "chrome": "google chrome",
+    "chrome-beta": "google chrome beta",
+    "chrome-dev": "google chrome dev",
+    "chrome-canary": "google chrome canary",
+    "edge": "microsoft edge",
+    "edge-beta": "microsoft edge beta",
+    "edge-dev": "microsoft edge dev",
+    "edge-canary": "microsoft edge canary",
+    "brave": "brave browser",
+    "vivaldi": "vivaldi",
+    "opera": "opera",
+    "arc": "arc",
+    "chromium": "chromium",
+    "safari": "safari",
+    "firefox": "firefox",
+}
 
 
-def note(pid: int) -> None:
-    """A backend names a process it operates (Windows and Linux; on macOS the application is asked by name)."""
+def note(pid: int, *names: str) -> None:
+    """A backend names a process it operates (with optional query/bundle/display names)."""
+    pid_int = int(pid)
     if len(_noted) > 512:
         _noted.clear()
-    _noted.add(int(pid))
+        _noted_names.clear()
+    _noted.add(pid_int)
+    cleaned = {str(n).strip().lower() for n in names if isinstance(n, str) and str(n).strip()}
+    if cleaned:
+        _noted_names.setdefault(pid_int, set()).update(cleaned)
+    else:
+        _noted_names.pop(pid_int, None)
 
 
 @contextmanager
@@ -544,13 +596,39 @@ def forward():
     return _while("forward")
 
 
-def starting():
-    """A backend is starting an application whose process it does not know yet.
+@contextmanager
+def starting(operated: Operated | None = None, *, linger: float = LAUNCH_LINGER_SECONDS) -> Iterator[None]:
+    """A backend is starting an application whose process it may not know yet.
 
     While the block runs, a process that had no window when the step began
-    and comes to the front is the one being started.
+    and comes to the front (or matches ``operated``) is treated as the one
+    being started. When ``operated`` is given, protection lingers for
+    ``linger`` seconds so slow-starting Electron/Chromium apps that activate
+    themselves seconds after ``open -g`` still hand the front back.
     """
-    return _while("starting")
+    def _apply_to(targets: list["_Keeper"]) -> None:
+        for keeper in targets:
+            keeper.linger = max(keeper.linger, float(linger))
+            if operated is not None and operated not in keeper.extra_operated:
+                keeper.extra_operated.append(operated)
+
+    with _standing_lock:
+        _standing["starting"] += 1
+        if operated is not None:
+            _starting_operated.append(operated)
+        entry_keepers = list(_active_keepers)
+    _apply_to(entry_keepers)
+    try:
+        yield
+    finally:
+        with _standing_lock:
+            _standing["starting"] -= 1
+            if operated is not None and operated in _starting_operated:
+                _starting_operated.remove(operated)
+            exit_keepers = list(_active_keepers)
+        _apply_to(exit_keepers)
+        if operated is not None and not entry_keepers and not exit_keepers and linger > 0:
+            watch_for(operated, linger)
 
 
 def _overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
@@ -638,17 +716,34 @@ class _Keeper:
         # The processes that had a window as the step began; one outside them is new.
         self.known = {pid for pid, _, _ in self.order} | ({self.user} if self.order and self.user else set())
         self.returns = 0
+        self.linger = LINGER_SECONDS
+        self.extra_operated: list[Operated] = []
         self.until: float | None = None
+        self._stopped_at: float | None = None
         self.lock = threading.Lock()
         # Whether front-change events reach event() before the applications they are for.
         self.tapped = False
         self.told = threading.Lock()
-        # The user's application was not told that it lost the front; operated ones not told they gained it.
+        # Paired WindowServer (19/20) + AppKit (13/1, 13/2) events remaining to suppress per transition.
         self.unseen = False
         self.hidden: set[int] = set()
+        self._user_lost_kinds: set[int] = set()
+        self._user_gained_kinds: set[int] = set()
+        self._agent_gained_kinds: dict[int, set[int]] = {}
+        self._agent_lost_kinds: dict[int, set[int]] = {}
+        self._pair_until = 0.0
         self.settle_until = 0.0
         self.wake = threading.Event()
         self.suspect: int | None = None
+
+    def _clear_unseen(self) -> None:
+        self.unseen = False
+        self.hidden.clear()
+        self._user_lost_kinds.clear()
+        self._user_gained_kinds.clear()
+        self._agent_gained_kinds.clear()
+        self._agent_lost_kinds.clear()
+        self._pair_until = 0.0
 
     def _stack(self) -> list[Window]:
         try:
@@ -661,7 +756,13 @@ class _Keeper:
             if self.operated(pid):
                 return True
         except Exception:
-            return False
+            _log.debug("checking operated predicate failed for pid=%s", pid, exc_info=True)
+        for extra in (*self.extra_operated, *tuple(_starting_operated)):
+            try:
+                if extra(pid):
+                    return True
+            except Exception:
+                continue
         return bool(_standing["starting"] and self.known and pid not in self.known)
 
     def event(self, kind: int, subtype: int, pid: int) -> bool:
@@ -669,49 +770,79 @@ class _Keeper:
 
         The user's application is about to be told that it lost the front to
         an operated one: the front is given back here and the event dropped,
-        and so are the operated application's "gained" and "lost" and the
-        user's "gained" that follow. Neither application learns of it, so no
-        window moves and nothing is redrawn. An event is dropped only once
-        the front has really been given back.
+        and so are both raw WindowServer (19/20) and AppKit (13/1, 13/2)
+        paired events for the operated application's gain/loss and the user's
+        regain that follow. Neither application learns of it, so no window
+        moves and nothing is redrawn.
         """
         gained = kind == EVENT_GAINED or (kind == EVENT_APPKIT and subtype == APPKIT_ACTIVATED)
         lost = kind == EVENT_LOST or (kind == EVENT_APPKIT and subtype == APPKIT_DEACTIVATED)
         if not gained and not lost:
             return False
+        if _standing["forward"]:
+            return False
         with self.told:
+            if self._pair_until and time.monotonic() >= self._pair_until:
+                self._clear_unseen()
             if pid == self.user:
                 if lost:
-                    self.unseen = self.unseen or self._give_back_unseen()
-                    return self.unseen
-                if self.unseen:
-                    self.unseen = False
+                    if kind in self._user_lost_kinds:
+                        now = self.screen.front()
+                        if now is not None and now != self.user and not self._is_operated(now):
+                            self._clear_unseen()
+                            return False
+                        self._user_lost_kinds.discard(kind)
+                        return True
+                    thief = self._give_back_unseen()
+                    if not thief:
+                        return False
+                    self.unseen = True
+                    self._pair_until = time.monotonic() + SETTLE_SECONDS
+                    self._user_lost_kinds = {EVENT_LOST, EVENT_APPKIT} - {kind}
+                    self._user_gained_kinds = {EVENT_GAINED, EVENT_APPKIT}
+                    self._agent_gained_kinds[thief] = {EVENT_GAINED, EVENT_APPKIT}
+                    self._agent_lost_kinds[thief] = {EVENT_LOST, EVENT_APPKIT}
+                    self.hidden.add(thief)
+                    return True
+                if kind in self._user_gained_kinds:
+                    self._user_gained_kinds.discard(kind)
+                    self.unseen = bool(self._user_gained_kinds)
                     return True
                 return False
             if gained:
-                if self.unseen and self._is_operated(pid):
+                pending = self._agent_gained_kinds.get(pid)
+                if (pending is None and (self.unseen or self._user_gained_kinds)
+                        and self._is_operated(pid) and pid not in self._agent_lost_kinds):
+                    pending = self._agent_gained_kinds.setdefault(pid, {EVENT_GAINED, EVENT_APPKIT})
+                    self._agent_lost_kinds.setdefault(pid, {EVENT_LOST, EVENT_APPKIT})
                     self.hidden.add(pid)
+                if pending and kind in pending:
+                    pending.discard(kind)
                     return True
                 return False
-            if pid in self.hidden:
-                self.hidden.discard(pid)
+            pending = self._agent_lost_kinds.get(pid)
+            if pending and kind in pending:
+                pending.discard(kind)
+                if not pending:
+                    self.hidden.discard(pid)
                 return True
             return False
 
-    def _give_back_unseen(self) -> bool:
+    def _give_back_unseen(self) -> int:
         now = self.screen.front()
         if (now is None or self.user is None or now == self.user or self.returns >= MAX_RETURNS
                 or not self._is_operated(now)):
-            return False
+            return 0
         started = time.monotonic()
         if not self.screen.activate(self.user):
-            return False
+            return 0
         self.returns += 1
         self.settle_until = time.monotonic() + SETTLE_SECONDS
         self.wake.set()
         name = self.screen.name(now)
         self.watch.taken.append(Taken(name, time.monotonic() - started))
         _log.info("%s took the front while an agent operated it; given back unseen", name)
-        return True
+        return int(now)
 
     def _put_back(self) -> None:
         for pid, window_id in restack(self.order, self._is_operated):
@@ -745,8 +876,7 @@ class _Keeper:
                 # The user moved on by themselves, or was in the operated application from the start.
                 with self.told:
                     self.user, self.order = now, self._stack()
-                    self.unseen = False
-                    self.hidden.clear()
+                    self._clear_unseen()
                 return
             if self.returns >= MAX_RETURNS:
                 return
@@ -766,6 +896,9 @@ class _Keeper:
                       self.screen.name(self.user))
 
     def run(self, stop: threading.Event) -> None:
+        with _standing_lock:
+            if self not in _active_keepers:
+                _active_keepers.append(self)
         try:
             if self.tapped:
                 try:
@@ -779,14 +912,18 @@ class _Keeper:
                     _log.debug("keeping the front application failed", exc_info=True)
                     return
                 if stop.is_set():
-                    if self.until is None:
-                        self.until = time.monotonic() + LINGER_SECONDS
-                    if time.monotonic() >= self.until:
+                    if self._stopped_at is None:
+                        self._stopped_at = time.monotonic()
+                    deadline = self.until if self.until is not None else (self._stopped_at + self.linger)
+                    if time.monotonic() >= deadline:
                         return
                 # An application given the front back unseen may still move its own window: watched closely.
                 self.wake.wait(SETTLE_POLL_SECONDS if time.monotonic() < self.settle_until else self.screen.poll)
                 self.wake.clear()
         finally:
+            with _standing_lock:
+                if self in _active_keepers:
+                    _active_keepers.remove(self)
             _interception.leave(self)
 
 
@@ -805,7 +942,21 @@ def _start(operated: Operated | None, watch: Watch) -> tuple[_Keeper, threading.
     keeper.tapped = _interception.join(screen, keeper)
     stop = threading.Event()
     thread = threading.Thread(target=keeper.run, args=(stop,), name="computer-use-front", daemon=True)
-    thread.start()
+    with _standing_lock:
+        _active_keepers.append(keeper)
+        if _standing["starting"]:
+            keeper.linger = max(keeper.linger, LAUNCH_LINGER_SECONDS)
+            for extra in _starting_operated:
+                if extra not in keeper.extra_operated:
+                    keeper.extra_operated.append(extra)
+    try:
+        thread.start()
+    except BaseException:
+        with _standing_lock:
+            if keeper in _active_keepers:
+                _active_keepers.remove(keeper)
+        _interception.leave(keeper)
+        raise
     return keeper, stop, thread
 
 
@@ -885,18 +1036,50 @@ def programs(*names: str) -> Operated:
     return operated
 
 
+def _macos_bundle_names(appkit, path: str) -> set[str]:
+    cached = _bundle_names_cache.get(path)
+    if cached is not None:
+        return cached
+    extra: set[str] = set()
+    try:
+        ns_bundle = getattr(appkit, "NSBundle", None)
+        bundle = ns_bundle.bundleWithPath_(path) if ns_bundle is not None else None
+        if bundle is not None:
+            for key in ("CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"):
+                val = str(bundle.objectForInfoDictionaryKey_(key) or "").strip().lower()
+                if val:
+                    extra.add(val)
+        ns_fm = getattr(appkit, "NSFileManager", None)
+        if ns_fm is not None:
+            display = str(ns_fm.defaultManager().displayNameAtPath_(path) or "").strip()
+            if display.lower().endswith(".app"):
+                display = display[:-4]
+            if display:
+                extra.add(display.lower())
+    except Exception:
+        _log.debug("reading bundle display names failed for %s", path, exc_info=True)
+    if len(_bundle_names_cache) > 256:
+        _bundle_names_cache.clear()
+    _bundle_names_cache[path] = extra
+    return extra
+
+
 def named(query: str) -> Operated:
     """``operated`` for the application a step names: a name, a bundle identifier, a path or ``pid:<n>``."""
     wanted = str(query or "").strip().lower()
+    targets = {wanted, _BROWSER_ALIASES.get(wanted, wanted)} if wanted else set()
 
     def operated(pid: int) -> bool:
         if not wanted:
             return False
         if wanted.startswith("pid:"):
             return wanted[4:] == str(pid)
+        if pid in _noted:
+            scoped = _noted_names.get(pid)
+            if scoped is None or bool(targets & scoped):
+                return True
         if sys.platform != "darwin":
-            # The backend resolved the name to a process and said so.
-            return pid in _noted
+            return False
         import AppKit
 
         application = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
@@ -907,7 +1090,8 @@ def named(query: str) -> Operated:
         if url is not None:
             path = str(url.path())
             names.update({path.lower(), path.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()})
-        return wanted in names
+            names.update(_macos_bundle_names(AppKit, path))
+        return bool(targets & names)
 
     return operated
 
@@ -929,8 +1113,8 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["APP_BUNDLES", "Taken", "Watch", "bundles", "desktop", "disturbed", "forward", "kept", "named", "note",
-           "programs", "restack", "starting", "under", "watch_for"]
+__all__ = ["APP_BUNDLES", "LAUNCH_LINGER_SECONDS", "Taken", "Watch", "bundles", "desktop", "disturbed", "forward",
+           "kept", "named", "note", "programs", "restack", "starting", "under", "watch_for"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

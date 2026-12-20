@@ -35,9 +35,13 @@ def operated_window(output: Any) -> dict[str, Any] | None:
     if not isinstance(window, Mapping):
         return None
     window_id, pid, app_name = window.get("window_id"), window.get("pid"), window.get("app_name")
-    if type(window_id) is not int or type(pid) is not int or not isinstance(app_name, str):
+    if type(window_id) is not int or window_id <= 0 or type(pid) is not int or not isinstance(app_name, str):
         return None
-    return {"window_id": window_id, "pid": pid, "app_name": app_name[:120]}
+    out: dict[str, Any] = {"window_id": window_id, "pid": pid, "app_name": app_name[:120]}
+    window_title = window.get("window_title")
+    if isinstance(window_title, str) and window_title:
+        out["window_title"] = window_title[:200]
+    return out
 
 
 def _frame_path(value: Any, depth: int = 0) -> Path | None:
@@ -58,6 +62,9 @@ def _frame_path(value: Any, depth: int = 0) -> Path | None:
 
 
 def _read_frame(output: Mapping[str, Any]) -> bytes | None:
+    raw = output.get("frame")
+    if isinstance(raw, bytes):
+        return raw if len(raw) <= _MAX_FRAME_BYTES else None
     path = _frame_path(output)
     if path is None:
         return None
@@ -89,18 +96,19 @@ def forward_to_parent(sink: Callable[[dict[str, Any]], None] | None) -> None:
     _forward = sink
 
 
-def note_operated_window(output: Any) -> None:
+def note_operated_window(output: Any, *, session_id: str | None = None) -> None:
     """Record the window a finished function acted on and tell the App."""
     window = operated_window(output)
     if window is None:
         return
-    session_id, execution_id = _owner()
+    owner_session, execution_id = _owner()
+    resolved_session = owner_session or (session_id if isinstance(session_id, str) and session_id else None)
     observed = {**window, "execution_id": execution_id or "", "frame": _read_frame(output)}
     if _forward is not None:
         _forward(observed)
         return
-    if session_id:
-        record_operated_window(observed, session_id=session_id)
+    if resolved_session:
+        record_operated_window(observed, session_id=resolved_session)
 
 
 def record_operated_window(
@@ -118,8 +126,10 @@ def record_operated_window(
     with _lock:
         previous = _latest.get(session_id) or {}
         same_window = previous.get("window_id") == window["window_id"]
+        title = window.get("window_title") or (previous.get("window_title") if same_window else None)
         entry = {
             **window,
+            **({"window_title": title} if isinstance(title, str) and title else {}),
             "session_id": session_id,
             "execution_id": str(execution_id or observed.get("execution_id") or ""),
             "sequence": int(previous.get("sequence") or 0) + 1,
@@ -277,10 +287,14 @@ def record_used_application(
 
 
 def public_window(entry: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    out = {
         key: entry[key]
         for key in ("session_id", "execution_id", "window_id", "pid", "app_name", "sequence", "at")
-    } | {"has_frame": entry.get("frame") is not None}
+    }
+    if isinstance(entry.get("window_title"), str) and entry["window_title"]:
+        out["window_title"] = entry["window_title"]
+    out["has_frame"] = entry.get("frame") is not None
+    return out
 
 
 def latest_window(session_id: str) -> dict[str, Any] | None:

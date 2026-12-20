@@ -815,6 +815,120 @@ EXIT_GRACE_SECONDS = 2.0
 ITEM_GRACE_SECONDS = 1.0
 
 
+def _run_parallel_shutdown_steps(
+    steps: list[tuple[str, Any]],
+    *,
+    timeout_s: float = 2.5,
+) -> None:
+    """Run independent daemon/watcher teardown hooks concurrently under one shared deadline."""
+    if not steps:
+        return
+    threads: list[tuple[str, threading.Thread]] = []
+    for label, fn in steps:
+        def _target(_label: str = label, _fn: Any = fn) -> None:
+            try:
+                _fn()
+            except Exception as exc:  # noqa: BLE001
+                worker_print(f"shutdown step {_label} failed: {exc}")
+
+        t = threading.Thread(target=_target, daemon=True, name=f"shutdown-{label}")
+        t.start()
+        threads.append((label, t))
+    deadline = time.monotonic() + max(0.1, float(timeout_s))
+    for _label, t in threads:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            break
+        t.join(timeout=remaining)
+
+
+def _stop_web_server_and_wait_port_free(port: int, *, timeout: float = 6.0) -> bool:
+    """Stop uvicorn and ensure its listening TCP socket is closed before releasing worker.lock."""
+    from openprogram.host.worker.ports import port_bindable
+    from openprogram.interfaces.server import server as server_mod
+
+    had_server = (
+        getattr(server_mod, "_server_thread", None) is not None
+        or getattr(server_mod, "_uvicorn_server", None) is not None
+    )
+    bind_host = (
+        getattr(getattr(server_mod, "_owner_auth_state", None), "bind_host", None)
+        or "127.0.0.1"
+    )
+    stopped = server_mod.stop_server(timeout=timeout)
+    if not had_server:
+        return True
+    if not stopped:
+        uv_srv = getattr(server_mod, "_uvicorn_server", None)
+        uv_loop = getattr(server_mod, "_loop", None)
+        if uv_srv is not None:
+            uv_srv.force_exit = True
+            if uv_loop is not None and not uv_loop.is_closed():
+                def _close_listeners() -> None:
+                    import logging as _logging
+
+                    for srv in list(getattr(uv_srv, "servers", None) or ()):
+                        try:
+                            srv.close()
+                        except Exception:
+                            _logging.getLogger(__name__).debug("listener socket close failed", exc_info=True)
+
+                try:
+                    uv_loop.call_soon_threadsafe(_close_listeners)
+                except RuntimeError:
+                    pass
+        thread = getattr(server_mod, "_server_thread", None)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+
+    check_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::", "") else str(bind_host)
+    port_deadline = time.monotonic() + 3.0
+    while time.monotonic() < port_deadline:
+        if port_bindable(port, host=check_host):
+            return True
+        time.sleep(0.05)
+    thread = getattr(server_mod, "_server_thread", None)
+    if thread is None or not thread.is_alive():
+        return True
+    return port_bindable(port, host=check_host)
+
+
+def _flush_durable_state_before_unlock() -> None:
+    """Flush deferred SessionStore index writes and async event_log queue while worker.lock is held."""
+    try:
+        from openprogram.state.store.session.session_store import shared as _ss_shared
+
+        store = getattr(_ss_shared, "_default_store", None)
+        if store is not None:
+            store._flush_index()
+    except Exception as exc:  # noqa: BLE001
+        worker_print(f"session index flush skipped: {exc}")
+    try:
+        from openprogram.runtime.events.event_log import stop_async_writer
+
+        stop_async_writer(timeout=2.0)
+    except Exception as exc:  # noqa: BLE001
+        worker_print(f"event log flush skipped: {exc}")
+
+
+def _exit_holding_wedged_port(lock: WorkerLock) -> None:
+    """Terminate when a wedged server thread still holds the TCP port so kernel closes port and lock together."""
+    fh = getattr(lock, "_fh", None)
+    if fh is not None:
+        try:
+            fh.seek(0)
+            fh.truncate()
+            fh.flush()
+        except OSError:
+            pass
+    worker_print("server socket still held after shutdown timeout; exiting so kernel releases port and lock together")
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        os._exit(0)
+
+
 def _bound_exit(grace: float | None = None, *, item_grace: float | None = None,
                 exit=os._exit) -> threading.Thread:
     """End the process ``grace`` seconds from now if it has not ended by then.
@@ -1064,10 +1178,11 @@ def run_foreground() -> int:
             _clean_finished_updates()
         except Exception as exc:  # noqa: BLE001
             worker_print(f"self-update payload cleanup failed: {type(exc).__name__}")
+    update_watchdog_stop: threading.Event | None = None
     if not trial:
         try:
             from openprogram.operations.self_update.control.watchdog import start as start_update_watchdog
-            start_update_watchdog()
+            update_watchdog_stop = start_update_watchdog()
         except Exception as exc:  # noqa: BLE001
             worker_print(f"self-update watchdog failed to start: {type(exc).__name__}")
 
@@ -1373,41 +1488,44 @@ def run_foreground() -> int:
         except Exception:
             import logging
             logging.getLogger(__name__).exception("could not prepare restart checkpoints")
+        if update_watchdog_stop is not None:
+            update_watchdog_stop.set()
         channels.shutdown()
         if scheduler_stop is not None:
             scheduler_stop.set()
         if subscription_refresh_stop is not None:
             subscription_refresh_stop.set()
-        # Shared join budget, not 3s per thread: `openprogram stop` waits
-        # 5s after SIGTERM before force-killing, and two channel bots at
-        # 3s each already blew that window — every stop ended in SIGKILL.
-        # Threads that don't stop in time drop on process exit anyway.
-        _join_deadline = time.time() + 2.0
+        # Shared join budget across channel adapters, scheduler, and catalog refresher.
+        _join_deadline = time.monotonic() + 2.0
         for label, t in channels.threads_holding_work():
-            t.join(timeout=max(0.1, _join_deadline - time.time()))
+            t.join(timeout=max(0.05, _join_deadline - time.monotonic()))
             if t.is_alive():
                 print(f"[{label}] still running; drops on process exit")
         if scheduler_thread is not None:
-            scheduler_thread.join(timeout=max(0.1, _join_deadline - time.time()))
+            scheduler_thread.join(timeout=max(0.05, _join_deadline - time.monotonic()))
         if subscription_refresh_thread is not None:
             subscription_refresh_thread.join(
-                timeout=max(0.1, _join_deadline - time.time())
+                timeout=max(0.05, _join_deadline - time.monotonic())
             )
     finally:
+        if update_watchdog_stop is not None:
+            update_watchdog_stop.set()
         from openprogram.interfaces.server.server_runtime.broadcasts import (
             uninstall_cross_worker_broadcast_bridge,
         )
         from openprogram.operations.worker.config_reloader import get_config_reloader
         from openprogram.operations.worker.control_plane_daemons import stop_control_plane_daemons
         from openprogram.operations.worker.idle_reaper import stop_idle_reaper
+        from openprogram.runtime.conversation.run_control import begin_worker_shutdown
         from openprogram.runtime.events.webhooks import uninstall_webhook_bus_bridge
 
+        begin_worker_shutdown()
         uninstall_cross_worker_broadcast_bridge()
-        get_config_reloader().stop_watcher(timeout_s=1.0)
         uninstall_webhook_bus_bridge()
-        stop_control_plane_daemons(timeout_s=1.5)
-        stop_idle_reaper(timeout_s=1.0)
-        if fleet_worker_id is not None:
+
+        def _deregister_fleet() -> None:
+            if fleet_worker_id is None:
+                return
             try:
                 from openprogram.operations.worker.fleet import get_worker_registry
 
@@ -1416,10 +1534,10 @@ def run_foreground() -> int:
                 reg.deregister(fleet_worker_id)
             except Exception as exc:  # noqa: BLE001
                 worker_print(f"worker fleet deregister failed: {exc}")
-        stop_webhook_worker()
-        from openprogram.runtime.conversation.run_control import begin_worker_shutdown
-        begin_worker_shutdown()
-        if not trial:
+
+        def _restore_gateway_agents() -> None:
+            if trial:
+                return
             # the gateway goes with the Worker: with Settings › Third-Party
             # Harnesses › Put agents back when quitting on, connected agents
             # get their own settings back, and the next start connects them again
@@ -1428,9 +1546,21 @@ def run_foreground() -> int:
                 restore_on_quit()
             except Exception as exc:  # noqa: BLE001
                 worker_print(f"agents not put back on quit: {exc}")
-        from openprogram.interfaces.server.server import stop_server
-        stop_server()
+
+        _run_parallel_shutdown_steps(
+            [
+                ("config-reloader", lambda: get_config_reloader().stop_watcher(timeout_s=1.0)),
+                ("control-plane", lambda: stop_control_plane_daemons(timeout_s=1.5)),
+                ("idle-reaper", lambda: stop_idle_reaper(timeout_s=1.0)),
+                ("fleet-deregister", _deregister_fleet),
+                ("webhook-worker", lambda: stop_webhook_worker(timeout_s=1.0)),
+                ("gateway-restore", _restore_gateway_agents),
+            ],
+            timeout_s=2.0,
+        )
+        server_port_free = _stop_web_server_and_wait_port_free(port, timeout=6.0)
         shutdown_job_runner()
+        _flush_durable_state_before_unlock()
         from openprogram.operations.telemetry import (
             shutdown_telemetry,
             shutdown_trace_analytics,
@@ -1442,6 +1572,8 @@ def run_foreground() -> int:
         clear_pid_file()
         clear_port_file()
         clear_stop_request()
+        if not server_port_free:
+            _exit_holding_wedged_port(lock)
         lock.release()
         _bound_exit()
     return 0

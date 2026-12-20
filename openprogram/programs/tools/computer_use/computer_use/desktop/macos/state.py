@@ -26,9 +26,30 @@ def _report_control(info: dict[str, Any], payload: dict[str, Any]) -> None:
 class WindowReading:
     """Reading a window: capture, tree, text off the screenshot, zoom, find, settle and sound."""
 
-    def _backing_scale(self) -> float:
+    def _backing_scale(self, frame: tuple[float, float, float, float] | None = None) -> float:
         appkit, _, _, _ = frameworks._frameworks()
-        return max([1.0] + [float(s.backingScaleFactor()) for s in appkit.NSScreen.screens() or []])
+        screens = list(appkit.NSScreen.screens() or [])
+        fallback = max([1.0] + [float(s.backingScaleFactor()) for s in screens])
+        if frame is None or not screens:
+            return fallback
+        try:
+            primary = next(
+                (s for s in screens if float(s.frame().origin.x) == 0.0 and float(s.frame().origin.y) == 0.0),
+                screens[0],
+            )
+            primary_height = float(primary.frame().size.height)
+            cx = float(frame[0]) + float(frame[2]) / 2.0
+            # Convert CG top-left Y (+Y down) to AppKit bottom-left Y (+Y up).
+            cy = primary_height - (float(frame[1]) + float(frame[3]) / 2.0)
+            for screen in screens:
+                sf = screen.frame()
+                sx, sy = float(sf.origin.x), float(sf.origin.y)
+                sw, sh = float(sf.size.width), float(sf.size.height)
+                if sx <= cx < sx + sw and sy <= cy < sy + sh:
+                    return max(1.0, float(screen.backingScaleFactor()))
+        except Exception:
+            _log.debug("resolving window screen backing scale failed", exc_info=True)
+        return fallback
 
     def _capture(self, pid: int, frame, window_id: int = 0, *, region=None) -> tuple[bytes | None, float]:
         """PNG of the window (or of ``region``, window-relative points) and its pixels per point.
@@ -56,7 +77,7 @@ class WindowReading:
         if match is None:
             return None, 1.0
         rx, ry, rw, rh = region if region else (0.0, 0.0, width, height)
-        scale = min(self._backing_scale(), MAX_IMAGE_SIDE / max(rw, rh, 1))
+        scale = min(self._backing_scale(frame), MAX_IMAGE_SIDE / max(rw, rh, 1))
         config = sc.SCStreamConfiguration.alloc().init()
         if region:
             config.setSourceRect_(((rx, ry), (rw, rh)))
@@ -76,8 +97,57 @@ class WindowReading:
         browser target that captures its own window (Safari)."""
         return self._capture(int(pid), tuple(frame), region=region)
 
+    def busy_screenshot(self, session: str, query: str, busy) -> Observation | None:
+        """A screenshot of the front normal window of an app that does not answer, or None.
+
+        A read of a busy app gives up after UNANSWERED_MAX (``busy``). With the
+        Screen Recording grant the window server still shows its windows, so
+        the read returns a picture of the frontmost one, found with
+        ``CGWindowListCopyWindowInfo``. It is kept out of ``self._states``: the
+        model cannot click its pixels, and the next read is a full one.
+        """
+        _, _, cg, _ = frameworks._frameworks()
+        preflight = getattr(cg, "CGPreflightScreenCaptureAccess", None)
+        if preflight is None or not preflight():
+            return None
+        try:
+            app = self.resolve_app(query, launch=False)
+            pid = int(app.processIdentifier())
+            rows = cg.CGWindowListCopyWindowInfo(
+                cg.kCGWindowListOptionOnScreenOnly | cg.kCGWindowListExcludeDesktopElements, cg.kCGNullWindowID) or []
+            front = None
+            for row in rows:  # front to back
+                bounds = row.get("kCGWindowBounds") or {}
+                if (int(row.get("kCGWindowOwnerPID", -1)) == pid and row.get("kCGWindowLayer") == 0
+                        and row.get("kCGWindowAlpha", 1) > 0 and float(bounds.get("Width", 0)) > 1
+                        and float(bounds.get("Height", 0)) > 1):
+                    front = row
+                    break
+            if front is None:
+                return None
+            bounds = front.get("kCGWindowBounds") or {}
+            frame = (float(bounds.get("X", 0)), float(bounds.get("Y", 0)), float(bounds.get("Width", 0)),
+                     float(bounds.get("Height", 0)))
+            wid = int(front.get("kCGWindowNumber", 0))
+            image, _scale = self._capture(pid, frame, wid)
+        except ComputerUseError:
+            _log.debug("busy screenshot capture failed; keeping NotAnswering error", exc_info=True)
+            return None
+        if image is None:
+            return None
+        name = str(app.localizedName() or query)
+        title = str(front.get("kCGWindowName") or "")
+        seconds = float(getattr(busy, "seconds", 0.0) or 0.0)
+        lines = [f"App: {name} ({app.bundleIdentifier() or 'no bundle id'}, pid {pid})",
+                 f'Window: "{title}" window_id {wid}' if title else f"Window: window_id {wid}",
+                 "",
+                 f"{name} is busy: it has not answered for {seconds:.0f} s (still carrying out its last step, or "
+                 "not responding), so there is no element list. This screenshot only shows the window; its "
+                 "pixels are not a frame to click in. Use action wait, then read it again with get_state."]
+        return Observation(text="\n".join(lines), image=image, app=name, window_id=wid, pid=pid, window_title=title)
+
     def get_state(self, session: str, query: str, *, window=None, window_id=None, full=False,
-                  as_diff=True, include: str = "all", claim=None) -> Observation:
+                  as_diff=True, include: str = "all", claim=None, launch: bool = True) -> Observation:
         """Read one window: its tree, its screenshot, or both (``include``).
 
         Indices stay stable for the same window (see :func:`tree.number`);
@@ -92,7 +162,7 @@ class WindowReading:
             raise BadArgument("include must be all, tree or screenshot")
         _unlocked()
         _, ax, _, _ = frameworks._frameworks()
-        app = self.resolve_app(query)
+        app = self.resolve_app(query, launch=launch)
         self._await_answer(app)
         with self._lock:
             pid = int(app.processIdentifier())
@@ -113,9 +183,10 @@ class WindowReading:
             wid = self._window_id(target, pid, frame) if target is not None else 0
             same_window = bool(previous) and (previous.window_id == wid if wid else previous.window_title == title)
             self._control(session, pid, str(app.localizedName() or ""), target, wid)
+            promoted_tree = False
             if include == "screenshot" and not same_window:
-                raise BadArgument("Read this window with include=all first; a screenshot-only read keeps the "
-                                  "tree of the window the model already has.")
+                include = "all"
+                promoted_tree = True
             image, scale = (None, 1.0)
             if include != "tree" and frame is not None and frame[2] > 1 and frame[3] > 1 and not minimized:
                 image, scale = self._capture(pid, frame, wid)
@@ -147,10 +218,10 @@ class WindowReading:
                 lines.append(claim_line(owner))
             windows = self._windows(root)
             others = [w for w in windows if w != target]
-            file_panel = self._file_panel(target)
+            file_panel = self._file_panel(target, pid)
             if file_panel:
                 lines.append(FILE_PANEL_NOTE)
-            elif target is not None and (any(self._file_panel(w) for w in others)
+            elif target is not None and (any(self._file_panel(w, pid) for w in others)
                                          or self.__dict__.get("_live_panels", {}).get(pid)):
                 lines.append(FILE_PANEL_OPEN_NOTE)
             if others:
@@ -167,7 +238,8 @@ class WindowReading:
                 lines.append("")
                 lines.append("Tree not read (include=screenshot); element indices are those of the last tree.")
                 lines.extend(self._text_section(previous.text_boxes, previous.shapes))
-                return Observation(text="\n".join(lines), image=image, app=name, sparse=previous.sparse)
+                return Observation(text="\n".join(lines), image=image, app=name, sparse=previous.sparse,
+                                   window_id=wid, pid=pid, window_title=title)
             nodes, elements, complete = self._read_tree(root, target)
             left_out = _CLAIMED_ROLES if owner is not None else frozenset()
             if left_out:
@@ -192,11 +264,14 @@ class WindowReading:
             self._states[key] = state
             if not complete:
                 lines.append(f"The tree was cut at {MAX_NODES} elements.")
+            if promoted_tree:
+                lines.append("Read the element tree as well (include=all): this window had no previous state.")
             lines.append("")
             lines.append("Accessibility tree changes since the last state:" if is_diff else "Accessibility tree:")
             lines.append(body or "(empty)")
             lines.extend(self._text_section(state.text_boxes, state.shapes))
-            return Observation(text="\n".join(lines), image=image, app=name, sparse=state.sparse)
+            return Observation(text="\n".join(lines), image=image, app=name, sparse=state.sparse,
+                               window_id=wid, pid=pid, window_title=title)
 
     def _read_text(self, image: bytes | None, frame, scale: float) -> list[ocr.TextBox]:
         if image is None or frame is None:
@@ -291,12 +366,12 @@ class WindowReading:
 
     def find(self, session: str, query: str, text: str = "", role: str = "") -> str:
         """Elements of the last full tree whose label, value or placeholder contains ``text``."""
+        needle = " ".join(str(text or "").split()).lower()
+        wanted_role = str(role or "").strip().lower()
+        if not needle and not wanted_role:
+            raise BadArgument("find needs text, role, or both")
         with self._lock:
             _, state = self._state_for(session, query)
-            needle = " ".join(str(text or "").split()).lower()
-            wanted_role = str(role or "").strip().lower()
-            if not needle and not wanted_role:
-                raise BadArgument("find needs text, role, or both")
             hits = []
             for node in state.nodes:
                 if wanted_role and wanted_role not in (node.role.lower(), role_name(node.role).lower(),

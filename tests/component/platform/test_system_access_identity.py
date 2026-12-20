@@ -201,3 +201,48 @@ def test_dev_bundle_and_legacy_runtime_receipt_migration(monkeypatch, tmp_path):
     })
     row = recovery.observe({'id': 'screen_recording', 'status': 'not_granted'})
     assert row['recovery'] == 'reauthorize_after_update'
+
+
+def test_managed_worker_recognizes_dev_runtime_and_isolates_per_bundle_receipts(monkeypatch, tmp_path):
+    import json
+    from openprogram.host.system_access import identity as recovery
+
+    # 1. _managed_worker recognizes ~/.openprogram-dev/runtime/OpenProgram Dev.app/Contents/MacOS/OpenProgram Dev
+    dev_exe = tmp_path / '.openprogram-dev' / 'runtime' / 'OpenProgram Dev.app' / 'Contents' / 'MacOS' / 'OpenProgram Dev'
+    dev_exe.parent.mkdir(parents=True)
+    dev_exe.write_text('')
+    monkeypatch.setattr(recovery.Path, 'home', classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(recovery.sys, 'argv', ['openprogram', 'worker', 'run'])
+    monkeypatch.setattr(recovery.sys, 'executable', str(dev_exe))
+    monkeypatch.setattr('openprogram.host._platform.runtime_layout.current_runtime', lambda: None)
+    assert recovery._managed_worker() is True
+
+    # 2. Per-bundle receipts under granted_by_bundle[bundle_id][capability] keep Stable & Dev isolated
+    # while preserving granted_by_capability[capability] backward compatibility:
+    receipt_path = tmp_path / 'receipt.json'
+    monkeypatch.setattr(recovery, '_state_path', lambda: receipt_path)
+
+    stable_id = {'bundle_id': 'ai.openprogram.desktop', 'requirement': 'stable-v1', 'hash': 'a' * 40}
+    dev_id = {'bundle_id': 'ai.openprogram.desktop.dev', 'requirement': 'dev-v1', 'hash': 'b' * 40}
+
+    monkeypatch.setattr(recovery, '_app_identity', lambda: dict(stable_id))
+    recovery.observe({'id': 'screen_recording', 'status': 'granted'})
+
+    # Dev instance not yet granted must NOT trigger false reauthorize_after_update from Stable's receipt!
+    monkeypatch.setattr(recovery, '_app_identity', lambda: dict(dev_id))
+    dev_not_granted = recovery.observe({'id': 'screen_recording', 'status': 'not_granted'})
+    assert 'recovery' not in dev_not_granted
+
+    # Granting Dev stores Dev's receipt under granted_by_bundle without overwriting Stable's receipt:
+    recovery.observe({'id': 'screen_recording', 'status': 'granted'})
+    saved = json.loads(receipt_path.read_text())
+    assert saved['granted_by_bundle']['ai.openprogram.desktop']['screen_recording']['requirement'] == 'stable-v1'
+    assert saved['granted_by_bundle']['ai.openprogram.desktop.dev']['screen_recording']['requirement'] == 'dev-v1'
+    assert 'screen_recording' in saved['granted_by_capability']
+
+    # Updating Dev's requirement triggers recovery for Dev while Stable remains unaffected:
+    dev_id['requirement'] = 'dev-v2'
+    assert recovery.observe({'id': 'screen_recording', 'status': 'not_granted'}).get('recovery') == 'reauthorize_after_update'
+    monkeypatch.setattr(recovery, '_app_identity', lambda: dict(stable_id))
+    assert 'recovery' not in recovery.observe({'id': 'screen_recording', 'status': 'not_granted'})
+

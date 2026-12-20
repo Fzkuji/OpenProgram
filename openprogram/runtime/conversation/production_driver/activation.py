@@ -276,10 +276,18 @@ class ActivationOperations:
                             predecessor=record.user_message_id, created_at=time.time(),
                             metadata={"agent_id": request.agent_id, "execution_id": execution.execution_id},
                         ))
-                if (
-                    record.user_message_id != continuation.user_message_id
-                    or record.assistant_message_id != continuation.assistant_message_id
-                ):
+                allows_anchors = getattr(continuation, "allows_admission_anchors", None)
+                anchors_valid = bool(record.user_message_id and record.assistant_message_id) and (
+                    (
+                        record.user_message_id == continuation.user_message_id
+                        and record.assistant_message_id == continuation.assistant_message_id
+                    )
+                    or (
+                        callable(allows_anchors)
+                        and allows_anchors(record.user_message_id, record.assistant_message_id)
+                    )
+                )
+                if not anchors_valid:
                     raise shared.AgentDriverError(
                         "checkpoint_schema_invalid",
                         "Agent checkpoint branch anchors differ from immutable admission input",
@@ -287,8 +295,10 @@ class ActivationOperations:
                 from openprogram.runtime.context.session_database import default_db
                 from openprogram.state.store import SessionNodeWriter
                 from openprogram.state.store.session.session_node_writer import load_unfrozen
-                assistant_node = load_unfrozen(SessionNodeWriter(default_db(), record.session_id)).nodes.get(record.assistant_message_id)
-                if assistant_node and assistant_node.predecessor != record.user_message_id:
+                assistant_node = load_unfrozen(SessionNodeWriter(default_db(), record.session_id)).nodes.get(
+                    continuation.assistant_message_id,
+                )
+                if assistant_node and assistant_node.predecessor != continuation.user_message_id:
                     request._steering_tail_id = assistant_node.predecessor
                 from openprogram.runtime.conversation.turn_runtime.loop_runner import resolve_agent_runtime
                 from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for

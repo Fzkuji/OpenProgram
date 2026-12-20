@@ -17,6 +17,15 @@ import tempfile
 from openprogram.host import sandbox
 
 
+def _enclosing_app_contents(*paths: Path) -> set[str]:
+    found: set[str] = set()
+    for candidate in paths:
+        for ancestor in (candidate, *candidate.parents):
+            if ancestor.name == "Contents" and ancestor.parent.suffix == ".app":
+                found.add(str(ancestor.resolve()))
+    return found
+
+
 def _profile(scratch: Path) -> str:
     outer = sandbox.resolve_policy() or sandbox.SandboxPolicy()
     policy = replace(
@@ -26,10 +35,22 @@ def _profile(scratch: Path) -> str:
     profile = sandbox._seatbelt_profile(str(scratch), policy, private_tmp=True, allow_subprocesses=False)
     # Append a restrictive intersection, never an allow that could reopen an
     # outer deny. No recoverable-trash root or general backend fallback.
+    exe_raw = Path(sys.executable)
+    exe_resolved = exe_raw.resolve()
+    base_prefix = Path(sys.base_prefix).resolve()
+    exec_prefix = Path(sys.exec_prefix).resolve()
+    base_exec_prefix = Path(getattr(sys, "base_exec_prefix", sys.exec_prefix)).resolve()
     reads = {
-        str(scratch), str(Path(sys.executable).resolve()),
+        str(scratch),
+        str(exe_resolved),
         str(Path(sysconfig.get_path("stdlib")).resolve()),
+        str(base_prefix),
+        str(exec_prefix),
+        str(base_exec_prefix),
         str(Path(sys.base_prefix, "lib").resolve()),
+        *_enclosing_app_contents(exe_raw, exe_resolved, base_prefix, exec_prefix),
+        "/opt/homebrew/opt",
+        "/usr/local/opt",
         "/System/Library", "/usr/lib",
         "/System/Volumes/Preboot/Cryptexes/OS/System/Library",
         "/System/Volumes/Preboot/Cryptexes/OS/usr/lib",

@@ -15,7 +15,7 @@ export const TONES = {
   teal: ["#4fd6d0", "#139c9a"], violet: ["#c08bff", "#8b3fe6"], pink: ["#ff8fc0", "#e2407f"],
 } as const;
 export type Tone = keyof typeof TONES;
-export type IconArt = "files" | "chat" | "browser" | "terminal" | "calculator" | "reader" | "analysis" | "pdf" | "research" | "office" | "recording" | "window" | "generic";
+export type IconArt = "files" | "chat" | "browser" | "terminal" | "calculator" | "reader" | "analysis" | "pdf" | "research" | "office" | "recording" | "live-control" | "window" | "generic";
 
 /** A superellipse |x|^5 + |y|^5 = 1: the continuous corner of macOS icons. */
 const TILE = (() => {
@@ -32,7 +32,7 @@ const TILE_COLORS: Record<Exclude<IconArt, "generic">, readonly [string, string]
   files: ["#5aa7ff", "#2563eb"], chat: ["#5fe08a", "#16a34a"], browser: ["#4a4fb8", "#1c1e57"],
   terminal: ["#4b4f5c", "#1f2128"], calculator: ["#ffd29a", "#ff9f43"], reader: ["#ffb15e", "#ef6c1a"],
   analysis: ["#4fe0d2", "#0e9f96"], pdf: ["#ff8f86", "#d92d20"], research: ["#4c5bd4", "#1e2460"],
-  office: ["#5aa2ff", "#2f6bf0"], recording: ["#5b6275", "#22252e"], window: ["#8f97ff", "#4a4fd6"],
+  office: ["#5aa2ff", "#2f6bf0"], recording: ["#5b6275", "#22252e"], "live-control": ["#38d9c0", "#0f766e"], window: ["#8f97ff", "#4a4fd6"],
 };
 
 /** A four-point sparkle centred on the origin. */
@@ -156,6 +156,20 @@ function art(kind: IconArt, main: string, id: string): ReactNode {
       <circle cx="79" cy="27" r="12.5" fill="#000" opacity=".18" />
       <circle cx="79" cy="27" r="11" fill="#fff" />
       <circle cx="79" cy="27" r="7.5" fill="#ef4444" />
+    </>;
+    case "live-control": return <>
+      <rect x="15" y="23" width="70" height="48" rx="8" fill="#0f172a" />
+      <path d="M23 23h54a8 8 0 0 1 8 8v3H15v-3a8 8 0 0 1 8-8z" fill="#fff" opacity=".14" />
+      <circle cx="22" cy="28.5" r="1.8" fill="#ff6159" /><circle cx="28" cy="28.5" r="1.8" fill="#ffbd2e" /><circle cx="34" cy="28.5" r="1.8" fill="#28c941" />
+      <rect x="23" y="39" width="28" height="16" rx="4" fill="#2dd4bf" fillOpacity=".18" stroke="#2dd4bf" strokeWidth="2" />
+      {[0, 1, 2, 3, 4].map(i => {
+        const h = [8, 16, 22, 14, 9][i];
+        return <rect key={i} x={58 + i * 4.5} y={48 - h / 2} width="2.6" height={h} rx="1.3" fill="#5eead4" />;
+      })}
+      <path transform="translate(44 50)" d="M0 0v15l4.2-3.9 2.9 6.4 2.9-1.3-2.9-6.2 5.8-.5z" fill="#fff" stroke="#0f172a" strokeWidth="1.2" strokeLinejoin="round" />
+      <rect x="26" y="75" width="48" height="7" rx="3.5" fill="#fff" opacity=".92" />
+      <circle cx="32" cy="78.5" r="2.1" fill="#14b8a6" />
+      <rect x="37" y="77" width="31" height="3" rx="1.5" fill="#0f766e" opacity=".6" />
     </>;
     case "window": return <>
       <rect x="15" y="22" width="70" height="56" rx="8" fill="#fff" opacity=".35" />

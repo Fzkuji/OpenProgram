@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenProgram Computer Use Form Fixture</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      max-width: 640px;
+      margin: 32px auto;
+      padding: 0 20px;
+      color: #111827;
+      background: #f9fafb;
+    }
+    .panel {
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+      border-radius: 10px;
+      padding: 20px 24px;
+      margin-bottom: 18px;
+    }
+    label {
+      display: block;
+      font-weight: 600;
+      margin: 12px 0 4px;
+    }
+    input[type="text"],
+    input[type="email"],
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid #9ca3af;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    button {
+      margin-top: 14px;
+      padding: 9px 16px;
+      border-radius: 6px;
+      border: 1px solid #1d4ed8;
+      background: #2563eb;
+      color: #ffffff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #wake-ping-btn {
+      background: #0f766e;
+      border-color: #115e59;
+    }
+    .meta {
+      font-size: 13px;
+      color: #4b5563;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>OpenProgram Computer Use Form Fixture</h1>
+    <p class="meta">Round: <strong id="round-display">default</strong></p>
+
+    <form id="cu-form" method="POST" action="/submit">
+      <input type="hidden" id="round-input" name="round_id" value="default" />
+
+      <label for="field-name">Full Name</label>
+      <input id="field-name" name="name" type="text" aria-label="Full Name" autocomplete="off" required />
+
+      <label for="field-email">Email Address</label>
+      <input id="field-email" name="email" type="email" aria-label="Email Address" autocomplete="off" required />
+
+      <label for="field-note">Order Note</label>
+      <textarea id="field-note" name="note" rows="3" aria-label="Order Note"></textarea>
+
+      <button type="submit" id="submit-btn" aria-label="Submit Form">Submit Form</button>
+    </form>
+  </div>
+
+  <div class="panel">
+    <h2>Tab Wake Probe</h2>
+    <p class="meta">Wake pings: <strong id="wake-ping-count">0</strong></p>
+    <button type="button" id="wake-ping-btn" aria-label="Wake Ping">Wake Ping</button>
+  </div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const roundId = params.get("round") || "default";
+      document.getElementById("round-display").textContent = roundId;
+      document.getElementById("round-input").value = roundId;
+
+      let pingCount = 0;
+      const pingBtn = document.getElementById("wake-ping-btn");
+      const pingCounter = document.getElementById("wake-ping-count");
+      pingBtn.addEventListener("click", function () {
+        pingCount += 1;
+        pingCounter.textContent = String(pingCount);
+        fetch("/wake-ping", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ round_id: roundId, count: pingCount }),
+        }).catch(function () {});
+      });
+    })();
+  </script>
+</body>
+</html>

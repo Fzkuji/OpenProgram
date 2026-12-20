@@ -22,6 +22,7 @@ missing the caller falls back to the public API and says so.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import ctypes
 from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_int, c_int64, c_uint32, c_void_p
 import platform
@@ -31,8 +32,26 @@ import time
 
 _SKYLIGHT = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
 _COREGRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_COREFOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 _APPSERVICES = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
 _LIBOBJC = "/usr/lib/libobjc.A.dylib"
+
+# kCGEventSourceUserData (42): marks synthetic HID events OpenProgram itself posts.
+FIELD_EVENT_SOURCE_USER_DATA = 42
+SYNTHETIC_EVENT_USER_DATA = 0x4F504355  # 'OPCU'
+LIVE_CONTROL_EVENT_USER_DATA = 0x4F504C43  # 'OPLC'
+
+
+def tag_synthetic_event(cg, event, tag: int = SYNTHETIC_EVENT_USER_DATA) -> None:
+    """Stamp ``event`` with ``kCGEventSourceUserData`` so event taps tell it apart from physical input."""
+    setter = getattr(cg, "CGEventSetIntegerValueField", None)
+    if setter is not None:
+        setter(event, FIELD_EVENT_SOURCE_USER_DATA, int(tag))
+
+
+def is_openprogram_synthetic(user_data: int) -> bool:
+    """Whether ``user_data`` from ``kCGEventSourceUserData`` belongs to OpenProgram."""
+    return int(user_data) in (SYNTHETIC_EVENT_USER_DATA, LIVE_CONTROL_EVENT_USER_DATA)
 
 # Event fields a real mouse gesture carries; names from the public header
 # where one exists, offsets from cua-driver otherwise.
@@ -63,6 +82,7 @@ class SkyLight:
     def __init__(self) -> None:
         self.available = False
         self.keyboard_auth = False
+        self._cf_release = None
         self._lock = threading.Lock()
         self._group = 0
         if platform.system() != "Darwin":
@@ -70,9 +90,13 @@ class SkyLight:
         try:
             self.sky = ctypes.CDLL(_SKYLIGHT)
             self.cg = ctypes.CDLL(_COREGRAPHICS)
+            self.cf = ctypes.CDLL(_COREFOUNDATION)
             self.hiv = ctypes.CDLL(_APPSERVICES)
             self.objc = ctypes.CDLL(_LIBOBJC)
-        except OSError:
+            self.cf.CFRelease.argtypes = [c_void_p]
+            self.cf.CFRelease.restype = None
+            self._cf_release = self.cf.CFRelease
+        except (OSError, AttributeError):
             return
         try:
             self.sky.SLEventPostToPid.argtypes = [c_int, c_void_p]
@@ -159,6 +183,7 @@ class SkyLight:
         import objc
         from CoreFoundation import CFDataCreate
         from ApplicationServices import AXUIElementCopyAttributeValue
+        cf_release = getattr(self, "_cf_release", None)
         found: dict[int, object] = {}
         for element_id in range(limit):
             token = struct.pack("<iiIQ", int(pid), 0, 0x636F636F, element_id)
@@ -166,7 +191,13 @@ class SkyLight:
             pointer = self._ax_from_token(c_void_p(objc.pyobjc_id(data)))
             if not pointer:
                 continue
-            element = objc.objc_object(c_void_p=pointer)
+            try:
+                element = objc.objc_object(c_void_p=pointer)
+            finally:
+                # _AXUIElementCreateWithRemoteToken has Create (+1) semantics and
+                # objc.objc_object adds its own retain (+2); drop the Create retain.
+                if cf_release is not None:
+                    cf_release(c_void_p(pointer))
             error, role = AXUIElementCopyAttributeValue(element, "AXRole", None)
             if error or role != "AXWindow":
                 continue
@@ -221,19 +252,22 @@ class SkyLight:
     def post(self, pid: int, event, *, keyboard: bool = False) -> None:
         """Deliver ``event`` to ``pid`` through SkyLight, signed when it is a key event."""
         p = self._pointer(event)
-        if keyboard and self.keyboard_auth:
+        if keyboard and self.keyboard_auth and ctypes.sizeof(c_void_p) == 8:
             record = None
-            # __CGEvent is {CFRuntimeBase, uint32, SLSEventRecord *}; the record
-            # pointer sits at offset 24 on current releases.
-            for offset in (24, 32, 16):
+            # __CGEvent on 64-bit Darwin holds SLSEventRecord* at offset 24 (or 32);
+            # offset 16 holds scalar flags and must never be dereferenced as a pointer.
+            for offset in (24, 32):
                 candidate = c_void_p.from_address(p + offset).value
-                if candidate:
+                if candidate and candidate % 8 == 0 and candidate > 0x100000000:
                     record = candidate
                     break
             if record:
-                message = self._factory(self._auth_class, self._auth_selector, record, int(pid), 0)
-                if message:
-                    self.sky.SLEventSetAuthenticationMessage(p, message)
+                import objc
+                pool = objc.autorelease_pool if hasattr(objc, "autorelease_pool") else nullcontext
+                with pool():
+                    message = self._factory(self._auth_class, self._auth_selector, record, int(pid), 0)
+                    if message:
+                        self.sky.SLEventSetAuthenticationMessage(p, message)
         self.sky.SLEventPostToPid(int(pid), p)
 
 
@@ -249,4 +283,13 @@ def skylight() -> SkyLight:
         return _INSTANCE
 
 
-__all__ = ["SUBTYPE_DEFAULT", "SUBTYPE_TOUCH", "SkyLight", "skylight"]
+__all__ = [
+    "FIELD_EVENT_SOURCE_USER_DATA",
+    "SUBTYPE_DEFAULT",
+    "SUBTYPE_TOUCH",
+    "SYNTHETIC_EVENT_USER_DATA",
+    "SkyLight",
+    "is_openprogram_synthetic",
+    "skylight",
+    "tag_synthetic_event",
+]

@@ -328,13 +328,22 @@ def run_spawn_async(
     })
 
 
+def _parse_merge_prompt(raw: str) -> tuple[list[str], str]:
+    """Parse ``[*]<sid>[:<head_id>] ... [-- | :] [message]`` from a raw ``/merge`` string."""
+    from openprogram.runtime.conversation.peer_agents.merge_syntax import parse_merge_args
+    text = (raw or "").strip()
+    if text.lower().startswith("/merge"):
+        text = text[len("/merge"):].strip()
+    return parse_merge_args(text)
+
+
 def run_merge(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str,
               branch_id: str | None = None) -> bool:
     """User-initiated ``/merge`` — runs ``process_merge_turn`` and
     broadcasts the result text into this (target) session.
 
-    Each token in the slash command may be ``sid`` (HEAD implied) or
-    ``sid:head_id`` (specific branch tip). The parser passes strings
+    Each token in the slash command may be ``[*]sid`` (HEAD implied) or
+    ``[*]sid:head_id`` (specific branch tip). The parser passes strings
     through unmodified; we normalize here so same-session and
     cross-session merges share one entry point.
 
@@ -344,6 +353,10 @@ def run_merge(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str,
     from openprogram.runtime import interface_link
     raw_tokens = list(kwargs.get("sub_sessions") or [])
     message = (kwargs.get("message") or "").strip()
+    if not raw_tokens and (kwargs.get("raw") or kwargs.get("prompt")):
+        raw_tokens, parsed_msg = _parse_merge_prompt(str(kwargs.get("raw") or kwargs.get("prompt") or ""))
+        if not message:
+            message = parsed_msg
 
     if not raw_tokens:
         interface_link.broadcast_chat_response(session_id, msg_id, {
@@ -360,7 +373,9 @@ def run_merge(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str,
     base_peer: int | None = None
     for token in raw_tokens:
         s = str(token).strip()
-        if not s:
+        if s.endswith(":"):
+            s = s[:-1].strip()
+        if not s or s in ("--", ":"):
             continue
         # ``*`` prefix marks this peer as the merge base (attach-style).
         is_base = False
@@ -371,12 +386,45 @@ def run_merge(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str,
                 continue
         if ":" in s:
             sid, head_id = s.split(":", 1)
-            peer = {"session_id": sid.strip(), "head_id": head_id.strip() or None}
+            sid = sid.strip()
+            if not sid:
+                continue
+            peer = {"session_id": sid, "head_id": head_id.strip() or None}
         else:
             peer = {"session_id": s, "head_id": None}
         if is_base and base_peer is None:
             base_peer = len(peers)
         peers.append(peer)
+
+    if not peers:
+        interface_link.broadcast_chat_response(session_id, msg_id, {
+            "type": "error",
+            "content": (
+                "/merge requires at least one peer — usage: "
+                "/merge sid_a sid_b:head_b: message text"
+            ),
+            "display": "chat",
+        })
+        return False
+
+    from openprogram.runtime.conversation.peer_agents.inbox import branch_busy
+    from openprogram.runtime.conversation.run_control import is_turn_running
+    for peer in peers:
+        peer_sid = peer["session_id"]
+        if peer_sid != session_id and is_turn_running(peer_sid):
+            interface_link.broadcast_chat_response(session_id, msg_id, {
+                "type": "error",
+                "content": f"Cannot merge while peer session {peer_sid!r} is running a turn.",
+                "display": "chat",
+            })
+            return False
+        if peer_sid == session_id and peer.get("head_id") and branch_busy(session_id, peer["head_id"]):
+            interface_link.broadcast_chat_response(session_id, msg_id, {
+                "type": "error",
+                "content": f"Cannot merge while branch {peer['head_id']!r} is running.",
+                "display": "chat",
+            })
+            return False
 
     try:
         from openprogram.runtime.conversation.peer_agents.merge import process_merge_turn
@@ -414,6 +462,10 @@ def run_merge(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str,
     from openprogram.runtime.conversation.peer_agents.merge import still_selected
     if result.target_assistant_id and still_selected(session_id, result.branch_id):
         interface_link.set_active_head(session_id, result.target_assistant_id)
+    try:
+        interface_link.branches_changed(session_id)
+    except Exception:
+        _log.debug("branches_changed broadcast skipped for %s", session_id, exc_info=True)
 
     extra_lines = []
     if result.commit_id:

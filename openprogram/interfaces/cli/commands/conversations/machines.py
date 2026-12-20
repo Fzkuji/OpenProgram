@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
+
+from openprogram.interfaces.cli import terminal
 
 _log = logging.getLogger(__name__)
 
@@ -22,8 +25,48 @@ def _load_kinds() -> None:
         _log.debug("Programs did not load; their machine methods are not known", exc_info=True)
 
 
+_SYSTEMS = {"darwin": "macOS", "macos": "macOS", "mac": "macOS", "windows": "Windows", "linux": "Linux"}
+_STATES = {"connected": ("done", "connected"), "connecting": ("working", "connecting"),
+           "disconnected": ("idle", "switched off"), "error": ("failed", "not connected")}
+
+
+def _screen() -> None:
+    """The machines for a person: their state as the running OpenProgram sees it."""
+    from openprogram.host import machines
+    from openprogram.interfaces.cli.commands.conversations.overview import Source
+
+    source = Source("state", "all", 0)
+    source.read()
+    known = {machine["id"]: machine for machine in source.data.get("machines") or []} if source.live else {}
+    running: dict[str, int] = {}
+    for section in source.data["sections"] if source.live else []:
+        for row in section["rows"]:
+            running[row["machine_id"]] = running.get(row["machine_id"], 0) + (row["state"] == "working")
+    pen, listed = terminal.style(sys.stdout), machines.list_machines() + machines.discovered_machines()
+    names = max([13, *(terminal.cells(machine.name) for machine in listed)])
+    ids = max(terminal.cells(machine.id) for machine in listed)
+    for machine in listed:
+        state = known.get(machine.id) or {}
+        mark, words = (_STATES["disconnected"] if not machine.enabled else _STATES.get(state.get("state"), ("idle", "not checked")))
+        system = str(machine.system or "")
+        busy = running.get(machine.id, 0)
+        about = f"{busy} running" if busy else "" if machine.is_local else words
+        if state.get("message") and mark == "failed":
+            about = f"{words}: {state['message']}"
+        line = (f"{pen.fit(machine.name, min(names, 24))}  {pen.dim(pen.fit(machine.id, min(ids, 20)))}  "
+                f"{pen.dim(pen.fit(_SYSTEMS.get(system.lower(), system), 8))}")
+        room = max(10, pen.width - min(names, 24) - min(ids, 20) - 16)
+        print(f"{pen.mark('done' if machine.is_local else mark)} {line}  {terminal.clip(about, room, pen.ellipsis)}".rstrip())
+    if not source.live and len(listed) > 1:
+        print(f"\n{pen.dim('OpenProgram is not running, so the connections are not checked.')}\n{pen.hint('openprogram restart')}")
+
+
 def _print_list(show_kinds: bool) -> int:
     from openprogram.host import machines
+
+    if terminal.is_tty(sys.stdout) and not show_kinds:
+        _screen()
+        return 0
     print(f"{'id':16} {'state':5} {'name':20} connection")
     for machine in machines.list_machines() + machines.discovered_machines():
         state = "on" if machine.enabled else "off"

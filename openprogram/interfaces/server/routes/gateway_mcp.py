@@ -15,9 +15,12 @@ Each import happens when the behaviour is called.
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
 from typing import Any
 
 from fastapi import Request
+
+_GATEWAY_LOCAL_LOOPBACK: ContextVar[bool] = ContextVar("gateway_mcp_local_loopback", default=False)
 
 
 def _web_search(query: str, count: int) -> tuple[str, list[dict[str, Any]]]:
@@ -73,12 +76,26 @@ def _service(client: str):
 
 
 def _runtime_tools(client: str) -> list[dict[str, Any]]:
+    from openprogram.interfaces.mcp_server.contracts import get_live_control_mcp_tools
+
     service = _service(client)
     try:
-        return [{"name": tool.name, "description": tool.description, "inputSchema": tool.parameters}
-                for tool in service.exposed_runtime_tools()]
+        tools = [
+            {"name": tool.name, "description": tool.description, "inputSchema": tool.parameters}
+            for tool in service.exposed_runtime_tools()
+        ]
+        if _GATEWAY_LOCAL_LOOPBACK.get() and service.live_control_enabled():
+            for live_tool in get_live_control_mcp_tools():
+                tools.append(
+                    {
+                        "name": live_tool.name,
+                        "description": live_tool.description or "",
+                        "inputSchema": live_tool.inputSchema,
+                    }
+                )
+        return tools
     finally:
-        service.close()
+        service.close_idle()
 
 
 async def _call_runtime_tool(client: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -88,9 +105,45 @@ async def _call_runtime_tool(client: str, name: str, arguments: dict[str, Any]) 
     from mcp.shared.exceptions import McpError
     import mcp.types as mcp_types
 
+    from openprogram.interfaces.mcp_server.contracts import (
+        LIVE_CONTROL_TOOL_NAMES,
+        build_structured_content,
+        validate_tool_call,
+    )
     from openprogram.interfaces.mcp_server.tools import to_mcp_content
+
     service = _service(client)
     try:
+        if name in LIVE_CONTROL_TOOL_NAMES:
+            if not (_GATEWAY_LOCAL_LOOPBACK.get() and service.live_control_enabled()):
+                raise LookupError(name)
+            try:
+                validated = validate_tool_call(name, arguments, include_live_control=True)
+            except McpError as error:
+                if error.error.code == mcp_types.INVALID_PARAMS:
+                    raise ValueError(error.error.message) from None
+                raise LookupError(name) from None
+            if name == "live_status":
+                result = await asyncio.to_thread(service.live_status)
+            elif name == "live_annotate":
+                result = await asyncio.to_thread(
+                    service.live_annotate,
+                    validated["x"],
+                    validated["y"],
+                    width=validated.get("width", 0.0),
+                    height=validated.get("height", 0.0),
+                    label=validated.get("label", ""),
+                    kind=validated.get("kind", "pin"),
+                )
+            else:
+                result = await service.live_request(validated["task"])
+            content = [block.model_dump(exclude_none=True) for block in to_mcp_content(result)]
+            out: dict[str, Any] = {"content": content, "isError": bool(result.is_error)}
+            structured = build_structured_content(name, result)
+            if structured is not None:
+                out["structuredContent"] = structured
+            return out
+
         if name not in {tool.name for tool in service.exposed_runtime_tools()}:
             raise LookupError(name)
         try:
@@ -463,8 +516,16 @@ def register(app) -> None:
 
     @app.api_route("/gateway/mcp/openprogram/{rest:path}", methods=["GET", "POST", "DELETE"])
     async def gateway_mcp_own(request: Request, rest: str):
+        from openprogram.interfaces.server.owner_auth import is_local_loopback_request
         from openprogram.models.gateway.mcp import serve as mcp_serve
-        return await mcp_serve.dispatch(request, rest)
+
+        token = _GATEWAY_LOCAL_LOOPBACK.set(
+            is_local_loopback_request(request, require_same_origin_site=False)
+        )
+        try:
+            return await mcp_serve.dispatch(request, rest)
+        finally:
+            _GATEWAY_LOCAL_LOOPBACK.reset(token)
 
 
 __all__ = ["register", "register_ports"]

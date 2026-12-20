@@ -278,6 +278,10 @@ def uninstall() -> int:
     return 0
 
 
+def is_installed() -> bool:
+    return _script_path().is_file()
+
+
 def status() -> int:
     # Our installer writes the launcher before registering the task and removes
     # it only after unregistering succeeds. Most Desktop users never install

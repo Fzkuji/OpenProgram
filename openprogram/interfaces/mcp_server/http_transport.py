@@ -1231,6 +1231,20 @@ async def _execute_mcp_tool_call(
         result = await service.prompt_cancel(target_sid)
     elif name == "tools_list":
         result = await asyncio.to_thread(service.tools_list)
+    elif name == "live_status":
+        result = await asyncio.to_thread(service.live_status)
+    elif name == "live_annotate":
+        result = await asyncio.to_thread(
+            service.live_annotate,
+            arguments["x"],
+            arguments["y"],
+            width=arguments.get("width", 0.0),
+            height=arguments.get("height", 0.0),
+            label=arguments.get("label", ""),
+            kind=arguments.get("kind", "pin"),
+        )
+    elif name == "live_request":
+        result = await service.live_request(arguments["task"])
     else:
         if not session.is_wildcard:
             return None, (-32003, "Forbidden: runtime tool_call requires owner/wildcard scope")
@@ -1266,6 +1280,7 @@ async def handle_jsonrpc_message(
     payload: dict[str, Any],
     *,
     manager: MCPHttpSessionManager | None = None,
+    is_local_loopback: bool = False,
 ) -> dict[str, Any] | None:
     """Dispatch a single MCP JSON-RPC 2.0 request/notification against ``session.service``."""
     method = str(payload.get("method") or "").strip()
@@ -1330,8 +1345,10 @@ async def handle_jsonrpc_message(
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
     if method == "tools/list":
+        allow_live = bool(is_local_loopback and session.service.live_control_enabled())
         tools_payload = [
-            t.model_dump(mode="json", exclude_none=True) for t in get_mcp_tools()
+            t.model_dump(mode="json", exclude_none=True)
+            for t in get_mcp_tools(include_live_control=allow_live)
         ]
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools_payload}}
 
@@ -1341,8 +1358,9 @@ async def handle_jsonrpc_message(
         if raw_args is not None and not isinstance(raw_args, dict):
             return _jsonrpc_error(req_id, -32602, "arguments must be an object")
         task_params = params.get("task")
+        allow_live = bool(is_local_loopback and session.service.live_control_enabled())
         try:
-            arguments = validate_tool_call(name, raw_args)
+            arguments = validate_tool_call(name, raw_args, include_live_control=allow_live)
             call_req_id = str(req_id if req_id is not None else uuid.uuid4().hex[:12])
 
             if isinstance(task_params, dict):
@@ -1786,6 +1804,51 @@ def _prefers_sse(accept_header: str) -> bool:
     return raw.find("text/event-stream") < raw.find("application/json")
 
 
+def _is_loopback_host(host: str) -> bool:
+    import ipaddress
+
+    cleaned = str(host or "").strip().lower().strip("[]")
+    if not cleaned:
+        return False
+    if cleaned == "localhost" or cleaned.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(mapped is not None and mapped.is_loopback)
+
+
+def _is_local_loopback_request(request: Request) -> bool:
+    """Return True only for unproxied local loopback HTTP requests."""
+    from urllib.parse import urlsplit
+
+    client_host = getattr(getattr(request, "client", None), "host", "")
+    if not _is_loopback_host(client_host):
+        return False
+    headers = getattr(request, "headers", None) or {}
+    if any(
+        str(key).lower() == "forwarded" or str(key).lower().startswith("x-forwarded-")
+        for key in headers
+    ):
+        return False
+    url_host = getattr(getattr(request, "url", None), "hostname", "") or ""
+    if url_host and not _is_loopback_host(url_host):
+        return False
+    origin = str(headers.get("origin") or "").strip()
+    if origin:
+        try:
+            origin_host = urlsplit(origin).hostname or ""
+        except ValueError:
+            return False
+        if not _is_loopback_host(origin_host):
+            return False
+    return True
+
+
 def register_mcp_http_routes(
     app: FastAPI,
     *,
@@ -1881,6 +1944,8 @@ def register_mcp_http_routes(
             "MCP-Protocol-Version": session.protocol_version,
         }
 
+        is_loopback = _is_local_loopback_request(request)
+
         async def _dispatch_one(msg_item: Any) -> dict[str, Any] | None:
             if not isinstance(msg_item, dict):
                 return _jsonrpc_error(None, -32600, "Invalid JSON-RPC request item")
@@ -1898,7 +1963,9 @@ def register_mcp_http_routes(
                 if not matched:
                     return _jsonrpc_error(msg_item.get("id"), -32602, err_msg or "Invalid client response")
                 return None
-            return await handle_jsonrpc_message(session, msg_item, manager=session_mgr)
+            return await handle_jsonrpc_message(
+                session, msg_item, manager=session_mgr, is_local_loopback=is_loopback
+            )
 
         if isinstance(payload, list):
             batch_responses: list[dict[str, Any]] = []
@@ -1930,7 +1997,9 @@ def register_mcp_http_routes(
                 )
             return JSONResponse({"ok": True}, status_code=202, headers=headers)
 
-        response_obj = await handle_jsonrpc_message(session, payload, manager=session_mgr)
+        response_obj = await handle_jsonrpc_message(
+            session, payload, manager=session_mgr, is_local_loopback=is_loopback
+        )
         headers["MCP-Protocol-Version"] = session.protocol_version
         if response_obj is None:
             return JSONResponse({"ok": True}, status_code=202, headers=headers)

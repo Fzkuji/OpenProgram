@@ -1,0 +1,200 @@
+<title>Installable desktop App architecture</title>
+<meta name="description" content="End-to-end architecture for the installable desktop App: thin-shell loader, App UI surface hierarchy and design tokens, 60/120fps streaming display, deterministic state transitions, IPC isolation, Worker handover, and cross-platform budgets.">
+<meta name="covers" content="apps/desktop/ apps/web/ openprogram/operations/worker/ openprogram/interfaces/server/">
+<h1>Installable desktop App architecture</h1>
+
+<p>The installable desktop App combines the native Electron shell, the token-governed App UI rendered inside its window, and the local profile Worker into one desktop product across macOS, Windows, and Linux.</p>
+
+<h2 id="topology">System topology and runtime planes</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 214" role="img" aria-label="Four runtime planes of the installable desktop App: 1. Thin shell loader chooses developer, embedded, or managed mode; 2. Electron main process enforces single-window lifecycle, native chrome, sender-isolated IPC, and child WebContentsViews; 3. App renderer draws the three-card AppShell and coalesced live transcript; 4. Local profile Worker owns locks, routes, sessions, and turn execution.">
+  <defs><marker id="da-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="2" y="18" width="148" height="92" rx="8"/>
+  <text class="t-big mid" x="76" y="48">1. Thin shell</text>
+  <text class="t-cmd mid" translate="no" x="76" y="72">shell/loader.js</text>
+  <text class="t-soft mid" x="76" y="94">sealed version gate</text>
+  <line class="ln" x1="150" y1="64" x2="174" y2="64" marker-end="url(#da-a)"/>
+  <rect class="tile" x="178" y="18" width="152" height="92" rx="8"/>
+  <text class="t-big mid" x="254" y="48">2. Main process</text>
+  <text class="t-cmd mid" translate="no" x="254" y="72">apps/desktop/main.js</text>
+  <text class="t-soft mid" x="254" y="94">IPC &amp; WebContentsView</text>
+  <line class="ln" x1="330" y1="64" x2="354" y2="64" marker-end="url(#da-a)"/>
+  <rect class="tile" x="358" y="18" width="148" height="92" rx="8"/>
+  <text class="t-big mid" x="432" y="48">3. App UI</text>
+  <text class="t-cmd mid" translate="no" x="432" y="72">apps/web/</text>
+  <text class="t-soft mid" x="432" y="94">60/120fps surfaces</text>
+  <line class="ln" x1="506" y1="64" x2="530" y2="64" marker-end="url(#da-a)"/>
+  <rect class="tile" x="534" y="18" width="144" height="92" rx="8"/>
+  <text class="t-big mid" x="606" y="48">4. Profile Worker</text>
+  <text class="t-cmd mid" translate="no" x="606" y="72">worker/runner.py</text>
+  <text class="t-soft mid" x="606" y="94">HTTP, WS, stores</text>
+  <rect class="tile" x="178" y="136" width="328" height="58" rx="8"/>
+  <text class="t-big mid" x="342" y="162">Untrusted child views</text>
+  <text class="t-soft mid" x="342" y="182">persist:webtabs isolated from main-frame App IPC</text>
+  <line class="ln-faint" x1="254" y1="110" x2="254" y2="136"/>
+  <line class="ln-faint" x1="432" y1="110" x2="432" y2="136"/>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>Thin shell</strong><small translate="no">apps/desktop/shell/loader.js</small></li>
+  <li><strong>Electron main process</strong><small>single main window, IPC guard, child views</small></li>
+  <li><strong>App UI renderer</strong><small>token-governed surfaces and coalesced streaming</small></li>
+  <li class="flow-end"><strong>Local profile Worker</strong><small>loopback HTTP/WS, turn runtime, durable stores</small></li>
+</ol>
+</figure>
+<p class="note">Standalone remote-browser deployment and terminal TUI layout remain outside this specification; every contract below governs the packaged desktop application and its resident local Worker.</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Plane</th><th scope="col">Owner and boundary</th></tr></thead>
+<tbody>
+<tr><th scope="row">Thin shell loader</th><td><code translate="no">apps/desktop/shell/loader.js</code> selects <code translate="no">developer</code>, <code translate="no">embedded</code>, or <code translate="no">managed</code> startup against <code translate="no">apps/desktop/shell/compat.json</code>, runs hidden <code translate="no">desktop-trial</code> smoke verification before activating an update, and opens recovery if a candidate fails within the startup timeout (45 s POSIX, 90 s Windows).</td></tr>
+<tr><th scope="row">Main process</th><td><code translate="no">apps/desktop/main.js</code> and <code translate="no">apps/desktop/main/</code> own the single-instance gate (<code translate="no">ensureMainWindow</code> in <code translate="no">apps/desktop/main/windows/window-lifecycle.js</code>), native titlebar metrics, owner authentication bootstrap, child <code translate="no">WebContentsView</code> lifecycle (<code translate="no">apps/desktop/main/web-views/web-views.js</code>), and OS window embedding.</td></tr>
+<tr><th scope="row">App UI renderer</th><td><code translate="no">apps/web/</code> renders at <code translate="no">UI_ORIGIN</code> inside the host <code translate="no">BrowserWindow</code>, composing <code translate="no">radix-nova</code> primitives (<code translate="no">apps/web/components/ui/</code>), frame-coalesced WebSocket dispatch (<code translate="no">apps/web/lib/net/ws/use-ws.ts</code>), and surgical row updates.</td></tr>
+<tr><th scope="row">Resident Worker</th><td><code translate="no">openprogram/operations/worker/runner.py</code> and <code translate="no">openprogram/operations/worker/lifecycle.py</code> hold <code translate="no">worker.lock</code>, bind the profile loopback port, run <code translate="no">TurnBindings</code> and <code translate="no">SessionStore</code>, and hand over to pre-imported successors without port drift.</td></tr>
+</tbody>
+</table>
+
+<h3 id="instances">Installed instances and profile isolation</h3>
+<table class="stack even">
+<thead><tr><th scope="col">Instance</th><th scope="col">Bundle and port</th><th scope="col">Profile state</th><th scope="col">Update boundary</th></tr></thead>
+<tbody>
+<tr><th scope="row">Stable release</th><td><code translate="no">/Applications/OpenProgram.app</code> (macOS), signed NSIS install (Windows); loopback port <code translate="no">18100</code></td><td><code translate="no">~/.openprogram</code> (default profile)</td><td>In-app background layer download, trial verification, and restart-to-update only; never rebuilt from local checkouts</td></tr>
+<tr><th scope="row">Development App</th><td><code translate="no">/Applications/OpenProgram Dev.app</code>; loopback port <code translate="no">18200</code></td><td><code translate="no">~/.openprogram-dev</code> (<code translate="no">dev</code> profile)</td><td>Refreshed via <code translate="no">openprogram dev deploy</code> or <code translate="no">scripts/local-instances/refresh-dev-instance.sh</code>; live HMR proxy via <code translate="no">openprogram dev live start</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="visual-system">Visual architecture, surfaces, and design tokens</h2>
+<p>Every surface inside the App window follows two material contexts (<a href="../visual-system/surface-system.html">Surface system</a>) and strict tier tokens (<a href="../visual-system/design-tokens.html">Design tokens</a>) enforced at build and check time.</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Surface or material</th><th scope="col">Geometry, tokens, and painting contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">Deep window canvas</th><td><code translate="no">--bg-secondary</code> fills the window behind all floating cards; rails and centre cards sit 7px off window edges with zero outer border or 1px ring.</td></tr>
+<tr><th scope="row">Floating left and right rails</th><td><code translate="no">--bg-input</code> with <code translate="no">--radius-lg</code> (10px rows inside 12px cards) and <code translate="no">--composer-shadow</code>; collapsed rail width is <code translate="no">--rail-collapsed-w</code> (62px) driven by <code translate="no">apps/web/components/layout/use-resizable-rail.ts</code>. List rows (<code translate="no">.ui-list-item</code>, 30px <code translate="no">--ui-list-h</code>) stay transparent at rest and light with <code translate="no">--bg-hover</code> or <code translate="no">--bg-selected</code>, never brand fills.</td></tr>
+<tr><th scope="row">Centre card and split panes</th><td><code translate="no">--bg-primary</code> with <code translate="no">--composer-shadow</code>. Instead of an <code translate="no">overflow: hidden</code> rounded clip mask that forces offscreen GPU compositing on every streamed word, <code translate="no">.center-col::after</code> paints <code translate="no">--bg-secondary</code> over the corners (<code translate="no">apps/web/app/styles/base/layout.css</code>). Under <code translate="no">.center-col[data-split]</code>, each split pane forms its own card with an 8px gap.</td></tr>
+<tr><th scope="row">Face and groove controls</th><td>Interactive controls use two materials only: a raised <strong>face</strong> (<code translate="no">--bg-input</code>, <code translate="no">--shadow-raised</code>, <code translate="no">--radius-md</code> 8px) for buttons, triggers, menus, and composer box; and a recessed <strong>groove</strong> (<code translate="no">bg-groove</code>, <code translate="no">--shadow-groove</code>, <code translate="no">--radius-groove</code> 11px) holding one sliding <code translate="no">SlidingThumb</code> face for mutually exclusive choices.</td></tr>
+<tr><th scope="row">Desktop window chrome</th><td><code translate="no">.tabsFlow</code> keeps <code translate="no">-webkit-app-region: no-drag</code> so caption hit-testing never steals tab clicks; Windows hides redundant DOM resize edges and scales <code translate="no">titleBarOverlay</code> height and <code translate="no">titlebar-area-width</code> clearance with window zoom (<code translate="no">apps/desktop/main/windows/window-chrome.js</code>).</td></tr>
+</tbody>
+</table>
+
+<h3 id="token-tiers">Design token tiers and automated UI guards</h3>
+<table class="stack">
+<thead><tr><th scope="col">Dimension</th><th scope="col">Canonical tiers (<code translate="no">apps/web/app/styles/design/</code>)</th><th scope="col">Enforcement rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Control heights</th><td><code translate="no">--ui-control-inline</code> 20px, <code translate="no">--ui-button-h-xs</code> 24px, <code translate="no">--ui-choice-h</code> 26px, <code translate="no">--ui-button-h-sm</code> 28px, <code translate="no">--ui-button-h</code> / <code translate="no">--ui-list-h</code> 30px, <code translate="no">--ui-button-h-lg</code> 32px</td><td><code translate="no">apps/web/tests/ui/ui-kit-is-nova.test.mjs</code> rejects literal pixel heights and mixed sibling toolbar baselines</td></tr>
+<tr><th scope="row">Typography</th><td><code translate="no">--fs-2xs</code> 11px, <code translate="no">--fs-xs</code> 12px, <code translate="no">--fs-sm</code> 13px, <code translate="no">--fs-base</code> 14px, <code translate="no">--fs-chat</code> 15px/24px, <code translate="no">--fs-md</code> 16px, <code translate="no">--fs-title</code> 18px, <code translate="no">--fs-lg</code> 20px, <code translate="no">--fs-display</code> 30px; weights 400 (<code translate="no">--fw-chat</code> 430), 500, 600, 700</td><td><code translate="no">apps/web/scripts/ui/check-design-tokens.mjs</code> blocks stock <code translate="no">text-xs</code>–<code translate="no">text-2xl</code>, <code translate="no">rem</code> literals, and arbitrary <code translate="no">text-[…]</code></td></tr>
+<tr><th scope="row">Spacing, radii, icons</th><td>4px spacing unit; radii <code translate="no">2xs</code> 2px, <code translate="no">xs</code> 4px, <code translate="no">sm</code> 6px, <code translate="no">md</code> 8px, <code translate="no">lg</code> 10px, <code translate="no">groove</code> 11px, <code translate="no">xl</code> 12px, <code translate="no">2xl</code> 16px, <code translate="no">full</code> 9999px; Solar Bold Duotone icon tiers <code translate="no">12</code>, <code translate="no">14</code>, <code translate="no">16</code>, <code translate="no">20</code>, <code translate="no">24</code> px</td><td>Off-tier icon sizes (such as <code translate="no">11</code> in <code translate="no">apps/web/components/sidebar/sessions/row-machine.tsx</code>) and raw <code translate="no">rounded-[…]</code> fail <code translate="no">npm run check</code></td></tr>
+<tr><th scope="row">Inks and status colours</th><td>Inks: <code translate="no">--text-bright</code>, <code translate="no">--text-primary</code>, <code translate="no">--text-secondary</code>, <code translate="no">--text-muted</code>. Session states: <code translate="no">--status-working</code>, <code translate="no">--status-needs-input</code>, <code translate="no">--status-failed</code>, <code translate="no">--status-unread</code>, <code translate="no">--status-refresh-done</code>. Permissions: <code translate="no">--permission-deny</code>, <code translate="no">--permission-ask</code>, <code translate="no">--permission-allow</code></td><td>Raw <code translate="no">#hex</code>, <code translate="no">rgb()</code>, or <code translate="no">hsl()</code> outside <code translate="no">themes/</code> and <code translate="no">design/</code> are refused</td></tr>
+<tr><th scope="row">Motion and z-layers</th><td><code translate="no">--motion-fast</code> 120ms, <code translate="no">--motion-medium</code> 160ms, <code translate="no">--motion-slow</code> 240ms; dual-track WAAPI disclosures <code translate="no">--motion-disclosure-open</code> 360ms and <code translate="no">--motion-disclosure-close</code> 340ms with <code translate="no">--ease-disclosure</code> (<code translate="no">MotionDrawer</code>, <code translate="no">MorphLabel</code> in <code translate="no">apps/web/components/ui/disclosure-motion.tsx</code>); layers <code translate="no">--z-sticky</code> 20 to <code translate="no">--z-drag</code> 100000</td><td><code translate="no" data-claim="example">apps/web/scripts/ui/check-component-reuse.mjs</code> and <code translate="no">apps/web/scripts/ui/check-menu-rows.mjs</code> enforce <code translate="no">radix-nova</code> primitives and <code translate="no">MenuRow</code> anatomy (<a href="../visual-system/surface-system.html">Surface system</a>)</td></tr>
+</tbody>
+</table>
+
+<h2 id="streaming-display">60/120fps real-time streaming and frame-budget coalescing</h2>
+<p>Real-time output maintains 16.6 ms (60 Hz) and 8.3 ms (120 Hz ProMotion) frame budgets regardless of conversation length by bounding work at every stage from provider adapter to compositor (<a href="../performance-architecture.html">Performance architecture</a>, <a href="../transcript-model/live.html">Transcript live updates</a>).</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Stage</th><th scope="col">Mechanism and O(1) invariant</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. Upstream retry reset</th><td>When a provider stream fails after emitting any block start or thinking delta (<code translate="no">EventThinkingStart</code>, <code translate="no">EventThinkingDelta</code>, <code translate="no">*_start</code>), <code translate="no">openprogram/models/providers/streams/stream_retry.py</code> and provider adapters emit <code translate="no">EventRetry</code> with <code translate="no">restart=True</code> so <code translate="no">stream_tap</code> clears partial blocks instead of concatenating duplicated reasoning or text.</td></tr>
+<tr><th scope="row">2. Quiet delta persistence</th><td><code translate="no">stream_tap</code> appends incremental <code translate="no">node.stream</code> records through the non-fsynced quiet path (<code translate="no">durable=False</code>) and emits <code translate="no">stream_event</code> carrying <code translate="no">row_id</code>, <code translate="no">item_id</code>, <code translate="no">item_index</code>, and byte/char <code translate="no">offset</code>. Non-text mutations drain through one publisher thread on a 50 ms leading-edge tick; status changes flush immediately, and updates above 512 KiB emit <code translate="no">transcript_gap</code> for anchored read repair.</td></tr>
+<tr><th scope="row">3. Socket burst coalescing</th><td><code translate="no">apps/web/lib/net/ws/use-ws.ts</code> and <code translate="no">apps/web/lib/net/ws/text-frames.ts</code> accumulate incoming text and reasoning deltas per message row and commit once per <code translate="no">requestAnimationFrame</code> without synchronous full-store clones. Any numbered <code translate="no">transcript_update</code>, history read, or socket close flushes pending text frames first so causal order never inverts.</td></tr>
+<tr><th scope="row">4. Surgical row and block render</th><td><code translate="no">writeRowText</code> (<code translate="no">apps/web/lib/session-store/row-text.ts</code>) mutates only the active reply's trailing block, keeping row maps, order arrays, and sibling rows referentially identical. <code translate="no">MarkdownChunks</code> (<code translate="no">apps/web/lib/chat/markdown/streaming-blocks.ts</code>) freezes completed paragraphs so only the open tail block reparses; <code translate="no">markdown-text.tsx</code> groups ~40 blocks per <code translate="no">content-visibility</code> part so a word at 200 KB costs the same as at 2 KB.</td></tr>
+<tr><th scope="row">5. Compositor and background discipline</th><td><code translate="no">apps/web/lib/motion/while-seen.ts</code> steps active spinners, <code translate="no">shimmer-text.tsx</code> 24-slice box clips, and <code translate="no">step-orbit.tsx</code> sweeps on a shared 30 fps Web Animation grid using <code translate="no">transform</code> and <code translate="no">opacity</code> only, pausing offscreen. Bot avatar pre-warming (<code translate="no">apps/web/components/avatar/bot/warm.ts</code>) yields across idle frame budgets and skips hidden documents so background canvas work never triggers &gt;50 ms long animation frames.</td></tr>
+<tr><th scope="row">6. Native child-view budget</th><td>Each window keeps at most eight live <code translate="no">WebContentsView</code> tabs, sleeping older idle tabs with preserved URL, icon, and scroll offset. <code translate="no">DesktopWebTabPane</code> coalesces occluder geometry on <code translate="no">requestAnimationFrame</code>, and <code translate="no">apps/desktop/main/windows/web-corners.js</code> deduplicates unchanged bounds and corner masks; tab thumbnails capture on hide or 15 s idle rather than blur or body mutations.</td></tr>
+</tbody>
+</table>
+
+<h2 id="state-machines">Deterministic real-time state transitions</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="Deterministic turn state machine shared by Worker and App UI: idle transitions to admitting on send, then running on chat_ack, branches to waiting_approval or paused at safe points and back via resuming, and converges from every active state to completed, error, or cancelled with zero stuck running sessions.">
+  <defs><marker id="sm-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="4" y="64" width="76" height="48" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="42" y="92">idle</text>
+  <line class="ln" x1="80" y1="88" x2="104" y2="88" marker-end="url(#sm-a)"/>
+  <rect class="tile" x="108" y="64" width="102" height="48" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="159" y="92">admitting</text>
+  <line class="ln" x1="210" y1="88" x2="236" y2="88" marker-end="url(#sm-a)"/>
+  <rect class="tile" x="240" y="64" width="104" height="48" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="292" y="92">running</text>
+  <rect class="tile" x="376" y="12" width="152" height="44" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="452" y="38">waiting_approval</text>
+  <rect class="tile" x="376" y="124" width="152" height="44" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="452" y="150">paused / resuming</text>
+  <path class="ln" d="M316 64V34H372" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M452 56V76H348" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M316 112V146H372" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M452 124V100H348" marker-end="url(#sm-a)"/>
+  <rect class="tile" x="562" y="18" width="114" height="42" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="619" y="43">completed</text>
+  <rect class="tile" x="562" y="72" width="114" height="42" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="619" y="97">error</text>
+  <rect class="tile" x="562" y="126" width="114" height="42" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="619" y="151">cancelled</text>
+  <path class="ln-acc" d="M344 80H558" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M344 88H542V93H558" marker-end="url(#sm-a)"/>
+  <path class="ln" d="M344 96H532V147H558" marker-end="url(#sm-a)"/>
+  <text class="t-soft" x="108" y="196">Pre-loop, continuation, stop-hook (M1→M2), and loop-guard failures always converge to terminal state</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong><code translate="no">idle</code> → <code translate="no">admitting</code></strong><small>optimistic local row tagged <code translate="no">clientRequestId</code>; draft retained until ACK</small></li>
+  <li><strong><code translate="no">running</code></strong><small><code translate="no">chat_ack</code> binds <code translate="no">execution_id</code> and <code translate="no">TurnBindings</code></small></li>
+  <li><strong><code translate="no">waiting_approval</code> / <code translate="no">paused</code> → <code translate="no">resuming</code></strong><small>durable checkpoint and claim-once approval wait</small></li>
+  <li class="flow-end"><strong><code translate="no">completed</code> | <code translate="no">error</code> | <code translate="no">cancelled</code></strong><small>store status, <code translate="no">turn.end</code>/<code translate="no">turn.failed</code>, and UI row settle together</small></li>
+</ol>
+</figure>
+
+<h3 id="turn-transitions">Turn, continuation, and stop convergence</h3>
+<table class="stack">
+<thead><tr><th scope="col">Transition</th><th scope="col">Runtime invariant (<code translate="no">openprogram/runtime/conversation/</code>)</th><th scope="col">App UI behavior (<code translate="no">apps/web/</code>)</th></tr></thead>
+<tbody>
+<tr><th scope="row">Send (<code translate="no">idle</code> → <code translate="no">admitting</code>)</th><td><code translate="no">turn_input.build_turn_request</code> validates user payload (1,048,576-char text limit) and commits the user DAG node before model execution. Pre-ack <code translate="no">AgentDriverError</code> returns typed <code translate="no">code</code> and <code translate="no">kind</code>.</td><td><code translate="no">appendLocalUserTurn</code> mounts one bubble keyed by <code translate="no">clientRequestId</code> at steady height. Pre-ack error or disconnect (<code translate="no">settleSendsOnDisconnect</code>, <code translate="no">releaseChatOperationError</code>) marks <code translate="no">NotSent</code> and restores composer text and attachments.</td></tr>
+<tr><th scope="row">Bind &amp; run (<code translate="no">admitting</code> → <code translate="no">running</code>)</th><td><code translate="no">_run_turn_once</code> wraps session <code translate="no">status="running"</code>, <code translate="no">TurnBindings.bind</code>, and placeholder creation inside one guarded <code translate="no">try/finally</code> so early faults always release ContextVars and run <code translate="no">handle_turn_error</code>.</td><td><code translate="no">wsHandleChatAck</code> re-ids the mounted row in place without remounting or replaying appear motion; sidebar indicator switches to <code translate="no">--status-working</code>.</td></tr>
+<tr><th scope="row">Approval &amp; pause (<code translate="no">running</code> ↔ <code translate="no">waiting_approval</code> / <code translate="no">paused</code>)</th><td>Safe points (<code translate="no">production_driver/safe_points.py</code>) verify live execution existence (raising <code translate="no">stale_owner</code> if missing), persist <code translate="no">AgentContinuation</code> checkpoints, and emit <code translate="no">question.asked</code>. Stop-hook verification repairs (<code translate="no">M1</code> → <code translate="no">M2</code> in <code translate="no">stop_hook.py</code>) flush deferred turn close first and accept valid checkpoint anchors across <code translate="no">M2</code> approval pauses.</td><td>Row patches to <code translate="no">status: paused</code> with <code translate="no">pause_reason</code> and renders the approval or question card (<code translate="no">--status-needs-input</code>), distinct from active generation spinners. Stale-generation answers are rejected.</td></tr>
+<tr><th scope="row">Continuation &amp; loop guard</th><td><code translate="no">execute_continuation</code> runs full post-turn finalization (<code translate="no">beside_conversation</code> status guard for non-selected branches, memory checkpoint trigger, <code translate="no">send_message</code> inbox drain, <code translate="no">turn.end</code>) and routes any exception through <code translate="no">handle_turn_error</code>. When <code translate="no">ToolLoopGuard</code> trips (<code translate="no">agent/loop/runner.py</code>), it pushes <code translate="no">AgentEventTurnEnd</code> with the stuck notice before <code translate="no">AgentEventAgentEnd</code>.</td><td>Circuit-breaker notices and continuation errors render inside the assistant placeholder row, mark <code translate="no">--status-failed</code>, and never leave an empty reply marked completed or a session stuck in <code translate="no">running</code>.</td></tr>
+<tr><th scope="row">Stop (<code translate="no">*</code> → <code translate="no">cancelled</code>)</th><td><code translate="no">execution.command</code> cancel applies at the current execution version; external harnesses (<code translate="no">cursor</code>, <code translate="no">deepseek</code>) advance <code translate="no">seen</code> cursors only if the prompt was accepted. <code translate="no">event_effects</code> writes terminal <code translate="no">cancelled</code> status to open anchor rows.</td><td>Pressing Stop applies <code translate="no">stopOverlay</code> (<code translate="no">until_terminal</code> and <code translate="no">until_command_rejected</code>), silences non-terminal row patches for that execution, and clears the overlay if rejected with proof that a newer snapshot still runs.</td></tr>
+</tbody>
+</table>
+
+<h3 id="session-and-connection-states">Session list, connection, and Worker restart state transitions</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">Domain</th><th scope="col">State transition rules (<a href="../turn-lifecycle/conversation-lifecycle.html">Conversation lifecycle</a>)</th></tr></thead>
+<tbody>
+<tr><th scope="row">Draft hygiene &amp; cold-to-live cache</th><td>Uncreated draft stubs (<code translate="no">created_at=None</code>) are excluded from <code translate="no">.chats-index.json</code> and <code translate="no">list_sessions()</code> so untitled blank rows never appear. <code translate="no">ConvSummary</code> (<code translate="no">apps/web/lib/session-store/types.ts</code>), <code translate="no">toSummary</code> (<code translate="no">conv-store-mirror.ts</code>), <code translate="no">mergeSessionRow</code> (<code translate="no">chat-handlers.ts</code>), <code translate="no">LIST_FIELDS</code> (<code translate="no">sections.ts</code>), and <code translate="no">toCacheSummary</code> (<code translate="no">session-list-cache.ts</code>) preserve <code translate="no">origin</code>, <code translate="no">machine_id</code>, and live <code translate="no">status</code> end-to-end without badge flicker.</td></tr>
+<tr><th scope="row">Project filter &amp; empty states</th><td><code translate="no">inProject</code> (<code translate="no">apps/web/lib/projects/project-groups.ts</code>) resolves both project IDs and display names, preserving sessions while the project registry is still hydrating or after a referenced project is removed. <code translate="no">apps/web/components/sidebar/sessions/sessions-list.tsx</code> renders loading skeletons while <code translate="no">loadingMoreSessions</code> is active (including <code translate="no">archived</code> views) and distinguishes <code translate="no">"No conversations yet"</code> from filtered <code translate="no">"No matches"</code> across <code translate="no">none</code>, <code translate="no">state</code>, and <code translate="no">flat</code> groupings.</td></tr>
+<tr><th scope="row">Reconnect ordering</th><td>On WebSocket open, <code translate="no">useWS</code> requests the visible conversation's transcript first (15 s deadline, correlated by request ID, cached rows kept visible) before running bounded snapshot-only execution recovery (<code translate="no">createExecutionRecovery</code>, single SQLite read without 200 MB event bodies).</td></tr>
+<tr><th scope="row">Seamless Worker restart &amp; owner-auth</th><td>When a Worker restarts (deploy, <code translate="no">openprogram restart</code>, self-update), <code translate="no">/api/auth/session</code> briefly returns <code translate="no">401</code> while <code translate="no">workerRestartSettled()</code> or <code translate="no">workerVersionSettled()</code> is still settling. <code translate="no">owner-auth:refresh</code> (<code translate="no">apps/desktop/main.js</code>), <code translate="no">recoverOwnerAuth</code> (<code translate="no">apps/web/lib/net/auth/owner-auth-recovery.ts</code>), and <code translate="no">use-ws.ts</code> perform bounded async retries across the settle window while holding the connection state in <code translate="no">reconnecting</code>, surfacing an expiry toast only if recovery still fails after the settle budget expires.</td></tr>
+</tbody>
+</table>
+
+<h2 id="security-handover">Native IPC isolation, route RBAC, and zero-drift handover</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Boundary</th><th scope="col">Enforcement contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">Main-frame IPC sender verification</th><td>Because <code translate="no">BrowserWindow.fromWebContents(event.sender)</code> returns the host window even for untrusted child <code translate="no">WebContentsView</code> instances (<code translate="no">persist:webtabs</code>) attached to <code translate="no">win.contentView</code>, privileged IPC handlers in <code translate="no">apps/desktop/main.js</code> and <code translate="no">apps/desktop/main/windows/pane-recording.js</code> verify three facts: <code translate="no">event.sender === ctx.win.webContents</code>, <code translate="no">event.senderFrame === event.sender.mainFrame</code>, and loaded frame origin equal to <code translate="no">UI_ORIGIN</code>. This guards <code translate="no">contextForSender</code>, <code translate="no">theme:set-chrome</code>, <code translate="no">owner-auth:refresh</code>, <code translate="no">pane-recording:open</code>, self-update, web-tab control, browser import/history, downloads, and system-access IPCs. <code translate="no">owner-auth:refresh</code> additionally accepts the main frame of the Live Control bar window (<code translate="no">liveControlBar.ownsSender(event)</code>), under the same main-frame and <code translate="no">UI_ORIGIN</code> checks.</td></tr>
+<tr><th scope="row">Preload isolation &amp; zero-sync IPC</th><td><code translate="no">apps/desktop/main/preload.js</code> exposes a narrow <code translate="no">contextBridge</code> object (<code translate="no">window.openprogramDesktop</code>) with zero synchronous IPC: OS dark-mode appearance arrives via <code translate="no">--openprogram-system-dark</code> at process creation, tab drags mint local <code translate="no">crypto.getRandomValues</code> transfer tokens, file drops resolve strictly via <code translate="no">webUtils.getPathForFile</code>, and multi-subscriber channels share one <code translate="no">fanOut</code> listener.</td></tr>
+<tr><th scope="row">Server route RBAC &amp; tenant isolation</th><td>All branch mutation and navigation endpoints in <code translate="no">openprogram/interfaces/server/routes/chat_branches.py</code> enforce <code translate="no">require_route_scope(request, "chat:write")</code> and <code translate="no">authorize_session_tenant</code>. All provider login endpoints (<code translate="no">openprogram/interfaces/server/routes/identity/provider_login.py</code>) and mutating or global-configuration provider endpoints (<code translate="no">openprogram/interfaces/server/routes/identity/providers.py</code>) enforce <code translate="no">require_owner_route</code>.</td></tr>
+<tr><th scope="row">Zero-drift Worker handover</th><td>During replacement (<code translate="no">openprogram/operations/worker/handover.py</code>), the successor pre-imports server modules while the incumbent still serves, then waits on <code translate="no">worker.lock</code>. On shutdown (<code translate="no">runner.py</code>, <code translate="no">lifecycle.py</code>), the incumbent signals the update-watchdog stop event, joins background daemons in parallel within an aligned grace budget (preventing premature 5 s <code translate="no">SIGKILL</code>), flushes <code translate="no">SessionStore</code> index and async <code translate="no">event_log</code>, and awaits uvicorn TCP socket closure before <code translate="no">lock.release()</code>—guaranteeing the successor binds <code translate="no">18100</code>/<code translate="no">18200</code> cleanly without exiting or drifting to <code translate="no">18101</code>.</td></tr>
+</tbody>
+</table>
+
+<h2 id="cross-platform-budgets">Cross-platform performance budgets and runtime invariants</h2>
+<table class="stack even">
+<thead><tr><th scope="col">Subsystem</th><th scope="col">macOS</th><th scope="col">Windows</th><th scope="col">Linux</th></tr></thead>
+<tbody>
+<tr><th scope="row">Startup &amp; port probe</th><td><code translate="no">osascript</code> AppKit modifier check; single-connect <code translate="no">probeLocalHealth</code> (500 ms); <code translate="no">launchd</code> successor job handover</td><td>Bundled <code translate="no">openprogram-launcher.exe --shift-held</code> (zero <code translate="no">powershell.exe</code> spawns); 250 ms dead-PID / 450 ms live-PID single-connect probe; asynchronous Authenticode check</td><td>Direct Electron launch; single-connect 500 ms loopback probe; <code translate="no">systemd</code> unit restart</td></tr>
+<tr><th scope="row">Event-loop &amp; GC scheduling</th><td>0.5 ms <code translate="no">thread_switch_interval</code>; <code translate="no">gc.freeze</code> at boot + idle 5-min full GC (<code translate="no">collection_pauses.py</code>); zero blocking calls in <code translate="no">async def</code></td><td>1 ms system timer (<code translate="no">timeBeginPeriod</code> in <code translate="no">host/_platform/timer_resolution.py</code>) + 1 ms switch interval (avoiding 0 ms spin or 15.6 ms stalls); idle-priority bytecode compile</td><td>0.5 ms <code translate="no">thread_switch_interval</code>; <code translate="no">gc.freeze</code> + scheduled full GC; off-loop DNS, credential locks, and cached Bedrock clients</td></tr>
+<tr><th scope="row">Locking, durability &amp; search</th><td>POSIX <code translate="no">fcntl.flock</code>; <code translate="no">clonefile</code> CoW copies; atomic <code translate="no">os.replace</code> + parent <code translate="no">sync_directory</code>; <code translate="no">expected_revision</code> enforcement in <code translate="no">state/files/private.py</code></td><td><code translate="no">msvcrt.locking</code> 1-byte lock at <code translate="no">0x7FFFFFFE</code> (keeps lock files readable); <code translate="no">O_BINARY</code> descriptors; <code translate="no">\\?\</code> long paths; 1 s <code translate="no">retry_sharing_violation</code> on <code translate="no">replace_file</code>; safe no-op directory sync</td><td>POSIX <code translate="no">fcntl.flock</code>; <code translate="no">FICLONE</code> on Btrfs/XFS; atomic <code translate="no">os.replace</code> + parent <code translate="no">sync_directory</code>; SQLite FTS5 alphanumeric token pre-filter (<code translate="no">search_index.py</code>) for sub-10 ms dotted queries</td></tr>
+<tr><th scope="row">Window embedding &amp; frame budgets</th><td>ScreenCaptureKit capture + SkyLight posted input; &lt;50 ms navigation task (1&times;), &lt;200 ms (4&times; throttle), &lt;400 MB heap after 50 chat switches</td><td>Native <code translate="no">SetParent</code> (<code translate="no">WS_CHILD</code>) + background <code translate="no">PostMessage</code>; zoom-synced <code translate="no">titleBarOverlay</code>; guarded by <code translate="no">apps/desktop/tests/check-desktop-performance-contracts.js</code></td><td>X11 <code translate="no">XReparentWindow</code> (<code translate="no">StructureNotifyMask</code>); explicit unavailable status on Wayland; identical React Profiler render-count and bundle budgets</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Area</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Thin shell, visual token system, and 60/120fps transcript streaming</th><td>Active across macOS and Windows packaged distributions and source Linux runs; enforced by <code translate="no">check-design-tokens.mjs</code>, <code translate="no">check-component-reuse.mjs</code>, <code translate="no">check-desktop-performance-contracts.js</code>, and the 50-scenario <code translate="no">scripts.testing.perf</code> gate.</td></tr>
+<tr><th scope="row">Main-frame IPC sender isolation, owner-auth settle retries, and route RBAC</th><td>Specified and wired across <code translate="no">apps/desktop/main.js</code>, <code translate="no">pane-recording.js</code>, <code translate="no">owner-auth-recovery.ts</code>, <code translate="no">use-ws.ts</code>, <code translate="no">warm.ts</code>, session-list projection modules, and <code translate="no">chat_branches.py</code> / <code translate="no">provider_login.py</code> / <code translate="no">providers.py</code>.</td></tr>
+<tr><th scope="row">Turn runtime convergence, zero-drift handover, and FTS5 pre-filtered search</th><td>Specified and wired across <code translate="no">turn_runtime/</code>, <code translate="no">stop_hook.py</code>, <code translate="no">agent/loop/runner.py</code>, <code translate="no">state/files/private.py</code>, <code translate="no">reading/search_index.py</code>, and <code translate="no">operations/worker/</code>.</td></tr>
+<tr><th scope="row">Packaged Linux desktop release artifact</th><td>Source Electron runs and X11 window embedding are active; public Linux installer publication remains gated on the packaged public-entry release check.</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="../../cli/headless-cli-architecture.html">Headless CLI architecture</a> · <a href="../performance-architecture.html">Performance architecture</a></p>

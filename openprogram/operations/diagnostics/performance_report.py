@@ -133,6 +133,82 @@ def lag_key(entry: dict) -> str:
     return stack[-1] if stack else "(empty stack)"
 
 
+def _computer_use_route(entry: dict[str, Any]) -> str:
+    family = str(entry.get("family") or "").strip()
+    target = str(entry.get("target") or "").strip()
+    if family and target and target != family:
+        return f"{family}/{target}"
+    return family or target or "unknown"
+
+
+@dataclass
+class ComputerUseRoute:
+    key: str
+    durations: list[float] = field(default_factory=list)
+    first_ok: int = 0
+    recovered_ok: int = 0
+
+    def add(self, ms: float, *, ok: bool, recovered: bool) -> None:
+        self.durations.append(ms)
+        if ok:
+            self.recovered_ok += 1
+            if not recovered:
+                self.first_ok += 1
+
+    @property
+    def count(self) -> int:
+        return len(self.durations)
+
+    @property
+    def total(self) -> float:
+        return sum(self.durations)
+
+    @property
+    def first_rate(self) -> float:
+        return (self.first_ok / len(self.durations)) if self.durations else 0.0
+
+    @property
+    def recovered_rate(self) -> float:
+        return (self.recovered_ok / len(self.durations)) if self.durations else 0.0
+
+    def stats(self) -> tuple[int, float, float, float, float]:
+        ordered = sorted(self.durations)
+        return (
+            len(ordered),
+            self.first_rate,
+            self.recovered_rate,
+            percentile(ordered, 0.5),
+            percentile(ordered, 0.95),
+        )
+
+
+@dataclass
+class ComputerUseSummary:
+    routes: dict[str, ComputerUseRoute] = field(default_factory=dict)
+    causes: dict[str, int] = field(default_factory=dict)
+
+    def add(self, entry: dict[str, Any]) -> None:
+        route = _computer_use_route(entry)
+        ms = _ms(entry)
+        ok = bool(entry.get("ok"))
+        recovered = bool(entry.get("recovered"))
+        self.routes.setdefault(route, ComputerUseRoute(route)).add(ms, ok=ok, recovered=recovered)
+        if not ok:
+            cause = str(entry.get("cause") or "other").strip() or "other"
+            self.causes[cause] = self.causes.get(cause, 0) + 1
+
+    @property
+    def total(self) -> int:
+        return sum(route.count for route in self.routes.values())
+
+    def ranked_routes(self, top: int | None = None) -> list[ComputerUseRoute]:
+        ordered = sorted(self.routes.values(), key=lambda route: (-route.count, -route.total, route.key))
+        return ordered if top is None else ordered[:top]
+
+    def top_causes(self, limit: int = 5) -> list[tuple[str, int]]:
+        return sorted(self.causes.items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+
 @dataclass
 class Summary:
     since: float
@@ -142,6 +218,7 @@ class Summary:
     lag: Grouping = field(default_factory=Grouping)
     http: Grouping = field(default_factory=Grouping)
     ws: Grouping = field(default_factory=Grouping)
+    computer_use: ComputerUseSummary = field(default_factory=ComputerUseSummary)
     dropped: dict[str, int] = field(default_factory=dict)
     mapped: int = 0
     attributed: int = 0
@@ -179,6 +256,8 @@ def summarize(records: Iterable[dict], *, since: float, until: float,
         elif kind == "ws":
             summary.ws.add(str(entry.get("action") or "?"), ms,
                            "side lane" if entry.get("side") else "")
+        elif kind == "computer_use":
+            summary.computer_use.add(entry)
     return summary
 
 
@@ -197,6 +276,31 @@ def _table(title: str, grouping: Grouping, top: int) -> list[str]:
     return [*lines, ""]
 
 
+def _computer_use_section(cu: ComputerUseSummary, top: int) -> list[str]:
+    lines = [f"Computer use ({cu.total})"]
+    routes = cu.ranked_routes(top)
+    if not routes:
+        lines.append("  none")
+    else:
+        lines.append(f"  {'count':>6} {'1st ok':>7} {'rec ok':>7} {'p50 ms':>8} {'p95 ms':>8}  route")
+        for route in routes:
+            count, first_rate, rec_rate, p50, p95 = route.stats()
+            lines.append(
+                f"  {count:>6} {first_rate * 100:>6.1f}% {rec_rate * 100:>6.1f}% {p50:>8.0f} {p95:>8.0f}  {route.key}"
+            )
+        causes = cu.top_causes(5)
+        if causes:
+            lines.append("  Top failure causes:")
+            lines.append(f"  {'count':>6}  cause")
+            for cause, count in causes:
+                lines.append(f"  {count:>6}  {cause}")
+    lines.append(
+        "  Note: permission-layer blocks (approval timeouts and repeated-failure stops) "
+        "occur before computer_use.run() and are not included here."
+    )
+    return [*lines, ""]
+
+
 def render(summary: Summary, *, top: int = TOP) -> str:
     start = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.since))
     end = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.until))
@@ -211,6 +315,7 @@ def render(summary: Summary, *, top: int = TOP) -> str:
                     summary.lag, top)
     lines += _table("HTTP replies over 100 ms (to their headers)", summary.http, top)
     lines += _table("WebSocket actions over 100 ms", summary.ws, top)
+    lines += _computer_use_section(summary.computer_use, top)
     if summary.dropped:
         dropped = ", ".join(f"{kind} {count}" for kind, count in sorted(summary.dropped.items()))
         lines.append(f"Dropped by the per-minute cap: {dropped}.")

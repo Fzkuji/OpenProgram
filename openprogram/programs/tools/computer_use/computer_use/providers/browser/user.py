@@ -48,8 +48,31 @@ from .built_in import shortcut_line, with_include
 from .tabs import _Table, _guard, _public, _table, _turn, identify
 from . import snapshot_changes, tabs
 
+try:
+    from openprogram.programs.tools.computer_use.computer_use import trace as _trace
+except ImportError:
+    _trace = None
+
 
 _log = logging.getLogger(__name__)
+
+
+def _trace_fail(cause: str, *, code: str = "", sent: bool | None = None, stage: str = "") -> None:
+    if _trace is None:
+        return
+    try:
+        _trace.fail(cause, code=code, sent=sent, stage=stage)
+    except Exception:
+        _log.debug("computer_use trace.fail failed", exc_info=True)
+
+
+def _trace_recovered(kind: str) -> None:
+    if _trace is None:
+        return
+    try:
+        _trace.recovered(kind)
+    except Exception:
+        _log.debug("computer_use trace.recovered failed", exc_info=True)
 
 _CAPABILITIES = frozenset({"pixels", "tree", "pointer", "hover", "keyboard", "tabs", "script", "upload"})
 # What each engine has (``catalog.py``): Safari's page scripts cannot choose a file.
@@ -59,10 +82,11 @@ _BUILT_IN_ONLY = ("list_panes", "start_video_recording", "stop_video_recording")
 # The actions an engine lacks besides those: Safari keeps its console and requests to itself.
 _ENGINE_LACKS = {"safari": ("upload_file", "read_console_messages", "read_network_requests")}
 
-_BAD = {"ambiguous_element", "target_required", "invalid_arguments", "url_required", "text_required",
-        "key_required", "value_required", "script_required", "script_too_long", "invalid_modifiers",
-        "invalid_mouse_button", "invalid_click_count", "invalid_amount", "invalid_direction", "invalid_format",
-        "invalid_seconds", "invalid_value"}
+_BAD = {"ambiguous_element", "target_required", "invalid_arguments", "url_required", "unsupported_url",
+        "text_required", "key_required", "value_required", "script_required", "script_too_long",
+        "invalid_modifiers", "invalid_mouse_button", "invalid_click_count", "invalid_amount",
+        "invalid_direction", "invalid_format", "invalid_seconds", "invalid_value",
+        "file_path_required", "file_not_found", "file_too_large"}
 
 
 class _Unsent(Exception):
@@ -155,19 +179,35 @@ class UserBrowser(Provider):
         return self._run(subject, steps, call)
 
     def _run(self, subject: dict, steps: Steps, call: Call) -> ToolReturn:
-        turn = _turn(call.conversation, self.name)
+        key = (call.conversation, self.name)
+        turn = _turn(*key)
         waited = time.monotonic() + locks.WAIT_SECONDS
         while not turn.acquire(timeout=0.25):
             call.check()
             if time.monotonic() >= waited:
                 raise errors.ScreenBusy(f"another agent has been operating {self.address()} for {locks.WAIT_SECONDS:g} s; "
                                         "nothing was sent. Try again when it is done.")
+        should_end = False
         try:
             with _guard:
-                tabs._users.setdefault((call.conversation, self.name), set()).add(call.agent)
+                if tabs.is_closed(call.conversation, self.name, call.agent):
+                    raise errors.Timeout("the agent ended before this browser step ran; nothing was sent.")
+                tabs._users.setdefault(key, set()).add(call.agent)
             return self._steps(subject, steps, call)
         finally:
+            with _guard:
+                if tabs.is_closed(call.conversation, self.name, call.agent):
+                    tabs._current.pop(self._agent(call), None)
+                    for seen in [seen for seen in tabs._seen if seen[:3] == self._agent(call)]:
+                        tabs._seen.pop(seen)
+                    users = tabs._users.get(key)
+                    if users is not None:
+                        users.discard(call.agent)
+                        if not users:
+                            should_end = True
             turn.release()
+            if should_end:
+                _in_background(self._end, key)
 
     def _steps(self, subject: dict, steps: Steps, call: Call) -> ToolReturn:
         """The steps, in the conversation's turn at this browser."""
@@ -177,6 +217,7 @@ class UserBrowser(Provider):
             session = self._session(call)
             texts, images, data, done = [], [], [], []
             batch = len(steps) > 1
+            reconnected = False
             for number, (action, step) in enumerate(steps, 1):
                 try:
                     call.check()
@@ -186,18 +227,37 @@ class UserBrowser(Provider):
                     error.sent = bool(done)
                     raise error from None
                 try:
-                    text, shots, result, failed = self._step(session, action, {**subject, **step}, call)
+                    attempt = 0
+                    while True:
+                        try:
+                            text, shots, result, failed = self._step(session, action, {**subject, **step}, call)
+                            if attempt:
+                                _trace_recovered("reconnect")
+                            break
+                        except _Unsent:
+                            if reconnected:
+                                raise
+                            reconnected = True
+                            attempt += 1
+                            session = self._reconnect(call)
+                        except self.extension.Lost:
+                            if reconnected or action not in vocabulary.READS:
+                                raise
+                            reconnected = True
+                            attempt += 1
+                            session = self._reconnect(call)
                 except _Unsent as exc:
                     raise self._lost(exc, "", done, number if batch else 0) from None
                 except self.extension.Lost as exc:
                     raise self._lost(exc, action, done, number if batch else 0) from None
                 except self.extension.Unavailable as exc:
-                    # The browser refused before the step reached a page (Safari's scripting is off).
-                    error = self._unavailable(exc)
+                    # The browser refused before the step reached a page (Safari's scripting is off,
+                    # or reconnecting after a dropped connection failed).
+                    error = self._unavailable(exc, sent=bool(done))
                     if batch:
                         error = type(error)(f"step {number} ({action}): {error} Steps done: "
                                             f"{', '.join(done) or 'none'}.")
-                    error.sent = bool(done)
+                        error.sent = bool(done)
                     raise error from None
                 except errors.CallError as exc:
                     if not batch:
@@ -225,16 +285,29 @@ class UserBrowser(Provider):
         try:
             return self.extension.connect(call.conversation, self.name)
         except self.extension.Unavailable as exc:
-            raise self._unavailable(exc) from None
+            raise self._unavailable(exc, sent=False) from None
+
+    def _reconnect(self, call: Call):
+        """Drop this conversation's broken connection and open a fresh one; sends nothing."""
+        call.check()
+        self.extension.close_session(call.conversation, self.name)
+        return self.extension.connect(call.conversation, self.name)
 
     @staticmethod
-    def _unavailable(exc) -> errors.CallError:
+    def _unavailable(exc, *, sent: bool = False) -> errors.CallError:
         """A browser that could not be reached: what the user turns on, what this computer lacks, or neither."""
+        stage = str(getattr(exc, "stage", "") or "")
         if getattr(exc, "permission", ""):
-            return errors.PermissionMissing(f"{exc}. {exc.permission} Nothing was sent.")
+            error: errors.CallError = errors.PermissionMissing(f"{exc}. {exc.permission} Nothing was sent.")
+            _trace_fail("permission", code=error.code, sent=sent, stage=stage)
+            return error
         if exc.missing:
-            return errors.DependencyMissing(f"{exc}. {exc.missing}")
-        return errors.MachineUnreachable(f"{exc}. Nothing was sent.")
+            error = errors.DependencyMissing(f"{exc}. {exc.missing}")
+            _trace_fail("connect", code=error.code, sent=sent, stage=stage)
+            return error
+        error = errors.MachineUnreachable(f"{exc}. Nothing was sent.")
+        _trace_fail("connect", code=error.code, sent=sent, stage=stage)
+        return error
 
     def _lost(self, exc: Exception, action: str, done: list[str], number: int) -> errors.CallError:
         """A broken connection: nothing sent when the step only reads or had not acted yet (``action`` empty)."""
@@ -243,9 +316,11 @@ class UserBrowser(Provider):
         if not action or action in vocabulary.READS:
             error: errors.CallError = errors.MachineUnreachable(f"{where}{exc}. Nothing was sent.{progress}")
             error.sent = bool(done)
-            return error
-        return errors.OutcomeUnknown(f"{where}{exc}. {action} may or may not have taken effect: read the state "
-                                     f"before deciding, and do not repeat it.{progress}")
+        else:
+            error = errors.OutcomeUnknown(f"{where}{exc}. {action} may or may not have taken effect: read the state "
+                                          f"before deciding, and do not repeat it.{progress}")
+        _trace_fail("lost", code=error.code, sent=error.sent)
+        return error
 
     # -- one step -------------------------------------------------------------
 
@@ -424,7 +499,7 @@ class UserBrowser(Provider):
             raise errors.ElementGone(said)
         if code in ("unsupported_action", "unsupported_option"):
             raise errors.NotSupported(said)
-        if code == "permission_missing":
+        if code in ("permission_missing", "file_read_denied"):
             raise errors.PermissionMissing(said)
         if code in _BAD:
             raise errors.BadArgument(said)
@@ -432,9 +507,16 @@ class UserBrowser(Provider):
     # -- permission -----------------------------------------------------------
 
     def approval(self, subject: dict, steps: Steps) -> Approval | None:
-        """The user's own browser holds their sign-ins: one grant covers what is done in it."""
+        """The user's own browser holds their sign-ins: one grant covers browsing, while each local file
+        upload requires one-shot confirmation (``rule=None``)."""
         if any(action == "upload_file" for action, _ in steps):
-            return Approval(f"computer_use uploads a local file to a website in your {self.label}", self.target)
+            uploads = [str(step.get("path") or "").strip() for action, step in steps if action == "upload_file"]
+            named = ", ".join(path for path in uploads if path)
+            what = f"local file {named!r}" if named else "a local file"
+            return Approval(
+                f"computer_use uploads {what} to a website in your {self.label}; "
+                "this can transmit file contents immediately."
+            )
         return Approval(f"computer_use controls your {self.label}", self.target)
 
     def authority(self, steps: Steps, code: bool) -> str:
@@ -476,6 +558,7 @@ class UserBrowser(Provider):
         agent is running, happens on a thread of its own."""
         key = (call.conversation, self.name)
         with _guard:
+            tabs.mark_closed(call.conversation, self.name, call.agent)
             tabs._current.pop(self._agent(call), None)
             for seen in [seen for seen in tabs._seen if seen[:3] == self._agent(call)]:
                 tabs._seen.pop(seen)
@@ -495,6 +578,7 @@ class UserBrowser(Provider):
                     return
                 tabs._users.pop(key, None)
                 tabs._tables.pop(key, None)
+                tabs.clear_closed(*key)
             try:
                 self.extension.close_session(*key)
             except Exception:

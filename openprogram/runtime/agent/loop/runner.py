@@ -854,6 +854,7 @@ async def _run_loop_with_recovery(
                     ev_stream.push(AgentEventMessageStart(message=notice))
                     ev_stream.push(AgentEventMessageEnd(message=notice))
                     new_messages.append(notice)
+                    ev_stream.push(AgentEventTurnEnd(message=notice, tool_results=[]))
                     ev_stream.push(AgentEventAgentEnd(messages=new_messages))
                     ev_stream.end(new_messages)
                     return

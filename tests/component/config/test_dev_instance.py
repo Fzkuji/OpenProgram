@@ -32,7 +32,7 @@ def world(tmp_path, monkeypatch):
     runs, checked_out = [], []
     monkeypatch.setattr(instances, "_managed_worktree",
                         lambda repo, path, rev: checked_out.append((path, rev)) or path)
-    monkeypatch.setattr(instances, "_run", lambda script, cwd: runs.append((script.name, cwd)))
+    monkeypatch.setattr(instances, "_run", lambda script, cwd, on_line=None: runs.append((script.name, cwd)))
 
     def serve(sha):
         target = instances.dev_runtime_dir()
@@ -56,6 +56,45 @@ def test_deploy_takes_a_named_commit_and_refuses_an_unknown_one(world):
     with pytest.raises(instances.InstanceError, match="unknown ref"):
         instances.deploy_dev("no-such-ref")
     assert len(runs) == 1
+
+
+def test_each_deploy_check_can_be_switched_and_stays_so(world):
+    assert instances.deploy_checks() == {"performance": True, "docs": True, "uncommitted": True}
+    assert instances.set_deploy_check("performance", False)["performance"] is False
+    assert instances.deploy_checks() == {"performance": False, "docs": True, "uncommitted": True}
+    assert not any(instances.set_deploy_check("all", False).values())
+    assert all(instances.set_deploy_check("all", True).values())
+    with pytest.raises(instances.InstanceError, match="unknown check"):
+        instances.set_deploy_check("speed", False)
+
+
+def test_the_deploy_script_reads_every_switch(world, tmp_path):
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[3] / "scripts/local-instances/refresh-dev-instance.sh").read_text()
+    asked = script[script.index("check_off() {"):script.index("}\n", script.index("check_off() {")) + 2]
+    state = instances.dev_state_dir()
+
+    def is_off(name):
+        return subprocess.run(["bash", "-euc", f'state_dir="$1"; stamp() {{ :; }}\n{asked}check_off {name}', "_", str(state)]).returncode == 0
+
+    for name in instances.DEPLOY_CHECKS:
+        assert f"check_off {name};" in script
+        assert not is_off(name)
+    instances.set_deploy_check("performance", False)
+    assert is_off("performance") and not is_off("docs")
+
+
+def test_the_command_names_the_checks_there_are(world, capsys):
+    from openprogram.interfaces.cli.commands.updates.dev import _cmd_dev
+    from openprogram.interfaces.cli.parser import build_parser
+
+    parser = build_parser()
+    for name in (*instances.DEPLOY_CHECKS, "all"):
+        assert parser.parse_args(["dev", "checks", name, "off"]).check == name
+    assert _cmd_dev(parser.parse_args(["dev", "checks", "performance", "off"])) == 0
+    assert capsys.readouterr().out.startswith("performance  off")
+    assert instances.deploy_checks()["performance"] is False
 
 
 def test_status_lists_the_dev_commits_not_deployed_yet(world):

@@ -66,6 +66,25 @@ LISTS: dict[str, str] = {"list_apps": "apps", "list_windows": "windows", "list_t
 # Actions that only read: one that failed applied nothing.
 READS = frozenset({"get_state", "find", "zoom", "wait", "read_console_messages", "read_network_requests", *LISTS})
 
+# Explicit positional forms accepted in code mode: canonical action -> {arity: argument names}.
+# Never inferred from parameter order: click(100, 200) is coordinates (x, y), not (element, x).
+POSITIONAL: dict[str, dict[int, tuple[str, ...]]] = {
+    "click": {1: ("element",), 2: ("x", "y")},
+    "hover": {1: ("element",), 2: ("x", "y")},
+    "type_text": {1: ("text",)},
+    "paste": {1: ("text",)},
+    "find": {1: ("text",)},
+    "press_key": {1: ("key",)},
+    "set_value": {2: ("element", "value")},
+    "scroll": {1: ("direction",)},
+    "navigate": {1: ("url",)},
+    "create_tab": {1: ("url",)},
+    "evaluate": {1: ("script",)},
+    "close_tab": {1: ("tab",)},
+    "menu": {1: ("menu_path",)},
+    "open_file": {1: ("path",)},
+}
+
 
 @dataclass(frozen=True)
 class Family:
@@ -431,6 +450,46 @@ def _unknown(surface: Surface, action: str) -> errors.CallError:
                                 f"Actions here: {', '.join(surface.actions())}.")
 
 
+def resolve_positional(surface: Surface, action: str, arguments: dict) -> dict:
+    """Expand ``_positional`` arguments via the explicit positional table, or raise BadArgument."""
+    if "_positional" not in arguments:
+        return dict(arguments)
+    step = dict(arguments)
+    raw = step.pop("_positional")
+    name, _ = canonical(surface.family, str(action or "").strip())
+    if name not in surface.actions():
+        raise _unknown(surface, name)
+    if not isinstance(raw, (list, tuple)):
+        raise errors.BadArgument(f"{name} positional arguments must be a sequence; it is {surface.signature(name)}.")
+    if not raw:
+        return step
+    if name == "wait":
+        if len(raw) != 1:
+            raise errors.BadArgument(f"{name} takes 1 positional argument (seconds or text), not {len(raw)}; "
+                                     f"it is {surface.signature(name)}.")
+        value = raw[0]
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            names: tuple[str, ...] = ("seconds",)
+        elif isinstance(value, str):
+            names = ("text",)
+        else:
+            raise errors.BadArgument(f"{name} positional argument must be seconds (number) or text (string); "
+                                     f"it is {surface.signature(name)}.")
+    else:
+        forms = POSITIONAL.get(name)
+        names = forms.get(len(raw)) if forms else None
+        if names is None:
+            noun = "argument" if len(raw) == 1 else "arguments"
+            raise errors.BadArgument(f"{name} does not take {len(raw)} positional {noun}; "
+                                     f"it is {surface.signature(name)}.")
+    for arg_name, value in zip(names, raw):
+        if arg_name in step:
+            raise errors.BadArgument(f"{name} got multiple values for argument {arg_name!r}; "
+                                     f"it is {surface.signature(name)}.")
+        step[arg_name] = value
+    return step
+
+
 def check_step(surface: Surface, action: str, step: dict) -> tuple[str, dict]:
     """One step in our names, or the coded error that says what is wrong with it."""
     name, implied = canonical(surface.family, str(action or "").strip())
@@ -499,5 +558,5 @@ def check(surface: Surface, steps: list[tuple[str, dict]], shared: dict, *,
     return checked, shared
 
 
-__all__ = ["CORE", "FAMILIES", "Family", "LISTS", "READS", "Surface", "canonical", "carried", "check", "check_step",
-           "counterpart"]
+__all__ = ["CORE", "FAMILIES", "Family", "LISTS", "POSITIONAL", "READS", "Surface", "canonical", "carried", "check",
+           "check_step", "counterpart", "resolve_positional"]

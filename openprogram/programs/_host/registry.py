@@ -141,18 +141,29 @@ def load_builtin_application(name: str) -> "ProgramContext":
     with _contexts_lock:
         loaded = owner in _contexts
     ctx = program_context(owner, name, root)
-    if os.path.isfile(os.path.join(root, "__init__.py")):
-        module = importlib.import_module(f"openprogram.programs.applications.{name}")
-        if getattr(module, "PROGRAM_ENTRIES", None):
-            ctx.tools_from(module)
-        setup = getattr(module, "setup", None)
-        if callable(setup) and not loaded:
-            call_setup(setup, ctx)
-    if os.path.isfile(os.path.join(root, "application.json")) and "ui" not in ctx.contributions:
-        from openprogram.programs._host.ui import catalog, loader
-        if catalog.manifest(Path(root))["id"] != name:
-            raise ValueError(f"application.json of {name} must have the id {name!r}")
-        loader.mount(ctx, Path(root))
+    try:
+        if os.path.isfile(os.path.join(root, "__init__.py")):
+            module = importlib.import_module(f"openprogram.programs.applications.{name}")
+            if getattr(module, "PROGRAM_ENTRIES", None):
+                ctx.tools_from(module)
+            setup = getattr(module, "setup", None)
+            if callable(setup) and not loaded:
+                call_setup(setup, ctx)
+        if os.path.isfile(os.path.join(root, "application.json")) and "ui" not in ctx.contributions:
+            from openprogram.programs._host.ui import catalog, loader
+            if catalog.manifest(Path(root))["id"] != name:
+                raise ValueError(f"application.json of {name} must have the id {name!r}")
+            loader.mount(ctx, Path(root))
+    except BaseException:
+        if not loaded:
+            with _contexts_lock:
+                if _contexts.get(owner) is ctx:
+                    _contexts.pop(owner, None)
+            try:
+                ctx.dispose()
+            except Exception:
+                logger.debug("cleanup of failed builtin application %s raised", name, exc_info=True)
+        raise
     return ctx
 
 
@@ -259,7 +270,8 @@ def load_program_modules(programs_dir: str | None = None) -> None:
     _load_owner_programs(programs_dir)
 
 
-_owner_programs_lock = threading.Lock()
+_owner_programs_lock = threading.RLock()
+_owner_programs_loading_thread: int | None = None
 
 
 def _defer_owner_programs() -> None:
@@ -269,15 +281,22 @@ def _defer_owner_programs() -> None:
 
 def ensure_owner_programs() -> None:
     """Load the owner's Programs that a script's run left out, unless inside one now."""
+    global _owner_programs_loading_thread
     from openprogram.state.standalone import is_standalone_run
     if is_standalone_run():
+        return
+    if _owner_programs_loading_thread == threading.get_ident():
         return
     from openprogram.programs._host import runtime
     with _owner_programs_lock:
         if not runtime.before_lookup_pending(ensure_owner_programs):
             return
-        runtime.before_lookup(None)
-        _load_owner_programs(None)
+        _owner_programs_loading_thread = threading.get_ident()
+        try:
+            _load_owner_programs(None)
+        finally:
+            runtime.before_lookup(None)
+            _owner_programs_loading_thread = None
 
 
 def _load_owner_programs(programs_dir: str | None) -> None:

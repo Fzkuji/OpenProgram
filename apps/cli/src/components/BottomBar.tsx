@@ -158,7 +158,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   }
 
   if (showSession) {
-    const sessionLabel = compact(conversationId ?? 'disconnected', 18) ?? 'disconnected';
+    const sessionLabel = compact(conversationId ?? 'new chat', 18) ?? 'new chat';
     const dotColor = sessionStatus === 'active' ? colors.success : colors.muted;
     candidates.push({
       key: 'session',

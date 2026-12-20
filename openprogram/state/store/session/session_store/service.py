@@ -450,29 +450,52 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         a merge: the pointer is a side-channel reference, not part of
         the conv chain, so dropping it doesn't orphan anything.
         """
-        pair = self._open(session_id)
-        if pair is None:
+        if not node_id:
             return False
-        session_log, idx = pair
-        if node_id not in idx.nodes_by_id:
-            return False
-        with idx._lock:
-            _removed = idx.nodes_by_id.pop(node_id, None)
-            idx.nodes_by_seq = [n for n in idx.nodes_by_seq if n.id != node_id]
-            if _removed is not None:
-                idx._taken_seqs.discard(_removed.seq)
-            for parent, kids in list(idx.children_by_predecessor.items()):
-                if node_id in kids:
-                    kids.remove(node_id)
-                    if not kids:
-                        del idx.children_by_predecessor[parent]
-            for parent, kids in list(idx.children_by_caller.items()):
-                if node_id in kids:
-                    kids.remove(node_id)
-                    if not kids:
-                        del idx.children_by_caller[parent]
-        session_log.delete_nodes([node_id])
-        self.delete_branch_name(session_id, node_id)
+        with self._session_lock(session_id):
+            pair = self._open(session_id)
+            if pair is None:
+                return False
+            session_log, idx = pair
+            old_path = session_log.path
+            with self._head_file_lock(session_log):
+                if session_log.path != old_path:
+                    fingerprint = session_log.stat_fingerprint()
+                    idx.rebuild(
+                        session_log.list_history(),
+                        session_log.read_meta(),
+                        shared._node_conv_predecessor,
+                        shared._node_caller,
+                    )
+                    session_log.mark_synced(fingerprint)
+                    session_log.release_fold_cache()
+                self._absorb_foreign_writes(session_log, idx)
+                with idx._persist_lock:
+                    with idx._lock:
+                        if node_id not in idx.nodes_by_id:
+                            return False
+                        _removed = idx.nodes_by_id.pop(node_id, None)
+                        idx.nodes_by_seq = [n for n in idx.nodes_by_seq if n.id != node_id]
+                        if _removed is not None:
+                            idx._taken_seqs.discard(_removed.seq)
+                        for parent, kids in list(idx.children_by_predecessor.items()):
+                            if node_id in kids:
+                                kids.remove(node_id)
+                                if not kids:
+                                    del idx.children_by_predecessor[parent]
+                        for parent, kids in list(idx.children_by_caller.items()):
+                            if node_id in kids:
+                                kids.remove(node_id)
+                                if not kids:
+                                    del idx.children_by_caller[parent]
+                    session_log.delete_nodes([node_id])
+                    session_log.mark_synced(session_log.stat_fingerprint())
+                meta = session_log.read_meta()
+                branches = dict(meta.get("branches") or {})
+                if branches.pop(node_id, None) is not None:
+                    meta["branches"] = branches
+                    self._store_meta(session_log, idx, meta)
+        self._mark_search_dirty(session_id)
         return True
 
 

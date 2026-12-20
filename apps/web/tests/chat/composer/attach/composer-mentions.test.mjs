@@ -45,9 +45,9 @@ test('an @ hands a window shown in a tab to the agent by its window id', () => {
   assert.deepEqual(found.map((item) => item.windowId), [4242]);
   assert.deepEqual(matchWindows(tabs, 'budget').map((item) => item.tabId), ['w1']);
   assert.deepEqual(matchWindows(tabs, 'src/app'), []);
-  assert.equal(mentionInsert(found[0]), 'Excel window "Budget.xlsx" (target "app", app "Excel", window_id 4242) ');
+  assert.equal(mentionInsert(found[0]), 'Excel window "Budget.xlsx" (type="window", app="Excel", title="4242") ');
   assert.equal(mentionKey(found[0]), 'window:4242');
-  assert.equal(mentionInsert({ kind: 'window', tabId: 'x', app: 'Notes', title: 'Notes', windowId: 7 }), 'Notes window (target "app", app "Notes", window_id 7) ');
+  assert.equal(mentionInsert({ kind: 'window', tabId: 'x', app: 'Notes', title: 'Notes', windowId: 7 }), 'Notes window (type="window", app="Notes", title="7") ');
 });
 
 test('files sent to a conversation wait until its composer takes them', () => {

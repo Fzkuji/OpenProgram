@@ -19,6 +19,12 @@ from typing import Any
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.rbac import (
+    require_owner_route,
+    require_route_scope,
+)
+from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
 from .credential_secrets import (
     check_request_body,
     is_declared_credential_name,
@@ -28,9 +34,23 @@ from .credential_secrets import (
 _log = logging.getLogger(__name__)
 
 
+def _require_owner(request: Request | None) -> JSONResponse | None:
+    if request is None:
+        return None
+    _, auth_err = require_owner_route(request, "system:reload")
+    return auth_err
+
+
+def _require_catalog_read(request: Request | None) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    if request is None:
+        return None, None
+    actor, _bound, auth_err = require_route_scope(request, "chat:read")
+    return actor, auth_err
+
+
 def register(app):
     @app.get("/api/search-providers/list")
-    def api_search_providers_list():
+    def api_search_providers_list(request: Request = None):
         """Web-search backend catalog (Tavily / Exa / DuckDuckGo).
         Mirrors /api/providers/list shape so the settings UI can reuse
         the same row-and-key-field components.
@@ -46,6 +66,9 @@ def register(app):
         fall back to a synthesised display name + empty metadata so the
         UI can still render the row.
         """
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.interfaces.server import server as _s
         from openprogram.programs.tools.web.web_search.registry import registry as _wsr
         from openprogram.programs.tools.web.web_search import catalog as _wsc
@@ -80,12 +103,15 @@ def register(app):
         return JSONResponse(content={"providers": out, "default": default})
 
     @app.get("/api/search-providers/default")
-    def api_search_providers_default():
+    def api_search_providers_default(request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.state.user.preferences import read_search_default_provider
         return JSONResponse(content={"provider": read_search_default_provider()})
 
     @app.post("/api/search-providers/{provider_id}/test")
-    async def api_test_search_provider(provider_id: str, body: Any = Body(default=None)):
+    async def api_test_search_provider(provider_id: str, body: Any = Body(default=None), request: Request = None):
         """Run a tiny live query against the named search backend.
 
         Mirrors /api/providers/{name}/test (the LLM provider connectivity
@@ -94,6 +120,9 @@ def register(app):
         zero-result-friendly query ("openprogram health check") and asks
         for 1 result to minimise API quota burn.
         """
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         # Probes the STORED search key; the body carries nothing.
         if body is not None:
             error = check_request_body(body, allowed=set())
@@ -147,7 +176,10 @@ def register(app):
             })
 
     @app.post("/api/search-providers/default")
-    def api_set_search_providers_default(body: Any = Body(default=None)):
+    def api_set_search_providers_default(body: Any = Body(default=None), request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(body, allowed={"provider"}, required={"provider"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -172,7 +204,10 @@ def register(app):
         return JSONResponse(content={"ok": True, "provider": name})
 
     @app.get("/api/providers/list")
-    def api_providers_list():
+    def api_providers_list(request: Request = None):
+        _, auth_err = _require_catalog_read(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models import listing as _mc
         try:
             providers = _mc.list_providers()
@@ -186,7 +221,7 @@ def register(app):
         return JSONResponse(content={"providers": providers})
 
     @app.post("/api/providers/custom")
-    def api_create_custom_provider(body: Any = Body(default=None)):
+    def api_create_custom_provider(body: Any = Body(default=None), request: Request = None):
         """Create a config-only custom provider (OpenAI-compatible endpoint we
         don't ship). Body: {label, base_url, id?}. ``id`` is optional — when
         omitted it's derived by slugifying ``label`` with collisions auto-
@@ -194,6 +229,9 @@ def register(app):
         (kebab-case slug, no collision with an existing provider id or alias).
         The key for the new provider is added afterwards through the credentials
         endpoints, so no credential is accepted here."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(
             body, allowed={"id", "label", "base_url", "local"}, required={"base_url"}
         )
@@ -213,9 +251,12 @@ def register(app):
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
     @app.delete("/api/providers/custom/{name}")
-    def api_delete_custom_provider(name: str):
+    def api_delete_custom_provider(name: str, request: Request = None):
         """Delete a custom provider (refuses non-custom). Leaves any stored
         AuthStore credential on disk."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.providers.settings import storage as provider_storage
         res = provider_storage.delete_custom_provider(name)
         if res.get("ok"):
@@ -224,9 +265,12 @@ def register(app):
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
     @app.post("/api/providers/{name}/models")
-    def api_add_manual_model(name: str, body: Any = Body(default=None)):
+    def api_add_manual_model(name: str, body: Any = Body(default=None), request: Request = None):
         """Add a manually-typed model id (enabled) for a provider whose /models
         list is unavailable. Writes a minimal spec row (source=manual)."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(body, allowed={"id", "name", "context_window", "max_tokens"}, required={"id"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -242,7 +286,10 @@ def register(app):
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
     @app.get("/api/providers/{name}/models")
-    def api_provider_models(name: str):
+    def api_provider_models(name: str, request: Request = None):
+        _, auth_err = _require_catalog_read(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models import listing as _mc
         return JSONResponse(content={
             "provider": name,
@@ -300,7 +347,10 @@ def register(app):
         emit_ws_frame({"type": "agent_settings_changed", "data": {}})
 
     @app.post("/api/providers/{name}/toggle")
-    def api_toggle_provider(name: str, body: Any = Body(default=None)):
+    def api_toggle_provider(name: str, body: Any = Body(default=None), request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(body, allowed={"enabled"}, required={"enabled"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -316,7 +366,10 @@ def register(app):
         return JSONResponse(content=res)
 
     @app.post("/api/providers/{name}/models/{model_id:path}/toggle")
-    def api_toggle_model(name: str, model_id: str, body: Any = Body(default=None)):
+    def api_toggle_model(name: str, model_id: str, body: Any = Body(default=None), request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(body, allowed={"enabled"}, required={"enabled"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -334,6 +387,9 @@ def register(app):
     @app.get("/api/config/key/{env_var}")
     def api_get_api_key(env_var: str, request: Request):
         """Return only presence and the stable mask of a declared credential."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         if "reveal" in request.query_params:
             return JSONResponse(
                 status_code=404,
@@ -353,33 +409,45 @@ def register(app):
         )
 
     @app.get("/api/models/enabled")
-    def api_enabled_models(probe: str = ""):
+    def api_enabled_models(probe: str = "", request: Request = None):
         """The picker's models and, per provider, what it shows beside them:
         configured or not, the state and its fix, the limit closest to
         running out and a balance (models/listing/provider_views.py). Stored
         values only; no provider is asked. A local server's loopback probe
         is reused for 30 s, except with ``?probe=local``, which the picker
         sends as it opens so a server started or stopped since shows so."""
+        actor, auth_err = _require_catalog_read(request)
+        if auth_err is not None:
+            return auth_err
+        allow_local_probe = probe == "local" and (
+            actor is None or actor.get("speaker_kind") not in SCOPED_SPEAKER_KINDS
+        )
         from openprogram.models import listing as _mc
         from openprogram.models.listing.provider_views import picker_states
         models = _mc.list_enabled_models()
         try:
-            states = picker_states([m["provider"] for m in models], probe_local=probe == "local")
+            states = picker_states([m["provider"] for m in models], probe_local=allow_local_probe)
         except Exception:
             _log.warning("model picker provider states failed", exc_info=True)
             states = {}
         return JSONResponse(content={"models": models, "providers": states})
 
     @app.get("/api/providers/{name}/config")
-    def api_provider_config(name: str):
+    def api_provider_config(name: str, request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.providers.settings import storage as provider_storage
         return JSONResponse(content=provider_storage.get_provider_config(name))
 
     @app.post("/api/providers/{name}/config")
-    async def api_set_provider_config(name: str, body: Any = Body(default=None)):
+    async def api_set_provider_config(name: str, body: Any = Body(default=None), request: Request = None):
         """Non-secret provider settings (base_url, label, …). Credentials go
         through the credentials endpoints, never here — a key-shaped field would
         land in provider config, which has no rotation or masking contract."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(
             body, allowed={"base_url", "use_responses_api", "server_autostart", "server_command"})
         if error is not None:
@@ -401,7 +469,10 @@ def register(app):
         return JSONResponse(content=result, status_code=400 if "error" in result else 200)
 
     @app.post("/api/providers/{name}/fetch-models")
-    def api_fetch_models(name: str):
+    def api_fetch_models(name: str, request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models import listing as _mc
         return JSONResponse(content=_mc.fetch_models_remote(name))
 
@@ -410,10 +481,13 @@ def register(app):
     # `def` (not `async def`) so FastAPI runs them in its threadpool instead of
     # blocking the event loop for the ~1s probe.
     @app.post("/api/providers/{name}/test")
-    def api_test_provider(name: str, body: Any = Body(default=None)):
+    def api_test_provider(name: str, body: Any = Body(default=None), request: Request = None):
         """Probe the provider's STORED credential. A key in the body would be
         an un-stored secret probed over the wire, so the body carries only an
         optional model id."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         if body is None:
             body = {}
         error = check_request_body(body, allowed={"model"})
@@ -428,10 +502,13 @@ def register(app):
         return JSONResponse(content=_mc.test_provider(name, model=model))
 
     @app.get("/api/providers/{name}/probes")
-    def api_provider_probes(name: str, days: float = 7.0):
+    def api_provider_probes(name: str, days: float = 7.0, request: Request = None):
         """The requests OpenProgram sent this provider on its own behalf
         (tests, credential checks, failed model lists), newest first. They
         are never usage; see models/usage/probe_log.py."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         import time
         from openprogram.models.usage.ledger import default_ledger
         if not 0 < days <= 30:
@@ -460,9 +537,12 @@ def register(app):
     _quota_store.set_listener(_push_quota)
 
     @app.get("/api/providers/status")
-    async def api_providers_status():
+    async def api_providers_status(request: Request = None):
         """Stored values now; quota endpoints older than ten minutes are read
         in the background and arrive as ``provider_quota`` frames."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.listing import provider_status
         from openprogram.models.usage.quota_fetchers import refresh as read_quota
         try:
@@ -475,9 +555,12 @@ def register(app):
         return JSONResponse(content=payload)
 
     @app.post("/api/providers/status/refresh")
-    def api_providers_status_refresh(body: Any = Body(default=None)):
+    def api_providers_status_refresh(body: Any = Body(default=None), request: Request = None):
         """Read every connected provider's login and quota endpoint now
         (Refresh), then answer with the status. Body: optional ``{"providers": [ids]}``."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         if body is None:
             body = {}
         error = check_request_body(body, allowed={"providers"})
@@ -496,28 +579,37 @@ def register(app):
         return JSONResponse(content=provider_status.build_status(providers=rows))
 
     @app.get("/api/providers/detected")
-    def api_providers_detected():
+    def api_providers_detected(request: Request = None):
         """What Add provider and the empty state offer first: imported keys
         (variable name and masked tail only), local servers
         listening, and the popular providers (models/listing/detected.py)."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.listing.detected import detected
         return JSONResponse(content=detected())
 
     @app.get("/api/providers/fallback")
-    def api_providers_fallback(provider: str, model: str, context_tokens: int = 0):
+    def api_providers_fallback(provider: str, model: str, context_tokens: int = 0, request: Request = None):
         """The model the quota-exhausted reply card offers in place of
         ``provider``/``model``: the same model on another healthy provider,
         else the most used healthy model with the same capabilities whose
         window holds ``context_tokens``. Nothing is switched here."""
+        _, auth_err = _require_catalog_read(request)
+        if auth_err is not None:
+            return auth_err
         if not provider or not model or context_tokens < 0:
             return JSONResponse(content={"error": "provider and model are required"}, status_code=400)
         from openprogram.models.listing.provider_views import fallback_for
         return JSONResponse(content=fallback_for(provider, model, context_tokens=context_tokens))
 
     @app.post("/api/providers/{name}/refresh")
-    def api_provider_refresh(name: str):
+    def api_provider_refresh(name: str, request: Request = None):
         """Read one provider's login, quota and health again now (its Refresh
         button) and answer with its status. 404 when the provider is not connected."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.listing import provider_status
         rows = [row for row in provider_status.connected_providers() if row["id"] == name]
         if not rows:
@@ -526,9 +618,12 @@ def register(app):
         return JSONResponse(content=provider_status.build_status(providers=rows)["providers"][0])
 
     @app.get("/api/providers/{name}/usage")
-    def api_provider_usage(name: str, days: int = 30, group: str = "day"):
+    def api_provider_usage(name: str, days: int = 30, group: str = "day", request: Request = None):
         """One provider's spend by day and/or model over 1-90 days, with its
         quota samples (``group`` is ``day``, ``model`` or ``day,model``)."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.listing.provider_views import provider_usage
         try:
             return JSONResponse(content=provider_usage(name, days=days, group=group))
@@ -536,11 +631,14 @@ def register(app):
             return JSONResponse(content={"error": str(exc)}, status_code=400)
 
     @app.post("/api/providers/{name}/validate")
-    def api_validate_provider(name: str, body: Any = Body(default=None)):
+    def api_validate_provider(name: str, body: Any = Body(default=None), request: Request = None):
         # Unified credential validator — model-independent unless {model} given.
         # Returns the rich CredentialResult shape (status / kind / via / detail);
         # /test stays as the legacy-shaped alias the React component reads.
         # Validates the STORED credential; a key in the body is refused.
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         if body is None:
             body = {}
         error = check_request_body(body, allowed={"model"})
@@ -569,12 +667,18 @@ def register(app):
         return JSONResponse(content=payload)
 
     @app.delete("/api/providers/{name}/models/{model_id:path}")
-    def api_delete_custom_model(name: str, model_id: str):
+    def api_delete_custom_model(name: str, model_id: str, request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.providers.settings import storage as provider_storage
         return JSONResponse(content=provider_storage.remove_custom_model(name, model_id))
 
     @app.get("/api/providers/{name}/configure")
-    def get_provider_configure(name: str):
+    def get_provider_configure(name: str, request: Request = None):
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.providers.settings import configuration as _cfg
         entry = _cfg.get_provider(name)
         if entry is None:
@@ -591,11 +695,14 @@ def register(app):
         })
 
     @app.post("/api/providers/{name}/configure/step/{step_id}")
-    async def run_configure_step(name: str, step_id: str, body: Any = Body(default=None)):
+    async def run_configure_step(name: str, step_id: str, body: Any = Body(default=None), request: Request = None):
         """Run one configuration step. Steps declare their own ``input_key``,
         so the field set is open — but a credential-shaped field is refused:
         the context is echoed back in the response, which would put a secret
         on a read path."""
+        auth_err = _require_owner(request)
+        if auth_err is not None:
+            return auth_err
         from .credential_secrets import has_credential_field
         if body is None:
             body = {}

@@ -100,7 +100,10 @@ useSessionStore.subscribe((s) => {
   const running = Boolean(key && s.runningTasks[key]);
   if (runActiveShown?.key === key && runActiveShown.running === running) return;
   runActiveShown = { key, running };
+  runtimeState.isRunning = running;
+  if (!running) runtimeState.isPaused = false;
   setRunActive(running);
+  refreshStatusSource();
 });
 
 /* ===== chat_ack / chat_response / status ========================= */
@@ -541,7 +544,7 @@ interface SessionRow {
   /** Lifecycle status for the sidebar's leading dot (Claude-Code-style):
    *  "needs_input" → amber, "done" → completed, "failed" → the last turn
    *  failed; "done"/"failed" pair with `unread` for the blue/red dot. */
-  status?: "needs_input" | "done" | "failed" | "idle" | null;
+  status?: "needs_input" | "done" | "failed" | "running" | "idle" | null;
   /** Finished result not yet opened → blue dot. */
   unread?: boolean;
   /** Project NAME this conversation belongs to (home-folder name for
@@ -620,6 +623,7 @@ function mergeSessionRow(convs: Record<string, ReturnType<typeof runtimeState.co
       peer: c.peer || null,
       peer_display: c.peer_display || null,
       source: c.source || null,
+      origin: c.origin || null,
       agent_id: c.agent_id || null,
       preview: c.preview || null,
       pinned: !!c.pinned,
@@ -641,23 +645,29 @@ function mergeSessionRow(convs: Record<string, ReturnType<typeof runtimeState.co
   // The agent it runs in changes with its Harness chip: always current.
   existing.harness = c.harness || null;
   existing.model = c.model || null;
-  if ("peer" in c) existing.peer = c.peer || null;
-  if ("peer_display" in c) existing.peer_display = c.peer_display || null;
-  if ("source" in c) existing.source = c.source || null;
-  if ("preview" in c) existing.preview = c.preview || null;
+  if (c.peer !== undefined) existing.peer = c.peer || null;
+  if (c.peer_display !== undefined) existing.peer_display = c.peer_display || null;
+  if (c.source !== undefined) existing.source = c.source || null;
+  if (c.origin !== undefined) existing.origin = c.origin || null;
+  if (c.preview !== undefined) existing.preview = c.preview || null;
   // Conversation-management flags are authoritative from the
   // server on every list — always overwrite (unlike title/preview
   // which we only backfill) so a pin/archive/group change made in
   // another tab propagates here on the next list.
-  if ("pinned" in c) existing.pinned = !!c.pinned;
-  if ("archived" in c) existing.archived = !!c.archived;
-  if ("group" in c) existing.group = c.group || "";
-  if ("status" in c) existing.status = c.status || undefined;
-  if ("unread" in c) existing.unread = !!c.unread && !unreadOnScreen(c.id);
-  if ("sort_at" in c) existing.sort_at = c.sort_at || 0;
-  if ("sort_since" in c) existing.sort_since = c.sort_since || 0;
-  if ("project" in c) existing.project = c.project || "";
-  if ("machine_id" in c) existing.machine_id = c.machine_id || null;
+  if (c.pinned !== undefined) existing.pinned = !!c.pinned;
+  if (c.archived !== undefined) existing.archived = !!c.archived;
+  if (c.group !== undefined) existing.group = c.group || "";
+  if (c.status !== undefined) {
+    existing.status = c.status || undefined;
+  } else if (useSessionStore.getState().runningTasks[c.id]) {
+    // Preserve live status across cold-cache / partial hydration when a turn runs.
+    existing.status = existing.status || undefined;
+  }
+  if (c.unread !== undefined) existing.unread = !!c.unread && !unreadOnScreen(c.id);
+  if (c.sort_at !== undefined) existing.sort_at = c.sort_at || 0;
+  if (c.sort_since !== undefined) existing.sort_since = c.sort_since || 0;
+  if (c.project !== undefined) existing.project = c.project || "";
+  if (c.machine_id !== undefined) existing.machine_id = c.machine_id || null;
   if (c.agent_id) existing.agent_id = c.agent_id;
   if (c.created_at != null && existing.created_at == null) {
     existing.created_at = c.created_at;
@@ -813,6 +823,34 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
   }
 }
 
+function reconcileSessionStatusWithRunningTask(
+  sessionId: string,
+  status: SessionRow["status"] | undefined,
+): void {
+  if (!sessionId || !status) return;
+  const store = useSessionStore.getState();
+  const hasTask = Boolean(store.runningTasks[sessionId]);
+  if (status === "running" && !hasTask) {
+    queueMicrotask(() => {
+      if (useSessionStore.getState().runningTasks[sessionId]) return;
+      const sock = getSocket();
+      if (sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ action: "get_run_state", session_id: sessionId }));
+      }
+    });
+    return;
+  }
+  if ((status === "done" || status === "failed" || status === "idle") && hasTask) {
+    queueMicrotask(() => {
+      const current = useSessionStore.getState().runningTasks[sessionId];
+      if (!current || hasPendingFirstAck(sessionId) || hasPendingUserText(sessionId)) return;
+      const sock = getSocket();
+      if (sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ action: "get_run_state", session_id: sessionId }));
+      }
+    });
+  }
+}
 /** Patch (or insert when full summary is provided) a single conversation
  *  from a ``session_updated`` frame so activity bumps and edits reflect
  *  immediately without a full re-list. */
@@ -880,34 +918,35 @@ export function handleSessionUpdated(
     runtimeState.conversations[data.id] = created as never;
     mirrorUpsertConv(created);
     keepListForNextStart();
+    if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
     return;
   }
 
   const wasArchived = !!existing.archived;
   if (typeof data.title === "string") existing.title = data.title;
-  if ("pinned" in data) existing.pinned = !!data.pinned;
-  if ("archived" in data) existing.archived = !!data.archived;
-  if ("group" in data) existing.group = data.group || "";
-  if ("status" in data) existing.status = data.status || undefined;
-  if ("unread" in data) existing.unread = !!data.unread && !unreadOnScreen(data.id);
-  if ("sort_at" in data) existing.sort_at = data.sort_at || 0;
-  if ("sort_since" in data) existing.sort_since = data.sort_since || 0;
+  if (data.pinned !== undefined) existing.pinned = !!data.pinned;
+  if (data.archived !== undefined) existing.archived = !!data.archived;
+  if (data.group !== undefined) existing.group = data.group || "";
+  if (data.status !== undefined) existing.status = data.status || undefined;
+  if (data.unread !== undefined) existing.unread = !!data.unread && !unreadOnScreen(data.id);
+  if (data.sort_at !== undefined) existing.sort_at = data.sort_at || 0;
+  if (data.sort_since !== undefined) existing.sort_since = data.sort_since || 0;
   if (typeof data.agent_id === "string") existing.agent_id = data.agent_id;
   if (data.created_at != null && (!existing.created_at || existing.created_at === 0)) {
     existing.created_at = data.created_at;
   }
   if (data.updated_at != null) existing.updated_at = data.updated_at;
-  if ("project" in data) existing.project = data.project || "";
-  if ("machine_id" in data) existing.machine_id = data.machine_id || null;
-  if ("harness" in data) existing.harness = data.harness || null;
-  if ("model" in data) existing.model = data.model || null;
-  if ("channel" in data) existing.channel = data.channel || null;
-  if ("account_id" in data) existing.account_id = data.account_id || null;
-  if ("peer" in data) existing.peer = data.peer || null;
-  if ("peer_display" in data) existing.peer_display = data.peer_display || null;
-  if ("source" in data) existing.source = data.source || null;
-  if ("origin" in data) existing.origin = data.origin || null;
-  if ("preview" in data) existing.preview = data.preview || null;
+  if (data.project !== undefined) existing.project = data.project || "";
+  if (data.machine_id !== undefined) existing.machine_id = data.machine_id || null;
+  if (data.harness !== undefined) existing.harness = data.harness || null;
+  if (data.model !== undefined) existing.model = data.model || null;
+  if (data.channel !== undefined) existing.channel = data.channel || null;
+  if (data.account_id !== undefined) existing.account_id = data.account_id || null;
+  if (data.peer !== undefined) existing.peer = data.peer || null;
+  if (data.peer_display !== undefined) existing.peer_display = data.peer_display || null;
+  if (data.source !== undefined) existing.source = data.source || null;
+  if (data.origin !== undefined) existing.origin = data.origin || null;
+  if (data.preview !== undefined) existing.preview = data.preview || null;
 
   if ("archived" in data && !!data.archived !== wasArchived) {
     const store = useSessionStore.getState();
@@ -916,6 +955,7 @@ export function handleSessionUpdated(
   }
   mirrorUpsertConv(existing as Record<string, unknown>);
   keepListForNextStart();
+  if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
 }
 
 export function handleSessionsBatchUpdated(
@@ -1014,15 +1054,28 @@ export function restoreForegroundExecutionTask(value: unknown, execution?: unkno
   if (!onSelectedBranch(task)) return;
   const sid = task.session_id;
   const eid = task.execution_id;
-  if (!sid || !eid || !task.msg_id || typeof task.status_version !== "number") return;
-  const current = useSessionStore.getState().runningTasks[sid];
+  if (!sid || !eid || typeof task.status_version !== "number") return;
+  const msgId = typeof task.msg_id === "string" && task.msg_id ? task.msg_id : eid;
+  const store = useSessionStore.getState();
+  const current = store.runningTasks[sid];
   // A task restored before its ack carries the reply id as a stand-in;
-  // the same turn's canonical execution replaces it.
-  if (current?.execution_id && current.execution_id !== eid && current.msg_id !== task.msg_id) return;
+  // the same turn's canonical execution replaces it. A finished turn's
+  // stale execution id also yields immediately when the next turn on this
+  // branch enters `running`.
+  const priorOrder = current?.execution_id ? store.executionUpdateOrders[current.execution_id] : undefined;
+  const priorActive = Boolean(current?.execution_id && !priorOrder?.terminal);
+  if (
+    priorActive &&
+    current!.execution_id !== eid &&
+    current!.msg_id !== msgId &&
+    canonical?.status !== "running"
+  ) {
+    return;
+  }
   if (Object.values(runtimeState._optimisticCancels).some(
     (cancel) => cancel.sessionId === sid && cancel.task.execution_id === eid,
   )) return;
-  handleRunningTask(task);
+  handleRunningTask({ ...task, msg_id: msgId });
 }
 
 export function handleRunningTask(rt: unknown): void {
@@ -1063,31 +1116,32 @@ export function handleRunningTask(rt: unknown): void {
     return;
   }
 
-  // 1) Flip the composer's send/stop button immediately — but only
-  //    if this event targets the currently-active session. Without
-  //    this guard, a background session starting a turn would also
-  //    flip the composer for whatever other session the user is
-  //    looking at right now.
-  if (!sid || sid === runtimeState.currentSessionId) {
-    setRunning(true);
+  // 1) Remember the slot before flipping legacy setRunning(true) so
+  //    setRunning(true) never writes a transient id-less placeholder over
+  //    a known execution_id.
+  if (sid && (mid || executionId)) {
+    store.setRunningTaskFor(sid, {
+      session_id: sid,
+      msg_id: mid || "",
+      reply_id: replyId || undefined,
+      func_name: t.func_name,
+      started_at: t.started_at,
+      execution_id: executionId,
+      status_version: statusVersion,
+      // What the branch's operation is (a reply, /compact, a rewind ...) and
+      // the id a Stop of an operation with no execution names.
+      ...(t.op_kind ? { op_kind: t.op_kind } : {}),
+      ...(t.op_id ? { op_id: t.op_id } : {}),
+      ...(priorTask?.msg_id === mid && priorTask?.phase ? { phase: priorTask.phase } : {}),
+    });
   }
 
-  // 2) Remember the slot. Which row runs is the server's: its status arrives on the row.
-  if (!sid || !mid) return;
-  store.setRunningTaskFor(sid, {
-    session_id: sid,
-    msg_id: mid,
-    reply_id: replyId || undefined,
-    func_name: t.func_name,
-    started_at: t.started_at,
-    execution_id: executionId,
-    status_version: statusVersion,
-    // What the branch's operation is (a reply, /compact, a rewind ...) and
-    // the id a Stop of an operation with no execution names.
-    ...(t.op_kind ? { op_kind: t.op_kind } : {}),
-    ...(t.op_id ? { op_id: t.op_id } : {}),
-    ...(priorTask?.msg_id === mid && priorTask?.phase ? { phase: priorTask.phase } : {}),
-  });
+  // 2) Flip the composer's send/stop button immediately — but only
+  //    if this event targets the currently-active session.
+  const activeKey = store.activeChatKey ?? store.currentSessionId ?? runtimeState.currentSessionId;
+  if (!sid || sid === runtimeState.currentSessionId || sid === activeKey) {
+    setRunning(true);
+  }
 }
 
 export function handleRunningTaskClear(
@@ -1511,8 +1565,9 @@ function handleContextStats(data: ContextStatsData, sid: string | null): void {
       writeContextBreakdownCache(sid, headId, data.breakdown);
     }
     // Occupancy just moved (turn done / graph change). Keep the panel
-    // snapshot in lockstep — cache hit is not a reason to skip.
-    warmContextBreakdown(sid, headId);
+    // snapshot in lockstep: read again unless the whole of it came along,
+    // since counting a long conversation again takes seconds.
+    if (data.breakdown?.tools == null) warmContextBreakdown(sid, headId);
   }
 
   const targetsActive = sid !== null && sid === runtimeState.currentSessionId;

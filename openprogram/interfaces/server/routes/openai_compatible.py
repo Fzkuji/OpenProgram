@@ -967,6 +967,7 @@ def _start(
                 run.session_id, agent_id, text, name="openai-compatible-turn",
                 reason_code="api_turn_activation_failed", on_done=run.on_done, msg_id=run.msg_id,
                 source=SOURCE, authority=authority, unattended=True, on_event=run.on_event,
+                notify_on_pause=True,
                 **extra_kwargs,
             )
     except RunSlotBusy as exc:

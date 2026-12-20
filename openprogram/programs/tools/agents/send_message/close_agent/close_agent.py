@@ -31,6 +31,22 @@ _DESCRIPTION = (
 )
 
 
+def _session_meta(db, session_id: str | None) -> dict | None:
+    if not session_id:
+        return None
+    getter = getattr(db, "get_session_meta", None)
+    if callable(getter):
+        meta = getter(session_id)
+        if meta is not None:
+            return meta
+    lister = getattr(db, "listed_session", None)
+    if callable(lister):
+        listed = lister(session_id)
+        if listed is not None:
+            return listed
+    return db.get_session(session_id)
+
+
 def _cancel_session_work(session_id: str) -> int:
     """Cancel any running executions in ``session_id``; returns cancelled count."""
     from openprogram.runtime.execution.run_control.cancellation import (
@@ -38,6 +54,109 @@ def _cancel_session_work(session_id: str) -> int:
     )
     results = cancel_session_executions(session_id) or []
     return len(results)
+
+
+def _cancel_branch_jobs(
+    session_id: str,
+    tip: str,
+    *,
+    reason: str = "",
+) -> tuple[int, str | None]:
+    """Cancel ONLY non-terminal jobs (and queued inbox entries) targeting ``session_id:tip``.
+
+    Returns ``(stopped_count, denied_error_or_None)``. Never touches foreground
+    work or jobs running on other branches of ``session_id``.
+    """
+    from openprogram.programs.tools.agents.agent._ownership import check_job_ownership
+    from openprogram.runtime.conversation.peer_agents import inbox
+    from openprogram.runtime.conversation.peer_agents.addressing import (
+        _normalize_existing_target,
+    )
+    from openprogram.runtime.jobs import get_runner, notices
+    from openprogram.runtime.jobs.store import list_jobs
+    from openprogram.runtime.jobs.types import branch_nodes, is_terminal
+
+    runner = get_runner()
+    matched_jobs = []
+    for j in list_jobs(session_id) or []:
+        if is_terminal(j.status):
+            continue
+        nodes = branch_nodes(j)
+        on_tip = tip in nodes
+        if not on_tip:
+            for cand in (j.target_branch_head_id, j.parent_msg_id, j.head_id):
+                if cand:
+                    st, norm = _normalize_existing_target(session_id, cand)
+                    if st == "ok" and norm == tip:
+                        on_tip = True
+                        break
+        if on_tip:
+            matched_jobs.append(j)
+
+    for j in matched_jobs:
+        denied = check_job_ownership(j.id, "close_agent")
+        if denied:
+            return 0, denied
+
+    stopped_count = 0
+    for j in matched_jobs:
+        runner._cancel_cascade(  # noqa: SLF001
+            j.id,
+            reason=(reason or "stopped by close_agent"),
+            root_reason_code="cancel.parent",
+        )
+        try:
+            inbox.discard_job(session_id, j.id)
+        except Exception:
+            _log.debug("inbox discard skipped for stopped branch job %s", j.id, exc_info=True)
+        try:
+            notices.consume(runner.get_job(j.id) or j)
+        except Exception:
+            _log.debug("notice consume skipped for stopped branch job %s", j.id, exc_info=True)
+        stopped_count += 1
+    return stopped_count, None
+
+
+def _caller_active_branch_heads(db, cur: str) -> set[str]:
+    """Node IDs representing the caller's own currently active branch."""
+    if not cur:
+        return set()
+    heads: set[str] = set()
+    try:
+        from openprogram.runtime.jobs.runner import _current_job_id
+        cur_job_id = _current_job_id.get()
+    except Exception:
+        cur_job_id = None
+    try:
+        from openprogram.state.store import _current_turn_id
+        cur_turn = _current_turn_id.get()
+    except Exception:
+        cur_turn = None
+    if cur_turn:
+        heads.add(str(cur_turn))
+        try:
+            from openprogram.runtime.conversation.peer_agents.addressing import (
+                _normalize_existing_target,
+            )
+            st, norm = _normalize_existing_target(cur, str(cur_turn))
+            if st == "ok" and isinstance(norm, str):
+                heads.add(norm)
+        except Exception:
+            _log.debug("failed normalizing active turn %s for %s", cur_turn, cur, exc_info=True)
+    if cur_job_id is None:
+        meta = _session_meta(db, cur) or {}
+        if meta.get("head_id"):
+            heads.add(str(meta["head_id"]))
+    else:
+        try:
+            from openprogram.runtime.jobs import get_runner
+            from openprogram.runtime.jobs.types import branch_nodes
+            cur_job = get_runner().get_job(cur_job_id)
+            if cur_job is not None:
+                heads.update(branch_nodes(cur_job))
+        except Exception:
+            _log.debug("failed loading active job nodes for %s", cur_job_id, exc_info=True)
+    return heads
 
 
 def _broadcast_session_update(session_id: str, row: dict | None = None) -> None:
@@ -53,11 +172,15 @@ def _broadcast_session_update(session_id: str, row: dict | None = None) -> None:
 
 def _resolve_whole_session(ident: str, cur: str) -> dict | None:
     """Return the session row if ``ident`` names a whole session rather than a branch."""
-    if ":" in ident:
-        return None
     from openprogram.runtime.context.session_database import default_db
     db = default_db()
-    direct = db.get_session(ident)
+    if ":" in ident:
+        prefix, _, rest = ident.partition(":")
+        # Only treat `:` as `SID:HEAD` when the prefix is an actual existing session;
+        # otherwise `ident` may be a session title containing `:`.
+        if prefix.strip() and rest.strip() and _session_meta(db, prefix.strip()) is not None:
+            return None
+    direct = _session_meta(db, ident)
     if direct is not None:
         return direct
     from openprogram.runtime.conversation.peer_agents.addressing import (
@@ -71,6 +194,19 @@ def _resolve_whole_session(ident: str, cur: str) -> dict | None:
     try:
         return resolve_conversation(cur or "", ident)
     except (AddressRefused, Exception):  # noqa: BLE001
+        # Also allow matching an already-archived non-trial session by exact title
+        # so close_agent reports idempotent "already archived" cleanly.
+        try:
+            rows = db.list_sessions(limit=500, include_archived=True) or []
+            matches = [
+                r for r in rows
+                if not r.get("agent_trial")
+                and str(r.get("title") or "").strip().casefold() == ident.casefold()
+            ]
+            if len(matches) == 1:
+                return _session_meta(db, str(matches[0]["id"])) or matches[0]
+        except Exception:
+            _log.debug("archived title fallback failed for %r", ident, exc_info=True)
         return None
 
 
@@ -108,7 +244,7 @@ def _close_whole_session(session_row: dict, *, cur: str, stop_only: bool) -> str
         )
     else:
         db.set_archived(target_sid, True)
-        _broadcast_session_update(target_sid, db.get_session(target_sid))
+        _broadcast_session_update(target_sid, _session_meta(db, target_sid))
         done = (
             f"stopped {stopped_count} execution(s) and archived session"
             if stopped_count else "archived session"
@@ -124,11 +260,13 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
     from openprogram.programs.tools.agents.send_message.archive_agent.archive_agent import (
         _archive_agent_impl,
     )
+    from openprogram.runtime.context.session_database import default_db
     ident = (target or "").strip()
     if not ident:
         return ("[close_agent error] `target` is required — an execution_id or an "
                 "address from list_agents.")
     cur = current_session_id() or ""
+    db = default_db()
     from openprogram.runtime.jobs import get_runner
     from openprogram.runtime.jobs.types import is_terminal
     runner = get_runner()
@@ -144,14 +282,22 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
         if status != "ok":
             return f"[close_agent error] {payload}"
         target_sid, tip = payload  # type: ignore[misc]
+        if cur and target_sid == cur and tip in _caller_active_branch_heads(db, cur):
+            return (
+                "[close_agent error] cannot close or archive your own active "
+                "branch — pass a child branch address, execution_id, or another "
+                "session instead."
+            )
+        sess = _session_meta(db, target_sid) or {}
+        is_side_branch = bool(sess.get("head_id") and tip != sess.get("head_id"))
         if stop_only:
-            if cur and target_sid == cur:
-                return (
-                    "[close_agent error] stop_only on your own session requires "
-                    "an execution_id."
-                )
             try:
-                stopped_count = _cancel_session_work(target_sid)
+                if target_sid == cur or is_side_branch:
+                    stopped_count, denied = _cancel_branch_jobs(target_sid, str(tip), reason=reason)
+                    if denied:
+                        return denied
+                else:
+                    stopped_count = _cancel_session_work(target_sid)
             except Exception as exc:  # noqa: BLE001
                 return f"[close_agent error] {type(exc).__name__}: {exc}"
             state = (
@@ -160,16 +306,19 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
             )
             return f"[close_agent] {target_sid}:{tip}: {state}."
         stopped = ""
-        if cur and target_sid != cur:
-            from openprogram.runtime.context.session_database import default_db
-            sess = default_db().get_session(target_sid) or {}
-            if not sess.get("head_id") or sess.get("head_id") == tip:
-                try:
-                    if _cancel_session_work(target_sid):
-                        stopped = "stopped and "
-                except Exception:
-                    _log.debug("cross-session cancel before archive failed for %s", target_sid, exc_info=True)
-        out = _archive_agent_impl(ident, reason)
+        try:
+            if target_sid == cur or is_side_branch:
+                branch_stopped, denied = _cancel_branch_jobs(target_sid, str(tip), reason=reason)
+                if denied:
+                    return denied
+                if branch_stopped:
+                    stopped = "stopped and "
+            elif not sess.get("head_id") or sess.get("head_id") == tip:
+                if _cancel_session_work(target_sid):
+                    stopped = "stopped and "
+        except Exception:
+            _log.debug("cancel before archive failed for %s:%s", target_sid, tip, exc_info=True)
+        out = _archive_agent_impl(f"{target_sid}:{tip}", reason)
         if stopped and out.startswith("[archive_agent] archived "):
             out = out.replace("[archive_agent] archived ", "[close_agent] stopped and archived ", 1)
         return out.replace("[archive_agent", "[close_agent", 1)
@@ -178,6 +327,13 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
     denied = check_job_ownership(job.id, "close_agent")
     if denied:
         return denied
+    from openprogram.runtime.jobs.runner.shared import _turn_head_id
+    job_tip = job.head_id or _turn_head_id(getattr(runner, "_execution_store", None), job.id, None)
+    if cur and job.parent_session_id == cur and job_tip and job_tip in _caller_active_branch_heads(db, cur):
+        return (
+            "[close_agent error] cannot close or archive your own active "
+            "branch — pass a child branch address or another session instead."
+        )
     stopped = ""
     if not is_terminal(job.status):
         try:
@@ -201,11 +357,7 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
         return (f"[close_agent] {job.label or job.id}: {state} (kept open). Its history stays "
                 f"readable with read_conversation(\"{job.id}\").")
     archived = ""
-    # A job stopped mid-turn has no head_id yet (it is filled when the turn
-    # lands), but its branch already ends at the reply admission named for
-    # it: archive that tip, or the stopped agent stays in list_agents.
-    from openprogram.runtime.jobs.runner.shared import _turn_head_id
-    tip = job.head_id or _turn_head_id(getattr(runner, "_execution_store", None), job.id, None)
+    tip = job.head_id or job_tip
     if tip:
         out = _archive_agent_impl(f"{job.parent_session_id}:{tip}", reason)
         if not out.startswith("[archive_agent error]"):

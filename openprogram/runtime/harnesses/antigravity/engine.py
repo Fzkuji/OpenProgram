@@ -189,9 +189,13 @@ class AntigravityTurn:
                 return candidate
         return None
 
+    @staticmethod
+    def _is_agy_home(path: Path) -> bool:
+        return path.name in ("antigravity-cli", "antigravity-acp")
+
     def _home(self) -> Path:
         imported_home = self._imported_home()
-        if imported_home is not None:
+        if imported_home is not None and self._is_agy_home(imported_home) == (self.via == AGY):
             return imported_home
         return agy.home() if self.via == AGY else client.home()
 
@@ -253,7 +257,7 @@ class AntigravityTurn:
             record = next((r for r in records.values() if isinstance(r, dict) and r.get("thread_id") == cid), {})
             imported_home = self._imported_home()
             via = record.get("via") or (AGY if (
-                (imported_home is not None and (imported_home.name in ("antigravity-cli", "antigravity-acp")))
+                (imported_home is not None and self._is_agy_home(imported_home))
                 or ((agy.home() / "brain" / cid).is_dir() and not (client.home() / "brain" / cid).is_dir())
             ) else APP)
             if via == AGY and binary is None and client.installed():

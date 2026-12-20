@@ -57,6 +57,8 @@ import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { ThinkingStatus } from "../execution/thinking-status";
 import { isEmptyStreamingAssistant, operationStatusText } from "@/lib/chat/run/run-operation";
 import { UserBubble } from "./user-bubble";
+import * as agentEventRowModule from "../cards/agent-event-row";
+import * as agentNoticesModule from "@/lib/chat/transcript/agent-notices";
 import { PendingSteers } from "./pending-steers";
 import { CitationSources } from "./web-sources";
 import { isProviderSearch } from "@/lib/chat/transcript/web-sources";
@@ -70,7 +72,37 @@ const QuotaErrorCard = lazy(() => import("./quota-reply-card").then((m) => ({ de
 
 function SteeringInput({block, sessionId, viewKey}: {block: AssistantBlock; sessionId?: string; viewKey?: string}) {
   const user = useSessionStore(selectRow(viewKey, block.message_id));
-  const message: ChatMsg = user ?? {id:block.message_id!,role:"user",rowKind:"user",content:block.text ?? "",steering:true,status:"done",timestamp:block.timestamp};
+  const rawText = user?.content ?? block.text ?? "";
+  const parseReceipt = "readReceipt" in agentNoticesModule ? agentNoticesModule.readReceipt : undefined;
+  const AgentSteerRow = "ReceivedMessageRow" in agentEventRowModule ? agentEventRowModule.ReceivedMessageRow : undefined;
+  const receipt = parseReceipt ? parseReceipt(rawText) : null;
+  const isAgentSteer =
+    user?.origin === "agent_delivery" ||
+    (block as { origin?: string }).origin === "agent_delivery" ||
+    receipt !== null;
+  const message: ChatMsg = user ?? {
+    id: block.message_id || `steer:${block.id || block.index || 0}`,
+    role: "user",
+    rowKind: isAgentSteer ? "received_message" : "user",
+    origin: isAgentSteer ? "agent_delivery" : "person",
+    content: rawText,
+    steering: true,
+    status: "done",
+    timestamp: block.timestamp,
+  };
+  if (isAgentSteer && AgentSteerRow) {
+    const effectiveReceipt: agentNoticesModule.Receipt = receipt ?? {
+      kind: "message",
+      from: "",
+      address: "",
+      body: rawText,
+    };
+    return (
+      <div className="steering-input steering-agent-input">
+        <AgentSteerRow msg={message} receipt={effectiveReceipt} steered sessionIdOverride={sessionId} />
+      </div>
+    );
+  }
   return <div className="steering-input"><UserBubble msg={message} sessionIdOverride={sessionId}/></div>;
 }
 

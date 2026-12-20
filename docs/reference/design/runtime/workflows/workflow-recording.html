@@ -31,9 +31,9 @@
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Element</th><td>Role, title, description, placeholder, value, identifier, plus up to two ancestor labels, each cut to 160 characters. Roles named as computer use names them (<code translate="no">text field</code>, <code translate="no">button</code>).</td></tr>
-<tr><th scope="row">Screenshots</th><td>Display under the pointer, excluding OpenProgram's windows; JPEG, longer side at most 1440 px; a ring at a click. At most 60; later steps have none.</td></tr>
+<tr><th scope="row">Screenshots</th><td>Display under the pointer, excluding windows of OpenProgram, password managers, Keychain Access, system credential prompts, and applications listed in <code translate="no">computer_use.refused_apps</code>; applications are re-enumerated on every capture and the screenshot is skipped (keeping the event) if enumeration fails. JPEG, longer side at most 1440 px; a ring at a click. At most 60; later steps have none.</td></tr>
 <tr><th scope="row">Narration</th><td>The bar records, cuts at pauses and transcribes with the engine in Settings → Voice. Audio is never stored.</td></tr>
-<tr><th scope="row">Privacy</th><td>Secure fields: <code translate="no">type</code> with <code translate="no">secure: true</code> and no text. Events in OpenProgram, password managers, Keychain Access and system credential prompts are dropped. Recordings stay on the computer.</td></tr>
+<tr><th scope="row">Privacy</th><td>Secure fields: <code translate="no">type</code> with <code translate="no">secure: true</code> and no text. Event dropping and screenshot exclusion share the same rule (<code translate="no">protected_bundles.hidden_from_capture</code>): OpenProgram, password managers, Keychain Access, system credential prompts, and <code translate="no">computer_use.refused_apps</code> (read once when capture starts; setting changes take effect on the next recording). Limitation: password-manager browser extension popups belong to the browser's windows and cannot be excluded per application. Recordings stay on the computer.</td></tr>
 <tr><th scope="row">Limits</th><td>One at a time, ten minutes; at the limit it stops as if <strong>Done</strong> was pressed</td></tr>
 </tbody>
 </table>

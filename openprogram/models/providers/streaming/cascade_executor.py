@@ -45,6 +45,66 @@ class CascadeVerification:
     checks: dict[str, Any] = field(default_factory=dict)
 
 
+def _extract_valid_tool_calls(
+    tool_calls: Sequence[Any] | None = None,
+    payload: Any = None,
+) -> list[dict[str, Any]]:
+    """Extract structurally valid tool-call blocks from explicit ``tool_calls`` or ``payload``."""
+    candidates: list[Any] = []
+    if tool_calls:
+        candidates.extend(tool_calls)
+    if payload is not None:
+        content = payload.get("content") if isinstance(payload, Mapping) else getattr(payload, "content", None)
+        if isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
+            candidates.extend(content)
+        raw_tcs = payload.get("tool_calls") if isinstance(payload, Mapping) else getattr(payload, "tool_calls", None)
+        if isinstance(raw_tcs, Sequence) and not isinstance(raw_tcs, (str, bytes)):
+            candidates.extend(raw_tcs)
+
+    valid: list[dict[str, Any]] = []
+    seen_ids: set[tuple[str, str]] = set()
+    for item in candidates:
+        if item is None:
+            continue
+        if isinstance(item, Mapping):
+            btype = item.get("type")
+            fn = item.get("function") if isinstance(item.get("function"), Mapping) else None
+            if btype not in ("toolCall", "tool_use", "function") and fn is None:
+                continue
+            tc_id = str(item.get("id") or "")
+            name = str((fn.get("name") if fn is not None else item.get("name")) or "").strip()
+            raw_args = fn.get("arguments") if fn is not None else item.get("arguments", item.get("input"))
+        else:
+            btype = getattr(item, "type", None)
+            if btype != "toolCall":
+                continue
+            tc_id = str(getattr(item, "id", "") or "")
+            name = str(getattr(item, "name", "") or "").strip()
+            raw_args = getattr(item, "arguments", None)
+
+        if not name:
+            continue
+        if isinstance(raw_args, str):
+            try:
+                parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+            except ValueError:
+                continue
+            if not isinstance(parsed_args, Mapping):
+                continue
+            args_dict = dict(parsed_args)
+        elif isinstance(raw_args, Mapping):
+            args_dict = dict(raw_args)
+        else:
+            continue
+
+        dedup_key = (tc_id, name) if tc_id else (f"idx_{len(valid)}", name)
+        if dedup_key in seen_ids:
+            continue
+        seen_ids.add(dedup_key)
+        valid.append({"id": tc_id, "name": name, "arguments": args_dict})
+    return valid
+
+
 def verify_draft_response(
     draft_text: str,
     *,
@@ -54,11 +114,22 @@ def verify_draft_response(
     required_json_keys: Sequence[str] = (),
     threshold: float = 0.65,
     verifier_fn: Callable[[str, dict[str, Any]], float | tuple[float, str]] | None = None,
+    tool_calls: Sequence[Any] | None = None,
+    stop_reason: str | None = None,
+    payload: Any = None,
 ) -> CascadeVerification:
     """Evaluate draft output quality using zero-cost deterministic structural & confidence checks."""
     text = str(draft_text or "").strip()
+    eff_stop_reason = stop_reason or (
+        payload.get("stop_reason") if isinstance(payload, Mapping) else getattr(payload, "stop_reason", None)
+    )
+    valid_tool_calls = _extract_valid_tool_calls(tool_calls, payload)
+    is_tool_use = bool(valid_tool_calls) and eff_stop_reason not in ("error", "aborted")
     checks: dict[str, Any] = {"ok": bool(ok), "char_len": len(text)}
-    if not ok or not text:
+    if valid_tool_calls or eff_stop_reason == "toolUse":
+        checks["tool_call_count"] = len(valid_tool_calls)
+        checks["has_valid_tool_calls"] = is_tool_use
+    if not ok or (not text and not is_tool_use):
         return CascadeVerification(
             passed=False,
             confidence=0.0,
@@ -69,7 +140,7 @@ def verify_draft_response(
     confidence = 0.90
     reasons: list[str] = []
 
-    if expect_json:
+    if expect_json and not is_tool_use:
         try:
             parsed = _extract_json_candidate(text)
             if required_json_keys:
@@ -90,25 +161,26 @@ def verify_draft_response(
                 checks=checks,
             )
 
-    if _HEDGING_RE.search(text[:2000]):
-        confidence = min(confidence, 0.35)
-        reasons.append("low_confidence_hedging")
-        checks["hedging_detected"] = True
+    if not is_tool_use:
+        if _HEDGING_RE.search(text[:2000]):
+            confidence = min(confidence, 0.35)
+            reasons.append("low_confidence_hedging")
+            checks["hedging_detected"] = True
 
-    if complexity.signals.get("code_density", 0.0) >= 0.35:
-        fence_count = text.count("```")
-        if fence_count % 2 != 0:
-            confidence = min(confidence, 0.25)
-            reasons.append("incomplete_code_output")
-            checks["unbalanced_code_fences"] = True
+        if complexity.signals.get("code_density", 0.0) >= 0.35:
+            fence_count = text.count("```")
+            if fence_count % 2 != 0:
+                confidence = min(confidence, 0.25)
+                reasons.append("incomplete_code_output")
+                checks["unbalanced_code_fences"] = True
 
-    if complexity.score >= 0.60 and len(text) < 80:
-        confidence = min(confidence, 0.40)
-        reasons.append("under_elaborated_complex_prompt")
-        checks["short_complex_answer"] = True
+        if complexity.score >= 0.60 and len(text) < 80:
+            confidence = min(confidence, 0.40)
+            reasons.append("under_elaborated_complex_prompt")
+            checks["short_complex_answer"] = True
 
     if verifier_fn is not None:
-        v_res = verifier_fn(text, {"complexity": complexity, "checks": checks})
+        v_res = verifier_fn(text, {"complexity": complexity, "checks": checks, "tool_calls": valid_tool_calls})
         if isinstance(v_res, tuple):
             v_conf, v_reason = float(v_res[0]), str(v_res[1] or "custom_verifier")
         else:
@@ -218,6 +290,7 @@ class CascadeExecutor:
                 required_json_keys=required_json_keys,
                 threshold=decision.confidence_threshold,
                 verifier_fn=verifier_fn,
+                payload=payload,
             )
             if idx == 0:
                 draft_conf = ver.confidence

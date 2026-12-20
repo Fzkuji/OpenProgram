@@ -8,12 +8,16 @@ const handlers = {};
 const listeners = {};
 const timers = [];
 const sent = [];
-const mainFrame = { processId: 3, routingId: 1 };
-const hostSent = [];
-const contents = {
-  id: 11, mainFrame, getZoomFactor: () => 1.25,
-  send: (channel, value) => (channel === "embedded-window:host-changed" ? hostSent.push(value) : sent.push(channel)),
-};
+  const mainFrame = { processId: 3, routingId: 1 };
+  const hostSent = [];
+  const ignoredMenuShortcuts = [];
+  const contentsEvents = {};
+  const contents = {
+    id: 11, mainFrame, getZoomFactor: () => 1.25,
+    setIgnoreMenuShortcuts: (flag) => ignoredMenuShortcuts.push(flag),
+    on: (name, fn) => { (contentsEvents[name] = contentsEvents[name] || []).push(fn); },
+    send: (channel, value) => (channel === "embedded-window:host-changed" ? hostSent.push(value) : sent.push(channel)),
+  };
 const winEvents = {};
 const handle = Buffer.alloc(8);
 handle.writeBigUInt64LE(0x1234n, 0);
@@ -74,6 +78,19 @@ function make(platform) {
   assert.equal(await handlers["embedded-window:source"](own, -1), null);
   assert.equal(await handlers["embedded-window:source"](own, 42), "window:42:0");
   assert.equal(await handlers["embedded-window:source"](own, 77), null, "a window with no source");
+
+  // Menu shortcut capture: ignores App menu accelerators while focused in an embedded window,
+  // and resets when blurred or when embedded count drops to 0.
+  assert.equal(typeof listeners["embedded-window:shortcuts"], "function");
+  listeners["embedded-window:shortcuts"](foreign, true);
+  assert.deepEqual(ignoredMenuShortcuts, []);
+  listeners["embedded-window:shortcuts"](own, true);
+  assert.deepEqual(ignoredMenuShortcuts, [true]);
+  listeners["embedded-window:shortcuts"](own, false);
+  assert.deepEqual(ignoredMenuShortcuts, [true, false]);
+  listeners["embedded-window:shortcuts"](own, true);
+  listeners["embedded-window:count"](own, 0);
+  assert.equal(ignoredMenuShortcuts.at(-1), false, "dropping all embedded views resets menu shortcuts");
 
   // Closing: held while the page gives its windows back, then closed again.
   let closes = 0;

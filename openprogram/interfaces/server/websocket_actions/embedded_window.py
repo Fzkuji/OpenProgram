@@ -23,10 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from typing import Any
 
 from openprogram.host._platform import changes
+
+_log = logging.getLogger(__name__)
 
 TOPIC = "embedded_windows"
 changes.publish(TOPIC)
@@ -39,6 +42,8 @@ _DEFAULT_HOLDER = "tab"
 # window id -> {holder: places it}; and the windows the embedder has placed.
 _holders: dict[int, dict[str, bool]] = {}
 _placed: set[int] = set()
+# id(ws) -> {(window_id, holder), ...} so disconnecting sockets release their windows.
+_ws_holders: dict[int, set[tuple[int, str]]] = {}
 _lock = threading.RLock()
 # Window events, once the Worker starts following (``start_following``);
 # in the CLI and in tests nothing is followed and no thread starts.
@@ -251,8 +256,13 @@ async def handle_attach(ws, cmd: dict):
         place = cmd.get("place")
         if place is not None and not isinstance(place, bool):
             raise ValueError("place must be true or false")
-        return {"window": attach(e.embedder(), _window_id(cmd), _holder(cmd), place is not False,
-                                 cmd.get("host"), e.parse_host)}
+        window_id = _window_id(cmd)
+        holder = _holder(cmd)
+        window = attach(e.embedder(), window_id, holder, place is not False, cmd.get("host"), e.parse_host)
+        if isinstance(window, dict) and window.get("open") is not False:
+            with _lock:
+                _ws_holders.setdefault(id(ws), set()).add((window_id, holder))
+        return {"window": window}
     await _answer(ws, cmd, work)
 
 
@@ -270,9 +280,45 @@ async def handle_state(ws, cmd: dict):
 
 async def handle_detach(ws, cmd: dict):
     def work(e):
-        detach(e.embedder(), _window_id(cmd), _holder(cmd))
+        window_id = _window_id(cmd)
+        holder = _holder(cmd)
+        with _lock:
+            pairs = _ws_holders.get(id(ws))
+            if pairs is not None:
+                pairs.discard((window_id, holder))
+                if not pairs:
+                    _ws_holders.pop(id(ws), None)
+        detach(e.embedder(), window_id, holder)
         return {}
     await _answer(ws, cmd, work)
+
+
+def release_ws(ws) -> None:
+    """Release every embedded-window holder owned by a disconnecting socket."""
+    with _lock:
+        pairs = list(_ws_holders.pop(id(ws), ()))
+    if not pairs:
+        return
+    try:
+        embedder = _embedding().embedder()
+    except Exception:
+        _log.debug("failed to resolve embedder on socket close", exc_info=True)
+        with _lock:
+            for window_id, holder in pairs:
+                held = _holders.get(window_id)
+                if held is not None:
+                    held.pop(holder, None)
+                    if not any(held.values()):
+                        _placed.discard(window_id)
+                    if not held:
+                        _holders.pop(window_id, None)
+                        _unfollow(window_id)
+        return
+    for window_id, holder in pairs:
+        try:
+            detach(embedder, window_id, holder)
+        except Exception:
+            _log.debug("failed to detach embedded window %s holder %s on socket close", window_id, holder, exc_info=True)
 
 
 async def handle_input(ws, cmd: dict):

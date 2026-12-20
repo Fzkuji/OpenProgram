@@ -363,3 +363,46 @@ def test_a_family_guide_names_only_its_actions_and_their_arguments(family):
         assert action in vocabulary.CORE or action in table.extras, f"{family}.md: {action}"
         unknown = names - set(table.arguments(action)) - set(table.shared)
         assert not unknown, f"{family}.md: {action} names {sorted(unknown)}"
+
+
+# -- positional arguments ----------------------------------------------------------------
+
+@pytest.mark.parametrize("surface, action, positional, expected", [
+    (APP, "click", [3], {"element": 3}),
+    (APP, "hover", [3], {"element": 3}),
+    (APP, "click", [100, 200], {"x": 100, "y": 200}),
+    (APP, "hover", [100, 200], {"x": 100, "y": 200}),
+    (APP, "type_text", ["hello"], {"text": "hello"}),
+    (APP, "paste", ["hello"], {"text": "hello"}),
+    (APP, "find", ["Save"], {"text": "Save"}),
+    (APP, "press_key", ["Return"], {"key": "Return"}),
+    (APP, "set_value", [3, "Ada"], {"element": 3, "value": "Ada"}),
+    (APP, "wait", [1.5], {"seconds": 1.5}),
+    (APP, "wait", ["Saved"], {"text": "Saved"}),
+    (APP, "scroll", ["down"], {"direction": "down"}),
+    (BROWSER, "navigate", ["https://example.com"], {"url": "https://example.com"}),
+    (BROWSER, "create_tab", ["https://example.com"], {"url": "https://example.com"}),
+    (BROWSER, "evaluate", ["document.title"], {"script": "document.title"}),
+    (BROWSER, "close_tab", ["t1"], {"tab": "t1"}),
+    (APP, "menu", ["File > Save"], {"menu_path": "File > Save"}),
+    (APP, "open_file", ["/tmp/a.txt"], {"path": "/tmp/a.txt"}),
+])
+def test_positional_table_resolves_every_supported_form(surface, action, positional, expected):
+    assert vocabulary.resolve_positional(surface, action, {"_positional": positional}) == expected
+
+
+def test_positional_errors_name_signature_and_reject_conflicts():
+    with pytest.raises(errors.BadArgument, match=r"click\("):
+        vocabulary.resolve_positional(APP, "click", {"_positional": [3], "element": 4})
+    with pytest.raises(errors.BadArgument, match=r"click\("):
+        vocabulary.resolve_positional(APP, "click", {"_positional": [1, 2, 3]})
+    with pytest.raises(errors.BadArgument, match=r"set_value\("):
+        vocabulary.resolve_positional(APP, "set_value", {"_positional": [3]})
+    with pytest.raises(errors.BadArgument, match=r"get_state\("):
+        vocabulary.resolve_positional(APP, "get_state", {"_positional": ["tree"]})
+    with pytest.raises(errors.BadArgument, match=r"wait\("):
+        vocabulary.resolve_positional(APP, "wait", {"_positional": [True]})
+    with pytest.raises(errors.BadArgument, match=r"wait\("):
+        vocabulary.resolve_positional(APP, "wait", {"_positional": [1, "Saved"]})
+    with pytest.raises(errors.BadArgument, match=r"click\("):
+        vocabulary.resolve_positional(APP, "click", {"_positional": "not-a-list"})

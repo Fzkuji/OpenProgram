@@ -332,7 +332,10 @@ class BranchesOperations:
                     if meta_update:
                         updated.update(meta_update)
                     self._store_meta(session_log, idx, updated)
-                    if updated.get("agent_id") != durable.get("agent_id"):
+                    if (
+                        updated.get("agent_id") != durable.get("agent_id")
+                        and not self._is_uncreated_draft(session_id, updated, idx=idx)
+                    ):
                         self._update_index_entry(session_id, agent_id=updated.get("agent_id"))
                         self._schedule_index_flush()
                     self._mark_search_dirty(session_id)
@@ -888,68 +891,83 @@ class BranchesOperations:
 
 
     def delete_branch_tail(self, session_id: str, head_msg_id: str) -> int:
-        pair = self._open(session_id)
-        if pair is None:
-            return 0
-        session_log, idx = pair
-        if head_msg_id not in idx.nodes_by_id:
-            return 0
-        # Fork point the doomed subtree hangs off — the head fallback
-        # if the session head turns out to live inside the subtree.
-        root_pred = shared._node_conv_predecessor(idx.nodes_by_id[head_msg_id])
-        to_delete = _subtree(idx, head_msg_id)
-        seen: set[str] = set(to_delete)
+        with self._session_lock(session_id):
+            pair = self._open(session_id)
+            if pair is None:
+                return 0
+            session_log, idx = pair
+            old_path = session_log.path
+            with self._head_file_lock(session_log):
+                if session_log.path != old_path:
+                    fingerprint = session_log.stat_fingerprint()
+                    idx.rebuild(
+                        session_log.list_history(),
+                        session_log.read_meta(),
+                        shared._node_conv_predecessor,
+                        shared._node_caller,
+                    )
+                    session_log.mark_synced(fingerprint)
+                    session_log.release_fold_cache()
+                self._absorb_foreign_writes(session_log, idx)
+                if head_msg_id not in idx.nodes_by_id:
+                    return 0
+                # Fork point the doomed subtree hangs off — the head fallback
+                # if the session head turns out to live inside the subtree.
+                root_pred = shared._node_conv_predecessor(idx.nodes_by_id[head_msg_id])
+                to_delete = _subtree(idx, head_msg_id)
+                seen: set[str] = set(to_delete)
 
-        session_log.delete_nodes(to_delete)
-        # Drop from index. ID set kept so the
-        # rest of the index stays consistent.
-        with idx._lock:
-            for nid in to_delete:
-                node = idx.nodes_by_id.pop(nid, None)
-                if node is None:
-                    continue
-                # Remove from sorted list (linear scan; tiny lists in practice)
-                idx.nodes_by_seq = [n for n in idx.nodes_by_seq if n.id != nid]
-                # Free the seq so append can reuse it (the collision guard
-                # in SessionMemoryIndex.append reads this set).
-                idx._taken_seqs.discard(node.seq)
-                # Detach from children indices
-                for parent, kids in list(idx.children_by_predecessor.items()):
-                    if nid in kids:
-                        kids.remove(nid)
-                        if not kids:
-                            del idx.children_by_predecessor[parent]
-                for parent, kids in list(idx.children_by_caller.items()):
-                    if nid in kids:
-                        kids.remove(nid)
-                        if not kids:
-                            del idx.children_by_caller[parent]
-        # Drop named branches for the deleted heads. A branch record whose
-        # tip was deleted is gone with it: kept, it still listed the
-        # branch, pointed at a missing message, and took a message sent
-        # to it. The selected record stays for the caller to move off (a
-        # checkout before the delete). A head inside the deleted subtree
-        # must not survive the deletion — a dangling head renders the
-        # session empty. Fall back to the fork point the subtree hung off
-        # (None = the tail was the whole session). Callers that pick a
-        # smarter new head (the ws handler moves to another named leaf)
-        # overwrite this. All read and written on disk under the lock.
-        def _apply(meta: dict):
-            branches = dict(meta.get("branches") or {})
-            for nid in to_delete:
-                branches.pop(nid, None)
-            meta["branches"] = branches
-            refs = dict(meta.get("branch_refs") or {})
-            active_id = meta.get("active_branch_id")
-            dropped = [key for key, ref in refs.items()
-                       if key != active_id and isinstance(ref, dict) and ref.get("head_id") in seen]
-            for key in dropped:
-                refs.pop(key)
-            if dropped:
-                meta["branch_refs"] = refs
-            if meta.get("head_id") in seen or idx.head_id in seen:
-                meta["head_id"] = root_pred
-            return True, None
-
-        self._update_meta(session_log, idx, _apply)
+                session_log.delete_nodes(to_delete)
+                # Drop from index. ID set kept so the
+                # rest of the index stays consistent.
+                with idx._lock:
+                    for nid in to_delete:
+                        node = idx.nodes_by_id.pop(nid, None)
+                        if node is None:
+                            continue
+                        # Remove from sorted list (linear scan; tiny lists in practice)
+                        idx.nodes_by_seq = [n for n in idx.nodes_by_seq if n.id != nid]
+                        # Free the seq so append can reuse it (the collision guard
+                        # in SessionMemoryIndex.append reads this set).
+                        idx._taken_seqs.discard(node.seq)
+                        # Detach from children indices
+                        for parent, kids in list(idx.children_by_predecessor.items()):
+                            if nid in kids:
+                                kids.remove(nid)
+                                if not kids:
+                                    del idx.children_by_predecessor[parent]
+                        for parent, kids in list(idx.children_by_caller.items()):
+                            if nid in kids:
+                                kids.remove(nid)
+                                if not kids:
+                                    del idx.children_by_caller[parent]
+                # Drop named branches for the deleted heads. A branch record whose
+                # tip was deleted is gone with it: kept, it still listed the
+                # branch, pointed at a missing message, and took a message sent
+                # to it. The selected record stays for the caller to move off (a
+                # checkout before the delete). A head inside the deleted subtree
+                # must not survive the deletion — a dangling head renders the
+                # session empty. Fall back to the fork point the subtree hung off
+                # (None = the tail was the whole session). Callers that pick a
+                # smarter new head (the ws handler moves to another named leaf)
+                # overwrite this. All read and written on disk under the lock.
+                meta = session_log.read_meta()
+                branches = dict(meta.get("branches") or {})
+                for nid in to_delete:
+                    branches.pop(nid, None)
+                meta["branches"] = branches
+                refs = dict(meta.get("branch_refs") or {})
+                active_id = meta.get("active_branch_id")
+                dropped = [
+                    key for key, ref in refs.items()
+                    if key != active_id and isinstance(ref, dict) and ref.get("head_id") in seen
+                ]
+                for key in dropped:
+                    refs.pop(key)
+                if dropped:
+                    meta["branch_refs"] = refs
+                if meta.get("head_id") in seen or idx.head_id in seen:
+                    meta["head_id"] = root_pred
+                self._store_meta(session_log, idx, meta)
+        self._mark_search_dirty(session_id)
         return len(to_delete)

@@ -1,7 +1,13 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import * as Menu from "@radix-ui/react-dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { MoreHorizontal, Pin } from "lucide-react";
 import { applicationRequest, type ApplicationDefinition } from "@/lib/net/applications";
 import { refreshApplications, useApplicationList } from "@/lib/net/application-list";
@@ -29,6 +35,9 @@ import { ApplicationIcon } from "./application-icon";
 import { useApplicationLauncher } from "./use-application-launcher";
 import { ExportDialog, exportable } from "./export-dialog";
 import { applicationRows, type ApplicationFilter, type ApplicationRow } from "./application-rows";
+import { LIVE_CONTROL_APPLICATION } from "@/lib/live-control/live-control-application";
+import { useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { useLiveControlAvailable } from "@/lib/live-control/use-live-control-bar";
 import styles from "./applications-page.module.css";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -104,7 +113,16 @@ export function ApplicationsPage() {
     () => applicationRequest(`/api/applications/${encodeURIComponent(row.id)}`, "PATCH", patch),
     text("Application settings saved", "应用设置已保存"),
   );
+  const liveControlAvailable = useLiveControlAvailable();
+  function canOpenRow(row: ApplicationRow) {
+    return Boolean(row.definition || row.builtinTab || (row.id === LIVE_CONTROL_APPLICATION && liveControlAvailable));
+  }
   function open(row: ApplicationRow) {
+    if (row.id === LIVE_CONTROL_APPLICATION && liveControlAvailable) {
+      void useLiveControlStore.getState().start();
+      router.push("/chat");
+      return;
+    }
     if (row.definition) void launcher.launch(row.definition);
     else if (row.builtinTab) { useCenterTabs.getState().openBuiltinTab(row.builtinTab); router.push("/chat"); }
   }
@@ -134,7 +152,7 @@ export function ApplicationsPage() {
         { label: text("Install…", "安装…"), onClick: () => openInstall(), primary: true, disabled: busy },
       ]}
     />
-    {(error || launcher.error) && <div role="alert" className={shared.errorBar}>{error || launcher.error}</div>}
+    {error && <div role="alert" className={shared.errorBar}>{error}</div>}
     {notice && <div role="status" className={styles.notice}>{notice}</div>}
     <div className={shared.body}>
       <div className="flex flex-col gap-[24px] w-full">
@@ -166,7 +184,7 @@ export function ApplicationsPage() {
                 {row.description && <p className={styles.description}>{row.description}</p>}
               </div>
               <div className={`${styles.appActions} flex items-center gap-[10px] flex-none`}>
-                {(row.definition || row.builtinTab) && <Button variant="elevated" disabled={busy || !row.enabled} onClick={() => open(row)}>{text("Open", "打开")}</Button>}
+                {canOpenRow(row) && <Button variant="elevated" disabled={busy || !row.enabled} onClick={() => open(row)}>{text("Open", "打开")}</Button>}
                 {canPin && <Button
                   type="button"
                   variant="ghost"
@@ -180,33 +198,33 @@ export function ApplicationsPage() {
                   <Pin size={14} fill={pinned ? "currentColor" : "none"} aria-hidden />
                 </Button>}
                 <Switch checked={row.enabled} disabled={busy} aria-label={text(`Enable ${row.title}`, `启用${row.title}`)} onCheckedChange={checked => update(row, { enabled: checked })} />
-                <Menu.Root>
-                  <Menu.Trigger asChild>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon-xs" aria-label={text(`More for ${row.title}`, `${row.title} 的更多操作`)}><MoreHorizontal aria-hidden /></Button>
-                  </Menu.Trigger>
-                  <Menu.Portal><Menu.Content side="bottom" align="end" sideOffset={4} className={MENU_PANEL + " min-w-[200px]"}>
-                    {canPin && <Menu.Item className={menuItem} onSelect={() => void togglePinnedKey(pinKey)}>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent side="bottom" align="end" sideOffset={4} className={MENU_PANEL + " min-w-[200px]"}>
+                    {canPin && <DropdownMenuItem className={menuItem} onSelect={() => void togglePinnedKey(pinKey)}>
                       <MenuRow label={pinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")} />
-                    </Menu.Item>}
-                    <Menu.Item className={menuItem} onSelect={() => showInAbilities(row)}><MenuRow label={text("Show in Abilities", "在能力中显示")} /></Menu.Item>
-                    {row.definition && <Menu.Item className={menuItem} disabled={busy} onSelect={() => update(row, { hidden: !row.definition?.hidden })}>
+                    </DropdownMenuItem>}
+                    <DropdownMenuItem className={menuItem} onSelect={() => showInAbilities(row)}><MenuRow label={text("Show in Abilities", "在能力中显示")} /></DropdownMenuItem>
+                    {row.definition && <DropdownMenuItem className={menuItem} disabled={busy} onSelect={() => update(row, { hidden: !row.definition?.hidden })}>
                       <MenuRow label={row.definition.hidden ? text("Show in new tab", "在新标签页显示") : text("Hide from new tab", "从新标签页隐藏")} />
-                    </Menu.Item>}
-                    {exportable(row) && <Menu.Item className={menuItem} disabled={busy} onSelect={() => setExporting(row)}>
+                    </DropdownMenuItem>}
+                    {exportable(row) && <DropdownMenuItem className={menuItem} disabled={busy} onSelect={() => setExporting(row)}>
                       <MenuRow label={text("Export as an application of its own…", "导出为独立应用…")} />
-                    </Menu.Item>}
-                    {!row.builtin && row.source && <Menu.Item className={menuItem + " " + ITEM_TWO_LINE} disabled={busy} onSelect={() => { openInstall(row.source); setNotice(text("Review the source, then install to update.", "请审查来源，然后安装以完成更新。")); }}>
+                    </DropdownMenuItem>}
+                    {!row.builtin && row.source && <DropdownMenuItem className={menuItem + " " + ITEM_TWO_LINE} disabled={busy} onSelect={() => { openInstall(row.source); setNotice(text("Review the source, then install to update.", "请审查来源，然后安装以完成更新。")); }}>
                       <span className="min-w-0 flex-1 text-left">
                         <span className={ITEM_TITLE}>{text("Update from source", "从来源更新")}</span>
                         <span className={ITEM_DESC + " break-all"}>{row.source}</span>
                       </span>
-                    </Menu.Item>}
+                    </DropdownMenuItem>}
                     {!row.builtin && <>
-                      <Menu.Separator className={MENU_SEPARATOR} />
-                      <Menu.Item className={dangerItem} disabled={busy} onSelect={() => setUninstalling(row)}><MenuRow danger label={text("Uninstall", "卸载")} /></Menu.Item>
+                      <DropdownMenuSeparator className={MENU_SEPARATOR} />
+                      <DropdownMenuItem className={dangerItem} disabled={busy} onSelect={() => setUninstalling(row)}><MenuRow danger label={text("Uninstall", "卸载")} /></DropdownMenuItem>
                     </>}
-                  </Menu.Content></Menu.Portal>
-                </Menu.Root>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </div>;
             })}

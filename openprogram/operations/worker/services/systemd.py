@@ -415,6 +415,10 @@ def uninstall() -> int:
     return reload_rc
 
 
+def is_installed() -> bool:
+    return _unit_path().is_file()
+
+
 def status() -> int:
     unit_name = _unit_name()
     unit_file = _unit_path()

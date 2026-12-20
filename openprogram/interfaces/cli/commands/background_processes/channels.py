@@ -52,7 +52,8 @@ def _dispatch_accounts_verb(args, parser) -> None:
     if verb == "group-users":
         _dispatch_group_users_verb(args, parser)
         return
-    parser.print_help()
+    parser.print_commands()
+    sys.exit(2)
 
 
 def _dispatch_group_users_verb(args, parser) -> None:
@@ -60,8 +61,8 @@ def _dispatch_group_users_verb(args, parser) -> None:
     from openprogram.interfaces.channels import accounts as _acc
     verb = getattr(args, "group_users_verb", None)
     if verb not in ("list", "add", "remove", "reset"):
-        parser.print_help()
-        return
+        parser.print_commands()
+        sys.exit(2)
     if _acc.get(args.channel, args.id) is None:
         print(f"[error] no account {args.channel}:{args.id}")
         sys.exit(1)
@@ -154,7 +155,8 @@ def _dispatch_access_verb(args, parser) -> None:
         else:
             print(f"{args.user_id} was not on {args.channel}:{args.id}")
         return
-    parser.print_help()
+    parser.print_commands()
+    sys.exit(2)
 
 
 def _login_account(channel: str, account_id: str) -> None:
@@ -229,4 +231,5 @@ def _dispatch_bindings_verb(args, parser) -> None:
         else:
             print(f"No binding {args.binding_id!r}")
         return
-    parser.print_help()
+    parser.print_commands()
+    sys.exit(2)

@@ -104,8 +104,8 @@ class GhRepo:
 
     @property
     def zip_url(self) -> str:
-        # codeload.github.com serves raw zip archives without API rate limits.
-        return f"https://codeload.github.com/{self.owner}/{self.repo}/zip/refs/heads/{self.ref}"
+        # codeload.github.com/OWNER/REPO/zip/REF resolves branches, tags, and commit SHAs.
+        return f"https://codeload.github.com/{self.owner}/{self.repo}/zip/{self.ref}"
 
     @property
     def cache_key(self) -> tuple[str, str, str]:

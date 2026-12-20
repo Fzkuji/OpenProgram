@@ -31,15 +31,13 @@ import { CHECK_SLOT_PAD, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/component
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { conversationTotals } from "@/lib/session-store/conversation-views";
-import {
-  type AnimatedNavIconHandle,
-  GalleryVerticalEndIcon,
-} from "@/components/animated-icons";
+import { GalleryVerticalEndIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { HEADER_ACTION_BUTTON } from "./activity-header";
 import {
   useRecentsView,
   setRecentsView,
   DEFAULT_RECENTS_VIEW,
+  type RecentsShow,
   type RecentsStatus,
   type RecentsGroupBy,
   type RecentsSort,
@@ -81,7 +79,7 @@ export function RecentsFilter({
   const { t, text } = useTranslation();
   const view = useRecentsView();
   const [open, setOpen] = useState(false);
-  const filterIconRef = useRef<AnimatedNavIconHandle>(null);
+  const iconRef = useRef<AnimatedNavIconHandle>(null);
 
   const loadedArchived = useSessionStore((s) => conversationTotals(s.conversations).archived);
   const storeArchivedCount = useSessionStore((s) => s.archivedCount);
@@ -100,7 +98,8 @@ export function RecentsFilter({
     view.status !== DEFAULT_RECENTS_VIEW.status ||
     view.project !== DEFAULT_RECENTS_VIEW.project ||
     view.source !== DEFAULT_RECENTS_VIEW.source ||
-    view.lastActivity !== DEFAULT_RECENTS_VIEW.lastActivity;
+    view.lastActivity !== DEFAULT_RECENTS_VIEW.lastActivity ||
+    view.show !== DEFAULT_RECENTS_VIEW.show;
 
   return (
     <DM.Root open={open} onOpenChange={setOpen}>
@@ -110,8 +109,8 @@ export function RecentsFilter({
           aria-label={t("sidebar.filter")}
           title={t("sidebar.filter")}
           onClick={(e) => e.stopPropagation()}
-          onMouseEnter={() => filterIconRef.current?.startAnimation?.()}
-          onMouseLeave={() => filterIconRef.current?.stopAnimation?.()}
+          onMouseEnter={() => iconRef.current?.startAnimation?.()}
+          onMouseLeave={() => iconRef.current?.stopAnimation?.()}
           className={
             HEADER_ACTION_BUTTON +
             // Stay lit while the menu is open — driven off the component's
@@ -123,7 +122,7 @@ export function RecentsFilter({
               : " text-text-muted")
           }
         >
-          <GalleryVerticalEndIcon ref={filterIconRef} size={20} />
+          <GalleryVerticalEndIcon ref={iconRef} size={18} aria-hidden="true" />
         </button>
       </DM.Trigger>
 
@@ -134,6 +133,17 @@ export function RecentsFilter({
           className={surface + " min-w-[176px]"}
           onClick={(e) => e.stopPropagation()}
         >
+          <Row<RecentsShow>
+            label={text("Show", "显示")}
+            value={view.show}
+            options={[
+              ["all", t("sidebar.filter_all")],
+              ["running", t("sidebar.running")],
+              ["attention", text("Needs you", "需要处理")],
+              ["unread", t("sidebar.unread")],
+            ]}
+            onPick={(show) => setRecentsView({ show })}
+          />
           {view.groupBy !== "project" && <Row<RecentsStatus>
             label={t("sidebar.status")}
             value={view.status}

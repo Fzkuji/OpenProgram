@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import sys
 
 
 def _address(text: str):
@@ -17,6 +18,29 @@ def _address(text: str):
         return ipaddress.ip_address(text.split("%", 1)[0])
     except ValueError:
         return None
+
+
+#: How each system reports itself (``sys.platform``, ``uname -s``) → the name machines carry.
+_SYSTEMS = (("win", "windows"), ("mingw", "windows"), ("msys", "windows"), ("cygwin", "windows"),
+            ("darwin", "macos"), ("macos", "macos"), ("linux", "linux"))
+
+
+def system_name(reported: object) -> str:
+    """``windows``, ``macos`` or ``linux`` for what a computer reports; "" for anything else."""
+    text = str(reported or "").strip().lower()
+    return next((name for prefix, name in _SYSTEMS if text.startswith(prefix)), "")
+
+
+def own_system() -> str:
+    return system_name(sys.platform)
+
+
+def own_name() -> str:
+    """This computer's name as its owner set it, without the domain; "" when the system gives none."""
+    try:
+        return socket.gethostname().split(".", 1)[0].strip()
+    except OSError:
+        return ""
 
 
 def is_loopback(host: str | None) -> bool:

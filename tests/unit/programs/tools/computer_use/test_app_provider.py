@@ -335,9 +335,42 @@ def test_a_step_that_sent_nothing_says_so(computer):
 
 def test_an_application_that_stops_answering_after_a_step_leaves_the_outcome_unknown(computer):
     computer.fail["get_state"] = base.NotAnswering("Notes", 10)
+    computer.busy_screenshot = lambda *a: pytest.fail("a step already went out: no busy screenshot stands for it")
     result = _app().act({"app": "Notes"}, [("click", {"element": 1})], _call())
     assert result.is_error and "Done: did click.\n\nOUTCOME_UNKNOWN: Notes has not answered" in result.text
     assert "Do not repeat the step" in result.text
+
+
+def test_reading_a_busy_application_returns_its_screenshot(computer):
+    from openprogram.programs.tools.computer_use.computer_use import trace
+
+    busy = base.NotAnswering("Notes", 10)
+    asked = []
+
+    def busy_screenshot(session, app, exc):
+        asked.append((session, app, exc))
+        return base.Observation("Notes is busy: no element list. Use wait, then get_state.", b"busy-png", app,
+                                window_id=71, pid=7)
+
+    computer.busy_screenshot = busy_screenshot
+    computer.fail["get_state"] = busy
+    active = trace.Trace(form="action")
+    with trace.using(active):
+        result = _app().get_state({"app": "Notes"}, {}, _call())
+    assert not result.is_error and asked == [("agent", "Notes", busy)]
+    assert "Notes is busy" in result.text and result.images == [b"busy-png"]
+    assert active.payload(result)["recovered"] == "busy_screenshot"
+
+
+def test_a_busy_application_read_without_images_or_a_screenshot_stays_an_error(computer):
+    computer.busy_screenshot = lambda *a: None
+    computer.fail["get_state"] = base.NotAnswering("Notes", 10)
+    result = _app().get_state({"app": "Notes"}, {}, _call())
+    assert result.is_error and "has not answered" in result.text
+    computer.busy_screenshot = lambda *a: pytest.fail("a text-only read takes no screenshot")
+    computer.fail["get_state"] = base.NotAnswering("Notes", 10)
+    result = _app().get_state({"app": "Notes"}, {}, _call(images=False))
+    assert result.is_error and "has not answered" in result.text
 
 
 def test_a_call_out_of_time_stops_between_steps(computer):
@@ -499,3 +532,351 @@ def test_the_guide_names_only_the_families_arguments():
             assert names <= allowed, (action, names - allowed)
     for old in ("element_index", "get_app_state", "(duration", " duration=", "key=held", "\"vm\""):
         assert old not in guide
+
+
+# ----------------------------------------------------------------- auto-read (B9)
+
+
+def test_find_without_prior_state_reads_tree_once_and_prepends_it(computer):
+    from openprogram.programs.tools.computer_use.computer_use import trace
+
+    computer._states.clear()
+    find_calls = []
+
+    def fake_find(session, app, text, role):
+        find_calls.append((session, app, text, role))
+        if (session, 1) not in computer._states:
+            raise base.NotDispatched(f"Call get_state for {app!r} first; actions use its element indices and screenshot.")
+        return f"1 match(es):\n0 button {text!r}"
+
+    orig_get_state = computer.get_state
+
+    def fake_get_state(session, app, **options):
+        computer._states[(session, 1)] = object()
+        return orig_get_state(session, app, **options)
+
+    computer.find = fake_find
+    computer.get_state = fake_get_state
+    active = trace.Trace(form="action")
+    with trace.using(active):
+        result = _app().act({"app": "Notes"}, [("find", {"text": "Save"})], _call())
+    assert not result.is_error
+    assert result.text.startswith(computer.state_text)
+    assert "1 match(es):\n0 button 'Save'" in result.text
+    assert len(find_calls) == 2
+    reads = [c for c in computer.calls if c[0] == "get_state"]
+    assert len(reads) == 1
+    assert reads[0][3]["include"] == "tree"
+    assert reads[0][3]["full"] is True
+    assert reads[0][3]["launch"] is False
+    assert active.payload(result)["recovered"] == "auto_read"
+
+
+def test_find_never_launches_or_retries_more_than_once(computer):
+    computer._states.clear()
+    computer.find = lambda *a: (_ for _ in ()).throw(base.NotDispatched("'Notes' is not running"))
+    result = _app().act({"app": "Notes"}, [("find", {"text": "Save"})], _call())
+    assert result.is_error and "not running" in result.text
+    assert [c for c in computer.calls if c[0] == "get_state"] == []
+
+    # Even if find keeps raising NotDispatched after auto-read, get_state runs at most once.
+    computer.find = lambda *a: (_ for _ in ()).throw(base.NotDispatched("Call get_state for 'Notes' first"))
+    result = _app().act({"app": "Notes"}, [("find", {"text": "Save"})], _call())
+    assert result.is_error and "Call get_state" in result.text
+    assert len([c for c in computer.calls if c[0] == "get_state"]) == 1
+
+
+def test_click_by_coordinates_or_element_without_state_is_still_refused(computer):
+    computer._states.clear()
+    computer.fail["click"] = base.NotDispatched("Call get_state for 'Notes' first")
+    for args in ({"x": 100, "y": 200}, {"element": 1}):
+        result = _app().act({"app": "Notes"}, [("click", args)], _call())
+        assert result.is_error and "Call get_state" in result.text
+        assert result.json_data == {"action_dispatched": False}
+    assert [c for c in computer.calls if c[0] == "get_state"] == []
+
+
+def test_screenshot_only_read_on_new_window_upgrades_to_all_on_macos(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import (
+        computer as macos,
+        frameworks as mac_frameworks,
+    )
+
+    computer = macos.MacComputer()
+    app = SimpleNamespace(processIdentifier=lambda: 7, localizedName=lambda: "Notes",
+                          bundleIdentifier=lambda: "com.apple.Notes", isActive=lambda: True, isHidden=lambda: False)
+    ax = SimpleNamespace(AXUIElementCreateApplication=lambda pid: "root",
+                         AXUIElementSetMessagingTimeout=lambda el, sec: 0)
+    monkeypatch.setattr(mac_frameworks, "_unlocked", lambda: None)
+    monkeypatch.setattr(mac_frameworks, "_frameworks", lambda: (None, ax, None, None))
+    monkeypatch.setattr(computer, "resolve_app", lambda q, launch=True: app)
+    monkeypatch.setattr(computer, "_await_answer", lambda a, **_k: None)
+    monkeypatch.setattr(computer, "_pick_window", lambda root, w, window_id=None, prefer_id=0: "win-2")
+    monkeypatch.setattr(computer, "_frame", lambda w: (0.0, 0.0, 600.0, 400.0))
+    monkeypatch.setattr(computer, "_attr", lambda el, name: "New Window" if name == "AXTitle" else False)
+    monkeypatch.setattr(computer, "_window_id", lambda w, pid, frame: 20)
+    monkeypatch.setattr(computer, "_control", lambda *a: None)
+    monkeypatch.setattr(computer, "_capture", lambda pid, frame, wid=0, **k: (b"png-bytes", 2.0))
+    monkeypatch.setattr(computer, "_windows", lambda root: ["win-2"])
+    monkeypatch.setattr(computer, "_file_panel", lambda w, pid: False)
+    monkeypatch.setattr(computer, "_window_key", lambda w: ("New Window", 20))
+    node = tree.Node("AXButton", 1, label="Submit")
+    monkeypatch.setattr(computer, "_read_tree", lambda root, target: ([node], ["btn"], True))
+    monkeypatch.setattr(computer, "_read_text", lambda *a: [])
+    monkeypatch.setattr(computer, "_read_shapes", lambda *a: [])
+
+    # Previous state was for window 10; requesting screenshot-only on window 20 upgrades to include=all.
+    computer._states[("agent", 7)] = mac_frameworks.WindowState(pid=7, window_title="Old Window", window_id=10)
+    obs = computer.get_state("agent", "Notes", window="New Window", include="screenshot")
+    assert obs.image == b"png-bytes"
+    assert obs.window_id == 20
+    assert "Accessibility tree:" in obs.text
+    assert 'button "Submit"' in obs.text
+    assert "include=all" in obs.text
+    assert computer._states[("agent", 7)].window_id == 20
+
+
+# ----------------------------------------------------------------- allow_any_app (B11)
+
+
+def test_allow_any_app_setting_is_registered_and_off_by_default():
+    from openprogram.state import settings as state_settings
+
+    spec = state_settings._BY_KEY.get("computer_use.allow_any_app")
+    assert spec is not None
+    assert spec.path == ("computer_use", "allow_any_app")
+    assert spec.widget == "toggle"
+    assert spec.default is False
+    assert spec.apply == state_settings.APPLY_LIVE
+
+
+def test_allow_any_app_requires_all_five_conditions_and_keeps_rule_key(computer, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.runtime.agent.turns import request as turn_request
+    from openprogram.state.user import config as user_config
+
+    cfg = {"allow_any_app": True, "refused_apps": []}
+    monkeypatch.setattr(user_config, "read_config_value", lambda key, default=None: cfg if key == "computer_use" else default)
+    monkeypatch.setattr(user_config, "read_config", lambda: {"computer_use": cfg})
+
+    def make_req(**over):
+        base_req = {
+            "source": "web",
+            "authority_tier": "owner",
+            "permission_mode": "default",
+            "automation": None,
+            "goal_trigger": False,
+            "session_id": "s-b11",
+        }
+        base_req.update(over)
+        return SimpleNamespace(**base_req)
+
+    # All 5 conditions satisfied -> shown=None, rule preserved.
+    tok = turn_request.set_turn_request(make_req())
+    try:
+        asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked is not None and asked.shown is None and asked.rule == "window notes"
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Owner's own scheduled run (unattended=False, outside_text=False, tier=owner) is also allowed.
+    tok = turn_request.set_turn_request(make_req(source="cron"))
+    try:
+        asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked is not None and asked.shown is None and asked.rule == "window notes"
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Condition 1: setting off -> asks immediately without clearing anything.
+    cfg["allow_any_app"] = False
+    tok = turn_request.set_turn_request(make_req())
+    try:
+        asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked is not None and asked.shown == "computer_use controls notes" and asked.rule == "window notes"
+    finally:
+        turn_request.reset_turn_request(tok)
+    cfg["allow_any_app"] = True
+
+    # Condition 2: non-local machine -> asks.
+    remote = desktop.AppProvider(machines.Machine("lab", "Lab", machines.Connection("local", {})), "conv", system="Darwin")
+    tok = turn_request.set_turn_request(make_req())
+    try:
+        asked = remote.approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked is not None and asked.shown is not None and asked.rule == "window notes"
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Condition 3a: no active turn request -> asks.
+    assert turn_request.get_turn_request() is None
+    asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+    assert asked is not None and asked.shown is not None
+
+    # Condition 3b: unattended (MCP) -> asks.
+    tok = turn_request.set_turn_request(make_req(source="mcp"))
+    try:
+        asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked is not None and asked.shown is not None
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Condition 3c: outside_text (handoff) -> asks.
+    tok = turn_request.set_turn_request(make_req(automation="handoff"))
+    try:
+        asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked is not None and asked.shown is not None
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Condition 4: non-owner authority_tier -> asks.
+    for tier in ("trusted", "paired", "guest"):
+        tok = turn_request.set_turn_request(make_req(authority_tier=tier))
+        try:
+            asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+            assert asked is not None and asked.shown is not None
+        finally:
+            turn_request.reset_turn_request(tok)
+
+    # Condition 5: browsers (catalog.BROWSERS) always still ask.
+    tok = turn_request.set_turn_request(make_req())
+    try:
+        for browser_app in ("Google Chrome", "com.google.Chrome", "Safari", "com.apple.Safari",
+                            "Firefox", "org.mozilla.firefox", "Arc", "Brave Browser", "Microsoft Edge",
+                            "/Applications/Google Chrome.app"):
+            asked = _app().approval({"app": browser_app}, [("click", {"element": 1})])
+            assert asked is not None and asked.shown is not None, browser_app
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Auto mode is NOT changed by allow_any_app.
+    tok = turn_request.set_turn_request(make_req(permission_mode="auto"))
+    try:
+        asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked is not None and asked.shown == "computer_use controls notes"
+    finally:
+        turn_request.reset_turn_request(tok)
+
+
+def test_allow_any_app_never_bypasses_keychain_refused_apps_own_windows_or_password_fields(computer, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.runtime.agent.turns import request as turn_request
+    from openprogram.runtime.permissions.refusal import Refused
+    from openprogram.state.user import config as user_config
+
+    cfg = {"allow_any_app": True, "refused_apps": ["SecretVault", "com.example.secret"], "refuse_password_fields": True}
+    monkeypatch.setattr(user_config, "read_config_value", lambda key, default=None: cfg if key == "computer_use" else default)
+    monkeypatch.setattr(user_config, "read_config", lambda: {"computer_use": cfg})
+
+    req = SimpleNamespace(source="web", authority_tier="owner", permission_mode="default",
+                          automation=None, goal_trigger=False, session_id="s-b11")
+    tok = turn_request.set_turn_request(req)
+    try:
+        # Protected/refused/own apps never receive shown=None from allow_any_app.
+        for protected in ("Keychain Access", "com.apple.keychainaccess", "com.apple.passwords",
+                          "com.apple.securityagent", "com.apple.loginwindow",
+                          "SecretVault", "com.example.secret",
+                          "OpenProgram", "OpenProgram Dev", "ai.openprogram.desktop", "ai.openprogram.desktop.dev"):
+            asked = _app().approval({"app": protected}, [("click", {"element": 1})])
+            assert asked is not None and asked.shown is not None, protected
+
+        # Runtime RefusedApps and refuse_password_field remain strictly enforced.
+        guard = base.RefusedApps(frozenset({"openprogram", "openprogram dev", "ai.openprogram.desktop"}))
+        with pytest.raises(Refused):
+            guard.refuse("Keychain Access", "com.apple.keychainaccess", "Keychain Access")
+        with pytest.raises(Refused):
+            guard.refuse("SecretVault", "com.example.secret", "SecretVault")
+        with pytest.raises(Refused):
+            guard.refuse("OpenProgram", "ai.openprogram.desktop.dev", "OpenProgram Dev")
+        with pytest.raises(Refused):
+            base.refuse_password_field("type_text")
+    finally:
+        turn_request.reset_turn_request(tok)
+
+
+def test_screenshot_only_read_on_new_window_upgrades_to_all_on_linux_and_windows(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.linux import state as linux_state, x11
+    from openprogram.programs.tools.computer_use.computer_use.desktop.windows import state as win_state, win32
+    import threading
+
+    # Linux
+    class FakeLinux(linux_state.WindowReading):
+        def __init__(self):
+            self._lock = threading.RLock()
+            self._states = {("agent", 7): x11.WindowState(pid=7, window_title="Old", window_id=10)}
+
+        def resolve_app(self, q, launch=True):
+            return x11.App(pid=7, name="Notes", desktop_id="notes", accessible=object())
+
+        def _pair(self, app, window, window_id, prefer_id):
+            return object(), x11.XWindow(xid=20, title="New", x=0, y=0, width=500, height=300, visible=True)
+
+        def _capture(self, xw, region=None):
+            return b"linux-png", 1.0
+
+        def _x_windows(self, pid):
+            return []
+
+        def _read_tree(self, acc):
+            return [tree.Node("push-button", 1, label="OK")], ["btn"], True
+
+    monkeypatch.setattr(FakeLinux, "_read_text", staticmethod(lambda img: []))
+    obs_linux = FakeLinux().get_state("agent", "Notes", window="New", include="screenshot")
+    assert obs_linux.image == b"linux-png" and "Accessibility tree:" in obs_linux.text and "include=all" in obs_linux.text
+
+    # Windows
+    monkeypatch.setattr(win32, "_uia", lambda: (SimpleNamespace(ElementFromHandle=lambda wid: "root"), None))
+    monkeypatch.setattr(win_state, "_read_text", lambda img: [])
+
+    class FakeWindows(win_state.WindowReading):
+        def __init__(self):
+            self._lock = threading.RLock()
+            self._states = {("agent", 7): win32.WindowState(pid=7, window_title="Old", window_id=10)}
+
+        def resolve_app(self, q, launch=True):
+            return win32.App(pid=7, name="Notes", exe="notes.exe")
+
+        def _pick(self, app, window, window_id, prefer_id):
+            return win32.Win(hwnd=20, title="New", x=0, y=0, width=500, height=300, minimized=False, window_class="Main")
+
+        def _capture(self, win, region=None):
+            return b"win-png", 1.0
+
+        def _windows(self, pid):
+            return []
+
+        def _safe(self, fn):
+            return fn()
+
+        def _read_tree(self, root):
+            return [tree.Node("Button", 1, label="OK")], ["btn"], True
+
+    obs_win = FakeWindows().get_state("agent", "Notes", window="New", include="screenshot")
+    assert obs_win.image == b"win-png" and "Accessibility tree:" in obs_win.text and "include=all" in obs_win.text
+
+
+# ----------------------------------------------------------------- foreground lock & routing (B10)
+
+
+def test_macos_foreground_delivery_takes_exclusive_machine_lock_upfront_for_single_step_only(computer):
+    computer.needs_foreground = lambda session, app, action, step: action == "press_key"
+    provider = _app("Darwin")
+    # Single step needing foreground -> exclusive machine_key upfront (no shared->exclusive upgrade).
+    single = provider.lock({"app": "Notes"}, [("press_key", {"key": "return"})])
+    assert single == locks.Locks(exclusive=(locks.machine_key("local"),))
+
+    # Multi-step batch never switches to foreground -> regular shared machine + exclusive app lock.
+    batch = provider.lock({"app": "Notes"}, [("press_key", {"key": "a"}), ("press_key", {"key": "b"})])
+    assert batch == locks.Locks(
+        shared=(locks.machine_key("local"),),
+        exclusive=(locks.application_key("local", "com.example.notes"),),
+    )
+
+    # Single step routed through act_in_foreground when lock() acquired exclusive machine lock.
+    fg_calls = []
+    computer.act_in_foreground = lambda session, action, args: fg_calls.append((session, action, dict(args))) or "pressed return (delivered briefly in the foreground)"
+    provider.lock({"app": "Notes"}, [("press_key", {"key": "return"})])
+    result = provider.act({"app": "Notes"}, [("press_key", {"key": "return"})], _call())
+    assert not result.is_error
+    assert len(fg_calls) == 1 and fg_calls[0][1] == "press_key"
+    assert "foreground" in result.text.lower()

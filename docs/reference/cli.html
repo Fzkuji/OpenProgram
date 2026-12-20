@@ -3,6 +3,7 @@
 <span id="cli"></span>
 <h1>CLI command reference</h1>
 <p class="note">Full flags: <code translate="no">openprogram &lt;command&gt; -h</code>, <code translate="no">openprogram logs tail -h</code>, or one <a href="cli/README.md">generated page per command</a>.</p>
+<p class="note">A command that does not exist names the closest ones; a command typed without its verb lists the verbs. Both exit 2.</p>
 <h2 id="global-usage">Global</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
@@ -40,7 +41,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">status</code></th><td>Running or not: PID, port, uptime</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td>Whether it runs, where to open it, what runs or needs you, and its log; exit code 1 when it does not run</td></tr>
 <tr><th scope="row"><code translate="no">stop</code></th><td>Stops it</td></tr>
 <tr><th scope="row"><code translate="no">restart</code></th><td>After code or config changes</td></tr>
 <tr><th scope="row"><code translate="no">upgrade</code></th><td>Updates the code, restarts only if it works. <code translate="no">--check</code>, <code translate="no">--dry-run</code>, <code translate="no">--channel</code>, <code translate="no">--no-restart</code>, <code translate="no">--yes</code>, <code translate="no">--json</code>; <code translate="no">upgrade status</code>.</td></tr>
@@ -53,7 +54,7 @@
 <tr><th scope="row"><code translate="no">worker start</code></th><td>Starts in the background and returns</td></tr>
 <tr><th scope="row"><code translate="no">worker stop</code></th><td>An installed service stays stopped until the next start or login</td></tr>
 <tr><th scope="row"><code translate="no">worker restart</code></th><td>Stops and starts a fresh one</td></tr>
-<tr><th scope="row"><code translate="no">worker status</code></th><td>Running or not, PID, port, uptime</td></tr>
+<tr><th scope="row"><code translate="no">worker status</code></th><td>The same as <code translate="no">status</code></td></tr>
 <tr><th scope="row"><code translate="no">worker install</code></th><td>Login service: launchd on macOS, systemd --user on Linux, Task Scheduler on Windows. Starts at login, restarts after a crash.</td></tr>
 <tr><th scope="row"><code translate="no">worker uninstall</code></th><td>Removes the service</td></tr>
 </tbody>
@@ -63,7 +64,7 @@
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">setup</code></th><td>First-run wizard. <code translate="no">menu</code> opens the picker; a section name jumps there: model, tools, agent, skills, ui, memory, profile, search, tts, channels, backend.</td></tr>
-<tr><th scope="row"><code translate="no">config</code></th><td><code translate="no">list</code> (value, group, apply mode), <code translate="no">get &lt;key&gt;</code>, <code translate="no">set &lt;key&gt; &lt;value&gt;</code></td></tr>
+<tr><th scope="row"><code translate="no">config</code></th><td><code translate="no">list</code> (value, group, apply mode), <code translate="no">get &lt;key&gt;</code>, <code translate="no">set &lt;key&gt; &lt;value&gt;</code>; a value or name that is not accepted exits 2</td></tr>
 <tr><th scope="row"><code translate="no">ports</code></th><td>Shows or persists the single Web UI port. <code translate="no">--port PORT</code>, default 18100.</td></tr>
 <tr><th scope="row"><code translate="no">completion</code></th><td>Prints a shell script: <code translate="no">bash</code>, <code translate="no">zsh</code>, <code translate="no">powershell</code>, <code translate="no">pwsh</code></td></tr>
 <tr><th scope="row"><code translate="no">recordings</code></th><td>Records and replays provider calls: <code translate="no">status</code>, <code translate="no">record</code>, <code translate="no">replay</code>, <code translate="no">off</code>, <code translate="no">list</code>, <code translate="no">show</code>, <code translate="no">delete</code>, <code translate="no">prune</code></td></tr>
@@ -80,7 +81,7 @@
 <tr><th scope="row"><code translate="no">logout</code></th><td>Removes a provider's credentials</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>Credential pools by account</td></tr>
 <tr><th scope="row"><code translate="no">available</code> (<code translate="no">search</code>, <code translate="no">catalog</code>)</th><td>Every configurable provider; optional QUERY</td></tr>
-<tr><th scope="row"><code translate="no">status</code></th><td>A provider's current credentials</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td>Every provider on a line, those in trouble first; with a name, one provider's credentials. Exit code 1 when a sign-in has to be done again</td></tr>
 <tr><th scope="row"><code translate="no">use</code></th><td>Which account a provider uses</td></tr>
 <tr><th scope="row"><code translate="no">discover</code>, <code translate="no">adopt</code></th><td>Scan external credential sources, import them</td></tr>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>Expiry, refresh, cooldown, conflicts</td></tr>
@@ -122,7 +123,10 @@ openprogram mcp serve</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Verb</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">list</code></th><td>Every session across agents</td></tr>
+<tr><th scope="row"><code translate="no">list</code></th><td>The 10 most recent sessions on a terminal, all in a pipe. <code translate="no">--all</code>, <code translate="no">--running</code>, <code translate="no">--attention</code>, <code translate="no">--archived</code>, <code translate="no">--limit N</code>, <code translate="no">--json</code></td></tr>
+<tr><th scope="row"><code translate="no">overview</code></th><td>By computer and project; <code translate="no">--watch</code> keeps it current</td></tr>
+<tr><th scope="row"><code translate="no">watch</code>, <code translate="no">send</code></th><td>Wait for a session; message it. <code translate="no">watch</code> exits 3 when it needs your answer</td></tr>
+<tr><th scope="row"><code translate="no">delete</code></th><td>For good, after asking; <code translate="no">--yes</code> answers in advance</td></tr>
 <tr><th scope="row"><code translate="no">archive</code>, <code translate="no">unarchive</code></th><td>Hide from or return to the default list; deletes nothing</td></tr>
 <tr><th scope="row"><code translate="no">resume</code></th><td>Answers a waiting session</td></tr>
 <tr><th scope="row"><code translate="no">attach</code>, <code translate="no">detach</code></th><td>Route a channel user into a session, remove it. <code translate="no">--channel</code>, <code translate="no">--peer</code> required; <code translate="no">--account</code>, <code translate="no">--peer-kind</code>.</td></tr>

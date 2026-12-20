@@ -120,3 +120,68 @@ def test_the_report_reads_only_the_last_days_across_rotated_files(tmp_path):
     assert text.index("recent") < text.index("rotated"), "worst total first"
     assert "WebSocket actions over 100 ms (2)" in text
     assert "Long animation frames over 50 ms, by the script that ran longest (0)" in text
+
+
+def test_computer_use_summary_rates_percentiles_ordering_and_top_five_causes():
+    records = [
+        # browser/chrome: 4 calls -> 1 first-try ok, 1 recovered ok, 2 failed (connect, lost)
+        {"t": 10, "kind": "computer_use", "family": "browser", "target": "chrome", "ok": True, "ms": 100},
+        {"t": 11, "kind": "computer_use", "family": "browser", "target": "chrome", "ok": True,
+         "recovered": "reconnect", "ms": 200},
+        {"t": 12, "kind": "computer_use", "family": "browser", "target": "chrome", "ok": False,
+         "cause": "connect", "ms": 300},
+        {"t": 13, "kind": "computer_use", "family": "browser", "target": "chrome", "ok": False,
+         "cause": "lost", "ms": 400},
+        # window: 3 calls -> 2 first-try ok, 1 failed (element)
+        {"t": 14, "kind": "computer_use", "family": "window", "target": "window", "ok": True, "ms": 50},
+        {"t": 15, "kind": "computer_use", "family": "window", "target": "window", "ok": True, "ms": 150},
+        {"t": 16, "kind": "computer_use", "family": "window", "target": "window", "ok": False,
+         "cause": "element", "ms": 250},
+        # browser/built_in: 2 calls -> 1 recovered ok, 1 failed (connect)
+        {"t": 17, "kind": "computer_use", "family": "browser", "target": "built_in", "ok": True,
+         "recovered": "wake_page", "ms": 120},
+        {"t": 18, "kind": "computer_use", "family": "browser", "target": "built_in", "ok": False,
+         "cause": "connect", "ms": 220},
+        # screen: 1 call -> 1 failed (timeout)
+        {"t": 19, "kind": "computer_use", "family": "screen", "target": "screen", "ok": False,
+         "cause": "timeout", "ms": 500},
+    ]
+    summary = summarize(records, since=0, until=100)
+    cu = summary.computer_use
+    assert cu.total == 10
+    ranked = cu.ranked_routes()
+    assert [r.key for r in ranked] == ["browser/chrome", "window", "browser/built_in", "screen"]
+
+    chrome = cu.routes["browser/chrome"]
+    assert chrome.stats() == (4, 0.25, 0.5, 200.0, 400.0)
+    window = cu.routes["window"]
+    assert window.stats() == (3, 2 / 3, 2 / 3, 150.0, 250.0)
+    built_in = cu.routes["browser/built_in"]
+    assert built_in.stats() == (2, 0.0, 0.5, 120.0, 220.0)
+    screen = cu.routes["screen"]
+    assert screen.stats() == (1, 0.0, 0.0, 500.0, 500.0)
+
+    assert cu.top_causes(5) == [("connect", 2), ("element", 1), ("lost", 1), ("timeout", 1)]
+
+    text = performance_report.render(summary)
+    assert "Computer use (10)" in text
+    assert text.index("browser/chrome") < text.index("window") < text.index("browser/built_in") < text.index("screen")
+    assert "25.0%" in text and "50.0%" in text and "66.7%" in text
+    assert "Top failure causes:" in text
+    assert "connect" in text
+    assert "permission-layer" in text.lower()
+
+
+def test_computer_use_top_causes_caps_at_five():
+    causes = ["connect", "connect", "connect", "element", "element", "timeout", "lost", "page", "app_busy"]
+    records = [
+        {"t": 10 + i, "kind": "computer_use", "family": "window", "ok": False, "cause": c, "ms": 10}
+        for i, c in enumerate(causes)
+    ]
+    summary = summarize(records, since=0, until=100)
+    top5 = summary.computer_use.top_causes(5)
+    assert len(top5) == 5
+    assert top5 == [("connect", 3), ("element", 2), ("app_busy", 1), ("lost", 1), ("page", 1)]
+    text = performance_report.render(summary)
+    causes_block = text.split("Top failure causes:", 1)[1].split("Note:", 1)[0]
+    assert "timeout" not in causes_block

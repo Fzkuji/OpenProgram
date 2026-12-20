@@ -306,6 +306,7 @@ def run_agent_turn(
     job_id: Optional[str] = None,
     worktree_id: Optional[str] = None,
     tool_call_id: Optional[str] = None,
+    chain_ancestors: Optional[list[str]] = None,
 ) -> AgentTurnResult:
     """Durably admit one agent turn and wait for its Job result.
 
@@ -356,6 +357,7 @@ def run_agent_turn(
             job_id=job_id,
             worktree_id=worktree_id,
             tool_call_id=tool_call_id,
+            chain_ancestors=chain_ancestors,
             JobStatus=JobStatus,
             is_terminal=is_terminal,
             WorkerLock=WorkerLock,
@@ -434,6 +436,7 @@ def _run_agent_turn_locked(
     job_id: str,
     worktree_id: Optional[str],
     tool_call_id: Optional[str],
+    chain_ancestors: Optional[list[str]],
     JobStatus: Any,
     is_terminal: Any,
     WorkerLock: Any,
@@ -512,6 +515,7 @@ def _run_agent_turn_locked(
             borrow_current_claim=borrow_current_claim,
             worktree_id=worktree_id,
             tool_call_id=tool_call_id,
+            chain_ancestors=chain_ancestors,
         )
         if borrow_current_claim or owns_worker:
             job = runner.await_job(job_id)
@@ -732,7 +736,12 @@ def write_attach_pointer_for_spawn(
         # content is now reachable from main via the attach pointer.
         # Same retirement the async runner does on completion (see
         # job/runner.py::_update_attach_card).
-        if terminal_status == "completed" and delivery:
+        if (
+            terminal_status == "completed"
+            and delivery
+            and target_session == session_id
+            and result.head_id
+        ):
             try:
                 store.mark_merged(target_session, [result.head_id])
             except Exception:

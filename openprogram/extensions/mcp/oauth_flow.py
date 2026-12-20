@@ -17,17 +17,18 @@ down as soon as the code arrives (or the context manager exits).
 """
 from __future__ import annotations
 
-import contextvars
-import logging
 import asyncio
+import contextvars
+import html
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import logging
 import os
 import socket
 import sys
 import threading
+from typing import Optional
 import urllib.parse
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Optional
 
 _log = logging.getLogger(__name__)
 
@@ -82,6 +83,21 @@ _ERROR_BODY_FMT = (
 )
 
 
+def _validate_auth_url(url: str) -> str:
+    """Ensure an MCP OAuth authorization URL uses http:// or https:// before recording or opening it."""
+    if not isinstance(url, str):
+        raise ValueError("MCP OAuth authorization URL must be a string")
+    cleaned = url.strip()
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        raise ValueError("MCP OAuth authorization URL contains invalid control characters")
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(
+            f"Refusing non-HTTP(S) MCP OAuth authorization URL (scheme={parsed.scheme!r})"
+        )
+    return cleaned
+
+
 def _make_redirect_handler(callback_port: int):
     """Build a redirect handler tagged to a specific callback port so
     the headless-friendly logs / SSH hint reference the right URL.
@@ -90,16 +106,17 @@ def _make_redirect_handler(callback_port: int):
     ``OAuthClientProvider`` expects: ``async (url: str) -> None``.
     """
     async def _redirect(url: str) -> None:
+        safe_url = _validate_auth_url(url)
         # Always remember the URL so the management API can return it
         # to a user who can't see the worker's stderr.
-        _set_pending_auth_url(callback_port, url)
+        _set_pending_auth_url(callback_port, safe_url)
 
         # Always print, even when the browser opens — saves users
         # whose default browser is the wrong one (work account vs
         # personal, etc.) from hunting for the right URL.
         print(f"\n[mcp][oauth] authorisation required.\n"  # noqa: T201 - terminal prompt
               f"  Open this URL in your browser:\n"
-              f"    {url}\n", file=sys.stderr)
+              f"    {safe_url}\n", file=sys.stderr)
 
         # SSH session detected? The redirect target
         # http://127.0.0.1:{port}/callback resolves to the LOCAL
@@ -124,7 +141,7 @@ def _make_redirect_handler(callback_port: int):
         # tends to either error or silently spawn a dead xdg-open.
         if _can_open_browser() and not unattended.get():
             try:
-                if webbrowser.open(url, new=2):
+                if webbrowser.open(safe_url, new=2):
                     print("  (browser opened automatically)\n",  # noqa: T201 - terminal prompt
                           file=sys.stderr)
             except Exception:  # noqa: BLE001
@@ -228,12 +245,23 @@ class LocalhostCallback:
         # A canceled async waiter leaves its executor Event.wait running.
         # Release it without manufacturing an authorization result.
         self._result_event.set()
+        _clear_pending_auth_url(self._port)
         srv = self._server
-        if srv is not None:
-            srv.shutdown()
-            srv.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
+        thread = self._thread
+        self._server = None
+        self._thread = None
+
+        def _shutdown_sync() -> None:
+            if srv is not None:
+                try:
+                    srv.shutdown()
+                finally:
+                    srv.server_close()
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2)
+
+        if srv is not None or thread is not None:
+            await asyncio.to_thread(_shutdown_sync)
 
     def _make_handler(self):
         outer = self
@@ -255,7 +283,7 @@ class LocalhostCallback:
                     desc = qs.get("error_description", [""])[0]
                     msg = f"{err}: {desc}" if desc else err
                     outer._error = msg
-                    self._send_html(400, _ERROR_BODY_FMT.format(msg=msg))
+                    self._send_html(400, _ERROR_BODY_FMT.format(msg=html.escape(msg, quote=True)))
                 else:
                     outer._code = qs.get("code", [None])[0]
                     outer._state = qs.get("state", [None])[0]

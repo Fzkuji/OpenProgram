@@ -22,6 +22,121 @@ def _parse_to(to: str) -> tuple[str, str | None, str | None]:
     return "existing", sid or None, (head or None)
 
 
+def _session_meta(db, session_id: str | None) -> dict | None:
+    """Read session metadata in O(1) without loading history or churning cache."""
+    if not session_id:
+        return None
+    getter = getattr(db, "get_session_meta", None)
+    if callable(getter):
+        meta = getter(session_id)
+        if meta is not None:
+            return meta
+    lister = getattr(db, "listed_session", None)
+    if callable(lister):
+        listed = lister(session_id)
+        if listed is not None:
+            return listed
+    if getter is None and lister is None:
+        return db.get_session(session_id)
+    return None
+
+
+def _branch_node_ids(db, session_id: str, tip: str) -> set[str]:
+    id_getter = getattr(db, "get_branch_ids", None)
+    if callable(id_getter):
+        return {str(nid) for nid in (id_getter(session_id, tip) or []) if nid}
+    return {
+        str(m.get("id"))
+        for m in (db.get_branch(session_id, tip) or [])
+        if isinstance(m, dict) and m.get("id")
+    }
+
+
+def _absorbed_by_merge_or_parent(
+    db, session_id: str, node_id: str, single_tip: str,
+) -> bool:
+    """Whether ``node_id`` in ``merged_heads`` is a retired branch absorbed by
+    a multi-parent merge or by a parent follow-up chain continuing on top of an
+    un-carried named spawn branch, rather than ``node_id``'s own branch
+    running a follow-up turn to ``single_tip``."""
+    try:
+        sdir_fn = getattr(db, "_session_dir", None)
+        commits_dir = (sdir_fn(session_id) / "context" / "commits") if callable(sdir_fn) else None
+        if commits_dir is not None and commits_dir.is_dir():
+            from openprogram.state.store.session.context_commit.store import (
+                list_commits,
+                load_commit,
+            )
+            for commit in list_commits(db, session_id, limit=50) or []:
+                pids = list(commit.commit_parents or [])
+                if len(pids) > 1:
+                    for pid in pids[1:]:
+                        try:
+                            peer = load_commit(db, pid, session_id=session_id)
+                        except Exception:
+                            peer = None
+                        if peer is not None and peer.head_node_id == node_id:
+                            return True
+    except Exception:
+        _log.debug("multi-parent merge check skipped for %s:%s", session_id, node_id, exc_info=True)
+
+    # If a tracked Job extended ``node_id`` (e.g. send_message Turn 2), ``single_tip``
+    # is ``node_id``'s own live continuation and must snap ``node_id -> single_tip``.
+    for job in _fast_jobs(session_id):
+        if (
+            getattr(job, "parent_msg_id", None) == node_id
+            or getattr(job, "target_branch_head_id", None) == node_id
+            or (getattr(job, "head_id", None) == single_tip and not getattr(job, "creates_agent", True))
+        ):
+            return False
+
+    meta = _session_meta(db, session_id) or {}
+    branches_map = meta.get("branches") or {}
+    if node_id in branches_map and single_tip not in branches_map:
+        # Check if the turn after ``node_id`` was an agent_delivery continuation
+        # (which extends the helper itself) vs an absorbing parent follow-up.
+        try:
+            since = db.get_branch_since(session_id, node_id, single_tip) if hasattr(db, "get_branch_since") else None
+            if since:
+                first_after = since[0]
+                text = str(first_after.get("content") or "")
+                if (
+                    first_after.get("message_origin") == "agent_delivery"
+                    or text.startswith(("[message from ", "[task from ", "[From OpenProgram session "))
+                ):
+                    return False
+        except Exception:
+            _log.debug("failed checking parent chain absorption for %s", run_session, exc_info=True)
+        return True
+    return False
+
+
+def _is_caller_mirrored_job(job, session_id: str) -> bool:
+    """True when ``job`` in ``session_id/jobs.json`` is a caller-side mirror
+    whose actual branch lives in another session."""
+    if getattr(job, "parent_session_id", None) and job.parent_session_id != session_id:
+        return True
+    if (
+        getattr(job, "relation", None) == "linked"
+        and getattr(job, "caller_session_id", None) == session_id
+        and getattr(job, "parent_session_id", None) == session_id
+    ):
+        return True
+    return False
+
+
+def _fast_jobs(session_id: str) -> list:
+    """Read a session's jobs without taking interprocess file locks on cold scans,
+    while still honouring tests that monkeypatch ``jobs.store.list_jobs``."""
+    try:
+        from openprogram.runtime.jobs import store as jobs_store
+        if getattr(jobs_store.list_jobs, "__module__", "") != "openprogram.runtime.jobs.store":
+            return list(jobs_store.list_jobs(session_id) or [])
+        return list(jobs_store.stored_jobs(session_id).jobs)
+    except Exception:
+        return []
+
+
 def _normalize_existing_target(
     session_id: str, node_id: str
 ) -> tuple[str, object]:
@@ -33,11 +148,13 @@ def _normalize_existing_target(
     branch off history instead of continuing the conversation. Forking
     off a node is the agent tool's job (``agent(start_from="SID:MSG_ID")``).
 
-    Snapping applies to LIVE branches only. A merged head names a
-    branch a merge retired, and that branch keeps its own identity:
-    resolving it onto the live branch that absorbed it would make
-    archive_agent / read_conversation act on a different agent, so a
-    merged head resolves to itself.
+    Live branch containment runs before ``merged_heads`` when ``node_id``
+    was extended along its own single live branch (e.g. a helper whose Turn 1
+    tip ``H1`` was marked merged and then ran Turn 2 to ``H2``), so ``H1``
+    snaps to ``H2`` instead of forking off stale ``H1`` or bypassing ``H2``'s
+    archive flag. A retired branch head that is not an ancestor of a single
+    unmerged extension (or was absorbed by a multi-parent merge / parent main
+    branch) keeps its own identity.
 
     Returns one of:
       ("ok", tip_id)                      — deliver onto this tip
@@ -53,28 +170,34 @@ def _normalize_existing_target(
     for t in tips:
         if t.get("head_msg_id") == node_id:
             return "ok", node_id
-    # A retired branch's head is still that branch's address.
-    try:
-        if node_id in db.merged_heads(session_id):
-            return "ok", node_id
-    except Exception:
-        # Merged heads are an extra lookup; the containing-branch search still runs.
-        _log.debug("merged heads unavailable session=%s", session_id, exc_info=True)
+
     containing: list[tuple[str, str]] = []
     for t in tips:
         tip = t.get("head_msg_id")
         if not tip:
             continue
         try:
-            chain = db.get_branch(session_id, tip) or []
+            chain_ids = _branch_node_ids(db, session_id, str(tip))
         except Exception:
             continue
-        if any(m.get("id") == node_id for m in chain):
-            containing.append((t.get("name") or "", tip))
+        if node_id in chain_ids:
+            containing.append((t.get("name") or "", str(tip)))
+
+    merged: set[str] = set()
+    try:
+        merged = set(db.merged_heads(session_id) or set())
+    except Exception:
+        _log.debug("merged heads unavailable session=%s", session_id, exc_info=True)
+
     if len(containing) == 1:
-        return "ok", containing[0][1]
+        single_tip = containing[0][1]
+        if node_id in merged and _absorbed_by_merge_or_parent(db, session_id, node_id, single_tip):
+            return "ok", node_id
+        return "ok", single_tip
     if len(containing) > 1:
         return "ambiguous", containing
+    if node_id in merged:
+        return "ok", node_id
     return "none", None
 
 
@@ -92,19 +215,18 @@ def agent_tips(session_id: str) -> list[tuple[str, str]]:
     finished agent's branch is retired from the branch list and may be
     renamed by the auto-namer, yet the name it was spawned with stays
     its address — as in Claude Code, a finished agent can be messaged
-    again by name. Newest first; archived agents are left out."""
+    again by name. Newest first; archived agents and caller-mirrored
+    cross-session rows are left out."""
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.jobs.store import list_jobs
     db = default_db()
-    try:
-        jobs = [j for j in list_jobs(session_id)
-                if j.creates_agent and j.label and j.head_id]
-    except Exception:
-        return []
+    jobs = [
+        j for j in _fast_jobs(session_id)
+        if j.creates_agent and j.label and j.head_id and not _is_caller_mirrored_job(j, session_id)
+    ]
     if not jobs:
         return []
     try:
-        live = [b.get("head_msg_id") for b in db.list_branches(session_id) or []
+        live = [str(b.get("head_msg_id")) for b in db.list_branches(session_id) or []
                 if b.get("head_msg_id")]
     except Exception:
         live = []
@@ -112,14 +234,14 @@ def agent_tips(session_id: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
     for job in sorted(jobs, key=lambda j: j.created_at or 0, reverse=True):
-        tip = job.head_id
+        tip = str(job.head_id)
         # The branch may have run more turns since the job ended (a
         # message delivered to it): its tip is the live branch that
         # contains the job's head.
         for t in live:
             if t not in chains:
                 try:
-                    chains[t] = {m.get("id") for m in db.get_branch(session_id, t) or []}
+                    chains[t] = _branch_node_ids(db, session_id, t)
                 except Exception:
                     chains[t] = set()
             if job.head_id in chains[t]:
@@ -160,13 +282,22 @@ def resolve_existing_target(
     _, tgt_sid, head = _parse_to(to)
     run_session = tgt_sid or current_session_id
     branch_from = head
+    run_meta = _session_meta(db, run_session)
+    # Fast O(1) path: exact session_id without `:HEAD` never triggers a
+    # 200-session branch-name scan.
+    if not branch_from and tgt_sid and run_meta is not None:
+        return "error", (
+            "to=\"SID:HEAD\" needs the branch head after the colon "
+            "(see list_agents for ready targets)."
+        )
     # Not valid SID:HEAD syntax (missing head, or the SID part is not
     # a session)? Treat the whole `to` as a branch NAME: exact match
     # first, unique prefix next (see _resolve_branch_by_name).
-    if not branch_from or db.get_session(run_session) is None:
-        status, resolved = _resolve_branch_by_name(to)
+    if not branch_from or run_meta is None:
+        status, resolved = _resolve_branch_by_name(to, allow_archived=allow_archived)
         if status == "ok":
             run_session, branch_from = resolved  # type: ignore[misc]
+            run_meta = _session_meta(db, run_session)
         elif status == "ambiguous":
             lines = "\n".join(
                 f"  «{n}» → {s}:{h}" for n, s, h in resolved  # type: ignore[union-attr]
@@ -175,7 +306,7 @@ def resolve_existing_target(
                 f"branch name {to!r} matches several branches — use the "
                 f"exact SID:HEAD target:\n{lines}"
             )
-        elif not branch_from and db.get_session(run_session) is not None:
+        elif not branch_from and run_meta is not None:
             return "error", (
                 "to=\"SID:HEAD\" needs the branch head after the colon "
                 "(see list_agents for ready targets)."
@@ -185,6 +316,21 @@ def resolve_existing_target(
                 f"target {to!r} not found — it is neither a session:head "
                 "target nor a branch name (see list_agents)."
             )
+
+    if not allow_archived and run_session != current_session_id:
+        if run_meta is not None and run_meta.get("archived"):
+            return "error", (
+                f"session {run_session} is archived — it no longer accepts "
+                "messages or tasks. Its history is still readable with "
+                "read_conversation."
+            )
+        if not addressable_conversation(run_meta):
+            return "error", (
+                f"conversation {run_session} cannot take messages: it is "
+                "archived, a static import without a harness, a sub-agent's "
+                "or a Try chat."
+            )
+
     # SID:HEAD names a BRANCH, not a fork point: snap the given node
     # onto that branch's CURRENT tip so the delivery continues the
     # conversation instead of forking off a stale head.
@@ -220,11 +366,62 @@ def resolve_existing_target(
     )
 
 
-def _resolve_branch_by_name(name: str) -> tuple[str, object]:
-    """Resolve a branch NAME into a (session_id, head_id) target.
+def _cold_named_branches(meta: dict, sid: str, *, allow_archived: bool = False) -> list[tuple[str, str, str]]:
+    """Extract named branch candidates from ``meta.json`` without opening ``main.jsonl``."""
+    branches_meta = meta.get("branches") or {}
+    hidden = set(meta.get("rewind_hidden_nodes") or []) | set(meta.get("rewind_hidden_heads") or [])
+    merged = set() if allow_archived else set(meta.get("merged_heads") or [])
+    out: list[tuple[str, str, str]] = []
+    seen_heads: set[str] = set()
+    for head, entry in branches_meta.items():
+        if not head or head in hidden or head in merged or str(head).startswith("summary_"):
+            continue
+        if isinstance(entry, dict):
+            if entry.get("archived") and not allow_archived:
+                continue
+            bname = str(entry.get("name") or "").strip()
+        elif isinstance(entry, str):
+            bname = entry.strip()
+        else:
+            continue
+        if bname:
+            out.append((bname, sid, str(head)))
+            seen_heads.add(str(head))
+    for ref in (meta.get("branch_refs") or {}).values():
+        if not isinstance(ref, dict) or ref.get("status") == "aborted":
+            continue
+        head = ref.get("head_id")
+        if not head or str(head) in seen_heads or head in hidden or head in merged or str(head).startswith("summary_"):
+            continue
+        lbl = ref.get("label")
+        entry = lbl if isinstance(lbl, dict) else ({"name": lbl} if isinstance(lbl, str) else {})
+        if entry.get("archived") and not allow_archived:
+            continue
+        bname = str(entry.get("name") or "").strip()
+        if bname:
+            out.append((bname, sid, str(head)))
+            seen_heads.add(str(head))
+    return out
+
+
+def _dedup_targets(items: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    seen: set[tuple[str, str]] = set()
+    out: list[tuple[str, str, str]] = []
+    for label, sid, head in items:
+        key = (sid, head)
+        if key not in seen:
+            seen.add(key)
+            out.append((label, sid, head))
+    return out
+
+
+def _resolve_branch_by_name(name: str, *, allow_archived: bool = False) -> tuple[str, object]:
+    """Resolve a branch NAME into a (session_id, head_id) target without
+    cold-opening 200 session ``main.jsonl`` DAGs.
 
     Exact match wins; a unique prefix is accepted next. The current
-    session's branches are searched first, then every other session.
+    session's branches are searched first, then addressable non-archived
+    other sessions via lightweight ``get_session_meta`` and ``jobs.json``.
     Returns one of:
       ("ok", (session_id, head_id))
       ("ambiguous", [(name, session_id, head_id), ...])
@@ -242,45 +439,100 @@ def _resolve_branch_by_name(name: str) -> tuple[str, object]:
         cur = _current_session_id.get(None)
     except Exception:
         cur = None
-    sids: list[str] = []
-    if cur:
-        sids.append(cur)
-    try:
-        for row in db.list_sessions(limit=200, include_archived=True) or []:
-            sid = row.get("id")
-            if sid and sid not in sids:
-                sids.append(sid)
-    except Exception:
-        # The session list only widens the search; the current session is still tried.
-        _log.debug("session list unavailable for addressing", exc_info=True)
+
     candidates: list[tuple[str, str, str]] = []
-    for sid in sids:
+    extra_target_sids: list[str] = []
+    if cur:
         try:
-            branches = db.list_branches(sid) or []
+            cur_branches = list(db.list_branches(cur) or [])
+            if allow_archived and hasattr(db, "list_archived_branches"):
+                known_heads = {b.get("head_msg_id") for b in cur_branches}
+                for ab in db.list_archived_branches(cur) or []:
+                    if ab.get("head_msg_id") not in known_heads:
+                        cur_branches.append(ab)
+            for b in cur_branches:
+                if b.get("archived") and not allow_archived:
+                    continue
+                bname = (b.get("name") or "").strip()
+                head = b.get("head_msg_id")
+                if bname and head:
+                    candidates.append((bname, cur, str(head)))
         except Exception:
+            _log.debug("current session branches unavailable for %s", cur, exc_info=True)
+        for j in _fast_jobs(cur):
+            if j.creates_agent and j.label and j.head_id and j.parent_session_id and j.parent_session_id != cur:
+                if j.parent_session_id not in extra_target_sids:
+                    extra_target_sids.append(str(j.parent_session_id))
+
+    other_sids: list[str] = []
+    seen_sids: set[str] = {cur} if cur else set()
+    for extra_sid in extra_target_sids:
+        if extra_sid and extra_sid not in seen_sids:
+            seen_sids.add(extra_sid)
+            other_sids.append(extra_sid)
+    try:
+        for row in db.list_sessions(limit=200, include_archived=allow_archived) or []:
+            sid = row.get("id")
+            if sid and sid not in seen_sids:
+                seen_sids.add(str(sid))
+                other_sids.append(str(sid))
+    except Exception:
+        _log.debug("session list unavailable for addressing", exc_info=True)
+
+    # Cold sessions with spawned agent labels read from jobs.json without opening main.jsonl.
+    cold_job_sessions: list[tuple[str, list[str]]] = []
+    for sid in other_sids:
+        meta = _session_meta(db, sid)
+        if meta is None:
             continue
-        for b in branches:
-            bname = (b.get("name") or "").strip()
-            head = b.get("head_msg_id")
-            if bname and head:
-                candidates.append((bname, sid, head))
-    exact = [c for c in candidates if c[0] == needle]
-    tips = agent_tips(cur) if cur and not exact else []
+        if not allow_archived:
+            if meta.get("archived") or not addressable_conversation(meta):
+                continue
+        elif meta.get("agent_trial"):
+            continue
+        candidates.extend(_cold_named_branches(meta, sid, allow_archived=allow_archived))
+        s_jobs = [
+            j for j in _fast_jobs(sid)
+            if j.creates_agent and j.label and j.head_id and not _is_caller_mirrored_job(j, sid)
+        ]
+        if s_jobs:
+            cold_job_sessions.append((sid, [str(j.label) for j in s_jobs]))
+
+    cur_tips: list[tuple[str, str]] | None = None
+
+    def _matching_agent_tips(predicate) -> list[tuple[str, str, str]]:
+        nonlocal cur_tips
+        matched: list[tuple[str, str, str]] = []
+        if cur:
+            if cur_tips is None:
+                cur_tips = agent_tips(cur)
+            for label, tip in cur_tips:
+                if predicate(label):
+                    matched.append((label, cur, tip))
+        for sid, raw_labels in cold_job_sessions:
+            if any(predicate(lbl) for lbl in raw_labels):
+                # Only open main.jsonl via agent_tips for the specific session
+                # whose spawned agent label actually matched ``needle``.
+                for label, tip in agent_tips(sid):
+                    if predicate(label):
+                        matched.append((label, sid, tip))
+        return _dedup_targets(matched)
+
+    exact = _dedup_targets([c for c in candidates if c[0] == needle])
     if not exact:
-        # The name an agent was spawned with (its branch may have been
-        # renamed since, or retired from the branch list when it ended).
-        exact = [(label, cur, tip) for label, tip in tips if label == needle]
-    if not exact and name_key(needle):
-        # Spelled another way: "Spell the word harbor" and the older
-        # identifier form "Spell_the_word_harbor" are one name.
-        key = name_key(needle)
-        exact = [c for c in candidates if name_key(c[0]) == key] or [
-            (label, cur, tip) for label, tip in tips if name_key(label) == key]
+        exact = _matching_agent_tips(lambda lbl: lbl == needle)
+    key = name_key(needle)
+    if not exact and key:
+        exact = _dedup_targets([c for c in candidates if name_key(c[0]) == key])
+        if not exact:
+            exact = _matching_agent_tips(lambda lbl: name_key(lbl) == key)
     if len(exact) == 1:
         return "ok", (exact[0][1], exact[0][2])
     if len(exact) > 1:
         return "ambiguous", exact
-    prefix = [c for c in candidates if c[0].startswith(needle)]
+    prefix = _dedup_targets([c for c in candidates if c[0].startswith(needle)])
+    if not prefix:
+        prefix = _matching_agent_tips(lambda lbl: lbl.startswith(needle))
     if len(prefix) == 1:
         return "ok", (prefix[0][1], prefix[0][2])
     if len(prefix) > 1:
@@ -358,10 +610,12 @@ def _takes_messages(session: dict | None) -> dict:
 def _at_head(session: dict, head: str, to: str) -> dict:
     """``SID:HEAD``: the conversation, when ``head`` is on its current line."""
     from openprogram.runtime.context.session_database import default_db
+    db = default_db()
     target = _takes_messages(session)
-    if not any(row.get("id") == head for row in default_db().get_branch(target["id"]) or []):
-        raise AddressRefused(f"{to!r} is not on the current line of “{_title(target)}”. Pass "
-                             "its id for that line, or a branch address from list_agents.")
+    if head not in _branch_node_ids(db, target["id"], target.get("head_id") or ""):
+        if not any(row.get("id") == head for row in db.get_branch(target["id"]) or []):
+            raise AddressRefused(f"{to!r} is not on the current line of “{_title(target)}”. Pass "
+                                 "its id for that line, or a branch address from list_agents.")
     return target
 
 
@@ -383,10 +637,15 @@ def _conversation_of_agents(sender_id: str, agents: list, everyone: list[dict]) 
     """The one conversation, other than the sender, of the Agent ``to`` names."""
     from openprogram.runtime.context.session_database import default_db
     db = default_db()
-    # A list row can be older than the conversation's Try flag.
-    rows = [row for spec in agents for row in db.list_sessions(limit=_TITLE_SCAN, agent_id=spec.id)
-            if addressable_conversation(row) and row["id"] != sender_id
-            and addressable_conversation(db.get_session(row["id"]))]
+    # A list row can be older than the conversation's Try flag; check meta in O(1).
+    rows = []
+    for spec in agents:
+        for row in db.list_sessions(limit=_TITLE_SCAN, agent_id=spec.id):
+            if row["id"] == sender_id or not addressable_conversation(row):
+                continue
+            meta = _session_meta(db, row["id"]) or row
+            if addressable_conversation(meta):
+                rows.append(meta)
     if len(rows) == 1:
         return rows[0]
     name = str(agents[0].name or agents[0].id)
@@ -407,16 +666,20 @@ def resolve_conversation(sender_id: str, to: str) -> dict:
         raise AddressRefused("Name who to send this to: a conversation's id or title, "
                              "an Agent's name or id, or SID:HEAD from list_agents scope=\"all\".")
     db = default_db()
-    session = db.get_session(to)
+    session = _session_meta(db, to)
     if session is not None:
         return _takes_messages(session)
     conversation_id, colon, head = to.partition(":")
-    addressed = db.get_session(conversation_id) if colon and head else None
+    addressed = _session_meta(db, conversation_id) if colon and head else None
     if addressed is not None:
         return _at_head(addressed, head, to)
     rows = [row for row in db.list_sessions(limit=_TITLE_SCAN) if addressable_conversation(row)]
-    matches = [row for row in rows if _title(row).casefold() == to.casefold()
-               and addressable_conversation(db.get_session(row["id"]))]
+    matches = []
+    for row in rows:
+        if _title(row).casefold() == to.casefold():
+            meta = _session_meta(db, row["id"]) or row
+            if addressable_conversation(meta):
+                matches.append(meta)
     if len(matches) == 1:
         return matches[0]
     if matches:

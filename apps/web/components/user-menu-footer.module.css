@@ -105,7 +105,8 @@
 .chevron {
   flex-shrink: 0;
   color: var(--text-primary);
-  margin-left: 8px;
+  /* Its drawing, 3px inside the glyph's box, ends where the rest of the card does. */
+  margin: 0 -3px 0 11px;
   opacity: 0.85;
   transition: opacity var(--motion-medium) var(--ease-standard);
 }

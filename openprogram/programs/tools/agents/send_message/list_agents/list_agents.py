@@ -81,39 +81,37 @@ def _normalize_harness_name(value: str) -> str:
     return _HARNESS_ALIASES.get(folded, folded)
 
 
-def _session_harness(db, row: dict) -> tuple[str, str]:
-    """Resolve ``(harness_id, model_id)`` for ``row`` (default ``openprogram``)."""
-    sid = row.get("id")
-    full = row
+def _load_session_meta(db, sid: str, fallback: dict | None = None) -> dict:
     if sid:
         try:
-            loaded = db.get_session(str(sid))
-            if isinstance(loaded, dict):
-                full = loaded
+            getter = getattr(db, "get_session_meta", None)
+            if callable(getter):
+                loaded = getter(str(sid))
+                if isinstance(loaded, dict):
+                    return loaded
+            lister = getattr(db, "listed_session", None)
+            if callable(lister):
+                listed = lister(str(sid))
+                if isinstance(listed, dict):
+                    return listed
         except Exception:
-            _log.debug("failed loading full session row %s", sid, exc_info=True)
-    model = ""
+            _log.debug("failed loading session metadata %s", sid, exc_info=True)
+    return fallback if isinstance(fallback, dict) else {}
+
+
+def _session_harness(db, row: dict) -> tuple[str, str]:
+    """Resolve ``(harness_id, model_id)`` for ``row`` (default ``openprogram``)
+    using lightweight metadata without cold-opening ``main.jsonl``."""
+    sid = str(row.get("id") or "")
+    full = _load_session_meta(db, sid, row) if sid else row
     try:
-        from openprogram.runtime.harnesses import HARNESS_IDS
-        from openprogram.state.store.session.branch_config import config_for_branch
-        cfg = config_for_branch(full, full.get("active_branch_id"))
-        model = str(cfg.get("model_override") or full.get("model_override") or "")
-        for candidate in (
-            cfg.get("harness"),
-            HARNESS_IDS.get(str(cfg.get("provider_override") or "")),
-            full.get("harness"),
-            HARNESS_IDS.get(str(full.get("provider_override") or "")),
-            (full.get("imported_from") or {}).get("agent") if isinstance(full.get("imported_from"), dict) else None,
-        ):
-            norm = _normalize_harness_name(str(candidate or ""))
-            if norm and norm != "openprogram":
-                return norm, model
+        from openprogram.runtime.conversation.peer_agents.delivery import (
+            resolve_session_harness,
+        )
+        return resolve_session_harness(full, full.get("active_branch_id"))
     except Exception:
         _log.debug("failed resolving harness from branch config for %s", sid, exc_info=True)
-    src_norm = _normalize_harness_name(str(full.get("source") or ""))
-    if src_norm in _HARNESS_ALIASES and src_norm != "openprogram":
-        return src_norm, model
-    return "openprogram", model
+        return "openprogram", ""
 
 
 def _relative_age(ts: object) -> str:
@@ -143,9 +141,26 @@ def _pending_inbox_count(session_id: str) -> int:
 
 
 def _session_workdir(row: dict) -> str:
-    """Compact working directory label for ``row``, or '' when unset."""
+    """Compact working directory label for ``row``, preferring ``project_workdir_for``."""
     import os
-    raw = row.get("work_dir")
+    sid = str(row.get("id") or "")
+    raw: object = ""
+    if sid:
+        try:
+            from openprogram.runtime.conversation.session_settings.workdir import (
+                project_workdir_for,
+            )
+            from openprogram.state.store.project import project_store
+            proj = project_store.project_for_session(sid)
+            if proj is None and row.get("project_id"):
+                proj = project_store.get_project(str(row["project_id"]))
+            if proj is not None and not proj.is_default:
+                pw = project_workdir_for(sid)
+                raw = str(pw) if pw is not None else proj.path
+        except Exception:
+            raw = ""
+    if not raw:
+        raw = row.get("work_dir")
     if not raw and isinstance(row.get("imported_from"), dict):
         raw = row["imported_from"].get("cwd")
     if not raw and row.get("project_id"):
@@ -348,8 +363,40 @@ def _session_lines(
         if archived:
             lines.append("  (no branches)")
         else:
-            lines.append(f"  - to={sid} (no turns yet — send_message starts it)")
+            meta_row = _load_session_meta(db, str(sid), r)
+            has_turns = bool(meta_row.get("head_id") or meta_row.get("last_node_id"))
+            if not has_turns and hasattr(db, "list_archived_branches"):
+                try:
+                    has_turns = bool(db.list_archived_branches(sid))
+                except Exception:
+                    has_turns = False
+            if has_turns:
+                lines.append("  (all branches archived)")
+            else:
+                lines.append(f"  - to={sid} (no turns yet — send_message starts it)")
     return lines, len(branches)
+
+
+def _cold_branch_haystack(meta: dict, sid: str) -> list[str]:
+    """Branch & spawned-agent names from lightweight metadata (no ``main.jsonl`` load)."""
+    names: list[str] = []
+    for entry in (meta.get("branches") or {}).values():
+        if isinstance(entry, dict):
+            if not entry.get("archived") and entry.get("name"):
+                names.append(str(entry["name"]).casefold())
+        elif isinstance(entry, str) and entry.strip():
+            names.append(entry.strip().casefold())
+    try:
+        from openprogram.runtime.conversation.peer_agents.addressing import (
+            _fast_jobs,
+            _is_caller_mirrored_job,
+        )
+        for j in _fast_jobs(sid):
+            if j.creates_agent and j.label and not _is_caller_mirrored_job(j, sid):
+                names.append(str(j.label).casefold())
+    except Exception:
+        _log.debug("failed collecting cold job labels for %s", sid, exc_info=True)
+    return names
 
 
 def _list_agents_impl(
@@ -364,6 +411,9 @@ def _list_agents_impl(
     include_archived: bool = False,
     sync: bool = False,
 ) -> str:
+    from openprogram.runtime.conversation.peer_agents.addressing import (
+        addressable_conversation,
+    )
     from openprogram.runtime.events import emit_safe
     if scope not in ("session", "all", "archived"):
         return (
@@ -376,6 +426,7 @@ def _list_agents_impl(
         return f'[list_agents error] unknown status {status!r} — use "busy", "idle", or leave empty.'
     harness_filter = _normalize_harness_name(harness)
     query_filter = (query or "").strip().casefold()
+    source_filter = (source or "").strip()
     db = _db()
     cur = current_session_id()
 
@@ -397,14 +448,22 @@ def _list_agents_impl(
             return ('[list_agents error] no active session context — '
                     'use scope="all" to list every session')
         try:
-            rows = [r for r in db.list_sessions(limit=10_000, include_archived=True)
-                    if r.get("id") == cur]
+            cur_row = None
+            getter = getattr(db, "get_session_meta", None)
+            if callable(getter):
+                cur_row = getter(cur)
+            if cur_row is None:
+                lister = getattr(db, "listed_session", None)
+                if callable(lister):
+                    cur_row = lister(cur)
+            if cur_row is None:
+                cur_row = db.get_session(cur)
         except Exception as e:  # noqa: BLE001
             return f"[list_agents error] {type(e).__name__}: {e}"
-        if not rows:
+        if not cur_row:
             return "(current session not found)"
         lines, total_branches = _session_lines(
-            db, rows[0], cur, preview=True, archived=archived_scope)
+            db, cur_row, cur, preview=True, archived=archived_scope)
         emit_safe(
             "agents.listed", "agent",
             {"sessions": 1, "branches": total_branches},
@@ -427,12 +486,12 @@ def _list_agents_impl(
 
     # scope="all" — list_sessions returns most recently active first.
     cap = max(1, int(limit))
-    scan_limit = max(cap, 200) if (harness_filter or status_filter or query_filter or include_archived) else cap
+    scan_limit = max(cap, 200)
     try:
         rows = db.list_sessions(
             limit=scan_limit,
             agent_id=(agent_id or None),
-            source=(source or None),
+            source=(source_filter or None),
             include_archived=bool(include_archived),
         )
     except Exception as e:  # noqa: BLE001
@@ -442,7 +501,14 @@ def _list_agents_impl(
     matched: list[tuple[dict, str, str, bool | None, str]] = []
     for r in rows:
         sid = str(r.get("id") or "")
-        sess_harness, sess_model = _session_harness(db, r)
+        meta = _load_session_meta(db, sid, r)
+        if meta.get("agent_trial"):
+            continue
+        if not source_filter:
+            check_meta = {**meta, "archived": False} if include_archived else meta
+            if not addressable_conversation(check_meta):
+                continue
+        sess_harness, sess_model = _session_harness(db, meta)
         if harness_filter and sess_harness != harness_filter:
             continue
         sess_busy = _turn_running(sid)
@@ -450,18 +516,17 @@ def _list_agents_impl(
             continue
         if status_filter == "idle" and sess_busy:
             continue
-        cwd = _session_workdir(r)
+        cwd = _session_workdir(meta)
         if query_filter:
-            haystack = [sid.casefold(), str(r.get("title") or "").casefold(), cwd.casefold()]
-            try:
-                for b in db.list_branches(sid) or []:
-                    if b.get("name"):
-                        haystack.append(str(b["name"]).casefold())
-            except Exception:
-                _log.debug("failed listing branches for session %s", sid, exc_info=True)
+            haystack = [
+                sid.casefold(),
+                str(meta.get("title") or "").casefold(),
+                cwd.casefold(),
+                *_cold_branch_haystack(meta, sid),
+            ]
             if not any(query_filter in part for part in haystack if part):
                 continue
-        matched.append((r, sess_harness, sess_model, sess_busy, cwd))
+        matched.append((meta, sess_harness, sess_model, sess_busy, cwd))
         if len(matched) >= cap:
             break
 

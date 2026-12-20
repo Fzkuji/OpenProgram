@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useContext, type ReactNode } from "react";
+import { memo, useContext } from "react";
 import type { ConvSummary } from "@/lib/session-store/types";
 import { ListContext } from "./list-context";
 import { drawRun, GAP, INITIAL_ROWS, useRun } from "./list-window";
@@ -13,14 +13,10 @@ interface RowRunProps {
    *  measured. Read when the run mounts; later it changes nothing. */
   start: number;
   className?: string;
-  /** The block under the run has a footer (sidebar.module.css). */
-  hasMore?: boolean;
-  /** Drawn after the rows, in the same column. */
-  children?: ReactNode;
 }
 
 /** A column of conversations, of which those near the view are drawn (list-window.ts). */
-export const RowRun = memo(function RowRun({ rows, start, className = "", hasMore, children }: RowRunProps) {
+export const RowRun = memo(function RowRun({ rows, start, className = "" }: RowRunProps) {
   const { window: list, windowed, keep, view } = useContext(ListContext);
   const [element, shown] = useRun(list, "data-conv-row", () => Math.max(0, INITIAL_ROWS - start), (run, { row }) => {
     const { top } = run.getBoundingClientRect();
@@ -30,7 +26,7 @@ export const RowRun = memo(function RowRun({ rows, start, className = "", hasMor
   }, rows.length);
   const draw = (index: number) => <SessionRow key={rows[index].id} conv={rows[index]} />;
   return (
-    <div ref={element} data-row-run="" data-has-more={hasMore ? "" : undefined} className={`flex flex-col gap-px ${className}`}>
+    <div ref={element} data-row-run="" className={`flex flex-col gap-px ${className}`}>
       {windowed ? drawRun(
         rows.length, shown,
         (shown.focused ? [...keep, shown.focused] : keep).map((id) => view.indexIn(rows, id)),
@@ -47,7 +43,6 @@ export const RowRun = memo(function RowRun({ rows, start, className = "", hasMor
           />
         ),
       ) : rows.map((_, index) => draw(index))}
-      {children}
     </div>
   );
-}, (a, b) => a.rows === b.rows && a.className === b.className && a.hasMore === b.hasMore && a.children === b.children);
+}, (a, b) => a.rows === b.rows && a.className === b.className);

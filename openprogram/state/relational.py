@@ -19,6 +19,8 @@ _log = logging.getLogger(__name__)
 
 _INSERT_OR_IGNORE_RE = re.compile(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", re.IGNORECASE)
 _PRAGMA_RE = re.compile(r"^\s*PRAGMA\b", re.IGNORECASE)
+_CREATE_TRIGGER_RE = re.compile(r"\bCREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TRIGGER\b", re.IGNORECASE)
+_TX_CONTROL_RE = re.compile(r"^\s*(?:BEGIN|COMMIT|END|ROLLBACK)\b", re.IGNORECASE)
 _JSONB_HINT_RE = re.compile(r"/\*\s*jsonb\s*\*/", re.IGNORECASE)
 _JSONB_FOLLOW_TEXT_RE = re.compile(r"\s*TEXT\b", re.IGNORECASE)
 _MISSING = object()
@@ -197,6 +199,25 @@ def _rewrite_unquoted_pg_segment(seg: str) -> str:
     return out
 
 
+def _has_executable_sql(stmt: str) -> bool:
+    """True when ``stmt`` contains SQL tokens beyond whitespace and SQL comments."""
+    i = 0
+    n = len(stmt)
+    while i < n:
+        ch = stmt[i]
+        if ch.isspace():
+            i += 1
+        elif ch == "-" and i + 1 < n and stmt[i + 1] == "-":
+            end = stmt.find("\n", i + 2)
+            i = n if end == -1 else end + 1
+        elif ch == "/" and i + 1 < n and stmt[i + 1] == "*":
+            end = stmt.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+        else:
+            return True
+    return False
+
+
 def _split_sql_statements(script: str) -> list[str]:
     stmts: list[str] = []
     buf: list[str] = []
@@ -239,8 +260,13 @@ def _split_sql_statements(script: str) -> list[str]:
             buf.append(script[i:j])
             i = j
         elif ch == ";":
-            stmt = "".join(buf).strip()
-            if stmt:
+            candidate = "".join(buf)
+            if _CREATE_TRIGGER_RE.search(candidate) and not sqlite3.complete_statement(candidate + ";"):
+                buf.append(";")
+                i += 1
+                continue
+            stmt = candidate.strip()
+            if stmt and _has_executable_sql(stmt):
                 stmts.append(stmt)
             buf.clear()
             i += 1
@@ -248,7 +274,7 @@ def _split_sql_statements(script: str) -> list[str]:
             buf.append(ch)
             i += 1
     tail = "".join(buf).strip()
-    if tail:
+    if tail and _has_executable_sql(tail):
         stmts.append(tail)
     return stmts
 
@@ -947,14 +973,30 @@ class RelationalStore:
         with self._lock:
             if self._closed:
                 raise RuntimeError("RelationalStore is closed")
-            if self.dialect == "sqlite" and hasattr(self._conn, "executescript"):
+            active_sqlite_tx = self.dialect == "sqlite" and (
+                self._in_tx or bool(getattr(self._conn, "in_transaction", False))
+            )
+            if (
+                self.dialect == "sqlite"
+                and not active_sqlite_tx
+                and hasattr(self._conn, "executescript")
+            ):
                 self._conn.executescript(script)
                 return
-            for stmt in _split_sql_statements(script):
-                if self.dialect == "postgres" and _PRAGMA_RE.match(stmt):
-                    continue
+            stmts = [
+                stmt
+                for stmt in _split_sql_statements(script)
+                if not (self.dialect == "postgres" and _PRAGMA_RE.match(stmt))
+            ]
+            if not stmts:
+                return
+            for stmt in stmts:
+                if active_sqlite_tx and _TX_CONTROL_RE.match(stmt):
+                    raise sqlite3.OperationalError(
+                        "executescript cannot issue explicit BEGIN/COMMIT/ROLLBACK inside an active transaction"
+                    )
                 self.execute(stmt)
-            if not self._in_tx:
+            if not self._in_tx and not active_sqlite_tx:
                 self.commit()
 
     def commit(self) -> None:

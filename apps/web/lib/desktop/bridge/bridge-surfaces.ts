@@ -193,7 +193,7 @@ export interface TurnWindowRef {
 
 export interface BrowserPageInventoryItem {
   tab_id: string;
-  target_id: string;
+  target_id: string | null;
   url: string;
   title: string;
   focused: boolean;
@@ -204,6 +204,7 @@ export interface BrowserPageInventoryItem {
   placement:
     | { mode: "single" }
     | { mode: "split"; pane_id?: string; order?: number };
+  asleep?: boolean;
   opener_tab_id?: string;
 }
 
@@ -306,7 +307,8 @@ export async function browserPageInventory(
       if (!nativePage || !listed(tab.id, useCenterTabs.getState())) return null;
       const group = findCenterTabGroup(groups, tab.id);
       const current = webState.get(tab.id)!;
-      const visible = current.visible;
+      const asleep = nativePage.asleep === true;
+      const visible = !asleep && current.visible;
       const focused = visible && focusedTabId === tab.id;
       const paneOrder = group?.visibleIds.indexOf(tab.id) ?? -1;
       const tabEntryId = group ? `group:${group.id}` : `tab:${tab.id}`;
@@ -334,6 +336,7 @@ export async function browserPageInventory(
               order: paneOrder,
             }
           : group ? { mode: "split" as const } : { mode: "single" as const },
+        ...(asleep ? { asleep: true } : {}),
         ...(tab.openerTabId ? { opener_tab_id: tab.openerTabId } : {}),
       };
     }));

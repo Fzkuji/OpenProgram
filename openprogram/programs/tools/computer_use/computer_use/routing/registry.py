@@ -299,5 +299,11 @@ def release(*, machine: str | None = None, conversation: str | None = None, agen
     return len(chosen)
 
 
-__all__ = ["BROWSER_APPS", "FINISH_SECONDS", "Listed", "claim", "elsewhere", "find", "listing", "load", "offer",
-           "operating", "providers", "release", "resolve", "whole_screen"]
+def agent_running(conversation: str, agent: str) -> bool:
+    """Whether ``agent`` in ``conversation`` currently has a call executing."""
+    with _activity:
+        return any(talk == conversation and who == agent for _, talk, who in _running)
+
+
+__all__ = ["BROWSER_APPS", "FINISH_SECONDS", "Listed", "agent_running", "claim", "elsewhere", "find", "listing",
+           "load", "offer", "operating", "providers", "release", "resolve", "whole_screen"]

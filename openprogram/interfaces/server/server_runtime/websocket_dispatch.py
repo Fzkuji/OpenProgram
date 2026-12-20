@@ -396,6 +396,9 @@ async def _websocket_handler(ws):
         from openprogram.interfaces.server.websocket_actions.webtab import release_connection
 
         release_connection(ws)
+        from openprogram.interfaces.server.websocket_actions import embedded_window
+
+        await state.asyncio.to_thread(embedded_window.release_ws, ws)
         from openprogram.interfaces.server.transcript import publisher
 
         publisher.release(ws)

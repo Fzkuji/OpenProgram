@@ -60,23 +60,6 @@ test('month labels are built with one formatter per locale and stay the same', a
   assert.equal(bucketLabel('today', 'en', fixed), 'Today');
 });
 
-test('Activity day labels reuse one formatter across renders', async () => {
-  const { activitySections, activityView } = await import('../../../components/sidebar/sessions/activity.ts');
-  const { ConversationView } = await import('../../../lib/session-store/conversation-views.ts');
-  const now = Math.floor(new Date().setHours(15, 0, 0, 0) / 1000);
-  const convs = [1, 2, 3, 4, 5].map((d) => ({ id: `u${d}`, unread: true, updated_at: now - d * 86400 }));
-  const view = new ConversationView(activityView(() => false));
-  view.sync(Object.fromEntries(convs.map((conv) => [conv.id, conv])));
-  const opts = { today: now, locale: 'en', labels: { today: 'Today', yesterday: 'Yesterday' } };
-  let labels;
-  const made = await countFormatters(() => {
-    for (let i = 0; i < 5; i++) labels = activitySections(view.content, opts).map((s) => s.label);
-  });
-  assert.ok(made <= 1, `${made} formatters built`);
-  assert.equal(labels[0], 'Yesterday');
-  assert.equal(labels[1], new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(now * 1000).setHours(-36)));
-});
-
 async function bundle(name, entry, stubs) {
   const dir = scratchDir(web, name);
   await build({

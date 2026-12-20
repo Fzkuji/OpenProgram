@@ -15,7 +15,7 @@ import { LaunchpadIcon, TONES, type IconArt, type Tone } from "@/components/cent
 /** Glyphs with a Launchpad drawing of their own. */
 export const GLYPH_ART: Partial<Record<string, IconArt>> = {
   calculator: "calculator", "book-open": "reader", "file-search": "analysis", "file-pdf": "pdf", telescope: "research",
-  browser: "browser", office: "office", recording: "recording",
+  browser: "browser", office: "office", recording: "recording", "live-control": "live-control",
 };
 /** Tile colours of the generic drawing for the other glyphs; unknown ones take one by name. */
 export const GLYPH_TONES: Partial<Record<string, Tone>> = {
@@ -24,7 +24,7 @@ export const GLYPH_TONES: Partial<Record<string, Tone>> = {
   image: "pink", music: "pink", video: "red", map: "green", calendar: "red", globe: "blue",
   code: "graphite", terminal: "graphite", mail: "blue", "message-square": "green",
   "list-checks": "green", languages: "violet", "pen-tool": "orange", palette: "violet",
-  sigma: "indigo", meeting: "teal", "flask-conical": "teal", briefcase: "orange", bot: "violet", sparkles: "violet",
+  sigma: "indigo", meeting: "teal", "live-control": "teal", "flask-conical": "teal", briefcase: "orange", bot: "violet", sparkles: "violet",
 };
 const TONE_NAMES = Object.keys(TONES) as Tone[];
 

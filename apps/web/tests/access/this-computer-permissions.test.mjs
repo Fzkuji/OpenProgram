@@ -245,3 +245,56 @@ test('FirstRunPermissions renders null and PermissionsSettings handles redirect 
   assert.equal(machinesSrc.includes('ThisComputerDialog'), false);
   assert.match(machinesSrc, /openPermissionsSettings/);
 });
+
+test('PermissionsSettings renders computer_use.allow_any_app Switch alongside paired_devices in EN and ZH', () => {
+  assert.equal(dialogMod.ALLOW_ANY_APP, 'computer_use.allow_any_app');
+  assert.equal(typeof dialogMod.updateAllowAnyAppSetting, 'function');
+
+  for (const [lang, expectedLabel, expectedDesc] of [
+    ['en', 'Allow operating any application', 'refused list'],
+    ['zh', '允许操作任意应用', '拒绝列表中的应用仍然拒绝'],
+  ]) {
+    const pageMod = loadTsx('../../components/settings/permissions-settings.tsx', {
+      './devices/this-computer-dialog': dialogMod,
+      '@/lib/access/open-permissions-settings': {
+        PERMISSIONS_CONTEXT_EVENT: 'op:permissions-context',
+        clearPermissionsRedirectContext: () => {},
+        readPermissionsRedirectContext: () => null,
+      },
+      '@/lib/nav/navigate': { navigate: () => {} },
+      '@tanstack/react-query': {
+        useQuery: () => ({
+          data: { platform: 'Darwin', host: 'mac', capabilities: [] },
+          isLoading: false,
+          isFetching: false,
+          isError: false,
+          refetch: async () => {},
+        }),
+      },
+      '@/lib/i18n': { useTranslation: () => ({ text: (en, zh) => (lang === 'zh' ? zh : en), t: (k) => k }) },
+      '@/lib/prefs/settings-cache': {
+        useSettingsData: () => ({
+          settings: [
+            { key: 'computer_use.allow_any_app', value: true },
+            { key: 'computer_use.paired_devices', value: false },
+          ],
+        }),
+      },
+      '@/lib/desktop/desktop-bridge': { desktopBridge: () => null },
+      './settings-ui': {
+        SettingsPage: (p) => ({ type: 'SettingsPage', p }),
+        SettingsSection: (p) => ({ type: 'SettingsSection', p }),
+        SettingsRow: (p) => ({ type: 'SettingsRow', p }),
+      },
+      '@/components/ui/switch': {
+        Switch: (p) => ({ type: 'Switch', p }),
+      },
+    });
+    const rendered = pageMod.PermissionsSettings();
+    const serialized = JSON.stringify(rendered);
+    assert.match(serialized, new RegExp(expectedLabel));
+    assert.match(serialized, new RegExp(expectedDesc));
+    assert.match(serialized, /computer_use\.allow_any_app/);
+    assert.match(serialized, /computer_use\.paired_devices/);
+  }
+});

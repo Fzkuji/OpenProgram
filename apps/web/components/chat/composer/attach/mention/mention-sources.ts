@@ -75,11 +75,11 @@ export function mentionInsert(item: Mention): string {
   if (item.kind === "tab") return `[${item.title.replace(/[[\]]/g, "")}](${item.url}) `;
   if (item.kind === "app") return `${item.name} (${item.bundle_id}) `;
   if (item.kind === "window") {
-    // The window is operated through the local `app` target, so the text
-    // names that target and the subject a call gives it.
+    // The window is operated through computer_use's `window` type, naming the
+    // application and the exact window ID on `title`.
     const title = item.title && item.title !== item.app ? ` "${item.title.replace(/"/g, "'")}"` : "";
-    const app = item.app ? `, app "${item.app.replace(/"/g, "'")}"` : "";
-    return `${item.app || "app"} window${title} (target "app"${app}, window_id ${item.windowId}) `;
+    const app = item.app ? `, app=${JSON.stringify(item.app)}` : "";
+    return `${item.app || "app"} window${title} (type="window"${app}, title="${item.windowId}") `;
   }
   // A path with whitespace is quoted so it stays one token; a folder
   // leaves the quote open for the rest of the path.

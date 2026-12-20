@@ -23,7 +23,7 @@ export function NewTabPage() {
   // The last list paints at once; this page only refreshes it.
   const { applications, builtin } = useApplicationList();
   const [error, setError] = useState("");
-  const { launch, error: launchError, dialog } = useApplicationLauncher();
+  const { launch, dialog } = useApplicationLauncher();
   const launchRef = useRef(launch);
   launchRef.current = launch;
   const refresh = useCallback(() => refreshApplications()
@@ -77,7 +77,7 @@ export function NewTabPage() {
     <div className={styles.ntp}>
       <Launchpad items={items} />
       {dialog}
-      {(error || launchError) && <p role="alert" className={styles.ntpError}>{error || launchError}</p>}
+      {error && <p role="alert" className={styles.ntpError}>{error}</p>}
     </div>
   );
 }

@@ -534,16 +534,25 @@ def test_the_last_conversation_ends_the_session_and_leaves_firefox_open(fake_fir
 # -- the window of a browser --------------------------------------------------------------------
 
 def test_a_browser_name_finds_its_mac_window_application(monkeypatch):
-    apps = [SimpleNamespace(isTerminated=lambda: False, processIdentifier=lambda: 41,
-                            bundleIdentifier=lambda: "com.google.Chrome", localizedName=lambda: "Google Chrome",
-                            bundleURL=lambda: None),
-            SimpleNamespace(isTerminated=lambda: False, processIdentifier=lambda: 42,
-                            bundleIdentifier=lambda: "com.apple.Safari", localizedName=lambda: "Safari",
-                            bundleURL=lambda: None)]
-    monkeypatch.setattr(mac_frameworks, "_appkit", lambda: object())
+    def app(pid, bundle, name, policy=0):
+        return SimpleNamespace(isTerminated=lambda: False, processIdentifier=lambda: pid, bundleURL=lambda: None,
+                               bundleIdentifier=lambda: bundle, localizedName=lambda: name,
+                               activationPolicy=lambda: policy)
+
+    apps = [app(41, "com.google.Chrome", "Google Chrome"), app(42, "com.apple.Safari", "Safari")]
+    monkeypatch.setattr(mac_frameworks, "_appkit",
+                        lambda: SimpleNamespace(NSApplicationActivationPolicyProhibited=2))
     monkeypatch.setattr(mac_processes, "running_applications", lambda appkit: apps)
     computer = macos.MacComputer()
     assert computer._running_match_once("safari") is apps[1]
     assert computer._running_match_once("SAFARI") is apps[1]
     assert computer._running_match_once("chrome") is apps[0]
     assert computer._running_match_once("brave") is None
+    # An automation's headless Chrome has the same bundle id, no window, and may come first.
+    headless = app(7, "com.google.Chrome", "Google Chrome", policy=2)
+    apps.insert(0, headless)
+    for query in ("chrome", "Google Chrome", "com.google.Chrome"):
+        assert computer._running_match_once(query).processIdentifier() == 41
+    assert computer._running_match_once("pid:7") is headless
+    apps.remove(apps[1])
+    assert computer._running_match_once("chrome") is None

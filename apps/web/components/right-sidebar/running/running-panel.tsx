@@ -38,6 +38,7 @@ import { newCommandId, buildExecutionCommand } from "@/lib/execution/execution-d
 import { postExecutionCommand } from "@/lib/net/execution/execution-client";
 import type { OutgoingSend, RosterFacts } from "@/lib/net/execution/activity-roster-client";
 import { navigate } from "@/lib/nav/navigate";
+import { getSocket } from "@/lib/runtime-bridge/state";
 import { showToast } from "@/lib/format-utils/toast";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { costOf } from "@/lib/chat/transcript/agent-card";
@@ -243,14 +244,51 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     sendRuntimeCommand({ action: "load_session", session_id: sessionId });
   }
 
-  /** Show a sub-agent's conversation in the chat, as its card's Switch does. */
-  function openAgentConversation(jobId: string, knownHead?: string | null) {
-    const headId = state.execution(jobId)?.display?.assistant_message_id ?? knownHead ?? undefined;
+  async function openConversationHead(
+    destSessionId: string,
+    targetHead?: string | null,
+    split?: boolean,
+  ) {
+    if (!getSocket()) {
+      if (destSessionId === sessionId) {
+        if (targetHead) switchTo(targetHead);
+      } else {
+        if (targetHead) {
+          sendRuntimeCommand({
+            action: "checkout_branch",
+            session_id: destSessionId,
+            head_msg_id: targetHead,
+          });
+        }
+        navigate("/s/" + destSessionId);
+      }
+      return;
+    }
+    const { openSessionAtBranch } = await import("@/lib/runtime-bridge/session/conversations");
+    await openSessionAtBranch(destSessionId, targetHead, {
+      currentSessionId: sessionId,
+      split,
+    });
+  }
+
+  /** Show a sub-agent's conversation in the chat, as its card's Switch/Open does. */
+  function openAgentConversation(
+    jobId: string,
+    knownHead?: string | null,
+    targetSessionId?: string | null,
+  ) {
+    const destSessionId = targetSessionId || sessionId!;
+    const same = destSessionId === sessionId;
+    const headId =
+      (same ? state.execution(jobId)?.display?.assistant_message_id : undefined) ??
+      knownHead ??
+      state.execution(jobId)?.display?.assistant_message_id ??
+      undefined;
     void (async () => {
-      const target = await loadSubAgentTranscript(sessionId!, jobId, { jobId, headId }) || headId;
-      if (!target) return;
-      sendRuntimeCommand({ action: "checkout_branch", session_id: sessionId, head_msg_id: target });
-      sendRuntimeCommand({ action: "load_session", session_id: sessionId });
+      const target =
+        (await loadSubAgentTranscript(destSessionId, jobId, { jobId, headId })) || headId;
+      if (!target && same) return;
+      await openConversationHead(destSessionId, target);
     })();
   }
 
@@ -406,7 +444,14 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
           cost !== null ? fmtUsd(cost) : "", usageTip(facts, text),
         ].filter(Boolean).join(" · "),
         waiting: agent.key ? Math.max(agents.waitsUnder(agent.key), rosterNeedsReader(status) ? 1 : 0) : 0,
-        onOpen: agent.key ? () => openAgentConversation(agent.key!, agent.event?.conversation?.head_id) : undefined,
+        onOpen: agent.key
+          ? () =>
+              openAgentConversation(
+                agent.key!,
+                agent.event?.conversation?.head_id,
+                agent.event?.conversation?.session_id,
+              )
+          : undefined,
       };
     }
     const scope = scopes.find(entry => entry.key === agent.key);
@@ -456,8 +501,8 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
         pendingInOrder(pendingInbox.items).map(pendingRow))}
       {!hasChart && chartRead ? mainRow() : null}
       {outgoing.length > 0 && section("sent", text("Sent messages", "发出的消息"), outgoing.map(send => <RosterRow key={`out:${send.job_id}`} outgoing name={send.to} indent={0} text={text}
-        status={send.status === "waiting" ? "waiting" : rosterStatus("run", { agent_status: send.status, queued: false, usage: null })}
-        onOpen={() => navigate(`/s/${send.to_session}`)} />))}
+        status={send.status === "waiting" ? "waiting" : send.status === "relaying" ? "relaying" : rosterStatus("run", { agent_status: send.status, queued: false, usage: null })}
+        onOpen={(e) => void openConversationHead(send.to_session, send.to_head, Boolean(e?.metaKey || e?.ctrlKey))} />))}
       <AnimatePresence initial={false}>{work.length > 0 && <motion.div key="programs" {...reveal}>{section("programs", text("Programs and commands", "程序和命令"), <>
         <AnimatePresence initial={false}>{work.slice(0, programsShown).map(entry => <motion.div key={entry.id} {...reveal}>{programRow(entry)}</motion.div>)}</AnimatePresence>
         {work.length > programsShown && <Button type="button" variant="link" size="xs" onClick={() => setProgramsShown(value => value + 50)}>

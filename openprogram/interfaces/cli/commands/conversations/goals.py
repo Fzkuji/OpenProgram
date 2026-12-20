@@ -128,5 +128,5 @@ def dispatch_goals(args, parser) -> int:
         if not extra:
             return emit_error("Pass at least one of --max-tokens, --max-elapsed, or --max-cost", as_json=as_json, code=2)
         return _cmd_action(args.session_id, "budget", extra=extra, as_json=as_json)
-    parser.print_help()
+    parser.print_commands()
     return 2

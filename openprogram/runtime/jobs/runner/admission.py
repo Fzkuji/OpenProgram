@@ -517,26 +517,47 @@ class AdmissionOperations:
         with admission:
             if resume_deferred:
                 admission_id = existing.admission_id
-                if not admission_id or parent_msg_id is None:
+                if not admission_id:
                     raise RuntimeError(
                         f"deferred job {job.id!r} has no resumable admission fence"
                     )
-                if not self._governor.stage_deferred_resume(
-                    job.id,
-                    admission_id=admission_id,
-                    parent_msg_id=parent_msg_id,
-                ):
-                    raise RuntimeError(
-                        f"deferred job {job.id!r} could not stage its target head"
+                if parent_msg_id is not None:
+                    if not self._governor.stage_deferred_resume(
+                        job.id,
+                        admission_id=admission_id,
+                        parent_msg_id=parent_msg_id,
+                    ):
+                        raise RuntimeError(
+                            f"deferred job {job.id!r} could not stage its target head"
+                        )
+                    job = replace(
+                        existing,
+                        parent_msg_id=parent_msg_id,
+                        context_mode="inherit",
+                        advance_head=advance_head,
                     )
-                job = replace(existing, parent_msg_id=parent_msg_id)
+                else:
+                    job = replace(
+                        existing,
+                        parent_msg_id=None,
+                        context_mode="clean",
+                        advance_head=advance_head,
+                    )
                 shared._store_save(session_id, job)
                 self._admit_canonical_job(job)
-                if not self._governor.mark_dispatch_ready(
-                    job.id,
-                    admission_id=admission_id,
-                    parent_msg_id=parent_msg_id,
-                ):
+                ready = (
+                    self._governor.mark_dispatch_ready(
+                        job.id,
+                        admission_id=admission_id,
+                        parent_msg_id=parent_msg_id,
+                    )
+                    if parent_msg_id is not None
+                    else self._governor.publish_accepted_job(
+                        job.id,
+                        admission_id=admission_id,
+                    )
+                )
+                if not ready:
                     raise RuntimeError(
                         f"deferred job {job.id!r} could not become dispatchable"
                     )

@@ -56,16 +56,13 @@ def on(cfg: dict, **extra) -> None:
 
 def test_default_is_off_until_a_conversation_turns_it_on(cfg, monkeypatch):
     monkeypatch.setattr(sandbox, "unavailable_reason", lambda: None)
-    assert resolve_policy() is not None
-    assert sandbox.ui_state(None)["sandbox"] is True
-    assert resolve_policy(session_enabled=False) is None
-    assert sandbox.ui_state(False)["sandbox"] is False
-
-    cfg["sandbox"] = {"mode": sandbox_settings.MODE_OFF}
-    assert resolve_policy() is None
-    assert sandbox.ui_state(None)["sandbox"] is False
-    assert resolve_policy(session_enabled=True) is not None
-    assert sandbox.ui_state(True)["sandbox"] is True
+    for section in ({}, {"mode": sandbox_settings.MODE_OFF}):
+        cfg["sandbox"] = section
+        assert resolve_policy() is None
+        assert sandbox.ui_state(None)["sandbox"] is False
+        assert resolve_policy(session_enabled=True) is not None
+        assert sandbox.ui_state(True)["sandbox"] is True
+        assert resolve_policy(session_enabled=False) is None
 
 
 def test_auto_uses_an_available_backend(cfg, monkeypatch):
@@ -771,7 +768,7 @@ def test_sandbox_settings_are_registered():
             "sandbox.deny_write",
             "sandbox.writable_roots", "sandbox.network",
             "sandbox.unavailable_policy", "sandbox.pass_env"} <= keys
-    assert _BY_KEY["sandbox.mode"].default == sandbox_settings.MODE_AUTO
+    assert _BY_KEY["sandbox.mode"].default == sandbox_settings.MODE_OFF
 
 
 def test_deny_read_ships_loaded():

@@ -61,6 +61,8 @@ def _format_session_row(
     sid = row.get("id", "")
     if not sid:
         return None
+    from openprogram.interfaces.server.server_runtime.waiting import waiting_session_ids
+
     title = (row.get("title") or "").strip()
     preview = (row.get("preview") or "").strip()
     if title in ("", "New conversation", "Untitled") and preview:
@@ -91,7 +93,7 @@ def _format_session_row(
         "pinned": bool(row.get("pinned")),
         "archived": bool(row.get("archived")),
         "group": row.get("group") or "",
-        "status": row.get("status") or "",
+        "status": "needs_input" if sid in waiting_session_ids() else row.get("status") or "",
         "unread": bool(row.get("unread")),
         "sort_at": row.get("sort_at") or 0,
         "sort_since": row.get("sort_since") or 0,
@@ -282,7 +284,9 @@ def build_sessions_page(
     excluded = set(exclude_ids or ())
 
     if before_ts is None:
-        running_ids = _running_session_ids()
+        from openprogram.interfaces.server.server_runtime.waiting import waiting_session_ids
+
+        running_ids = _running_session_ids() | waiting_session_ids()
         priority: list[tuple[float, int, dict, bool]] = []
         regular: list[tuple[float, int, dict, bool]] = []
         for item in candidates:

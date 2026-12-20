@@ -1,15 +1,16 @@
 "use client";
 
 /**
- * Unified Pinned list (`sidebar.favorite_functions` -> "Pinned" / "快捷入口").
+ * The pinned programs: rows of the sidebar's navigation, under its own links.
  *
  * Reads ordered keys from `programsMeta.favorites` (both workflow names and
  * `"app:<id>"` application keys) together with available workflows and enabled
- * applications to render one draggable FLIP-reordered list.
+ * applications. On a wide sidebar's one line they are icons behind the links'
+ * (sidebar.module.css .navLine); those the line has no room for are in a menu
+ * at its end. Closed, the sidebar keeps their icons as it does its links'.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Reorder } from "framer-motion";
+import { memo, useRef } from "react";
 import { MoreHorizontal } from "lucide-react";
 
 import { ApplicationIcon } from "@/components/applications/application-icon";
@@ -33,7 +34,6 @@ import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import {
   mergeReorderedKeys,
   persistProgramsMeta,
-  resolvePinnedEntries,
   unpinKey,
   type PinnedEntry,
 } from "@/lib/abilities/pinned-items";
@@ -41,60 +41,38 @@ import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function"
 import { useTranslation } from "@/lib/i18n";
 import { useAppRouter } from "@/lib/nav/use-app-router";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { cn } from "@/lib/utils";
-import { SIDEBAR_ROW_ACTION_ICON, sidebarNavIconClass } from "../nav-classes";
+import { activateOnKey, cn } from "@/lib/utils";
+import { MovesOn } from "../moves";
+import { keyFocus, SIDEBAR_ROW_ACTION_ICON, sidebarNavIconClass, sidebarNavItemClass } from "../nav-classes";
+import styles from "../sidebar.module.css";
 import { useSidebarMenu } from "../use-sidebar-menu";
+import { useLineRoom } from "../use-wide-list";
 import { FUNCTION_ICONS, normalizeIcon } from "./function-icons";
-import { useWindowGlobals } from "../use-window-globals";
+import { useRowDrag } from "./use-row-drag";
+import { usePinnedEntries } from "../use-pinned-entries";
 
-export function FavoritesList(): React.ReactElement | null {
-  const { availableFunctions, programsMeta, appRows = [] } = useWindowGlobals();
+type IconName = keyof typeof FUNCTION_ICONS;
+const item = cn(itemCls(false), MENU_ITEM_STATES);
+
+/** `line`: they stand on the wide sidebar's one line. */
+export const FavoritesList = memo(function FavoritesList({ line = false }: { line?: boolean }) {
+  const { entries, meta } = usePinnedEntries();
   const { text } = useTranslation();
   const router = useAppRouter();
   const launcher = useApplicationLauncher(() => router.push("/chat"));
+  const room = useLineRoom();
 
-  const programsFavorites = programsMeta?.favorites;
-  const rawFavorites = useMemo(
-    () => (Array.isArray(programsFavorites) ? programsFavorites : []),
-    [programsFavorites],
-  );
-
-  // Local copy of the pinned order; drag updates stay local until drag end.
-  const [order, setOrder] = useState<string[]>(rawFavorites);
-  const orderRef = useRef<string[]>(order);
-  useEffect(() => {
-    orderRef.current = order;
-  }, [order]);
-
-  // Suppress click activation immediately after finishing a drag.
-  const [dragGuard, setDragGuard] = useState(false);
-
-  useEffect(() => {
-    setOrder((prev) => {
-      if (
-        prev.length === rawFavorites.length
-        && prev.every((item, index) => item === rawFavorites[index])
-      ) {
-        return prev;
-      }
-      return rawFavorites;
-    });
-  }, [rawFavorites]);
-
-  const items = useMemo(
-    () => resolvePinnedEntries(order, availableFunctions || [], appRows),
-    [order, availableFunctions, appRows],
-  );
-
-  if (items.length === 0) {
-    return launcher.error ? (
-      <div role="alert" className="px-[8px] py-[4px] text-fs-xs text-destructive">
-        {launcher.error}
-      </div>
-    ) : (
-      <>{launcher.dialog}</>
-    );
-  }
+  // With too many for the line, its last place is the menu's.
+  const shown = line && entries.length > room ? entries.slice(0, Math.max(0, room - 1)) : entries;
+  const rest = entries.slice(shown.length);
+  const keys = shown.map((entry) => entry.key);
+  const { carrying, rowProps } = useRowDrag(keys, line, (next) => void persistProgramsMeta({
+    favorites: mergeReorderedKeys([...next, ...rest.map((entry) => entry.key)], meta?.favorites ?? []),
+    folders: meta?.folders || {},
+    icons: meta?.icons || {},
+  }));
+  const iconOf = (entry: PinnedEntry) =>
+    normalizeIcon(entry.kind === "workflow" ? meta?.icons?.[entry.fn.name] : undefined);
 
   function activateEntry(entry: PinnedEntry) {
     if (entry.kind === "application") {
@@ -123,84 +101,62 @@ export function FavoritesList(): React.ReactElement | null {
     void openFunctionForm(entry.fn.name);
   }
 
-  function handleReorder(next: PinnedEntry[]) {
-    const merged = mergeReorderedKeys(
-      next.map((item) => item.key),
-      orderRef.current,
-    );
-    orderRef.current = merged;
-    setOrder(merged);
-  }
-
-  function commitOrder() {
-    const nextOrder = orderRef.current;
-    const same =
-      rawFavorites.length === nextOrder.length
-      && rawFavorites.every((key, index) => key === nextOrder[index]);
-    if (same) return;
-    void persistProgramsMeta({
-      favorites: nextOrder,
-      folders: programsMeta?.folders || {},
-      icons: programsMeta?.icons || {},
-    });
-  }
-
   return (
     <>
       {launcher.dialog}
-      {launcher.error ? (
-        <div role="alert" className="px-[8px] py-[4px] text-fs-xs text-destructive">
-          {launcher.error}
+      <MovesOn form={[carrying, rest.length > 0, ...keys].join()} />
+      {entries.length ? (
+        <div className={line ? "contents" : "flex shrink-0 flex-col gap-px px-[8px] pt-px"} data-carrying={carrying || undefined} data-pinned-programs="">
+          {shown.map((entry) => (
+            <PinnedRow
+              key={entry.key}
+              line={line}
+              entry={entry}
+              iconName={iconOf(entry)}
+              dragProps={rowProps(entry.key)}
+              onActivate={() => activateEntry(entry)}
+              onManage={() => router.push(entry.kind === "application" ? "/applications" : "/programs")}
+              onUnpin={() => void unpinKey(entry.key)}
+            />
+          ))}
+          {rest.length ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" className={sidebarNavItemClass + " rail-row bg-transparent"} data-flip="program:more"
+                  aria-label={text(`${rest.length} more programs`, `还有 ${rest.length} 个程序`)}>
+                  <span className={sidebarNavIconClass}><MoreHorizontal size={18} aria-hidden="true" /></span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" side="bottom" sideOffset={4} className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}>
+                {rest.map((entry) => (
+                  <DropdownMenuItem key={entry.key} className={item} onSelect={() => activateEntry(entry)}>
+                    <MenuRow icon={<ProgramIcon entry={entry} iconName={iconOf(entry)} size={16} />} label={entry.label} />
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
         </div>
       ) : null}
-      <Reorder.Group
-        axis="y"
-        values={items}
-        onReorder={handleReorder}
-        className="m-0 flex list-none flex-col gap-0 p-0"
-      >
-        {items.map((entry) => (
-          <PinnedRow
-            key={entry.key}
-            entry={entry}
-            iconName={normalizeIcon(
-              entry.kind === "workflow"
-                ? programsMeta?.icons?.[entry.fn.name]
-                : undefined,
-            )}
-            dragGuard={dragGuard}
-            onDragStart={() => setDragGuard(true)}
-            onDragEnd={() => {
-              commitOrder();
-              window.setTimeout(() => setDragGuard(false), 50);
-            }}
-            onActivate={() => activateEntry(entry)}
-            onManage={() => {
-              router.push(entry.kind === "application" ? "/applications" : "/programs");
-            }}
-            onUnpin={() => void unpinKey(entry.key)}
-          />
-        ))}
-      </Reorder.Group>
     </>
   );
+});
+
+/** An application's tile, as large as the drawing inside a 20px glyph, or a workflow's glyph. */
+function ProgramIcon({ entry, iconName, size = 20, iconRef }: {
+  entry: PinnedEntry; iconName: IconName; size?: number; iconRef?: React.Ref<AnimatedNavIconHandle>;
+}) {
+  // A logo fills its box, a line icon of 20px draws 17 to 18.5 of it: at 18px they look one size.
+  if (entry.kind === "application") return <ApplicationIcon icon={entry.app.icon} id={entry.app.id} size={Math.min(size, 18)} />;
+  const WorkflowIcon = FUNCTION_ICONS[iconName];
+  return <WorkflowIcon ref={iconRef} size={size} />;
 }
 
-function PinnedRow({
-  entry,
-  iconName,
-  dragGuard,
-  onDragStart,
-  onDragEnd,
-  onActivate,
-  onManage,
-  onUnpin,
-}: {
+function PinnedRow({ line, entry, iconName, dragProps, onActivate, onManage, onUnpin }: {
+  line: boolean;
   entry: PinnedEntry;
-  iconName: keyof typeof FUNCTION_ICONS;
-  dragGuard: boolean;
-  onDragStart: () => void;
-  onDragEnd: () => void;
+  iconName: IconName;
+  dragProps: React.HTMLAttributes<HTMLElement>;
   onActivate: () => void;
   onManage: () => void;
   onUnpin: () => void;
@@ -208,132 +164,86 @@ function PinnedRow({
   const { text } = useTranslation();
   const menu = useSidebarMenu();
   const iconRef = useRef<AnimatedNavIconHandle>(null);
-  const WorkflowIcon = FUNCTION_ICONS[iconName];
-
-  function openMenu(e: React.MouseEvent<HTMLElement>) {
-    menu.show(e, []);
-  }
+  const application = entry.kind === "application";
 
   return (
-    <Reorder.Item
-      value={entry}
-      layout="position"
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      className="list-none"
-      whileDrag={{
-        scale: 1.02,
-        boxShadow: "var(--shadow)",
-        zIndex: 5,
-      }}
-      transition={{ type: "spring", stiffness: 600, damping: 40 }}
-    >
-      <DropdownMenu open={menu.open} onOpenChange={menu.onOpenChange}>
-        <div
-          className="ui-list-item group relative shrink-0 overflow-hidden text-text-primary
-            !cursor-grab active:!cursor-grabbing select-none"
-          onClick={(e) => {
-            if (dragGuard) {
-              e.preventDefault();
-              e.stopPropagation();
-              return;
-            }
-            onActivate();
-          }}
-          onContextMenu={openMenu}
-          onMouseEnter={() => {
-            if (entry.kind === "workflow") iconRef.current?.startAnimation?.();
-          }}
-          onMouseLeave={() => {
-            if (entry.kind === "workflow") iconRef.current?.stopAnimation?.();
-          }}
-          data-tip={entry.tip}
-          data-pinned-key={entry.key}
-          data-pinned-kind={entry.kind}
-        >
-          <span className={sidebarNavIconClass} aria-hidden="true">
-            {entry.kind === "application" ? (
-              <ApplicationIcon icon={entry.app.icon} id={entry.app.id} size={20} />
-            ) : (
-              <WorkflowIcon ref={iconRef} size={20} />
-            )}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-fs-base">{entry.label}</span>
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden="true"
-              tabIndex={-1}
-              className="pointer-events-none fixed size-0"
-              style={menu.open ? { left: menu.point.x, top: menu.point.y } : undefined}
-            />
-          </DropdownMenuTrigger>
+    <DropdownMenu open={menu.open} onOpenChange={menu.onOpenChange}>
+      <div
+        {...dragProps}
+        {...keyFocus}
+        role="button"
+        tabIndex={0}
+        className={cn(sidebarNavItemClass, "rail-row relative select-none", styles.reflow)}
+        data-flip={`program:${entry.key}`}
+        data-flip-carry={line ? undefined : "row"}
+        data-menu-host=""
+        data-menu-open={menu.open ? "" : undefined}
+        data-tip={entry.tip}
+        data-pinned-key={entry.key}
+        data-pinned-kind={entry.kind}
+        onClick={onActivate}
+        onKeyDown={(event) => { if (event.target === event.currentTarget) activateOnKey(onActivate)(event); }}
+        onContextMenu={(event) => menu.show(event, [])}
+        onMouseEnter={() => iconRef.current?.startAnimation?.()}
+        onMouseLeave={() => iconRef.current?.stopAnimation?.()}
+      >
+        <DropdownMenuTrigger asChild>
+          <span aria-hidden="true" tabIndex={-1} className="pointer-events-none absolute size-0" style={menu.at} />
+        </DropdownMenuTrigger>
+        <span className={sidebarNavIconClass} aria-hidden="true">
+          <ProgramIcon entry={entry} iconName={iconName} iconRef={iconRef} />
+        </span>
+        <span className="sidebar-nav-text relative flex min-w-0 items-center" data-flip={`label:${entry.key}`}>
+          <span className="sidebar-nav-label title-fade min-w-0 flex-1 overflow-hidden whitespace-nowrap leading-[20px]">{entry.label}</span>
           <button
             type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
               if (menu.open) menu.close();
-              else openMenu(e);
+              else menu.show(event, []);
             }}
             aria-label={text(`Options for ${entry.label}`, `${entry.label} 的操作`)}
             aria-haspopup="menu"
             aria-expanded={menu.open}
             data-state={menu.open ? "open" : "closed"}
-            className="ui-list-item-action ui-list-item-action-slot absolute top-1/2 flex size-(--ui-list-action-size) -translate-y-1/2
+            className={cn(styles.programMenu, `ui-list-item-action absolute top-1/2 flex size-(--ui-list-action-size) -translate-y-1/2
               items-center justify-center text-text-muted
               opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 ease-out
               group-hover:opacity-100 group-hover:pointer-events-auto
               focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none
               data-[state=open]:opacity-100 data-[state=open]:pointer-events-auto
               data-[state=open]:bg-bg-selected data-[state=open]:text-text-bright
-              hover:bg-bg-selected hover:text-text-bright"
+              hover:bg-bg-selected hover:text-text-bright`)}
           >
             <MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON} aria-hidden="true" />
           </button>
-        </div>
-        <DropdownMenuContent
-          align="start"
-          side="bottom"
-          sideOffset={4}
-          onCloseAutoFocus={(e) => e.preventDefault()}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}
-        >
-          <DropdownMenuItem
-            onSelect={onActivate}
-            className={cn(itemCls(false), MENU_ITEM_STATES)}
-          >
-            <MenuRow
-              glyph={entry.kind === "application" ? "square-arrow-right-up" : "play"}
-              label={entry.kind === "application" ? text("Open", "打开") : text("Run", "运行")}
-            />
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={onManage}
-            className={cn(itemCls(false), MENU_ITEM_STATES)}
-          >
-            <MenuRow
-              glyph={entry.kind === "application" ? "widget-2" : "box"}
-              label={
-                entry.kind === "application"
-                  ? text("View in Applications", "在应用中查看")
-                  : text("View in Programs", "在程序中查看")
-              }
-            />
-          </DropdownMenuItem>
-          <DropdownMenuSeparator className={MENU_SEPARATOR} />
-          <DropdownMenuItem
-            onSelect={onUnpin}
-            className={cn(itemCls(false), MENU_ITEM_STATES)}
-          >
-            <MenuRow glyph="pin" label={text("Unpin", "取消固定")} />
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </Reorder.Item>
+        </span>
+      </div>
+      <DropdownMenuContent
+        align="start"
+        side="bottom"
+        sideOffset={4}
+        onCloseAutoFocus={(event) => event.preventDefault()}
+        onClick={(event) => event.stopPropagation()}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}
+      >
+        <DropdownMenuItem onSelect={onActivate} className={item}>
+          <MenuRow glyph={application ? "square-arrow-right-up" : "play"} label={application ? text("Open", "打开") : text("Run", "运行")} />
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={onManage} className={item}>
+          <MenuRow glyph={application ? "widget-2" : "box"}
+            label={application ? text("View in Applications", "在应用中查看") : text("View in Programs", "在程序中查看")} />
+        </DropdownMenuItem>
+        <DropdownMenuSeparator className={MENU_SEPARATOR} />
+        <DropdownMenuItem onSelect={onUnpin} className={item}>
+          <MenuRow glyph="pin" label={text("Unpin", "取消固定")} />
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

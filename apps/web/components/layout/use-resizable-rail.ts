@@ -70,7 +70,12 @@ interface ResizableRailOptions {
   /** Widths a drag rests on as it passes them, with a storage key. The
    *  default width alone when not given. */
   snapWidths?: readonly number[];
+  /** Closes the rail: called by a drag that goes COLLAPSE_PAST_PX past the
+   *  narrowest width. The width from before the drag is what it opens to. */
+  onCollapse?: () => void;
 }
+
+const COLLAPSE_PAST_PX = 60;
 
 function readStoredWidth(storageKey: string): number | null {
   try {
@@ -111,7 +116,10 @@ export function useResizableRail({
   storageKey,
   maxWindowShare,
   snapWidths,
+  onCollapse,
 }: ResizableRailOptions) {
+  const collapseRef = useRef(onCollapse);
+  collapseRef.current = onCollapse;
   const snaps = snapWidths ?? [defaultWidth];
   const snapsRef = useRef(snaps);
   snapsRef.current = snaps;
@@ -295,11 +303,26 @@ export function useResizableRail({
         return;
       }
       const moved = drag.startWidth + (event.clientX - drag.startX) * direction;
+      if (collapseRef.current && moved < minWidth - COLLAPSE_PAST_PX) {
+        dragRef.current = null;
+        setResizing(false);
+        setWidth(drag.startWidth);
+        collapseRef.current();
+        return;
+      }
       const next = storageKey ? snapWidth(moved, snapsRef.current) : moved;
       setWidth(Math.max(minWidth, Math.min(limitRef.current, next)));
     },
     [direction, minWidth, finishResize, storageKey],
   );
+
+  // While the width follows a drag or a glide, what is laid out at the open
+  // width follows the card (`data-rail-sizing`, styles/base/layout.css) and
+  // --rail-open-w holds: it is inherited, so each step that wrote it
+  // restyled the whole rail (4,000 to 5,800 elements a step, traced).
+  const sizing = resizing || gliding;
+  const restWidth = useRef(shownWidth);
+  if (!sizing) restWidth.current = shownWidth;
 
   const style = {
     width: `${open ? shownWidth : COLLAPSED_RAIL_WIDTH}px`,
@@ -313,7 +336,8 @@ export function useResizableRail({
     // with the width inside it.
     "--rail-move-duration": `${RAIL_MOVE_MS}ms`,
     "--rail-move-easing": RAIL_EASING,
-  } as CSSProperties;
+  } as CSSProperties & Record<"--rail-open-w", string>;
+  if (sizing) style["--rail-open-w"] = `${restWidth.current}px`;
 
   return {
     style,
@@ -324,6 +348,7 @@ export function useResizableRail({
     shellProps: {
       ref: shellRef,
       "data-rail-closed": closedSettled ? "" : undefined,
+      "data-rail-sizing": sizing && open ? "" : undefined,
       onTransitionEnd: (event: { target: EventTarget; currentTarget: EventTarget; propertyName: string }) => {
         if (event.target !== event.currentTarget || event.propertyName !== "width") return;
         if (!open) settleClose();

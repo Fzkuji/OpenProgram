@@ -23,6 +23,16 @@ import { AgentCursor } from "@/components/agent-cursor/agent-cursor";
 import { coveredPoint } from "@/components/agent-cursor/covered-point";
 import styles from "./agent-control.module.css";
 
+interface OverlayAnnotation {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label: string;
+  kind: "box" | "pin";
+}
+
 interface ControlUpdate {
   margin: number;
   width: number;
@@ -30,6 +40,8 @@ interface ControlUpdate {
   appName: string;
   buttons: number[] | null;
   occluders: number[][];
+  annotations?: OverlayAnnotation[];
+  companionState?: "idle" | "listening" | "thinking" | "working" | "confirming" | "paused" | "error" | "stopped";
   ending?: boolean;
   reducedMotion?: boolean;
   /** False while the cursor shows without the Agent holding the page. */
@@ -86,12 +98,17 @@ function AgentControlPage() {
   useEffect(() => {
     const node = cursorRef.current;
     if (!update || !node) return;
-    const { margin, cursor, reducedMotion } = update;
-    if (!cursor) return;
+    const { margin, cursor, reducedMotion, occluders } = update;
+    if (!cursor) {
+      cancelAnimationFrame(frame.current);
+      node.style.opacity = "0";
+      return;
+    }
     const target = { x: margin + cursor.x, y: margin + cursor.y };
     const place = (p: { x: number; y: number }) => {
       at.current = p;
       node.style.transform = `translate(${p.x - CURSOR_BOX / 2}px, ${p.y - CURSOR_BOX / 2}px)`;
+      node.style.opacity = coveredPoint(occluders, p.x, p.y) ? "0" : "1";
     };
     if (shownSeq.current === cursor.seq) {
       // Same step, the window moved: the cursor moves with it.
@@ -112,6 +129,7 @@ function AgentControlPage() {
       land();
       return;
     }
+    place(start);
     // A gentle arc: the control point sits off the straight line, to its left.
     const bend = Math.min(distance * 0.16, 56);
     const control = { x: start.x + dx / 2 + (dy / distance) * bend, y: start.y + dy / 2 - (dx / distance) * bend };
@@ -133,7 +151,8 @@ function AgentControlPage() {
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   if (!update) return null;
-  const { margin, width, height, buttons, occluders, ending, reducedMotion } = update;
+  const { margin, width, height, buttons, occluders, ending, reducedMotion, companionState } = update;
+  const annotations = Array.isArray(update.annotations) ? update.annotations : [];
   const radius = update.radius ?? WINDOW_RADIUS;
   const cursorShown = update.cursor !== null && !coveredPoint(occluders, margin + update.cursor.x, margin + update.cursor.y);
   const w = width - 2 * margin;
@@ -180,9 +199,49 @@ function AgentControlPage() {
               ))}
             </g>
           ) : null}
+          {annotations.length ? (
+            <g data-agent-control-annotations="true">
+              {annotations.map((ann) =>
+                ann.kind === "box" ? (
+                  <rect
+                    key={ann.id}
+                    className={styles.annotationBox}
+                    x={ann.x}
+                    y={ann.y}
+                    width={ann.width}
+                    height={ann.height}
+                    rx={6}
+                  />
+                ) : (
+                  <g key={ann.id}>
+                    <circle className={styles.annotationPulse} cx={ann.x} cy={ann.y} r={14} />
+                    <circle className={styles.annotationPin} cx={ann.x} cy={ann.y} r={6} />
+                  </g>
+                ),
+              )}
+            </g>
+          ) : null}
         </g>
       </svg>
-      <div ref={cursorRef} className={styles.cursor} style={{ opacity: cursorShown ? 1 : 0 }}>
+      {annotations.map((ann) => {
+        const labelX = ann.kind === "box" ? ann.x + ann.width / 2 : ann.x;
+        if (!ann.label || coveredPoint(occluders, labelX, ann.y)) return null;
+        return (
+          <div
+            key={ann.id}
+            className={styles.annotationLabel}
+            style={{ left: `${labelX}px`, top: `${Math.max(8, ann.y - 26)}px` }}
+          >
+            {ann.label}
+          </div>
+        );
+      })}
+      <div
+        ref={cursorRef}
+        className={styles.cursor}
+        data-companion-state={companionState ?? undefined}
+        style={{ opacity: cursorShown ? 1 : 0 }}
+      >
         <AgentCursor play={press && !reducedMotion ? "once" : "never"} playSeq={press} />
       </div>
     </div>

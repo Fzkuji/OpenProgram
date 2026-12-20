@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -59,7 +60,7 @@ def test_argparse_errors_are_visible_before_tui_redirect(
 
     for argv, expected in (
         (["openprogram", "--bogus"], "unrecognized arguments: --bogus"),
-        (["openprogram", "--profile"], "argument --profile: expected one argument"),
+        (["openprogram", "--profile"], "--profile: expected one argument"),
     ):
         monkeypatch.setattr(application.sys, "argv", argv)
         with pytest.raises(SystemExit) as caught:
@@ -120,9 +121,12 @@ def test_ink_tui_does_not_eagerly_initialise_provider_runtime(
     chat.run_cli_chat(tui=True)
 
     assert len(launched) == 1
-    assert str(launched[0]["session_id"]).startswith("local_")
+    # A new conversation has no id to load; a resumed one is loaded.
+    assert launched[0]["session_id"] is None
     assert "agent" not in launched[0]
     assert "rt" not in launched[0]
+    chat.run_cli_chat(tui=True, resume="local_saved")
+    assert launched[1]["session_id"] == "local_saved"
 
 
 def test_tui_accessibility_options_reach_ink_launcher(monkeypatch) -> None:
@@ -453,3 +457,30 @@ def test_incomplete_packaged_tui_requests_complete_reinstall(
         ink._resolve_cli_entry()
     with pytest.raises(RuntimeError, match="complete OpenProgram release"):
         ink._resolve_node()
+
+
+def test_a_checkout_compiles_its_changed_source_again(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    import openprogram
+    from openprogram.interfaces.cli import ink
+
+    cli = tmp_path / "apps" / "cli"
+    (cli / "src").mkdir(parents=True)
+    (cli / "dist").mkdir()
+    source, bundle = cli / "src" / "index.tsx", cli / "dist" / "index.js"
+    source.write_text("new")
+    bundle.write_text("built")
+    monkeypatch.setattr(openprogram, "__file__", str(tmp_path / "openprogram" / "__init__.py"))
+    monkeypatch.setattr(ink, "packaged_tui", lambda: None)
+    monkeypatch.setattr(ink.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(ink, "_tty_write", lambda message: None)
+    builds: list[list[str]] = []
+    # A build that fails leaves the previous bundle in use.
+    monkeypatch.setattr(ink.subprocess, "run", lambda command, **_: builds.append(command) or SimpleNamespace(returncode=1, stderr="no"))
+
+    os.utime(source, (100, 100))
+    os.utime(bundle, (200, 200))
+    assert ink._resolve_cli_entry() == bundle and builds == []
+    os.utime(source, (300, 300))
+    assert ink._resolve_cli_entry() == bundle and len(builds) == 1

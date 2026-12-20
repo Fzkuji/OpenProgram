@@ -194,3 +194,167 @@ def test_the_application_provider_announces_the_instance_it_used(monkeypatch, _c
         raise RuntimeError("no App")
     monkeypatch.setattr(nw, "note_used_application", broken)
     assert provider.invoke("observe", {"instance_id": "inst-3", "digest": "d"})["instance_id"] == "inst-9"
+
+
+def test_computer_use_window_provider_announces_window_in_process_subprocess_and_code_mode(monkeypatch, _clean):
+    from types import SimpleNamespace
+    from openprogram.host import machines
+    from openprogram.programs.tools.computer_use.computer_use.contract import Call
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import Observation
+    from openprogram.programs.tools.computer_use.computer_use.providers.window import provider as window_provider
+    from openprogram.programs.tools.computer_use.computer_use.code_mode.sandbox.broker import (
+        GuiBroker, SubprocessGuiSteps,
+    )
+
+    png_one = b"\x89PNG\r\n\x1a\none"
+    png_two = b"\x89PNG\r\n\x1a\ntwo"
+
+    class FakeComputer:
+        def __init__(self):
+            self._states = {}
+            self.current_image = png_one
+
+        def app_key(self, app):
+            return "com.apple.calculator"
+
+        def app_name(self, app):
+            return "Calculator"
+
+        def get_state(self, session, query, *, window=None, window_id=None, full=False,
+                      as_diff=True, include="all", claim=None):
+            img = None if include == "tree" else self.current_image
+            obs = Observation(
+                text='App: Calculator\nWindow: "Scientific", window_id 404',
+                image=img,
+                app="Calculator",
+            )
+            obs.window_id = 404
+            obs.pid = 88
+            obs.window_title = "Scientific"
+            self._states[(session, 88)] = SimpleNamespace(
+                pid=88, window_id=404, window_title="Scientific",
+            )
+            return obs
+
+        def act(self, session, action, args):
+            self.current_image = png_two
+            return f"ran {action}"
+
+        def settle(self, session, query):
+            return 0.0
+
+    fake = FakeComputer()
+    provider = window_provider.AppProvider(machines.local_machine({}), "conv", system="Darwin")
+    monkeypatch.setattr(provider, "_computer", lambda: fake)
+    monkeypatch.setattr(provider, "_kept", lambda app: __import__("contextlib").nullcontext())
+
+    # 1. In-process get_state + act
+    call = Call(conversation="conv", agent="conv", images=True)
+    provider.get_state({"app": "Calculator"}, {}, call)
+    frames = [f for f in _clean if f["type"] == "native.window"]
+    assert len(frames) == 1
+    assert frames[0]["data"]["window_id"] == 404
+    assert frames[0]["data"]["app_name"] == "Calculator"
+    assert frames[0]["data"]["window_title"] == "Scientific"
+    assert frames[0]["data"]["has_frame"] is True
+    assert nw.latest_window("conv")["frame"] == png_one
+
+    provider.act({"app": "Calculator"}, [("click", {"element": 1})], call)
+    frames = [f for f in _clean if f["type"] == "native.window"]
+    assert len(frames) == 2
+    assert nw.latest_window("conv")["frame"] == png_two
+
+    # 2. code_mode via GuiBroker (even when owner context has no ambient session, call.conversation resolves it)
+    monkeypatch.setattr(nw, "_owner", lambda: (None, "exec-code"))
+    broker = GuiBroker(
+        effects=SubprocessGuiSteps(),
+        execution_id="exec-code",
+        attempt_id="att-1",
+        generation=1,
+        invocation_id="inv-1",
+    )
+    try:
+        code_call = Call(conversation="conv-code", agent="conv-code", images=False)
+        handle = broker.register(
+            target="window",
+            methods={"get_state": lambda args, _obs, _ctx: provider.get_state({"app": "Calculator"}, args, code_call)},
+            validate=lambda *_a: None,
+            reads=lambda *_a: True,
+        )
+        fut = broker.submit(
+            {"resource": handle, "method": "get_state", "arguments": {"include": "tree"}, "observation": None},
+            deadline=__import__("time").monotonic() + 5.0,
+        )
+        fut.result(timeout=5.0)
+    finally:
+        broker.revoke()
+    assert nw.latest_window("conv-code")["window_id"] == 404
+
+    # 3. Agentic subprocess forwarding via forward_to_parent -> record_operated_window
+    forwarded = []
+    nw.forward_to_parent(forwarded.append)
+    sub_call = Call(conversation="child-conv", agent="child-conv", images=True)
+    provider.get_state({"app": "Calculator"}, {}, sub_call)
+    assert len(forwarded) == 1 and forwarded[0]["window_id"] == 404 and forwarded[0]["frame"] == png_two
+    nw.record_operated_window(forwarded[0], session_id="parent-conv", execution_id="exec-sub")
+    assert nw.latest_window("parent-conv")["frame"] == png_two
+
+
+def test_subprocess_teardown_ends_unclosed_native_control(monkeypatch, _clean, tmp_path):
+    import queue as qmod
+    from types import SimpleNamespace
+    from openprogram.runtime.conversation import process_runner
+
+    class FakeProc:
+        pid = 98765
+        exitcode = -9
+
+        def start(self):
+            return None
+
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            return None
+
+    fake_proc = FakeProc()
+    queues = []
+
+    class FakeQueue:
+        def __init__(self):
+            self._items = qmod.Queue()
+            if not queues:
+                self._items.put({
+                    "__op_native_window__": True,
+                    "data": {"kind": "control", "window_id": 55, "app_name": "Calculator",
+                             "active": True, "frame": [10, 20, 300, 200]},
+                })
+            queues.append(self)
+
+        def get(self, timeout=None):
+            return self._items.get(timeout=timeout)
+
+        def put(self, item, block=True):
+            self._items.put(item, block=block)
+
+    fake_ctx = SimpleNamespace(
+        Queue=FakeQueue,
+        Process=lambda **kwargs: fake_proc,
+    )
+    monkeypatch.setattr(process_runner.mp, "get_context", lambda mode: fake_ctx)
+    monkeypatch.setattr(process_runner, "_close_records_left_open", lambda *_a, **_k: None)
+
+    out = process_runner.run_agent_method_in_subprocess(
+        tool_name="demo_tool",
+        kwargs={},
+        session_id="conv-kill",
+        anchor_msg_id="msg-1",
+        on_event=None,
+        execution_id="exec-kill",
+    )
+    assert out.get("killed") is True
+    controls = [f["data"] for f in _clean if f["type"] == "native.control"]
+    assert len(controls) == 2
+    assert controls[0]["session_id"] == "conv-kill" and controls[0]["window_id"] == 55 and controls[0]["active"] is True
+    assert controls[1]["session_id"] == "conv-kill" and controls[1]["window_id"] == 55 and controls[1]["active"] is False

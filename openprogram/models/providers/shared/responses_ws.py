@@ -287,22 +287,29 @@ async def try_open_responses_ws_turn(
     ws_parts = urlsplit(ws_url)
     http_scheme = "http" if ws_parts.scheme.lower() == "ws" else "https"
     http_equiv = f"{http_scheme}://{ws_parts.netloc}{ws_parts.path or '/v1/responses'}"
-    proxy_url = proxy_for_url(http_equiv)
-    # Enforce both SSRF policy and Wave 38C tenant egress_allowed_domains; let URLPolicyError propagate!
+    # Enforce both SSRF policy and Wave 38C tenant egress_allowed_domains off
+    # the event loop so synchronous DNS resolution never stalls async turns;
+    # let URLPolicyError propagate!
     origin = normalize_origin(http_equiv)
-    evaluate_url(
-        "provider.openai.sdk",
-        "GET",
-        http_equiv,
-        trust_class=URLTrustClass.CONFIGURED_SERVICE,
-        allowed_schemes=frozenset({"http", "https"}),
-        allowed_methods=frozenset({"GET"}),
-        allowed_ports=None,
-        configured_origin=origin,
-        exceptions=(OwnerURLException(consumer="provider.openai.sdk", origin=origin),),
-        proxy_resolves=bool(proxy_url),
-        enforce_egress_policy=True,
-    )
+
+    def _evaluate_ws_target() -> str | None:
+        resolved_proxy = proxy_for_url(http_equiv)
+        evaluate_url(
+            "provider.openai.sdk",
+            "GET",
+            http_equiv,
+            trust_class=URLTrustClass.CONFIGURED_SERVICE,
+            allowed_schemes=frozenset({"http", "https"}),
+            allowed_methods=frozenset({"GET"}),
+            allowed_ports=None,
+            configured_origin=origin,
+            exceptions=(OwnerURLException(consumer="provider.openai.sdk", origin=origin),),
+            proxy_resolves=bool(resolved_proxy),
+            enforce_egress_policy=True,
+        )
+        return resolved_proxy
+
+    proxy_url = await asyncio.to_thread(_evaluate_ws_target)
 
     if _is_shunned(host):
         return None

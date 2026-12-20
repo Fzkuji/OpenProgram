@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, sync_directory
 
 
 class PrivateAtomicWriteError(OSError):
@@ -237,6 +237,7 @@ def write_encrypted_json(
     root: Path,
     encrypt: bool | None = None,
     master_key: bytes | None = None,
+    expected_revision: str | None = None,
 ) -> PrivateAtomicWriteResult:
     """Atomically write JSON to ``path``, encrypting when ``encrypt`` (or env opt-in) is enabled."""
     import json
@@ -249,7 +250,12 @@ def write_encrypted_json(
         out = json.dumps(env, indent=2, ensure_ascii=False).encode("utf-8")
     else:
         out = raw
-    return _private_atomic_write(path, lambda handle: handle.write(out), root=root)
+    return _private_atomic_write(
+        path,
+        lambda handle: handle.write(out),
+        root=root,
+        expected_revision=expected_revision,
+    )
 
 
 def _private_atomic_write(
@@ -260,9 +266,18 @@ def _private_atomic_write(
     expected_revision: str | None = None,
     lock_timeout: float = 10.0,
 ) -> PrivateAtomicWriteResult:
-    del expected_revision
-    with _private_file_lock(path, root=root, timeout=lock_timeout):
-        return _atomic_write(path, writer)
+    target = Path(path)
+    with _private_file_lock(target, root=root, timeout=lock_timeout):
+        if expected_revision is not None:
+            try:
+                current = _read_private_bytes(target, root=root)
+            except OSError as exc:
+                raise PrivateAtomicWriteError(
+                    "read", target, committed=False, cause=exc
+                ) from exc
+            if _revision(current) != expected_revision:
+                raise PrivateAtomicWriteError("conflict", target, committed=False)
+        return _atomic_write(target, writer)
 
 
 def _atomic_write(
@@ -306,6 +321,7 @@ def _atomic_write(
             raise PrivateAtomicWriteError(
                 "replace", target, committed=False, cause=exc
             ) from exc
+        sync_directory(target.parent)
     finally:
         temporary.unlink(missing_ok=True)
     return PrivateAtomicWriteResult(_revision(target.read_bytes()))
@@ -319,19 +335,27 @@ def _private_atomic_update(
     expected_revision: str | None = None,
     lock_timeout: float = 10.0,
 ) -> PrivateAtomicWriteResult:
-    del expected_revision
-    with _private_file_lock(path, root=root, timeout=lock_timeout):
+    target = Path(path)
+    with _private_file_lock(target, root=root, timeout=lock_timeout):
         try:
-            updated = updater(_read_private_bytes(path, root=root))
+            current = _read_private_bytes(target, root=root)
+        except OSError as exc:
+            raise PrivateAtomicWriteError(
+                "read", target, committed=False, cause=exc
+            ) from exc
+        if expected_revision is not None and _revision(current) != expected_revision:
+            raise PrivateAtomicWriteError("conflict", target, committed=False)
+        try:
+            updated = updater(current)
             if not isinstance(updated, bytes):
                 raise TypeError("credential file updater must return bytes")
         except PrivateAtomicWriteError:
             raise
         except Exception as exc:
             raise PrivateAtomicWriteError(
-                "serialization", Path(path), committed=False, cause=exc
+                "serialization", target, committed=False, cause=exc
             ) from exc
-        return _atomic_write(path, lambda handle: handle.write(updated))
+        return _atomic_write(target, lambda handle: handle.write(updated))
 
 
 def private_file_revision(
@@ -350,13 +374,17 @@ def _private_unlink(
     root: Path,
     lock_timeout: float = 10.0,
 ) -> bool:
-    del root, lock_timeout
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
+    target = Path(path)
+    if not target.parent.exists():
         return False
-    except OSError as exc:
-        raise PrivateAtomicWriteError(
-            "delete", Path(path), committed=False, cause=exc
-        ) from exc
+    with _private_file_lock(target, root=root, timeout=lock_timeout):
+        try:
+            os.unlink(target)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise PrivateAtomicWriteError(
+                "delete", target, committed=False, cause=exc
+            ) from exc
+        sync_directory(target.parent)
     return True

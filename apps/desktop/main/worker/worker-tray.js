@@ -23,12 +23,13 @@ function statusLabel(state) {
 }
 
 /** The native menu's template for one worker state. */
-function trayMenuTemplate(state, actions) {
+function trayMenuTemplate(state, actions, platform = process.platform) {
   return [
     { label: statusLabel(state), enabled: false },
     { type: "separator" },
     { label: "Open OpenProgram", click: actions.open },
     ...(actions.screenshot ? [{ label: "Take Screenshot", accelerator: actions.screenshotAccelerator?.(), click: actions.screenshot }] : []),
+    ...(platform === "darwin" && actions.liveControl ? [{ label: "Live Control", click: actions.liveControl }] : []),
     {
       label: "Stop background",
       enabled: Boolean(state && state.running),
@@ -48,12 +49,12 @@ function trayIconPath(iconRoot) {
  * screenshot tool; `stop()` stops the worker.
  * Returns `{refresh, destroy}`, or null without an icon.
  */
-function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot, screenshotAccelerator,
-  setInterval: every = setInterval, clearInterval: cancel = clearInterval, exists = fs.existsSync }) {
+function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot, screenshotAccelerator, liveControl,
+  platform = process.platform, setInterval: every = setInterval, clearInterval: cancel = clearInterval, exists = fs.existsSync }) {
   const icon = trayIconPath(iconRoot);
   if (!exists(icon)) return null;
   const image = nativeImage.createFromPath(icon);
-  if (process.platform === "darwin" && image.setTemplateImage) image.setTemplateImage(true);
+  if (platform === "darwin" && image.setTemplateImage) image.setTemplateImage(true);
   const tray = new Tray(image);
   tray.setToolTip("OpenProgram");
   let state = { running: false };
@@ -61,11 +62,12 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
     open,
     screenshot,
     screenshotAccelerator,
+    liveControl,
     stop: async () => {
       await stop();
       await refresh();
     },
-  })));
+  }, platform)));
   async function refresh() {
     try {
       state = await probe();

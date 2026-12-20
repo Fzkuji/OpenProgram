@@ -16,7 +16,11 @@ export function standsFor(box: Element | null, what: Undrawn): void {
 }
 
 export interface RowPlace { id: string; top: number; bottom: number }
-export interface ProjectPlace { id: string; top: number; height: number; header: number; rows: RowPlace[] }
+export interface ProjectPlace { id: string; left: number; right: number; top: number; height: number; header: number; rows: RowPlace[] }
+
+/** Whether the projects stand side by side (a wide sidebar), not in one stack. */
+export const inColumns = (places: readonly { left: number }[]): boolean =>
+  places.some(({ left }) => Math.abs(left - places[0].left) > 40);
 
 function rowPlaces(rows: readonly ConvSummary[], top: number, height: number): RowPlace[] {
   return rows.map((row, index) => ({
@@ -34,7 +38,7 @@ export function projectPlaces(root: Element): ProjectPlace[] {
       const box = behind.get(element);
       let { top } = bounds;
       for (const project of box && "projects" in box ? box.projects : []) {
-        places.push({ id: project.id, top, height: project.height, header: project.header,
+        places.push({ id: project.id, left: bounds.left, right: bounds.right, top, height: project.height, header: project.header,
           rows: rowPlaces(project.rows, top + project.header + 1, project.row) });
         top += project.height + 1;
       }
@@ -48,7 +52,7 @@ export function projectPlaces(root: Element): ProjectPlace[] {
       else rows.push({ id: row.dataset.chatRow!, top: rect.top, bottom: rect.top + rect.height });
     }
     const header = element.querySelector<HTMLElement>("[data-project-header]")?.getBoundingClientRect();
-    places.push({ id: element.dataset.projectId, top: bounds.top, height: bounds.height, header: header?.height ?? 0, rows });
+    places.push({ id: element.dataset.projectId, left: bounds.left, right: bounds.right, top: bounds.top, height: bounds.height, header: header?.height ?? 0, rows });
   }
   return places;
 }

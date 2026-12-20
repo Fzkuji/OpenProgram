@@ -995,7 +995,9 @@ async def _dispatch_tool_calls(
                 from openprogram.runtime.agent.loop.failure_policy import record_failure
                 record_failure(repeat_failures, meta["fail_key"], repeat_failures.get(meta["fail_key"], 0) + 1)
             else:
+                from openprogram.runtime.agent.loop.failure_policy import clear_after_wait
                 repeat_failures.pop(meta["fail_key"], None)
+                clear_after_wait(repeat_failures, tool_call.name, call.checked)
 
         ev_stream.push(AgentEventToolEnd(
             tool_call_id=tool_call.id,

@@ -73,6 +73,8 @@
 <tr><th scope="row">Versions</th><td>A Worker names the <code translate="no">remote_machine</code> capability in its handshake. One that does not is not connected: the machine row says it needs an update and nothing is forwarded, so neither side reads frames it does not understand</td></tr>
 <tr><th scope="row">Routing</th><td>B knows which machine each listed conversation lives on, and a conversation started in A's project belongs to A from its first frame. An id that is also one of B's own stays B's; frames from A naming another computer's conversation are dropped</td></tr>
 <tr><th scope="row">Frames from A</th><td>Passed to the page unchanged, except those about A's Worker itself (functions, providers, build, its own lists), which would overwrite B's</td></tr>
+<tr><th scope="row">Conversation format</th><td>The page says how it reads conversations only in <code translate="no">list_sessions</code>, which B answers itself, so each connection to A repeats it before its first action. Otherwise A answers in the older format and the page shows an empty conversation</td></tr>
+<tr><th scope="row">Opening a conversation</th><td>Read while the pointer rests on it, one at a time, so the click draws it (<code translate="no">preload-session.ts</code>). Until its messages arrive the page names the computer they come from and shows the line of it the list has. The branches and the context count come with the messages and are not asked for beside them; A's harnesses are asked for after them, and what the graph draws only while it shows</td></tr>
 <tr><th scope="row">Authority</th><td>B acts on A as A's owner, as any paired device does. Revoking B on A closes the connection at once</td></tr>
 </tbody>
 </table>

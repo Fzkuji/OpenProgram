@@ -1,19 +1,25 @@
 """manage_session — inspect, create, configure, sync, and switch harnesses on sessions."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from openprogram.programs._authoring.helpers import current_session_id
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.agents.send_message.shared import _db, _last_text
+from openprogram.runtime.permissions import tool_profiles
+from openprogram.runtime.permissions.delegation import MODE_ORDER, stricter_mode
 
 _log = logging.getLogger(__name__)
 
 _OPENPROGRAM = "openprogram"
 _RETURN_FIELDS = ("provider_override", "model_override", "thinking_effort")
+_READ_ACTIONS = ("harnesses", "inspect")
+MODE_RANK: dict[str, int] = {mode: idx for idx, mode in enumerate(MODE_ORDER)}
 
 _HARNESS_ALIASES = {
     "openprogram": "openprogram",
@@ -126,24 +132,240 @@ def _harness_values(current: dict, harness: str, entry: dict | None, explicit_mo
     }
 
 
+def _lookup_session_meta(db, session_id: str | None) -> dict | None:
+    if not session_id:
+        return None
+    getter = getattr(db, "get_session_meta", None)
+    if callable(getter):
+        meta = getter(session_id)
+        if meta is not None:
+            return meta
+    lister = getattr(db, "listed_session", None)
+    if callable(lister):
+        listed = lister(session_id)
+        if listed is not None:
+            return listed
+    return db.get_session(session_id)
+
+
 def _resolve_target_session(db, ident: str, *, include_archived: bool = True) -> tuple[dict | None, str | None]:
     needle = (ident or "").strip()
     if not needle:
         return None, "[manage_session error] `session_id` is required."
     if ":" in needle:
-        needle = needle.partition(":")[0].strip()
-    row = db.get_session(needle)
+        prefix = needle.partition(":")[0].strip()
+        # Only split `:` as `SID:HEAD` when the prefix is an actual existing
+        # session; otherwise `needle` may be a session title containing `:`.
+        if prefix and _lookup_session_meta(db, prefix) is not None:
+            needle = prefix
+    row = _lookup_session_meta(db, needle)
     if row is not None:
         return row, None
     rows = db.list_sessions(limit=500, include_archived=include_archived) or []
     matches = [r for r in rows if str(r.get("title") or "").strip().casefold() == needle.casefold()]
     if len(matches) == 1:
-        full = db.get_session(matches[0]["id"]) or matches[0]
+        full = _lookup_session_meta(db, str(matches[0]["id"])) or matches[0]
         return full, None
     if len(matches) > 1:
         ids = ", ".join(str(m["id"]) for m in matches[:8])
         return None, f"[manage_session error] multiple sessions match title {ident!r}: {ids}; pass the session_id."
     return None, f"[manage_session error] session {ident!r} not found (see list_agents scope='all')."
+
+
+def _validate_agent_id(agent_id: str) -> str | None:
+    """Return an error string if ``agent_id`` is neither built-in nor saved/imported."""
+    aid = (agent_id or "").strip()
+    if not aid:
+        return None
+    builtin_ids = {"main"}
+    try:
+        from openprogram.runtime.agent_registry.builtin_agents import BUILTINS
+        builtin_ids.update(str(entry.get("id")) for entry in BUILTINS if entry.get("id"))
+    except Exception:
+        _log.debug("failed loading BUILTINS for agent check", exc_info=True)
+    if aid in builtin_ids:
+        return None
+    try:
+        from openprogram.runtime.agent_registry import manager
+        if manager.get(aid) is not None:
+            return None
+    except Exception:
+        _log.debug("failed checking agent_registry for %s", aid, exc_info=True)
+    norm_h = _norm_harness(aid)
+    if norm_h in _HARNESS_ALIASES.values() and norm_h != _OPENPROGRAM:
+        return (
+            f"[manage_session error] unknown agent_id {aid!r} — to run on an "
+            f"external harness, pass harness={norm_h!r} instead."
+        )
+    return f"[manage_session error] unknown agent_id {aid!r} — pass a built-in or saved Agent id."
+
+
+def _caller_security_context(db) -> tuple[bool, str | None]:
+    """Return ``(is_owner, caller_active_permission_mode)`` for privilege checks."""
+    from openprogram.runtime.permissions.modes import normalize_permission
+    from openprogram.state.authority import normalize_authority
+
+    is_owner = True
+    caller_mode: str | None = None
+
+    try:
+        from openprogram.runtime.agent.turns.request import get_turn_request
+        from openprogram.runtime.permissions.approvals.lifecycle import (
+            current_permission_request,
+        )
+        req = get_turn_request()
+        if req is not None:
+            live_req = current_permission_request(req)
+            auth = normalize_authority(live_req)
+            if auth and auth.get("authority_tier") != "owner":
+                is_owner = False
+            caller_mode = normalize_permission(getattr(live_req, "permission_mode", None))
+    except Exception:
+        _log.debug("failed reading live turn_request authority", exc_info=True)
+
+    cur = current_session_id()
+    if cur:
+        try:
+            from openprogram.state.store import _current_turn_id
+            turn_id = _current_turn_id.get()
+            if turn_id:
+                from openprogram.runtime.permissions.authority import authority_from_message
+                auth = authority_from_message(cur, str(turn_id))
+                if auth and auth.get("authority_tier") != "owner":
+                    is_owner = False
+        except Exception:
+            _log.debug("failed checking turn authority", exc_info=True)
+        if caller_mode is None:
+            try:
+                from openprogram.runtime.conversation.session_settings.session_config import (
+                    resolve_branch_settings,
+                )
+                parent_row = _lookup_session_meta(db, cur)
+                if parent_row:
+                    resolved_settings = resolve_branch_settings(
+                        cur, parent_row.get("active_branch_id"), row=parent_row,
+                    )
+                    caller_mode = normalize_permission(resolved_settings.values.get("permission_mode"))
+            except Exception:
+                parent_row = _lookup_session_meta(db, cur) or {}
+                caller_mode = normalize_permission(parent_row.get("permission_mode"))
+
+    # Also clamp by active background job's stored turn_request permission_mode
+    # when called inside a delegated sub-agent job.
+    try:
+        from openprogram.runtime.jobs import get_runner
+        from openprogram.runtime.jobs.runner import _current_job_id
+        cur_job_id = _current_job_id.get()
+        if cur_job_id:
+            runner = get_runner()
+            exec_store = getattr(runner, "_execution_store", None)
+            if exec_store is not None:
+                stored = exec_store.get_job_agent_input(cur_job_id) or {}
+                job_mode = normalize_permission((stored.get("turn_request") or {}).get("permission_mode"))
+                if job_mode:
+                    caller_mode = stricter_mode(caller_mode, job_mode) or job_mode
+    except Exception:
+        _log.debug("failed checking job permission_mode", exc_info=True)
+
+    return is_owner, caller_mode
+
+
+def _check_mutation_security(db, requested_perm: str = "") -> tuple[str | None, str | None, str | None]:
+    """Validate authority and ``MODE_RANK`` before any session mutation.
+
+    Returns ``(normalized_requested_perm, caller_mode, error_or_None)``.
+    """
+    from openprogram.runtime.permissions.modes import VALID_PERMISSION, normalize_permission
+
+    is_owner, caller_mode = _caller_security_context(db)
+    if not is_owner:
+        return None, caller_mode, "[manage_session error] only owner turns may create, update, or sync sessions."
+    if caller_mode == "plan":
+        return None, caller_mode, (
+            "[manage_session error] cannot create, update, or sync sessions "
+            "while running in 'plan' permission_mode."
+        )
+    raw = (requested_perm or "").strip()
+    if not raw:
+        return None, caller_mode, None
+    norm_perm = normalize_permission(raw)
+    if norm_perm is None:
+        return None, caller_mode, (
+            f"[manage_session error] unknown permission_mode {raw!r} — "
+            f"use one of {sorted(VALID_PERMISSION)}."
+        )
+    if caller_mode and MODE_RANK[norm_perm] > MODE_RANK[caller_mode]:
+        return None, caller_mode, (
+            f"[manage_session error] cannot escalate permission_mode to {norm_perm!r} "
+            f"(looser than caller's active permission_mode {caller_mode!r})."
+        )
+    return norm_perm, caller_mode, None
+
+
+def _bind_session_workdir(db, sid: str, resolved_workdir: str) -> None:
+    """Resolve the project for ``resolved_workdir`` and bind ``sid`` to it so
+    ``project_workdir_for(sid)`` updates immediately."""
+    from openprogram.runtime.conversation.run_control import is_turn_running
+    from openprogram.state.store.project import project_store
+
+    proj = project_store.resolve_project(resolved_workdir)
+    assigned = False
+    if hasattr(db, "assign_project"):
+        try:
+            db.assign_project(sid, proj.id)
+            assigned = True
+        except ValueError:
+            assigned = False
+    if not assigned:
+        moved = False
+        if hasattr(db, "move_session") and not is_turn_running(sid):
+            try:
+                db.move_session(sid, proj.id)
+                moved = True
+            except Exception:
+                moved = False
+        if not moved:
+            if hasattr(db, "_record_location") and hasattr(db, "_session_dir"):
+                with contextlib.suppress(Exception):
+                    sdir = db._session_dir(sid)
+                    if sdir.is_dir():
+                        db._record_location(sid, sdir)
+            project_store.bind_session(sid, proj.id)
+    db.update_session(sid, project_id=proj.id, work_dir=resolved_workdir)
+
+
+def _effective_inspect_workdir(sid: str, row: dict) -> str:
+    """Prefer ``project_workdir_for(sid)`` so displayed workdir matches execution."""
+    try:
+        from openprogram.runtime.conversation.session_settings.workdir import (
+            project_workdir_for,
+        )
+        from openprogram.state.store.project import project_store
+        proj = project_store.project_for_session(sid)
+        if proj is None and row.get("project_id"):
+            proj = project_store.get_project(str(row["project_id"]))
+        if proj is not None and not proj.is_default:
+            pw = project_workdir_for(sid)
+            if pw is not None:
+                return str(pw)
+            if proj.path:
+                return str(proj.path)
+    except Exception:
+        _log.debug("failed reading bound project path", exc_info=True)
+    if row.get("work_dir"):
+        return str(row["work_dir"])
+    if isinstance(row.get("imported_from"), dict) and row["imported_from"].get("cwd"):
+        return str(row["imported_from"]["cwd"])
+    try:
+        from openprogram.runtime.conversation.session_settings.workdir import (
+            project_workdir_for,
+        )
+        pw = project_workdir_for(sid)
+        if pw is not None:
+            return str(pw)
+    except Exception:
+        _log.debug("failed reading project_workdir_for", exc_info=True)
+    return "(default)"
 
 
 def _action_harnesses(refresh: bool) -> str:
@@ -174,25 +396,30 @@ def _action_harnesses(refresh: bool) -> str:
 
 def _action_inspect(db, session_id: str) -> str:
     from openprogram.runtime.conversation.peer_agents import inbox
+    from openprogram.runtime.conversation.peer_agents.delivery import (
+        resolve_session_harness,
+    )
     from openprogram.runtime.conversation.run_control import is_turn_running
     from openprogram.runtime.execution import default_store
-    from openprogram.state.store.session.branch_config import config_for_branch
+    from openprogram.state.store.session.branch_config import (
+        BranchConfigConflict,
+        config_for_branch,
+    )
 
     target = session_id or (current_session_id() or "")
     row, err = _resolve_target_session(db, target)
     if err or row is None:
         return err or "[manage_session error] session not found."
     sid = str(row["id"])
-    cfg = config_for_branch(row, row.get("active_branch_id"))
-    harness = cfg.get("harness") or row.get("harness") or (
-        row["imported_from"].get("agent") if isinstance(row.get("imported_from"), dict) else None
-    ) or _OPENPROGRAM
+    try:
+        cfg = config_for_branch(row, row.get("active_branch_id"))
+    except (BranchConfigConflict, Exception):
+        cfg = row
+    harness, resolved_model = resolve_session_harness(row, row.get("active_branch_id"))
     provider = cfg.get("provider_override") or row.get("provider_override") or "(default)"
-    model = cfg.get("model_override") or row.get("model_override") or "(default)"
+    model = resolved_model or cfg.get("model_override") or row.get("model_override") or "(default)"
     perm = cfg.get("permission_mode") or row.get("permission_mode") or "(default)"
-    workdir = row.get("work_dir") or (
-        row["imported_from"].get("cwd") if isinstance(row.get("imported_from"), dict) else ""
-    ) or "(default)"
+    workdir = _effective_inspect_workdir(sid, row)
     busy = bool(is_turn_running(sid))
     queued = inbox.pending_count(sid)
     running = [ex.execution_id for ex in default_store().list_nonterminal(session_id=sid)]
@@ -242,35 +469,60 @@ def _validate_harness_choice(harness_norm: str) -> tuple[dict | None, str | None
 def _action_create(
     db, *, title: str, harness: str, model: str, working_dir: str, agent_id: str, permission_mode: str,
 ) -> str:
-    from openprogram.runtime.permissions.modes import VALID_PERMISSION
-    from openprogram.state.store.session.branch_config import config_for_branch
+    from openprogram.runtime.permissions.modes import global_default_permission
+    from openprogram.state.store.session.branch_config import (
+        BranchConfigConflict,
+        config_for_branch,
+    )
 
-    extra: dict[str, Any] = {}
-    if working_dir:
-        resolved = os.path.abspath(os.path.expanduser(working_dir))
-        if not os.path.isdir(resolved):
+    norm_perm, caller_mode, sec_err = _check_mutation_security(db, permission_mode)
+    if sec_err:
+        return sec_err
+
+    resolved_workdir: str | None = None
+    if (working_dir or "").strip():
+        resolved_workdir = os.path.abspath(os.path.expanduser(working_dir.strip()))
+        if not os.path.isdir(resolved_workdir):
             return f"[manage_session error] working_dir {working_dir!r} does not exist or is not a directory."
-        extra["work_dir"] = resolved
-    perm = (permission_mode or "").strip()
-    if perm and perm not in VALID_PERMISSION:
-        return f"[manage_session error] unknown permission_mode {perm!r} — use one of {sorted(VALID_PERMISSION)}."
 
     chosen_harness = _norm_harness(harness) if (harness or "").strip() else _OPENPROGRAM
     entry, h_err = _validate_harness_choice(chosen_harness)
     if h_err:
         return h_err
 
+    if (agent_id or "").strip():
+        a_err = _validate_agent_id(agent_id.strip())
+        if a_err:
+            return a_err
+
     cur = current_session_id()
-    parent_row = (db.get_session(cur) or {}) if cur else {}
-    if not extra and parent_row.get("project_id"):
-        extra["project_id"] = parent_row["project_id"]
-    if not extra and parent_row.get("work_dir"):
-        extra["work_dir"] = parent_row["work_dir"]
+    parent_row = (_lookup_session_meta(db, cur) or {}) if cur else {}
+    extra: dict[str, Any] = {}
+    inherited_project_id: str | None = None
+    if resolved_workdir is not None:
+        extra["work_dir"] = resolved_workdir
+    else:
+        if parent_row.get("project_id"):
+            inherited_project_id = str(parent_row["project_id"])
+            extra["project_id"] = inherited_project_id
+        elif cur:
+            with contextlib.suppress(Exception):
+                from openprogram.state.store.project import project_store
+                p_proj = project_store.project_for_session(cur)
+                if p_proj is not None and not p_proj.is_default:
+                    inherited_project_id = p_proj.id
+                    extra["project_id"] = inherited_project_id
+        if parent_row.get("work_dir"):
+            extra["work_dir"] = parent_row["work_dir"]
 
     fallback_agent = str(parent_row.get("agent_id") or "main")
     if fallback_agent == "session-manager" or chosen_harness != _OPENPROGRAM:
         fallback_agent = "main"
     chosen_agent = (agent_id or "").strip() or fallback_agent
+    if not (agent_id or "").strip():
+        if _validate_agent_id(chosen_agent) is not None:
+            chosen_agent = "main"
+
     new_sid = f"local_{uuid.uuid4()}"
     db.create_session(
         new_sid,
@@ -279,15 +531,32 @@ def _action_create(
         source="web",
         **extra,
     )
+    if resolved_workdir is not None:
+        with contextlib.suppress(Exception):
+            _bind_session_workdir(db, new_sid, resolved_workdir)
+    elif inherited_project_id and hasattr(db, "assign_project"):
+        with contextlib.suppress(Exception):
+            db.assign_project(new_sid, inherited_project_id)
+
     branch_patch: dict[str, Any] = {}
+    row = _lookup_session_meta(db, new_sid) or {}
+    active_bid = row.get("active_branch_id")
     if chosen_harness != _OPENPROGRAM or (model or "").strip():
-        row = db.get_session(new_sid) or {}
-        branch_patch.update(_harness_values(config_for_branch(row, None), chosen_harness, entry, (model or "").strip()))
-    if perm:
-        branch_patch["permission_mode"] = perm
+        try:
+            cur_cfg = config_for_branch(row, active_bid)
+        except (BranchConfigConflict, Exception):
+            cur_cfg = row
+        branch_patch.update(_harness_values(cur_cfg, chosen_harness, entry, (model or "").strip()))
+    effective_perm = norm_perm
+    if not effective_perm and caller_mode:
+        default_perm = global_default_permission()
+        if MODE_RANK.get(caller_mode, 0) < MODE_RANK.get(default_perm, 3):
+            effective_perm = caller_mode
+    if effective_perm:
+        branch_patch["permission_mode"] = effective_perm
     if branch_patch:
-        db.update_branch_config(new_sid, None, branch_patch)
-    _broadcast_session(new_sid, db.get_session(new_sid))
+        db.update_branch_config(new_sid, active_bid, branch_patch)
+    _broadcast_session(new_sid, _lookup_session_meta(db, new_sid))
     return (
         f"[manage_session] created session_id={new_sid} "
         f"[agent={chosen_agent} | harness={chosen_harness}] "
@@ -301,48 +570,74 @@ def _action_update(
     working_dir: str, agent_id: str, permission_mode: str, archived: bool | None,
 ) -> str:
     from openprogram.runtime.events import emit_ws_frame
-    from openprogram.runtime.permissions.modes import VALID_PERMISSION
-    from openprogram.state.store.session.branch_config import config_for_branch
+    from openprogram.state.store.session.branch_config import (
+        BranchConfigConflict,
+        config_for_branch,
+    )
 
+    # 1. Validate caller authority & permission_mode escalation BEFORE any mutation.
+    norm_perm, _caller_mode, sec_err = _check_mutation_security(db, permission_mode)
+    if sec_err:
+        return sec_err
+
+    # 2. Resolve target session and validate ALL parameters BEFORE mutating db.
     row, err = _resolve_target_session(db, session_id)
     if err or row is None:
         return err or "[manage_session error] session not found."
     sid = str(row["id"])
-    changes: list[str] = []
 
-    if (title or "").strip():
-        db.update_session(sid, title=title.strip())
-        changes.append(f"title={title.strip()!r}")
-
+    resolved_workdir: str | None = None
     if (working_dir or "").strip():
-        resolved = os.path.abspath(os.path.expanduser(working_dir.strip()))
-        if not os.path.isdir(resolved):
+        resolved_workdir = os.path.abspath(os.path.expanduser(working_dir.strip()))
+        if not os.path.isdir(resolved_workdir):
             return f"[manage_session error] working_dir {working_dir!r} does not exist or is not a directory."
-        db.update_session(sid, work_dir=resolved)
-        changes.append(f"work_dir={resolved}")
 
-    branch_patch: dict[str, Any] = {}
-    if (agent_id or "").strip():
-        aid = agent_id.strip()
-        db.update_session(sid, agent_id=aid)
-        branch_patch["agent_id"] = aid
-        changes.append(f"agent_id={aid}")
-
-    if (permission_mode or "").strip():
-        perm = permission_mode.strip()
-        if perm not in VALID_PERMISSION:
-            return f"[manage_session error] unknown permission_mode {perm!r} — use one of {sorted(VALID_PERMISSION)}."
-        branch_patch["permission_mode"] = perm
-        changes.append(f"permission_mode={perm}")
+    clean_agent = (agent_id or "").strip()
+    if clean_agent:
+        a_err = _validate_agent_id(clean_agent)
+        if a_err:
+            return a_err
 
     h_raw = (harness or "").strip()
     m_raw = (model or "").strip()
+    target_harness: str | None = None
+    entry: dict | None = None
     if h_raw:
         target_harness = _norm_harness(h_raw)
         entry, h_err = _validate_harness_choice(target_harness)
         if h_err:
             return h_err
-        cur_cfg = config_for_branch(row, row.get("active_branch_id"))
+
+    # 3. Apply validated mutations.
+    changes: list[str] = []
+    if (title or "").strip():
+        db.update_session(sid, title=title.strip())
+        changes.append(f"title={title.strip()!r}")
+
+    if resolved_workdir is not None:
+        try:
+            _bind_session_workdir(db, sid, resolved_workdir)
+        except Exception as exc:  # noqa: BLE001
+            return f"[manage_session error] failed binding working_dir {working_dir!r}: {exc}"
+        changes.append(f"work_dir={resolved_workdir}")
+
+    branch_patch: dict[str, Any] = {}
+    if clean_agent:
+        db.update_session(sid, agent_id=clean_agent)
+        branch_patch["agent_id"] = clean_agent
+        changes.append(f"agent_id={clean_agent}")
+
+    if norm_perm:
+        branch_patch["permission_mode"] = norm_perm
+        changes.append(f"permission_mode={norm_perm}")
+
+    fresh_row = _lookup_session_meta(db, sid) or row
+    active_bid = fresh_row.get("active_branch_id")
+    if target_harness is not None:
+        try:
+            cur_cfg = config_for_branch(fresh_row, active_bid)
+        except (BranchConfigConflict, Exception):
+            cur_cfg = fresh_row
         branch_patch.update(_harness_values(cur_cfg, target_harness, entry, m_raw))
         changes.append(f"harness={target_harness}")
         if branch_patch.get("model_override"):
@@ -358,7 +653,7 @@ def _action_update(
         changes.append(f"model={m_raw}")
 
     if branch_patch:
-        db.update_branch_config(sid, None, branch_patch)
+        db.update_branch_config(sid, active_bid, branch_patch)
         emit_ws_frame({"type": "agent_settings_changed", "data": {"session_id": sid}})
 
     if archived is not None:
@@ -367,14 +662,22 @@ def _action_update(
 
     if not changes:
         return f"[manage_session] no changes requested for {sid}."
-    _broadcast_session(sid, db.get_session(sid))
+    _broadcast_session(sid, _lookup_session_meta(db, sid))
     return f"[manage_session] updated {sid}: {', '.join(changes)}."
 
 
 def _action_sync(db, harness: str) -> str:
+    _, _, sec_err = _check_mutation_security(db)
+    if sec_err:
+        return sec_err
     from openprogram.state.store.session.external_import import app_sync, codex_sync
 
     want = _norm_harness(harness) if (harness or "").strip() else ""
+    if want and want != _OPENPROGRAM:
+        from openprogram.runtime.harnesses import HARNESS_IDS
+        if want not in set(HARNESS_IDS.values()):
+            known = ", ".join(sorted(set(HARNESS_IDS.values())))
+            return f"[manage_session error] unknown harness {harness!r} — choose from: {known}."
     codex_res: list[dict[str, Any]] = []
     app_res: list[dict[str, Any]] = []
     if not want or want == "codex":
@@ -390,7 +693,7 @@ def _action_sync(db, harness: str) -> str:
     changed = [r for r in combined if r.get("status") not in ("unchanged", "deferred")]
     for r in changed:
         if r.get("session_id"):
-            _broadcast_session(str(r["session_id"]), db.get_session(str(r["session_id"])))
+            _broadcast_session(str(r["session_id"]), _lookup_session_meta(db, str(r["session_id"])))
     if not combined:
         return "[manage_session sync] no external harness sessions found to sync."
     summary = [
@@ -436,6 +739,27 @@ def _manage_session_impl(
             permission_mode=permission_mode, archived=archived,
         )
     return _action_sync(db, harness=harness)
+
+
+def _action_of(args: Mapping[str, Any] | None) -> str:
+    return str((args or {}).get("action") or "").strip().lower()
+
+
+def _reads_only(args: Mapping[str, Any] | None) -> bool:
+    return _action_of(args) in _READ_ACTIONS
+
+
+def _capability(args: Mapping[str, Any] | None) -> str:
+    return "fs.read" if _reads_only(args) else "runtime.control"
+
+
+tool_profiles.register(
+    "manage_session",
+    tool_profiles.ToolProfile(
+        capability=_capability,
+        reads_only=_reads_only,
+    ),
+)
 
 
 @function(name="manage_session", description=_DESCRIPTION, toolset=["core"])

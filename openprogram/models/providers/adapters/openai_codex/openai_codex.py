@@ -225,7 +225,24 @@ def stream_openai_codex_responses(
             # The account is the one of the token this request carries, so a
             # switch to another login sends its own account id.
             from .oauth import _get_account_id_from_jwt as _account_of_token
-            _acct = _account_of_token(api_key) or ""
+            _acct = _account_of_token(api_key) or _chatgpt_account(api_key)
+            if not _acct and not any(k.lower() == "chatgpt-account-id" for k in headers):
+                _lease = opts.get("credential")
+                _cid = getattr(_lease, "credential_id", None)
+                if _cid:
+                    def _lookup_stored_account(cid: str) -> str:
+                        try:
+                            from openprogram.models.auth.store import get_store
+                            row = get_store().find(auth_adapter.PROVIDER_ID, cid)
+                            if row is not None:
+                                raw = (row.identity or {}).get("account_id") or (row.metadata or {}).get("account_id")
+                                if isinstance(raw, str) and raw.strip():
+                                    return raw.strip()
+                        except Exception:
+                            _log.debug("codex stored account_id lookup skipped", exc_info=True)
+                        return ""
+
+                    _acct = await asyncio.to_thread(_lookup_stored_account, str(_cid))
             if _acct:
                 headers["chatgpt-account-id"] = _acct
             _route_to_conversation(headers, request_body.get("prompt_cache_key"))
@@ -249,6 +266,32 @@ def stream_openai_codex_responses(
             retry_route = 0
             attempt_number = 0
             token_refreshed = False
+            emitted_in_attempt = False
+
+            class _AttemptEventSink:
+                def push(self, event: Any) -> None:
+                    nonlocal emitted_in_attempt
+                    emitted_in_attempt = True
+                    ev_stream.push(event)
+
+            attempt_sink = _AttemptEventSink()
+
+            def _has_emitted_any() -> bool:
+                return emitted_in_attempt or len(output.content) > n0
+
+            def _push_retry(notice: dict[str, Any]) -> None:
+                from openprogram.models.providers.types import EventRetry
+
+                ev_stream.push(
+                    EventRetry(
+                        attempt=int(notice["attempt"]),
+                        max_attempts=notice.get("max_attempts"),
+                        reason=str(notice["reason"]),
+                        delay_ms=int(notice.get("delay_ms", 0) or 0),
+                        error=notice.get("error"),
+                        restart=True if (notice.get("restart") or _has_emitted_any()) else None,
+                    )
+                )
 
             async def _consume(events: Any) -> None:
                 """Feed one transport's events to the shared Responses processor."""
@@ -256,7 +299,7 @@ def stream_openai_codex_responses(
                 try:
                     try:
                         await process_responses_stream(
-                            events, output, ev_stream, model, signal=_sig
+                            events, output, attempt_sink, model, signal=_sig
                         )
                     finally:
                         # Close the parser here, in order, while the response
@@ -433,6 +476,9 @@ def stream_openai_codex_responses(
                                 fresh = await asyncio.to_thread(_refresh_rejected_token, rejected)
                                 if fresh:
                                     headers["Authorization"] = f"Bearer {fresh}"
+                                    fresh_acct = _account_of_token(fresh) or _chatgpt_account(fresh)
+                                    if fresh_acct:
+                                        headers["chatgpt-account-id"] = fresh_acct
                                     resend = True
                         if not resend and response.status_code not in (200, 201):
                             raise ProviderStreamError(
@@ -457,8 +503,9 @@ def stream_openai_codex_responses(
                     await _http_turn()
 
             async def _attempt() -> None:
-                nonlocal attempt_number
+                nonlocal attempt_number, emitted_in_attempt
                 attempt_number += 1
+                emitted_in_attempt = False
                 del output.content[n0:]
                 socket_events = await _socket_turn()
                 if socket_events is not None:
@@ -476,10 +523,11 @@ def stream_openai_codex_responses(
             await retry_stream(
                 _attempt,
                 is_committed_fn=_has_substantive_content,
+                has_emitted_fn=_has_emitted_any,
                 max_attempts=provider_retry_attempts(PROVIDER_STREAM_MAX_ATTEMPTS),
                 label=model.api,
                 provider=model.provider,
-                on_retry=ev_stream.push,
+                on_retry=_push_retry,
             )
 
             # Success — finalize.

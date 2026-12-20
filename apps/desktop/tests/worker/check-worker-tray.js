@@ -15,6 +15,12 @@ assert.equal(running[0].enabled, false);
 assert.equal(running[3].enabled, true);
 assert.equal(trayMenuTemplate({ running: false }, actions)[3].enabled, false);
 
+// Live Control menu item is macOS-only.
+const withLiveMac = trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "darwin");
+assert.ok(withLiveMac.some((item) => item.label === "Live Control"));
+const withLiveWin = trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "win32");
+assert.ok(!withLiveWin.some((item) => item.label === "Live Control"));
+
 // No approved icon, no tray.
 assert.equal(createWorkerTray({ iconRoot: "/nowhere", exists: () => false }), null);
 

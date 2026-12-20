@@ -41,8 +41,25 @@ def test_forced_local_mcp_uses_shared_sandbox_invocation(tmp_path, monkeypatch):
     assert "API_SECRET" not in params.env
 
 
-def test_regular_owner_configured_mcp_runs_in_the_sandbox(monkeypatch):
-    """An owner's stdio server is sandboxed by default (``sandbox: auto``)."""
+def test_an_owners_server_is_sandboxed_only_when_its_entry_asks():
+    from openprogram.extensions.mcp.config import parse_entry
+
+    def entry(**extra):
+        return parse_entry("srv", {"type": "local", "command": ["python", "srv.py"], **extra})
+
+    plain = entry()
+    assert plain.sandbox == "off" and "sandbox" not in plain.to_storage_dict()
+    assert entry(sandbox=None).sandbox == "off"
+    # A limit only the sandbox enforces turns it on; an explicit off still wins and is stored.
+    for limit in ({"network_domains": ["example.com"]}, {"writable_roots": ["/tmp/x"]},
+                  {"resource_quotas": {"max_processes": 4}}):
+        assert entry(**limit).sandbox == "auto"
+        assert entry(**limit, sandbox="off").to_storage_dict()["sandbox"] == "off"
+    assert entry(sandbox="auto").to_storage_dict()["sandbox"] == "auto"
+    assert entry(sandbox="strict").sandbox == "auto"
+
+
+def test_mcp_with_sandbox_auto_runs_in_the_sandbox(monkeypatch):
     from openprogram.host import sandbox
     from openprogram.host.backend import local
     from openprogram.extensions.mcp.client import MCPClient
@@ -59,6 +76,7 @@ def test_regular_owner_configured_mcp_runs_in_the_sandbox(monkeypatch):
         name="owner-server",
         command=["python", "-m", "server"],
         env={"OWNER_SETTING": "1"},
+        sandbox="auto",
     )
     params = MCPClient(cfg)._local_parameters()
     assert captured["command"] == "python -m server"
@@ -68,14 +86,13 @@ def test_regular_owner_configured_mcp_runs_in_the_sandbox(monkeypatch):
     assert params.env["OWNER_SETTING"] == "1"
 
 
-def test_owner_configured_mcp_with_sandbox_off_keeps_fixed_argv_and_env(monkeypatch):
+def test_owner_configured_mcp_without_a_sandbox_keeps_fixed_argv_and_env(monkeypatch):
     from openprogram.extensions.mcp.client import MCPClient
 
     cfg = MCPServerConfig(
         name="owner-server",
         command=["python", "-m", "server"],
         env={"OWNER_SETTING": "1"},
-        sandbox="off",
     )
     params = MCPClient(cfg)._local_parameters()
     assert params.command == "python"

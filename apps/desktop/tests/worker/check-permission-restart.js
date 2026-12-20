@@ -23,8 +23,8 @@ assert.match(
 );
 assert.match(
   mainJs,
-  /ipcMain\.handle\("system-access:relaunch", async \(event\) => \{\s*if \(!contextForSender\(event\)\) return false;/,
-  "system-access:relaunch IPC must be gated by contextForSender(event)",
+  /ipcMain\.handle\("system-access:relaunch", async \(event\) => \{\s*if \(!contextForSender\(event\)\) return false;[\s\S]{0,200}await embeddedWindows\?\.releaseAll\?\.\(\);/,
+  "system-access:relaunch IPC must be gated by contextForSender(event) and release embedded windows before exit",
 );
 assert.match(
   mainJs,

@@ -19,7 +19,6 @@ Design: docs/reference/design/integrations/remote-openprogram.html
 """
 from __future__ import annotations
 
-import socket
 from dataclasses import dataclass
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -73,11 +72,49 @@ def build_link(routes: list[str], code: str) -> str:
     return f"{first}/#pair={code}" + "".join(f"&via={quote(route, safe='')}" for route in rest)
 
 
-def device_label() -> str:
+def computer_name(routes: list[str]) -> str:
+    """The computer's name read off its addresses, until it says its own: the first address that is a name,
+    up to its first dot, without the ``openprogram-`` every tailnet name of a Worker starts with
+    (``remote_access.node_name``). A numeric address is no name to cut, so it stays whole."""
+    import ipaddress
+
+    numeric = ""
+    for route in routes:
+        host = (urlsplit(route).hostname or "").strip("[]")
+        if not host:
+            continue
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            name = host.split(".", 1)[0].removeprefix("openprogram-")
+            # A name in an address is always in small letters.
+            return name[:1].upper() + name[1:]
+        numeric = numeric or host
+    return numeric or "OpenProgram"
+
+
+def named_by_address(machine) -> bool:
+    """The machine's name was read off its address, not typed by a person: its own name may replace it."""
+    hosts = [(urlsplit(route).hostname or "").strip("[]").lower() for route in routes_of(machine.connection.settings)]
+    name = machine.name.strip().lower()
+    return any(name in (host, host.split(".", 1)[0], host.split(".", 1)[0].removeprefix("openprogram-"))
+               for host in hosts if host)
+
+
+def system_of(route: str, token: str) -> str:
+    """The system the other computer runs, from a Worker too old to say it when it connects; "" unknown."""
+    import httpx
+
     try:
-        name = socket.gethostname().split(".", 1)[0].strip()
-    except OSError:
-        name = ""
+        response = httpx.get(f"{route}/api/system/features", headers={"Authorization": f"Bearer {token}"},
+                             timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+        return here.system_name(response.json().get("platform")) if response.status_code == 200 else ""
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return ""
+
+
+def device_label() -> str:
+    name = here.own_name()
     return f"OpenProgram on {name}" if name else "OpenProgram"
 
 
@@ -231,5 +268,6 @@ register(Kind(
     where=lambda settings: (routes_of(settings) or [""])[0]))
 
 
-__all__ = ["METHOD", "PairingError", "PairingLink", "TIMEOUT_SECONDS", "build_link", "credential", "device_label",
-           "is_paired", "parse_link", "reachable", "redeem", "routes_of"]
+__all__ = ["METHOD", "PairingError", "PairingLink", "TIMEOUT_SECONDS", "build_link", "computer_name", "credential",
+           "device_label", "is_paired", "named_by_address", "parse_link", "reachable", "redeem", "routes_of",
+           "system_of"]

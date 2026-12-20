@@ -41,16 +41,36 @@ class MacWindowEvents:
         self._apps: dict[int, dict[int, Any]] = {}   # pid -> {window id: element}
         self._loop = AXEventLoop(self._on_ax, self._on_exit, name="embedded-window-events")
 
-    def _on_ax(self, pid: int, element: Any, _name: str) -> None:
+    def _on_ax(self, pid: int, element: Any, name: str) -> None:
+        ids: list[int] = []
         with self._lock:
-            groups = [self._apps[pid]] if pid in self._apps else list(self._apps.values())
-            ids = [wid for windows in groups for wid in windows_for(windows, element, self._loop.equal)]
+            entries = [(pid, self._apps[pid])] if pid in self._apps else list(self._apps.items())
+            for group_pid, windows in entries:
+                matched = next(
+                    (wid for wid, known in windows.items()
+                     if known is not None and element is not None and self._loop.equal(known, element)),
+                    None,
+                )
+                if matched is not None:
+                    ids.append(matched)
+                    if name == "AXUIElementDestroyed":
+                        dead = windows.pop(matched, None)
+                        if dead is not None:
+                            self._loop.unobserve(group_pid, dead, WINDOW_NOTIFICATIONS)
+                        if not windows:
+                            self._apps.pop(group_pid, None)
+                            self._loop.drop(group_pid)
+                else:
+                    ids.extend(windows)
         for window_id in ids:
             self._report(window_id)
 
     def _on_exit(self, pid: int) -> None:
         with self._lock:
-            ids = list(self._apps.get(pid) or {})
+            windows = self._apps.pop(pid, None) or {}
+            ids = list(windows)
+        if windows:
+            self._loop.drop(pid)
         for window_id in ids:
             self._report(window_id)
 

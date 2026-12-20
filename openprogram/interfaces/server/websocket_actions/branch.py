@@ -31,7 +31,12 @@ async def handle_list_branches(ws, cmd: dict):
         ws._history_graph_session = cmd.get("session_id") if cmd["graph_visible"] else None
         if not cmd["graph_visible"]:
             return
-    include_graph = cmd.get("include_graph") is not False
+    # A page that reads turns gets the graph only while it shows it
+    # (``ws_delivery``): for the others it is not worked out either, which on
+    # a long conversation is most of the answer's time.
+    shows_graph = (getattr(ws, "_history_protocol", 0) != 3
+                   or getattr(ws, "_history_graph_session", None) == cmd.get("session_id"))
+    include_graph = cmd.get("include_graph") is not False and shows_graph
     payload = await run_for_conversation(
         cmd.get("session_id"),
         build_branches_payload,

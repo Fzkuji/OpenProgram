@@ -5,7 +5,7 @@
 <table class="stack">
 <thead><tr><th scope="col">State</th><th scope="col">Width</th><th scope="col">Behavior</th></tr></thead>
 <tbody>
-<tr><th scope="row">Left expanded</th><td>180–480px, and at most 30% of a window wider than 900px</td><td>Drag from the right edge; stops at the limit. A narrower window limits what is drawn, not the stored width, so widening it brings the width back</td></tr>
+<tr><th scope="row">Left expanded</th><td>200–1200px, and at most 60% of a window wider than 900px</td><td>Drag from the right edge; stops at the limit, and 60px past the narrowest it closes to its icons. A narrower window limits what is drawn, not the stored width, so widening it brings the width back</td></tr>
 <tr><th scope="row">Right expanded</th><td>240–800px, and at most 55% of a window wider than 900px</td><td>Drag from the left edge; stops at the limit. A narrower window limits what is drawn, not the stored width, so widening it brings the width back</td></tr>
 <tr><th scope="row">Collapsed</th><td>62px: a 46px card inside the 8px gutters</td><td>Same 200ms width animation on both sides</td></tr>
 <tr><th scope="row">Expand again</th><td>The valid width from before collapse</td><td>Same animation; keeps the most recently adjusted width</td></tr>
@@ -26,6 +26,47 @@
 </tbody>
 </table>
 
+<h2 id="left-width-levels">What the left sidebar shows at each width</h2>
+<p>The list follows its own width, not the window's. <code translate="no">components/sidebar/use-wide-list.ts</code> turns the list's own width into a number of columns, and every part changes in the one render that number changes.</p>
+<table class="stack">
+<thead><tr><th scope="col">List width</th><th scope="col">Shows</th></tr></thead>
+<tbody>
+<tr><th scope="row">Closed</th><td>Navigation icons with the pinned programs after them, how many chats need the user, and how many run on each computer. A computer has a dot only when it is not connected. Pressing one opens the sidebar there: the bell on the chats that need the user.</td></tr>
+<tr><th scope="row">Below 520px</th><td>One column: the links and, right under History, the pinned programs; then computer, project, chat.</td></tr>
+<tr><th scope="row">520px and up</th><td>Navigation on one line, the pinned programs after History. Projects are cards of at least 214px in two or more columns, as lists of chats or as a square for each chat.</td></tr>
+</tbody>
+</table>
+<p>A pinned program is a row of the navigation, its logo 18px so that it looks as large as the 20px line icons: dragging puts it in another place among them, and its menu opens it, shows it in Applications or unpins it. Search keeps 180px of the line, so programs that do not fit go into a ⋯ menu at its end.</p>
+<p>Under the toolbar the list holds groups and nothing else: Pinned and each computer, with the same heading, count and fold (<code translate="no">sessions/group-heading.tsx</code>). In columns each has a line around it. A pinned computer stands in Pinned's and has none of its own. A single computer with nothing pinned has no heading.</p>
+<p>In columns, 8px stands between any two things: groups, a group's line and its cards, cards, the last of them and the details. A heading has a folded card's height and the same 8px around it. A card's rows stand 4px in.</p>
+<p>A corner is the one inside it plus the room between them: 4px a row's button, 8px a row, 12px a card, 20px a group (<code translate="no">sidebar.module.css</code>).</p>
+<p>In columns everything starts and ends 8px in from the sidebar's edges: wordmark, new chat, headings, chips, groups' lines, details and avatar. In one column the boxes of rows do, and words stand 8px further in. In a card the folder, the squares and the count stand 12px in at both sides.</p>
+<p>In one column the line over the list is a row too: a row's height, sides and corners, its box under the pointer only, with its buttons 4px inside it. It and the computers are 1px apart, as all rows are. A computer after an open list, and a section's words, stand 16px under what is above. Every chat has its mark at every width, a gray dot when idle.</p>
+<p>A card is given a column once, the shortest, and keeps it, so folding one moves only those under it (<code translate="no">lib/projects/project-columns.ts</code>). All chats are read after the start, up to 2000, and a project's place follows its activity in steps of 15 minutes: scrolling finds nothing that moves.</p>
+<p>The toolbar has 8px over and under its controls. While the list is scrolled beneath it, the sidebar's divider stands under it, and nothing fades there.</p>
+<p>One toolbar stands over the list at every width: all, running, needs you and unread, then the filter. Everything in it acts on the whole list.</p>
+<p>A computer's heading has its system's logo and its own name. A computer's and a project's mark is the most urgent state inside it: waiting for the user, failed, running. An unreachable computer starts folded and can be retried. <code translate="no">openprogram sessions overview</code> prints the same list in a terminal.</p>
+<p>Below the list, inside the sidebar, stand the details of the chat under the pointer or the keyboard, and otherwise of the open one: its state and for how long, its step, the latest messages, its computer, project and agent. They are a drawer over the list's foot, with one height whatever they show, and fold to their first line.</p>
+<p>The list keeps its box whatever the drawer does, and ends with as much room as the drawer takes, so the last chat can be scrolled clear of it. Both its lines and its folded part have the sidebar's own ground: the list never shows through. The state and the time move between the first line and the one under it.</p>
+<p>Folded in a sidebar narrower than 340px, the first line has the time alone beside the title; the mark says the state.</p>
+<p>Tab opens and closes the left sidebar (<code translate="no">app.toggleSidebar</code>; another key can be set in Settings). It stays Tab in a field other than the message input, in a menu or dialog, where the input has a suggestion to take, and when going through the controls with the keyboard, which Shift+Tab starts.</p>
+<p>A running chat's details renew every 2 seconds. <code translate="no">get_session_glance</code> answers them (<code translate="no">sidebar/sessions/session-detail.tsx</code>).</p>
+
+<h2 id="what-stays-moves">What stays, moves</h2>
+<p>On any change of form, whatever is there before and after travels to its new place. Only what is new fades in, and only what is gone fades out. That holds for list and squares, columns, grouping, filters, pinning, folding, dropping, and opening and closing.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Identity</th><td>A <code translate="no">data-flip</code> key, not the element: a chat drawn as a row and then as a square is one thing. Its mark alone travels between the two; the words fade where they stand.</td></tr>
+<tr><th scope="row">Nesting</th><td>A card moves and its chats move in it. What goes from one group or project to another is drawn over all it passes, on a solid ground. A row that comes in under a moving one moves with it.</td></tr>
+<tr><th scope="row">Folding</th><td>Nothing in a section fades. Its lower edge covers the content as it folds and uncovers it as it opens, and the next section follows that edge. Where a filter takes chats from between others, those fade in 70ms. <code translate="no">data-flip-wipe</code> marks the content.</td></tr>
+<tr><th scope="row">One of a kind</th><td>The open chat's highlight, the current link's and the chosen filter's are one each, and go from the old one to the new.</td></tr>
+<tr><th scope="row">Pace</th><td>240ms; opening and closing keep the rail's 200ms. A change during a move starts from where things are. With reduced motion nothing is animated.</td></tr>
+<tr><th scope="row">Cost</th><td><code translate="no">translate</code> and <code translate="no">opacity</code> for everything with text in it. Only what is in view is animated.</td></tr>
+</tbody>
+</table>
+<p><code translate="no">lib/motion/moves.ts</code> is the engine. A part says which of its states is a form with <code translate="no">&lt;MovesOn form&gt;</code> (<code translate="no">components/sidebar/moves.tsx</code>).</p>
+
 <h2 id="opening-and-closing">Opening and closing</h2>
 <p>Every part exists in both states: opening and closing never mount, unmount or change <code translate="no">display</code> inside the rail, in either direction or when toggled mid-move. The shell's width starts in the click's frame; <code translate="no">.collapsed</code> changes in that render. Rules: <code translate="no">app/styles/base/layout.css</code>, "Opening and closing".</p>
 <table class="stack">
@@ -33,7 +74,7 @@
 <tbody>
 <tr><th scope="row">One place</th><td>The left sidebar's New chat chip and link icons</td><td>Laid out against the left edge, which stays put. Each row's box rides the card's moving edge 8px in.</td></tr>
 <tr><th scope="row">Two places</th><td>Both toggles, the right panel's view rows, the left footer's avatar</td><td>Toggles sit 8px in from the moving edge, open and centred in the collapsed card. The right panel's rows are one column riding its moving left edge. The avatar's left padding glides from 16px to 5px, its right from 16px to 27px, so the name keeps one width.</td></tr>
-<tr><th scope="row">Open only</th><td>Wordmark, labels, the Ability refresh action, favourites, the conversation list, the scroll divider, the footer's name and chevron, the right panel's views (Files, Activity, Resources, Detail, Context)</td><td>Laid out at the open width in both states and clipped by the card, so nothing re-wraps. Faded by opacity alone on the width's duration and curve (the footer's name on its own 160ms curve). Out of reach from a close's settle to the opening click. Labels and the footer's name stay reachable inside the rows the collapsed rail keeps.</td></tr>
+<tr><th scope="row">Open only</th><td>Wordmark, labels, the Ability refresh action, the conversation list, the scroll divider, the footer's name and chevron, the right panel's views (Files, Activity, Resources, Detail, Context)</td><td>Laid out at the open width in both states and clipped by the card, so nothing re-wraps. Faded by opacity alone on the width's duration and curve (the footer's name on its own 160ms curve). Out of reach from a close's settle to the opening click. Labels and the footer's name stay reachable inside the rows the collapsed rail keeps.</td></tr>
 </tbody>
 </table>
 
@@ -50,7 +91,8 @@
 <ul>
 <li>The toggle's two glyphs (hide, show) stay mounted and cross-fade.</li>
 <li><code translate="no">data-rail-closed</code> marks a settled close. Only what cannot be seen keys on it: the narrow layout's return to the flow beside a split canvas and the left list's scroll reset.</li>
-<li>A left sidebar closed while scrolled slides its links to the top with the width (one Web Animation on transform) and resets the scroll at the settle in the same frame.</li>
+<li>A left sidebar closed while scrolled has its links at the top from the click, over the list, and moves them there. The scroll is reset at the settle in the same frame.</li>
+<li>In columns the links go from the line to their places in the closed sidebar over the list, which keeps its place while it fades.</li>
 <li>The right panel's views work only while it is open: Activity, Resources' processes, page pictures and terminal reads pause while collapsed.</li>
 <li>A stored closed left sidebar paints collapsed in the first frame under <code translate="no">html[data-sidebar-closed]</code>, no transition, its open-only parts out of reach by <code translate="no">content-visibility: hidden</code> until the mounted rail hides them itself.</li>
 <li>A left sidebar mounted again, as the shell is once the owner sign-in finishes, starts in its settled state instead of open, so a phone never sees its drawer slide shut over the page while the page loads.</li>
@@ -61,7 +103,8 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">File</th><th scope="col">Responsibility</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">sidebar/sidebar.tsx</code></th><td>Left shell, persisted toggle, New chat, favorites and session composition</td></tr>
+<tr><th scope="row"><code translate="no">sidebar/sidebar.tsx</code></th><td>Left shell, persisted toggle, New chat and session composition</td></tr>
+<tr><th scope="row"><code translate="no">sidebar/sessions/favorites-list.tsx</code></th><td>Pinned programs: rows of the navigation, their menu and order</td></tr>
 <tr><th scope="row"><code translate="no">sidebar/sidebar-primary-nav.tsx</code></th><td>Fixed navigation, route highlighting, navigation icon animation, Programs refresh</td></tr>
 <tr><th scope="row"><code translate="no">right-sidebar/right-sidebar.tsx</code></th><td>Right shell, file entry, view container</td></tr>
 <tr><th scope="row"><code translate="no">right-sidebar/detail-panel.tsx</code></th><td>Details and Context switching, detail rendering for the selected DAG node</td></tr>

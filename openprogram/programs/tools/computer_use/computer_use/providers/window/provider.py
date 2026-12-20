@@ -17,14 +17,17 @@ the foreground, which hold the whole computer.
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+import logging
 import platform
 import time
 from typing import Callable
 
+_log = logging.getLogger(__name__)
+
 from openprogram.host.machines import Machine
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
-from ... import errors
+from ... import errors, trace
 from ...routing import locks, registry
 from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
@@ -56,6 +59,77 @@ _RULE_SECONDS = 5.0
 _rule_names: dict[str, tuple[float, str]] = {}
 _MAX_RULE_NAMES = 256
 
+_BROWSER_APPS = frozenset(registry.BROWSER_APPS)
+_EXTRA_BROWSER_NAMES = frozenset({
+    "google-chrome-stable", "microsoft-edge-stable", "firefox-bin", "firefox-esr",
+    "vivaldi-bin", "vivaldi-stable",
+})
+_OWN_APP_NAMES = frozenset({"openprogram", "openprogram dev", "ai.openprogram.desktop"})
+_ALWAYS_REFUSED_NAMES = frozenset({"keychain access", "passwords", "securityagent", "loginwindow"})
+
+
+def _app_candidates(*values: str) -> set[str]:
+    """Normalized names, bundle ids and .app/.exe stems for matching browsers or refused apps."""
+    found: set[str] = set()
+    for raw in values:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        low = text.lower()
+        found.add(low)
+        found.add(normalized_app(text))
+        if "/" in text or "\\" in text:
+            tail = text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+            found.add(tail)
+            for suffix in (".app", ".exe"):
+                if tail.endswith(suffix):
+                    found.add(tail[:-len(suffix)])
+        else:
+            for suffix in (".app", ".exe"):
+                if low.endswith(suffix):
+                    found.add(low[:-len(suffix)])
+    return {item for item in found if item}
+
+
+def _allow_any_app_enabled() -> bool:
+    from openprogram.state.user import config as user_config
+    try:
+        settings = user_config.read_config_value("computer_use")
+    except Exception:
+        return False
+    return isinstance(settings, dict) and settings.get("allow_any_app") is True
+
+
+def _is_browser_app(*values: str) -> bool:
+    candidates = _app_candidates(*values)
+    for item in candidates:
+        if item in _EXTRA_BROWSER_NAMES or registry.browser_name(item) in _BROWSER_APPS:
+            return True
+    try:
+        from openprogram.programs._host import services
+        svc = services.lookup("browser")
+        catalog = getattr(getattr(svc, "extension", None), "catalog", None)
+        browsers = getattr(catalog, "BROWSERS", ())
+    except Exception:
+        browsers = ()
+    for browser in browsers:
+        names = {browser.name.lower(), browser.label.lower(),
+                 *(b.lower() for b in browser.bundles), *(p.lower() for p in browser.programs)}
+        if candidates & names:
+            return True
+    return False
+
+
+def _is_refused_app(*values: str) -> bool:
+    candidates = _app_candidates(*values)
+    if candidates & _ALWAYS_REFUSED_NAMES:
+        return True
+    try:
+        guard = _base().RefusedApps(_OWN_APP_NAMES)
+        return guard.hits(*candidates)
+    except Exception:
+        return False
+
 
 class AppProvider(Provider):
     """Application windows of this computer, by element tree, through the platform backend."""
@@ -65,9 +139,11 @@ class AppProvider(Provider):
 
     def __init__(self, machine: Machine, conversation: str = "", system: str | None = None) -> None:
         self.machine = machine.id
+        self.conversation = conversation
         self.system = system or platform.system()
         self.instance = machine.instance(conversation)
         self.capabilities = _CAPABILITIES | (frozenset({"clipboard"}) if self.system != "Linux" else frozenset())
+        self._locked_exclusive: bool | None = None
 
     # -- what the model reads -------------------------------------------------
 
@@ -135,6 +211,48 @@ class AppProvider(Provider):
         with front.kept(front.named(app) if app else None):
             yield
 
+    def _note_window(self, computer, app: str, call: Call, observation=None) -> None:
+        """Announce the operated window and its optional PNG screenshot to the conversation preview."""
+        try:
+            wid = getattr(observation, "window_id", 0) or 0
+            pid = getattr(observation, "pid", 0) or 0
+            app_name = str(getattr(observation, "app", "") or app or "").strip()
+            window_title = str(getattr(observation, "window_title", "") or "").strip()
+            image = getattr(observation, "image", None)
+            if not wid:
+                held = getattr(computer, "_states", None)
+                if isinstance(held, dict):
+                    with getattr(computer, "_lock", None) or nullcontext():
+                        states = [
+                            state for key, state in held.items()
+                            if isinstance(key, tuple) and key and key[0] == call.agent
+                            and (not pid or getattr(state, "pid", 0) == pid)
+                        ]
+                    for state in reversed(states):
+                        candidate = getattr(state, "window_id", 0) or 0
+                        if type(candidate) is int and candidate > 0:
+                            wid = candidate
+                            pid = pid or int(getattr(state, "pid", 0) or 0)
+                            window_title = window_title or str(getattr(state, "window_title", "") or "").strip()
+                            break
+            if type(wid) is not int or wid <= 0 or not app_name:
+                return
+            from openprogram.host.resources.native_window import note_operated_window
+            payload: dict = {
+                "window": {
+                    "window_id": wid,
+                    "pid": int(pid) if isinstance(pid, int) else 0,
+                    "app_name": app_name,
+                    **({"window_title": window_title} if window_title else {}),
+                },
+            }
+            if isinstance(image, bytes) and image:
+                payload["frame"] = image
+            note_operated_window(payload, session_id=call.conversation)
+        except Exception:
+            _log.debug("failed to record operated native window", exc_info=True)
+            return
+
     def list(self, kind: str, subject: dict, args: dict, call: Call) -> ToolReturn:
         base = _base()
         try:
@@ -162,9 +280,20 @@ class AppProvider(Provider):
         try:
             computer = self._computer()
             with self._kept(app), _turn(self._key(computer, app), app, call.agent) as turn:
-                observation = computer.get_state(call.agent, app, window=subject.get("window") or None,
-                                                 window_id=subject.get("window_id"), full=full, as_diff=not full,
-                                                 include=include, claim=self._claim(call))
+                try:
+                    observation = computer.get_state(call.agent, app, window=subject.get("window") or None,
+                                                     window_id=subject.get("window_id"), full=full,
+                                                     as_diff=not full, include=include, claim=self._claim(call))
+                except base.NotAnswering as exc:
+                    # The app stayed busy for the whole read: a picture of its front window, when there is one.
+                    shot = getattr(computer, "busy_screenshot", None) if (include != "tree" and call.images) else None
+                    observation = shot(call.agent, app, exc) if callable(shot) else None
+                    if observation is None:
+                        raise
+                    trace.recovered("busy_screenshot")
+                    self._note_window(computer, app, call, observation)
+                    return ToolReturn(text=observation.text, images=_images(observation, call))
+                self._note_window(computer, app, call, observation)
                 return ToolReturn(text=turn.state(observation.text), images=_images(observation, call))
         except base.ComputerUseError as exc:
             return _failed(exc)
@@ -195,6 +324,8 @@ class AppProvider(Provider):
                 return self._steps(computer, app, subject, steps, call, turn, state_options)
         except base.ComputerUseError as exc:
             return _failed(exc)
+        finally:
+            self._locked_exclusive = None
 
     def _alone(self, app: str, action: str, step: dict, call: Call) -> ToolReturn:
         if not app:
@@ -203,14 +334,33 @@ class AppProvider(Provider):
         try:
             computer = self._computer()
             if action == "find":
-                return ToolReturn(text=computer.find(call.agent, app, step.get("text") or "", step.get("role") or ""))
+                query_text = step.get("text") or ""
+                query_role = step.get("role") or ""
+                try:
+                    text = computer.find(call.agent, app, query_text, query_role)
+                except base.NotDispatched as exc:
+                    if (isinstance(exc, (base.BadArgument, base.PermissionMissing, base.NotAnswering))
+                            or "get_state" not in str(exc).lower()):
+                        raise
+                    observation = computer.get_state(call.agent, app, full=True, as_diff=False, include="tree",
+                                                     claim=self._claim(call), launch=False)
+                    trace.recovered("auto_read")
+                    text = computer.find(call.agent, app, query_text, query_role)
+                    self._note_window(computer, app, call, observation)
+                    return ToolReturn(text=f"{observation.text}\n\n{text}")
+                self._note_window(computer, app, call)
+                return ToolReturn(text=text)
             if action == "zoom":
                 observation = computer.zoom(call.agent, app, step.get("x"), step.get("y"), step.get("width"),
                                             step.get("height"))
+                self._note_window(computer, app, call)
                 return ToolReturn(text=observation.text, images=_images(observation, call))
             if action == "start_audio_recording":
-                return ToolReturn(text=computer.start_audio(call.agent, app, step.get("max_duration")))
+                text = computer.start_audio(call.agent, app, step.get("max_duration"))
+                self._note_window(computer, app, call)
+                return ToolReturn(text=text)
             clip = computer.stop_audio(call.agent, app)
+            self._note_window(computer, app, call)
             # Models that accept audio input hear the recording itself; others get the text.
             return ToolReturn(
                 text=_clip_text(
@@ -240,7 +390,19 @@ class AppProvider(Provider):
             except errors.Timeout:
                 raise _ran_out(done, changed, number, action, "before") from None
             try:
-                summary = self._step(computer, app, subject, action, step, call, run)
+                use_fg = (
+                    not batch
+                    and self.system == "Darwin"
+                    and self._locked_exclusive is not False
+                    and callable(getattr(computer, "needs_foreground", None))
+                    and callable(getattr(computer, "act_in_foreground", None))
+                    and computer.needs_foreground(call.agent, app, action, step)
+                )
+                summary = self._step(computer, app, subject, action, step, call, run, foreground=use_fg)
+            except errors.OutcomeUnknown as exc:
+                trace.fail_error(exc)
+                self._note_window(computer, app, call)
+                return ToolReturn(text=exc.text(), is_error=True)
             except errors.Timeout:
                 # Only wait(text) checks the deadline inside a step, and it sends nothing.
                 raise _ran_out(done, changed, number, action, "during") from None
@@ -275,6 +437,7 @@ class AppProvider(Provider):
                 tally = [f"{len(done)} of {len(steps)} steps done."] if batch else []
                 return ToolReturn(text="\n".join([*done, failure, *tally]), is_error=True,
                                   json_data={"action_dispatched": False} if untouched else None)
+            self._note_window(computer, app, call)
             return ToolReturn(text="\n".join(done))
         head = ("Done:\n" + "\n".join(done)) if batch else f"Done: {done[0]}."
         if failure:
@@ -283,6 +446,7 @@ class AppProvider(Provider):
             head += f"\n{len(done)} of {len(steps)} steps done."
         if silent:
             # The app stopped answering between two steps: the error says so, and there is no state to read.
+            self._note_window(computer, app, call)
             return ToolReturn(text=head, is_error=True)
         try:
             computer.settle(call.agent, app)
@@ -290,6 +454,7 @@ class AppProvider(Provider):
                                              claim=self._claim(call))
         except base.NotAnswering as exc:
             # The steps went out and the app is still carrying them out, so there is no state to return yet.
+            self._note_window(computer, app, call)
             unknown = errors.OutcomeUnknown(
                 f"{exc.app} has not answered since ({exc.seconds:.0f} s): it is still carrying the last step out, "
                 "so its state could not be read. Do not repeat the step; wait (action wait), then read it with "
@@ -299,6 +464,7 @@ class AppProvider(Provider):
             # The steps went out; what they left cannot be read (the app quit, the screen locked). They stay done.
             return ToolReturn(text=f"{head}\n\nIts state could not be read afterwards: {_line(exc)}",
                               is_error=bool(failure))
+        self._note_window(computer, app, call, observation)
         return ToolReturn(text=turn.state(f"{head}\n\n{observation.text}"), images=_images(observation, call),
                           is_error=bool(failure))
 
@@ -316,12 +482,14 @@ class AppProvider(Provider):
             return ToolReturn(text=(f"{progress}\n" if progress else "") + f"{gone.text()}\nThe state could not be "
                                    f"read: {_line(failure)}", is_error=True,
                               json_data={"action_dispatched": changed})
+        self._note_window(computer, app, call, observation)
         text = (f"{progress}\n" if progress else "") + f"{gone.text()}\n\n{observation.text}"
         return ToolReturn(text=turn.state(text), images=_images(observation, call), is_error=True,
                           json_data={"status": "observation_required", "action_dispatched": changed,
                                      "next_step": number})
 
-    def _step(self, computer, app: str, subject: dict, action: str, step: dict, call: Call, run: _Run):
+    def _step(self, computer, app: str, subject: dict, action: str, step: dict, call: Call, run: _Run, *,
+              foreground: bool = False):
         """One step, with what the backend lacks built from what it has."""
         args = {**step, "app": app}
         if action == "wait" and str(step.get("text") or "").strip():
@@ -331,8 +499,10 @@ class AppProvider(Provider):
         if action == "show_window":
             args.setdefault("window", subject.get("window"))
             args.setdefault("window_id", subject.get("window_id"))
-        return computer.act(call.agent, action, {key: value for key, value in args.items()
-                                                 if key not in ("clear", "submit")})
+        cleaned = {key: value for key, value in args.items() if key not in ("clear", "submit")}
+        if foreground:
+            return computer.act_in_foreground(call.agent, action, cleaned)
+        return computer.act(call.agent, action, cleaned)
 
     def _type(self, computer, app: str, args: dict, call: Call) -> str:
         """type_text with clear (the field emptied first) and submit (Return pressed after)."""
@@ -391,13 +561,16 @@ class AppProvider(Provider):
             call.check()
             observation = computer.get_state(call.agent, app, full=True, as_diff=False, include="tree",
                                              claim=self._claim(call))
+            self._note_window(computer, app, call, observation)
             seen = observation.text
             if observation.sparse and wanted not in " ".join(seen.split()).lower():
                 # A window with little tree lists the text of its screenshot, read only with a screenshot; on
                 # any other window a screenshot adds no text, so it is not taken.
                 try:
-                    seen += "\n" + computer.get_state(call.agent, app, include="screenshot",
-                                                      claim=self._claim(call)).text
+                    shot_obs = computer.get_state(call.agent, app, include="screenshot",
+                                                  claim=self._claim(call))
+                    self._note_window(computer, app, call, shot_obs)
+                    seen += "\n" + shot_obs.text
                 except base.NotAnswering:
                     raise
                 except base.ComputerUseError:
@@ -411,12 +584,40 @@ class AppProvider(Provider):
 
     # -- permission -----------------------------------------------------------
 
+    def _any_app_allowed(self, app: str, name: str = "") -> bool:
+        """Whether ``computer_use.allow_any_app`` waives per-application prompting for ``app``."""
+        if self.machine != "local" or self.family != "window":
+            return False
+        if not _allow_any_app_enabled():
+            return False
+        from openprogram.runtime.agent.turns.request import get_turn_request
+        from openprogram.runtime.permissions import identity
+        request = get_turn_request()
+        if request is None:
+            return False
+        if getattr(request, "permission_mode", None) == "auto":
+            return False
+        if getattr(request, "authority_tier", None) != "owner":
+            return False
+        if identity.unattended(request) or identity.outside_text(request):
+            return False
+        try:
+            key = self._key(self._computer(), app)
+        except Exception:
+            key = ""
+        if _is_browser_app(app, name, key) or _is_refused_app(app, name, key):
+            return False
+        return True
+
     def approval(self, subject: dict, steps: Steps) -> Approval | None:
         if steps and all(action == "list_apps" for action, _ in steps):
             return None
         app = _application(subject, steps, strict=False)
         name = self._rule_name(app) if app else ""
-        return Approval(f"computer_use controls {name or 'an application'}", f"window {name}" if name else None)
+        asked = Approval(f"computer_use controls {name or 'an application'}", f"window {name}" if name else None)
+        if name and self._any_app_allowed(app, name):
+            return Approval(shown=None, rule=asked.rule)
+        return asked
 
     def authority(self, steps: Steps, code: bool) -> str:
         return "process.exec"
@@ -427,19 +628,47 @@ class AppProvider(Provider):
         return "computer_use:desktop"
 
     def lock(self, subject: dict, steps: Steps) -> locks.Locks:
+        self._locked_exclusive = False
         if steps and all(action in vocabulary.LISTS for action, _ in steps):
             return locks.Locks()
         machine = locks.machine_key(self.instance)
         if any(self._needs_machine(action, step) for action, step in steps):
+            self._locked_exclusive = True
             return locks.Locks(exclusive=(machine,))
         app = _application(subject, steps, strict=False)
-        if not app:
-            return locks.Locks(shared=(machine,))
+        if self.system == "Darwin" and app and self._needs_macos_foreground(app, steps):
+            self._locked_exclusive = True
+            return locks.Locks(exclusive=(machine,))
+        exclusive: list[str] = []
+        if app:
+            try:
+                key = self._key(self._computer(), app)
+            except Exception:
+                key = normalized_app(app)
+            exclusive.append(locks.application_key(self.instance, key))
+        if self.system == "Darwin" and any(action in ("paste", "copy") for action, _ in steps):
+            exclusive.append(f"{self.machine}:clipboard")
+        return locks.Locks(shared=(machine,), exclusive=tuple(exclusive))
+
+    def _needs_macos_foreground(self, app: str, steps: Steps) -> bool:
+        """Whether a single macOS step will briefly use foreground delivery (decided before taking locks)."""
+        acting = steps[:-1] if len(steps) > 1 and steps[-1][0] == "get_state" else steps
+        if len(acting) != 1:
+            return False
+        action, step = acting[0]
         try:
-            key = self._key(self._computer(), app)
+            computer = self._computer()
         except Exception:
-            key = normalized_app(app)
-        return locks.Locks(shared=(machine,), exclusive=(locks.application_key(self.instance, key),))
+            _log.debug("cannot inspect macOS backend for foreground lock decision", exc_info=True)
+            return False
+        check = getattr(computer, "needs_foreground", None)
+        if not callable(check):
+            return False
+        try:
+            return bool(check(self.conversation, app, action, step))
+        except Exception:
+            _log.debug("foreground lock check failed; staying in background mode", exc_info=True)
+            return False
 
     def _needs_machine(self, action: str, step: dict) -> bool:
         """Whether this platform may deliver the step with the real pointer or in the foreground.
@@ -471,11 +700,14 @@ class AppProvider(Provider):
         return Row("desktop", app, str(subject.get("window") or ""))
 
     def close(self, call: Call) -> None:
-        """Drop the window states this agent kept; its element ids mean nothing to the next agent."""
+        """Drop the window states, watched window and active audio stream this agent kept."""
         try:
             computer = self._computer()
         except Exception:
             return
+        release_agent = getattr(computer, "release_agent", None)
+        if callable(release_agent):
+            release_agent(call.agent)
         held = getattr(computer, "_states", None)
         if isinstance(held, dict):
             # Other agents' reads write this dict while this agent ends: under the driver's lock where it has

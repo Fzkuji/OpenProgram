@@ -219,12 +219,18 @@ export function installDesktopMenuHandlers(): void {
       const tab = d.tab_id
         ? useCenterTabs.getState().tabs.find((item) => item.id === d.tab_id && item.kind === "web")
         : null;
-      void (tab && bridge.webTab.inspect
-        ? bridge.webTab.inspect(tab.id)
-        : tab && bridge.webTab.resolve
-          ? bridge.webTab.resolve(tab.id).then(target_id => target_id ? { target_id, input_scale: 1 } : null)
-          : Promise.resolve(null)
-      ).then((result) => sendWebTabResult(
+      void (async () => {
+        if (!tab) return null;
+        if (bridge.webTab.inspect) {
+          const inspected = await bridge.webTab.inspect(tab.id);
+          if (inspected?.target_id) return inspected;
+        }
+        if (bridge.webTab.resolve) {
+          const target_id = await bridge.webTab.resolve(tab.id);
+          if (target_id) return { target_id, input_scale: 1 };
+        }
+        return null;
+      })().then((result) => sendWebTabResult(
         guardedSocket,
         d.req_id!,
         tab?.kind === "web" ? tab : { id: d.tab_id ?? "", url: "" },

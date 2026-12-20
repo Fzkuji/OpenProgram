@@ -32,6 +32,8 @@
 <tbody>
 <tr><th scope="row">目标说明</th><td><code translate="no">app</code> 目标在 Linux 上的说明（<code translate="no">providers/window/platforms.py</code> 的 <code translate="no">_NOTES</code>）随第一次调用它送达：哪些步骤会把窗口切到前台、纯文本 <code translate="no">paste</code>、不经剪贴板的 <code translate="no">copy</code>、没有 <code translate="no">open_file</code>（调用它回答 <code translate="no">NOT_SUPPORTED:</code>，写明用“文件 &gt; 打开”或 ctrl+o）、没开辅助功能的应用。</td></tr>
 <tr><th scope="row">应用列表回复</th><td><code translate="no">computer_use_apps</code> 的 WebSocket 回复带上 worker 的 <code translate="no">platform</code>；在 Linux 上，审批卡片对按坐标输入、拖拽、悬停和回车以外的按键（<code translate="no">needsForeground</code>）说明这一步会把窗口切到前台。</td></tr>
+<tr><th scope="row">整屏截图</th><td><code translate="no">LinuxScreen</code>（<code translate="no">desktop/linux/screen.py</code>）仅在原生 X11 会话上实现 <code translate="no">screen</code> 目标；纯 Wayland 与 XWayland（存在 <code translate="no">WAYLAND_DISPLAY</code>）返回不可用并提示在登录界面选择 X11 会话。显示器与截图沿用 GDK（对根窗口调用 <code translate="no">Gdk.pixbuf_get_from_window</code>），涂黑拒绝应用与 OpenProgram 窗口，枚举窗口失败时拒绝截图。</td></tr>
+<tr><th scope="row">整屏输入</th><td>鼠标与键盘通过 <code translate="no">xdotool</code> 发送（缺少 <code translate="no">xdotool</code> 时给出安装提示，不自动安装）。文本优先用 AT-SPI <code translate="no">EditableText.insert_text</code>，中文等非 ASCII 回退到剪贴板粘贴，不依赖键盘布局。密码框通过 AT-SPI <code translate="no">password text</code> 判断；锁屏优先读 <code translate="no">org.freedesktop.login1</code> 的 <code translate="no">LockedHint</code>，读不到时回退 <code translate="no">org.freedesktop.ScreenSaver</code>。</td></tr>
 </tbody>
 </table>
 
@@ -52,6 +54,8 @@
 <tr><th scope="row">音频</th><td>对 <code translate="no">VAD\Process_Loopback</code> 调用 <code translate="no">ActivateAudioInterfaceAsync</code>，参数为 <code translate="no">PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE</code>，得到一个 <code translate="no">IAudioClient</code>，以共享回环模式初始化并自动转换为 16 kHz 单声道 float，在独立的 COM 线程上由事件驱动经 <code translate="no">IAudioCaptureClient</code> 读取。完成回调是 agile COM 对象，因为 Windows 在工作线程上调用它。</td></tr>
 <tr><th scope="row">拒绝</th><td><code translate="no">IsPassword</code> 元素、CredentialUIBroker、consent（UAC）、LogonUI、LockApp、credwiz、keymgr 和 OpenProgram。</td></tr>
 <tr><th scope="row">目标说明和卡片</th><td><code translate="no">app</code> 目标在 Windows 上的说明写明哪些输入会把窗口切到前台、super 是 Windows 键；对组合键和粘贴（<code translate="no">needsForeground(args, "windows")</code>），审批卡片说明这一步会把窗口切到前台。</td></tr>
+<tr><th scope="row">整屏截图</th><td><code translate="no">WindowsScreen</code>（<code translate="no">desktop/windows/screen.py</code>）在 Windows 10 2004（build 19041）及更高版本上实现 <code translate="no">screen</code> 目标。显示器通过 <code translate="no">EnumDisplayMonitors</code> 以物理像素获取（支持主屏左侧或上方的负坐标副屏）。截图通过带 <code translate="no">CAPTUREBLT</code> 的 GDI <code translate="no">BitBlt</code>/<code translate="no">StretchBlt</code> 完成，对本进程窗口调用 <code translate="no">SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)</code>，把拒绝应用与 OpenProgram 窗口涂黑，枚举窗口失败时拒绝截图。</td></tr>
+<tr><th scope="row">整屏输入</th><td>鼠标与键盘使用 <code translate="no">SendInput</code>，坐标带 <code translate="no">MOUSEEVENTF_VIRTUALDESK</code>，<code translate="no">dwExtraInfo</code> 写入 <code translate="no">0x4F504355</code>。密码框通过 <code translate="no">CurrentIsPassword</code> 判断，锁屏通过 <code translate="no">OpenInputDesktop</code> 判断，UAC 提示（<code translate="no">consent.exe</code>）报告屏幕被系统占用，目标窗口完整性级别更高（管理员）时在发送前拒绝。</td></tr>
 </tbody>
 </table>
 
@@ -80,9 +84,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">范围</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>Linux（X11）后端。测试在 Debian 12 容器里进行，环境是 Xvfb、Openbox、AT-SPI 总线和 PipeWire，对象是一个 GTK 3 窗口（菜单栏、输入框、密码框、复选框、滑块、带滚动的文本视图、绘图区、一个由子进程放声音的按钮）、GNOME 计算器（GTK 4 加 libadwaita，从桌面条目启动，靠元素点击算出 7×6）以及 ImageMagick 的 <code translate="no">display</code>（不接入 AT-SPI 的 Xt 客户端，靠 OCR 读取）。与主机无关的部分有单元测试。</td></tr>
-<tr><th scope="row">已实现、尚未在 Windows 上运行</th><td>上文所述的 Windows 后端。构建它的 macOS 机器没有 Windows 客户机，所以只有与主机无关的部分（PNG 编码、按键映射、HTML 剪贴板内容、开始菜单解析、控件类型表、拒绝列表、录音格式）有单元测试。</td></tr>
-<tr><th scope="row">未实现</th><td>Linux 和 Windows 上的 <code translate="no">screen</code>，以及 <code translate="no">cua_driver</code> 和 <code translate="no">wayland_portal</code> 两种类型：见<a href="machines-and-targets.zh.html#实现状态">机器与目标的实现状态</a>。</td></tr>
+<tr><th scope="row">已实现</th><td>Linux（X11）窗口与整屏后端（<code translate="no">LinuxComputer</code> 与 <code translate="no">LinuxScreen</code>）。窗口操作已在 Debian 12（Xvfb、Openbox、AT-SPI、PipeWire）验证；整屏操作包含跨平台单元测试以及 <code translate="no">linux-screen</code> CI 的 Xvfb GTK 文本窗口实测（在真实 X11 桌面验证完成前标为测试版）。</td></tr>
+<tr><th scope="row">已实现</th><td>Windows 窗口与整屏后端（<code translate="no">WindowsComputer</code> 与 <code translate="no">WindowsScreen</code>），包含覆盖负坐标、150% DPI 缩放、管理员窗口、锁屏与 UAC 的跨平台单元测试，以及 <code translate="no">windows-core</code> CI 中的记事本实测（在真机双屏 150% 缩放验证完成前标为测试版）。</td></tr>
+<tr><th scope="row">未实现</th><td><code translate="no">cua_driver</code> 和 <code translate="no">wayland_portal</code> 两种类型：见<a href="machines-and-targets.zh.html#实现状态">机器与目标的实现状态</a>。</td></tr>
 </tbody>
 </table>
 

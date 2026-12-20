@@ -14,7 +14,7 @@
 <table class="stack">
 <thead><tr><th scope="col">On the worker</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row">Follow-up question</th><td>Printed on stderr and answered in the terminal. With no terminal the turn continues unanswered.</td></tr>
+<tr><th scope="row">Question or approval</th><td>Refused at once: nobody answers a <code translate="no">--print</code> run, on a terminal or not</td></tr>
 <tr><th scope="row">Ctrl-C or SIGTERM</th><td>Stops the turn on the worker, as the Web UI's stop button does, and waits up to 30 seconds for it to end (2 seconds once a second signal comes); exit code 130, or 143 for SIGTERM. A worker restart during that wait does not lose the stop: the command reconnects and stops the turn on the worker that comes back. If the worker did not confirm the stop, stderr says the turn may still be running</td></tr>
 <tr><th scope="row">Stopped in the Web UI</th><td><code translate="no">[cancelled]</code> on stderr, exit code 130; the partial reply stays in the session</td></tr>
 <tr><th scope="row">Worker error</th><td>Printed to stderr, exit code 1</td></tr>
@@ -26,10 +26,40 @@
 <pre translate="no"><code>cat &lt;file&gt; | openprogram -p "Review this code"
 echo "Summarize the README" | openprogram -p</code></pre>
 <p><code translate="no">--json-schema PATH</code> requires output matching a JSON Schema; <code translate="no">-</code> reads the schema from stdin.</p>
+<h2 id="progress">On a terminal</h2>
+<p>A text run shows its progress on stderr. The reply goes to stdout, as it is written when stdout is a terminal too.</p>
+<table class="stack">
+<thead><tr><th scope="col">Line</th><th scope="col">Says</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">◐ Running npm test   38s</code></th><td>What happens now; the line changes in place</td></tr>
+<tr><th scope="row"><code translate="no">✓ Read 3 files   1s</code></th><td>A finished step; it stays</td></tr>
+<tr><th scope="row"><code translate="no">! Not allowed: …</code></th><td>A refused call, and the option that allows it</td></tr>
+<tr><th scope="row"><code translate="no">· Switched to …</code></th><td>The run went on with another key or account</td></tr>
+<tr><th scope="row"><code translate="no">✓ Done in 1m 12s · …</code></th><td>Time, files edited, tokens and the conversation's short id</td></tr>
+</tbody>
+</table>
+<p class="note">Without a terminal on stderr, with <code translate="no">TERM=dumb</code> or <code translate="no">CI</code> set, or with <code translate="no">--screen-reader</code>, no progress is written. <code translate="no">openprogram -p "…" &gt; reply.txt</code> keeps the reply alone in the file.</p>
 <h2>Resume a session</h2>
 <pre translate="no"><code>openprogram sessions list
 openprogram --resume &lt;session-id&gt; --print "Given last time's conclusion, what is the next step"</code></pre>
 <p>Without <code translate="no">--print</code>, <code translate="no">--resume</code> opens that session in the <a href="tui.html">TUI</a>.</p>
+<h2 id="conversations">Find, wait for and answer a conversation</h2>
+<pre translate="no"><code>openprogram sessions list --attention
+openprogram sessions watch a41c
+openprogram sessions send a41c "use the new one"</code></pre>
+<p>Lists end with a short id. Every command that takes a session accepts it, as it accepts the full id and the title.</p>
+<table class="stack">
+<thead><tr><th scope="col">Mark</th><th scope="col">The conversation</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">◐</code></th><td>Runs</td></tr>
+<tr><th scope="row"><code translate="no">!</code></th><td>Waits for you</td></tr>
+<tr><th scope="row"><code translate="no">✕</code></th><td>Failed, not seen yet</td></tr>
+<tr><th scope="row"><code translate="no">●</code></th><td>Done, not read yet</td></tr>
+<tr><th scope="row"><code translate="no">·</code></th><td>Idle</td></tr>
+</tbody>
+</table>
+<p><code translate="no">sessions watch</code> ends with 0 when the conversation is done, 1 when it still runs after <code translate="no">--timeout</code> or failed, and 3 at once when it needs your answer.</p>
+<p><code translate="no">sessions delete</code> asks before it deletes for good. A script, or <code translate="no">--json</code>, passes <code translate="no">--yes</code>; without it nothing is deleted and the exit code is 2.</p>
 <h2>Isolate an environment</h2>
 <pre translate="no"><code>openprogram --profile ci --print "..."</code></pre>
 <p><code translate="no">--profile &lt;name&gt;</code> moves config, sessions and credentials to <code translate="no">~/.openprogram-&lt;name&gt;/</code>. Environment variable: <code translate="no">OPENPROGRAM_PROFILE</code>.</p>

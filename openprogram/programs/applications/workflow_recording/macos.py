@@ -8,14 +8,26 @@ screenshots, so a slow application never stalls the tap.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import queue
 import threading
 import time
 from typing import Any
 
+_log = logging.getLogger(__name__)
+
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
+    SENSITIVE_BUNDLES,
+    hidden_from_capture,
+)
+from openprogram.programs.tools.computer_use.computer_use.desktop.macos import event_hub
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _Frameworks
+from openprogram.programs.tools.computer_use.computer_use.desktop.macos.skylight import (
+    FIELD_EVENT_SOURCE_USER_DATA,
+    is_openprogram_synthetic,
+)
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.tree import role_name
 
 from .session import Recording, RecordingError
@@ -27,16 +39,10 @@ SCROLL_GAP = 0.6
 POLL_SECONDS = 0.4
 VALUE_DELAY = 0.25
 
-# Events in these applications are dropped: OpenProgram itself (its
-# recording bar included), credential prompts and password managers. A
-# fixed list: what a recording keeps does not follow computer_use.refused_apps.
-DROPPED_BUNDLES = frozenset({
-    "ai.openprogram.desktop", "ai.openprogram.runtime",
-    "com.apple.securityagent", "com.apple.loginwindow", "com.apple.keychainaccess", "com.apple.passwords",
-    "com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx",
-    "com.bitwarden.desktop", "com.lastpass.lastpassmacdesktop", "com.dashlane.dashlanephonefinal",
-    "org.keepassxc.keepassxc", "com.apple.coreservices.uiagent",
-})
+# Events and screenshots exclude OpenProgram itself (its recording bar
+# included), credential prompts, password managers (SENSITIVE_BUNDLES), and
+# the owner's computer_use.refused_apps list snapshotted when capture starts.
+DROPPED_BUNDLES = SENSITIVE_BUNDLES
 
 _SECURE = "AXSecureTextField"
 _TEXT_ROLE_NAMES = ("text field", "text area", "combo box", "search field")
@@ -54,8 +60,14 @@ _KEY_NAMES = {**{code: name for name, code in keymap._CHARACTERS.items() if name
                               or name.startswith("f")}}
 
 # Quartz constants, by value so the module imports without Quartz.
-_LEFT_DOWN, _RIGHT_DOWN, _OTHER_DOWN, _KEY_DOWN, _SCROLL = 1, 3, 25, 10, 22
-_TAP_DISABLED = {0xFFFFFFFE, 0xFFFFFFFF}
+_LEFT_DOWN, _RIGHT_DOWN, _OTHER_DOWN, _KEY_DOWN, _SCROLL = (
+    event_hub.LEFT_MOUSE_DOWN,
+    event_hub.RIGHT_MOUSE_DOWN,
+    event_hub.OTHER_MOUSE_DOWN,
+    event_hub.KEY_DOWN,
+    event_hub.SCROLL_WHEEL,
+)
+_RECORDING_KINDS = frozenset({_LEFT_DOWN, _RIGHT_DOWN, _OTHER_DOWN, _KEY_DOWN, _SCROLL})
 _CLICK_STATE = 1          # kCGMouseEventClickState
 _KEYCODE = 9              # kCGKeyboardEventKeycode
 _SCROLL_Y, _SCROLL_X = 11, 12   # kCGScrollWheelEventDeltaAxis1/2
@@ -63,6 +75,14 @@ _SCROLL_Y, _SCROLL_X = 11, 12   # kCGScrollWheelEventDeltaAxis1/2
 
 def _clip(value: Any, limit: int = MAX_TEXT) -> str:
     return shorten(value, limit) if isinstance(value, str) else ""
+
+
+def _read_refused_apps() -> frozenset[str]:
+    from openprogram.state.user.config import read_config
+    listed = (read_config().get("computer_use") or {}).get("refused_apps")
+    if not isinstance(listed, list):
+        return frozenset()
+    return frozenset(key for item in listed if (key := str(item).strip().lower()))
 
 
 def check_access() -> None:
@@ -75,6 +95,11 @@ def check_access() -> None:
         raise RecordingError(
             "OpenProgram does not have Accessibility access. Grant it in System Settings > "
             "Privacy & Security > Accessibility, then start the recording again.", "accessibility")
+    preflight_listen = getattr(cg, "CGPreflightListenEventAccess", None)
+    if callable(preflight_listen) and not preflight_listen():
+        raise RecordingError(
+            "OpenProgram does not have Input Monitoring access. Grant it in System Settings > "
+            "Privacy & Security > Input Monitoring, then start the recording again.", "input_monitoring")
     if not cg.CGPreflightScreenCaptureAccess():
         raise RecordingError(
             "OpenProgram does not have Screen Recording access. Grant it in System Settings > "
@@ -92,75 +117,81 @@ class Capture:
         self.system = self.ax.AXUIElementCreateSystemWide()
         self.queue: queue.Queue = queue.Queue()
         self.stopping = threading.Event()
-        self.loop = None
-        self.tap = None
+        self._subscription: event_hub.Subscription | None = None
         self.own_pids = {os.getpid()}
+        self.refused: frozenset[str] = _read_refused_apps()
         self._apps: dict[int, dict] = {}
         self._focus: tuple[int, str] | None = None
         self._scroll: dict | None = None
         self._typing: dict | None = None    # the element typed into, for reading its value
-        self._ready = threading.Event()
-        self._error = ""
         self._threads: list[threading.Thread] = []
+        self._work_lock = threading.RLock()
 
     # ------------------------------------------------------------------ life cycle
     def start(self) -> None:
-        tap = threading.Thread(target=self._run_tap, name="recording-tap", daemon=True)
-        work = threading.Thread(target=self._run_work, name="recording-work", daemon=True)
-        self._threads = [tap, work]
-        tap.start()
-        if not self._ready.wait(5) or self._error:
+        try:
+            self._subscription = event_hub.subscribe(_RECORDING_KINDS, self._on_input_event)
+        except event_hub.EventHubError as exc:
             self.stopping.set()
-            raise RecordingError(self._error or "The input monitor did not start.")
+            if exc.code == "accessibility_denied":
+                raise RecordingError(
+                    "OpenProgram does not have Accessibility access. Grant it in System Settings > "
+                    "Privacy & Security > Accessibility, then start the recording again.",
+                    "accessibility",
+                ) from exc
+            raise RecordingError(
+                "macOS refused to let OpenProgram watch input. Check Accessibility and "
+                "Input Monitoring in System Settings > Privacy & Security."
+            ) from exc
+        work = threading.Thread(target=self._run_work, name="recording-work", daemon=True)
+        self._threads = [work]
         self._focus = None
         self._poll_focus(initial=True)
         work.start()
 
     def stop(self) -> None:
         self.stopping.set()
-        if self.loop is not None:
-            self.cg.CFRunLoopStop(self.loop)
+        sub = self._subscription
+        self._subscription = None
+        if sub is not None:
+            with contextlib.suppress(Exception):
+                sub.close()
         for thread in self._threads:
             if thread is not threading.current_thread():
                 thread.join(3)
-        self._flush_scroll()
-        self._read_typed_value()
+        with self._work_lock:
+            self._flush_scroll()
+            self._read_typed_value()
 
-    # ------------------------------------------------------------------ tap thread
-    def _run_tap(self) -> None:
-        cg = self.cg
-        mask = 0
-        for kind in (_LEFT_DOWN, _RIGHT_DOWN, _OTHER_DOWN, _KEY_DOWN, _SCROLL):
-            mask |= 1 << kind
-
-        def callback(proxy, kind, event, refcon):
-            if kind in _TAP_DISABLED:
-                if self.tap is not None:
-                    cg.CGEventTapEnable(self.tap, True)
-                return event
-            with contextlib.suppress(Exception):
-                self.queue.put(self._copy(kind, event))
-            return event
-
-        self.tap = cg.CGEventTapCreate(cg.kCGSessionEventTap, cg.kCGHeadInsertEventTap,
-                                       cg.kCGEventTapOptionListenOnly, mask, callback, None)
-        if self.tap is None:
-            self._error = ("macOS refused to let OpenProgram watch input. Check Accessibility and "
-                           "Input Monitoring in System Settings > Privacy & Security.")
-            self._ready.set()
+    # ------------------------------------------------------------------ event hub subscriber
+    def _on_input_event(self, event: event_hub.InputEvent) -> None:
+        if self.stopping.is_set():
             return
-        source = cg.CFMachPortCreateRunLoopSource(None, self.tap, 0)
-        self.loop = cg.CFRunLoopGetCurrent()
-        cg.CFRunLoopAddSource(self.loop, source, cg.kCFRunLoopCommonModes)
-        cg.CGEventTapEnable(self.tap, True)
-        self._ready.set()
-        while not self.stopping.is_set():
-            cg.CFRunLoopRunInMode(cg.kCFRunLoopDefaultMode, 0.5, False)
-        cg.CGEventTapEnable(self.tap, False)
-        cg.CFMachPortInvalidate(self.tap)
+        with contextlib.suppress(Exception):
+            self.queue.put(self._row_from_event(event))
 
-    def _copy(self, kind: int, event) -> dict:
+    def _row_from_event(self, event: event_hub.InputEvent) -> dict:
+        row: dict[str, Any] = {
+            "kind": event.kind,
+            "t": self.recording.elapsed_ms(),
+            "point": event.point,
+            "flags": event.flags,
+        }
+        if event.kind in (_LEFT_DOWN, _RIGHT_DOWN, _OTHER_DOWN):
+            row["count"] = event.clicks
+        elif event.kind == _KEY_DOWN:
+            row["code"] = event.keycode
+            row["text"] = event.text
+        elif event.kind == _SCROLL:
+            row["dy"] = event.dy
+            row["dx"] = event.dx
+        return row
+
+    def _copy(self, kind: int, event) -> dict | None:
         cg = self.cg
+        user_data = int(cg.CGEventGetIntegerValueField(event, FIELD_EVENT_SOURCE_USER_DATA))
+        if is_openprogram_synthetic(user_data):
+            return None
         point = cg.CGEventGetLocation(event)
         row = {"kind": kind, "t": self.recording.elapsed_ms(), "point": (float(point.x), float(point.y)),
                "flags": int(cg.CGEventGetFlags(event))}
@@ -184,18 +215,32 @@ class Capture:
             except queue.Empty:
                 row = None
             try:
-                if row is not None:
-                    self._handle(row)
-                now = time.monotonic()
-                if self._scroll and now - self._scroll["last"] >= SCROLL_GAP:
-                    self._flush_scroll()
-                if self._typing and not self._typing.get("read") and now - self._typing["last"] >= VALUE_DELAY:
-                    self._read_typed_value()
-                if now - last_poll >= POLL_SECONDS:
-                    last_poll = now
-                    self._poll_focus()
+                with self._work_lock:
+                    if row is not None:
+                        self._handle(row)
+                    now = time.monotonic()
+                    if self._scroll and now - self._scroll["last"] >= SCROLL_GAP:
+                        self._flush_scroll()
+                    if self._typing and not self._typing.get("read") and now - self._typing["last"] >= VALUE_DELAY:
+                        self._read_typed_value()
+                    if now - last_poll >= POLL_SECONDS:
+                        last_poll = now
+                        self._poll_focus()
             except Exception as exc:  # one bad lookup never ends the recording
                 self.recording.error = str(exc)[:300]
+        while True:
+            try:
+                row = self.queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                with self._work_lock:
+                    self._handle(row)
+            except Exception as exc:
+                self.recording.error = str(exc)[:300]
+        with self._work_lock:
+            self._flush_scroll()
+            self._read_typed_value()
 
     def _handle(self, row: dict) -> None:
         kind = row["kind"]
@@ -375,7 +420,7 @@ class Capture:
             name = str(running.localizedName() or "") if running is not None else ""
             self._apps[pid] = {"name": name or bundle or f"process {pid}", "bundle": bundle}
         app = self._apps[pid]
-        if app["bundle"].lower() in DROPPED_BUNDLES or app["bundle"].lower().startswith("ai.openprogram."):
+        if hidden_from_capture(app["bundle"], app["name"], refused=self.refused):
             return None
         return app
 
@@ -430,43 +475,67 @@ class Capture:
         return [name for bit, name in ((_CONTROL, "ctrl"), (_OPTION, "alt"), (_SHIFT, "shift"),
                                        (_COMMAND, "cmd")) if flags & bit]
 
+    def _display_backing_scale(self, display, width: float = 0.0) -> float:
+        cg = self.cg
+        try:
+            did = int(display.displayID())
+            pixels_wide = float(cg.CGDisplayPixelsWide(did))
+            bounds = cg.CGDisplayBounds(did)
+            points_wide = float(bounds.size.width) if bounds is not None else 0.0
+            if points_wide <= 0.0:
+                points_wide = float(width)
+            if pixels_wide > 0.0 and points_wide > 0.0:
+                return max(1.0, pixels_wide / points_wide)
+        except Exception:
+            _log.debug("failed to query display backing scale", exc_info=True)
+        return 1.0
+
     # ------------------------------------------------------------------ screenshots
     def _screenshot(self, x: float, y: float, *, marker: bool = True) -> bytes | None:
-        """JPEG of the display under the point, without OpenProgram's windows."""
-        sc, appkit = self.sc, self.appkit
-        content = _await(lambda cb: sc.SCShareableContent
-                         .getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(True, True, cb))
-        display = None
-        for candidate in content.displays():
-            f = candidate.frame()
-            if f.origin.x <= x < f.origin.x + f.size.width and f.origin.y <= y < f.origin.y + f.size.height:
-                display = candidate
-                break
-        display = display or (content.displays()[0] if content.displays() else None)
-        if display is None:
+        """JPEG of the display under the point, excluding OpenProgram, sensitive and refused apps."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos import capture as mac_capture
+
+        try:
+            content = mac_capture.shareable_content(exclude_desktop=True)
+            displays = list(content.displays() or [])
+            display = None
+            for candidate in displays:
+                f = candidate.frame()
+                if f.origin.x <= x < f.origin.x + f.size.width and f.origin.y <= y < f.origin.y + f.size.height:
+                    display = candidate
+                    break
+            display = display or (displays[0] if displays else None)
+            if display is None:
+                return None
+            frame = display.frame()
+            width, height = float(frame.size.width), float(frame.size.height)
+            backing = self._display_backing_scale(display, width)
+            scale = min(backing, MAX_IMAGE_SIDE / max(width, height, 1))
+            out_w = max(1, int(round(width * scale)))
+            out_h = max(1, int(round(height * scale)))
+
+            def hidden(owner: Any) -> bool:
+                return owner.pid in self.own_pids or hidden_from_capture(
+                    owner.bundle,
+                    owner.name,
+                    refused=self.refused,
+                )
+
+            image = mac_capture.display_image(
+                int(display.displayID()),
+                (width, height),
+                scale,
+                hidden=hidden,
+                cursor=True,
+                _content=content,
+            )
+            if marker:
+                image = self._mark(image, (x - frame.origin.x) * out_w / width,
+                                   (y - frame.origin.y) * out_h / height)
+            return mac_capture.jpeg(image, quality=0.7)
+        except Exception:
+            _log.warning("failed to capture screenshot; skipping screenshot", exc_info=True)
             return None
-        excluded = [app for app in content.applications()
-                    if int(app.processID()) in self.own_pids
-                    or str(app.bundleIdentifier() or "").lower().startswith("ai.openprogram.")]
-        frame = display.frame()
-        width, height = float(frame.size.width), float(frame.size.height)
-        backing = max([1.0] + [float(s.backingScaleFactor()) for s in appkit.NSScreen.screens() or []])
-        scale = min(backing, MAX_IMAGE_SIDE / max(width, height, 1))
-        config = sc.SCStreamConfiguration.alloc().init()
-        config.setWidth_(max(1, int(round(width * scale))))
-        config.setHeight_(max(1, int(round(height * scale))))
-        config.setShowsCursor_(True)
-        content_filter = sc.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_(
-            display, excluded, [])
-        image = _await(lambda cb: sc.SCScreenshotManager
-                       .captureImageWithFilter_configuration_completionHandler_(content_filter, config, cb))
-        if marker:
-            image = self._mark(image, (x - frame.origin.x) * config.width() / width,
-                               (y - frame.origin.y) * config.height() / height)
-        bitmap = appkit.NSBitmapImageRep.alloc().initWithCGImage_(image)
-        data = bitmap.representationUsingType_properties_(appkit.NSBitmapImageFileTypeJPEG,
-                                                          {appkit.NSImageCompressionFactor: 0.7})
-        return bytes(data) if data is not None else None
 
     def _mark(self, image, px: float, py: float):
         """The image with a ring where the pointer was."""

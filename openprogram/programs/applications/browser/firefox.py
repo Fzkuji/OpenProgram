@@ -244,13 +244,25 @@ def running() -> bool:
     """Whether a Firefox is open on this computer."""
     try:
         if sys.platform == "win32":
-            done = subprocess.run(["tasklist", "/FI", "IMAGENAME eq firefox.exe", "/NH"], capture_output=True,
-                                  text=True, timeout=10)
-            return "firefox.exe" in done.stdout.lower()
-        done = subprocess.run(["pgrep", "-x", "firefox"], capture_output=True, text=True, timeout=10)
-        return done.returncode == 0 and bool(done.stdout.strip())
+            for exe in ("firefox.exe", "firefox-esr.exe"):
+                done = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/NH"], capture_output=True,
+                                      text=True, timeout=10)
+                if exe in done.stdout.lower():
+                    return True
+            return False
+        for proc in ("firefox", "firefox-bin", "firefox-esr"):
+            done = subprocess.run(["pgrep", "-x", proc], capture_output=True, text=True, timeout=10)
+            if done.returncode == 0 and bool(done.stdout.strip()):
+                return True
+        return False
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def start_command(executable: str, port: int = PORT) -> list[str]:
@@ -262,7 +274,7 @@ def start_command(executable: str, port: int = PORT) -> list[str]:
     return [executable, "--remote-debugging-port", str(port)]
 
 
-def _start() -> None:
+def _start(port: int = PORT) -> None:
     executable = catalog.executable("firefox")
     if not executable:
         raise Unavailable("Firefox is not installed where OpenProgram looks for it",
@@ -275,16 +287,43 @@ def _start() -> None:
     else:
         options["start_new_session"] = True
     try:
-        subprocess.Popen(start_command(executable), **options)
+        subprocess.Popen(start_command(executable, port), **options)
     except OSError as exc:
         raise Unavailable(f"Firefox did not start ({exc})") from None
     deadline = time.monotonic() + START_SECONDS
     while time.monotonic() < deadline:
-        if listening():
+        if listening(port):
             return
         time.sleep(0.25)
-    raise Unavailable(f"Firefox started but its remote agent did not open port {PORT} within "
+    raise Unavailable(f"Firefox started but its remote agent did not open port {port} within "
                       f"{START_SECONDS:g} s")
+
+
+def _open_bidi_session(port: int, connect=None) -> _Bidi:
+    try:
+        bidi = _Bidi(f"ws://127.0.0.1:{port}/session", connect)
+    except Exception as exc:
+        raise Unavailable(f"something listens on port {port} that is not Firefox's remote agent ({exc}). "
+                          f"Close it, or quit Firefox and call again") from None
+    try:
+        made = bidi.send("session.new", {"capabilities": {}})
+        browser_name = str(((made.get("capabilities") or {}).get("browserName") if isinstance(made, dict) else "") or "")
+        if browser_name and "firefox" not in browser_name.lower():
+            bidi.close()
+            raise Unavailable(
+                f"port {port} is served by {browser_name}, not Firefox's remote agent. "
+                "Close it, or quit Firefox and call again"
+            )
+        if not isinstance(made, BidiError):
+            bidi.send("session.subscribe", {"events": list(_EVENTS)})
+    except Lost as exc:
+        bidi.close()
+        raise Unavailable(f"Firefox's remote agent did not answer ({exc})") from None
+    if isinstance(made, BidiError):
+        bidi.close()
+        raise Unavailable(f"Firefox did not open a session ({made}). Another program may be driving it; "
+                          "close that program and call again")
+    return bidi
 
 
 def _connect(connect=None) -> _Bidi:
@@ -292,26 +331,23 @@ def _connect(connect=None) -> _Bidi:
     with _lock:
         if _connection is not None and not _connection.closed:
             return _connection
-        if not listening():
-            if running():
-                raise Unavailable("Firefox is open without its remote agent", permission=NOT_REMOTE)
-            _start()
-        try:
-            bidi = _Bidi(f"ws://127.0.0.1:{PORT}/session", connect)
-        except Exception as exc:
-            raise Unavailable(f"something listens on port {PORT} that is not Firefox's remote agent ({exc}). "
-                              f"Close it, or quit Firefox and call again") from None
-        try:
-            made = bidi.send("session.new", {"capabilities": {}})
-            if not isinstance(made, BidiError):
-                bidi.send("session.subscribe", {"events": list(_EVENTS)})
-        except Lost as exc:
-            bidi.close()
-            raise Unavailable(f"Firefox's remote agent did not answer ({exc})") from None
-        if isinstance(made, BidiError):
-            bidi.close()
-            raise Unavailable(f"Firefox did not open a session ({made}). Another program may be driving it; "
-                              "close that program and call again")
+        if listening(PORT):
+            try:
+                bidi = _open_bidi_session(PORT, connect)
+                _connection = bidi
+                return bidi
+            except Unavailable:
+                if running():
+                    raise Unavailable("Firefox is open without its remote agent", permission=NOT_REMOTE) from None
+                port = _free_port()
+                _start(port)
+                bidi = _open_bidi_session(port, connect)
+                _connection = bidi
+                return bidi
+        if running():
+            raise Unavailable("Firefox is open without its remote agent", permission=NOT_REMOTE)
+        _start(PORT)
+        bidi = _open_bidi_session(PORT, connect)
         _connection = bidi
         return bidi
 
@@ -421,13 +457,15 @@ class FirefoxBrowser(ScriptPage):
         return base64.b64decode(shot.get("data") or ""), ratio
 
     def _navigate(self, url: str) -> None:
-        self._send("browsingContext.navigate", {"context": self._tab(), "url": url, "wait": "complete"}, timeout=60)
+        checked_url = pa.user_browser_url(url, "navigate")
+        self._send("browsingContext.navigate", {"context": self._tab(), "url": checked_url, "wait": "complete"}, timeout=60)
 
     def _create(self, url: str, visible: bool) -> None:
+        checked_url = pa.user_browser_url(url, "create_tab")
         made = self._send("browsingContext.create", {"type": "tab", "background": not visible})
         with _lock:
             _selected[self.session] = str(made.get("context") or "")
-        self._navigate(url)
+        self._navigate(checked_url)
 
     def _close(self, index: int) -> None:
         rows = self.tabs()
@@ -452,13 +490,20 @@ class FirefoxBrowser(ScriptPage):
         return True
 
     def _upload(self, args: dict[str, Any]) -> dict[str, Any]:
-        path = str(args.get("path") or "")
-        if not path:
+        from . import file_inputs
+
+        raw_path = args.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
             raise pa.ActionError("invalid_arguments", "upload_file needs path")
         if args.get("field") is not None:
             raise Unsupported("upload_file(field=n) is not available in Firefox; name the file field as element")
         if not args.get("element") and not args.get("role"):
             raise Unsupported("in Firefox upload_file names the file field (an input of type file) as element")
+        target = file_inputs.resolve_upload_path(raw_path, session=self.session)
+        payload, problem = file_inputs.file_payload(str(target), session=self.session)
+        if problem:
+            raise pa.ActionError(str(problem["reason_code"]), str(problem["message"]))
+        assert payload is not None
         from .script_page import page_script, _named
         found = self._send("script.evaluate", {
             "expression": page_script({"action": "node", **_named(args, "")}), "target": {"context": self._tab()},
@@ -473,11 +518,11 @@ class FirefoxBrowser(ScriptPage):
             raise pa.ActionError("target_required", "upload_file needs the file field as element")
         try:
             self._send("input.setFiles", {"context": self._tab(), "element": {"sharedId": node["sharedId"]},
-                                          "files": [str(Path(path).expanduser())]})
+                                          "files": [str(target)]})
         except ScriptError as exc:
             raise pa.ActionError("invalid_arguments", f"the element is not a file field ({exc}); name the input "
                                  "of type file") from None
-        return self._after(f"uploaded {Path(path).name}")
+        return self._after(f"uploaded {payload['name']}")
 
     def _console(self, args: dict[str, Any]) -> dict[str, Any]:
         rows = list(self.bidi.console.get(self._tab(), ()))

@@ -46,11 +46,35 @@ function createEmbeddedWindows({
   const counts = new Map();    // webContents id -> embedded windows in that page
   const pages = new Map();     // webContents id -> win
   const waiting = new Map();   // webContents id -> finish()
+  const shortcutCaptures = new Map(); // webContents id -> webContents
+  const shortcutHooked = new WeakSet();
 
   const ownPage = (event) => {
     const ctx = contextForSender(event);
     return ctx && event.sender === ctx.win.webContents && event.senderFrame === event.sender.mainFrame ? ctx : null;
   };
+
+  function setShortcuts(contents, active, { force = true } = {}) {
+    if (!contents) return;
+    if (active) {
+      shortcutCaptures.set(contents.id, contents);
+      try { contents.setIgnoreMenuShortcuts?.(true); } catch (_error) { /* closing */ }
+      if (!shortcutHooked.has(contents) && typeof contents.on === "function") {
+        shortcutHooked.add(contents);
+        const reset = () => setShortcuts(contents, false, { force: false });
+        contents.on("did-start-navigation", (_ev, _url, isInPlace, isMainFrame) => {
+          if (!isInPlace && isMainFrame !== false) reset();
+        });
+        contents.on("render-process-gone", reset);
+        contents.on("destroyed", () => shortcutCaptures.delete(contents.id));
+      }
+      return;
+    }
+    const had = shortcutCaptures.delete(contents.id);
+    if (had || force) {
+      try { contents.setIgnoreMenuShortcuts?.(false); } catch (_error) { /* closing */ }
+    }
+  }
 
   const followed = new WeakSet(); // App windows whose moves are sent to their page
 
@@ -114,7 +138,13 @@ function createEmbeddedWindows({
     } else {
       counts.delete(event.sender.id);
       pages.delete(event.sender.id);
+      setShortcuts(event.sender, false, { force: false });
     }
+  });
+
+  ipcMain.on("embedded-window:shortcuts", (event, active) => {
+    if (!ownPage(event)) return;
+    setShortcuts(event.sender, Boolean(active));
   });
 
   ipcMain.on("embedded-window:released", (event) => {

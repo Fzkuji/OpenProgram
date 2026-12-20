@@ -746,6 +746,322 @@ test("a pinned Page is not displaced by desktop app steps", async () => {
   assert.equal(getPreviewPreference("a", "br-a").targetId, "assoc-a");
 });
 
+test("turning Show actions off ends active desktop control overlays and session hydration recovers native windows", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const appShellSource = readFileSync(fileURLToPath(new URL("../../../components/app-shell.tsx", import.meta.url)), "utf8");
+  assert.match(appShellSource, /native-window-store/, "app-shell boots native-window-store eagerly across all routes");
+
+  resetBrowserResources();
+  const { resetBrowserControl, toggleShowActions } = await import("../../../lib/browser/control/browser-control.ts");
+  const nwStore = await import("../../../lib/browser/control/native-window-store.ts");
+  resetBrowserControl();
+  nwStore.useNativeWindows.setState({ windows: {} });
+
+  const targets = new EventTarget();
+  const prevWindow = globalThis.window;
+  const controlCalls = [];
+  globalThis.window = {
+    addEventListener: targets.addEventListener.bind(targets),
+    removeEventListener: targets.removeEventListener.bind(targets),
+    dispatchEvent: targets.dispatchEvent.bind(targets),
+    openprogramDesktop: {
+      nativeControl: (payload) => controlCalls.push(payload),
+      nativeActionCue: () => {},
+    },
+  };
+  try {
+    nwStore.installNativeWindowBridge();
+    window.dispatchEvent(new CustomEvent("op:ws-message", {
+      detail: {
+        type: "native.control",
+        data: { session_id: "s-ctrl", window_id: 99, active: true, app_name: "Calculator", frame: [0, 0, 100, 100], buttons: null, occluders: [] },
+      },
+    }));
+    assert.equal(controlCalls.length, 1);
+    assert.equal(controlCalls[0].active, true);
+
+    // Turning Show actions OFF immediately sends active: false for active desktop control sessions.
+    assert.equal(toggleShowActions(), false);
+    assert.equal(controlCalls.length, 2);
+    assert.equal(controlCalls[1].session_id, "s-ctrl");
+    assert.equal(controlCalls[1].active, false);
+
+    // Hydrating a session without a cached window fetches /api/session/{id}/native-window once.
+    const fetched = [];
+    const hydrated = await nwStore.hydrateNativeWindow("s-hydrate", async (url) => {
+      fetched.push(url);
+      return {
+        window: {
+          session_id: "s-hydrate", execution_id: "e1", window_id: 515, pid: 12,
+          app_name: "Preview", sequence: 3, has_frame: true,
+        },
+      };
+    });
+    assert.deepEqual(fetched, ["/api/session/s-hydrate/native-window"]);
+    assert.equal(hydrated?.windowId, 515);
+    // Once cached, switching again does not re-fetch.
+    await nwStore.hydrateNativeWindow("s-hydrate", async (url) => {
+      fetched.push(url);
+      return { window: null };
+    });
+    assert.equal(fetched.length, 1);
+  } finally {
+    resetBrowserControl();
+    globalThis.window = prevWindow;
+  }
+});
+
+test("WS reconnect re-hydrates pre-cached native windows across connection epochs, preserves newer live frames, and clears stale null windows", async () => {
+  resetBrowserResources();
+  const nwStore = await import("../../../lib/browser/control/native-window-store.ts");
+  nwStore.resetNativeWindowStore?.();
+  nwStore.useNativeWindows.setState({ windows: {} });
+
+  const targets = new EventTarget();
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    addEventListener: targets.addEventListener.bind(targets),
+    removeEventListener: targets.removeEventListener.bind(targets),
+    dispatchEvent: targets.dispatchEvent.bind(targets),
+    openprogramDesktop: { nativeControl: () => {}, nativeActionCue: () => {} },
+  };
+  try {
+    nwStore.installNativeWindowBridge();
+    // Pre-disconnect cached windows on two sessions in epoch 0:
+    nwStore.ingestNativeWindow({
+      session_id: "s-reconn", execution_id: "e1", window_id: 10, pid: 1,
+      app_name: "Calculator", sequence: 1, has_frame: true,
+    });
+    nwStore.ingestNativeWindow({
+      session_id: "s-second", execution_id: "e1", window_id: 30, pid: 2,
+      app_name: "Notes", sequence: 1, has_frame: true,
+    });
+    nwStore.ingestNativeWindow({
+      session_id: "s-cleared", execution_id: "e1", window_id: 40, pid: 3,
+      app_name: "Preview", sequence: 1, has_frame: true,
+    });
+
+    const fetched = [];
+    const serverWindows = {
+      "s-reconn": {
+        session_id: "s-reconn", execution_id: "e2", window_id: 20, pid: 1,
+        app_name: "Calculator", sequence: 2, has_frame: true,
+      },
+      "s-second": {
+        session_id: "s-second", execution_id: "e2", window_id: 35, pid: 2,
+        app_name: "Notes", sequence: 4, has_frame: true,
+      },
+      "s-cleared": null,
+    };
+    const fetcher = async (url) => {
+      fetched.push(url);
+      const match = /\/api\/session\/([^/]+)\/native-window/.exec(url);
+      const sid = match ? decodeURIComponent(match[1]) : "";
+      return { window: serverWindows[sid] ?? null };
+    };
+
+    // Watching s-reconn in the same epoch does not fetch since sequence 1 was ingested live in this epoch.
+    nwStore.watchNativeWindowSession("s-reconn", fetcher);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(fetched, []);
+
+    // Simulate WS disconnect + reconnect while worker advanced s-reconn to window_id 20, sequence 2:
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.deepEqual(fetched, ["/api/session/s-reconn/native-window"]);
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-reconn"]?.windowId, 20);
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-reconn"]?.sequence, 2);
+
+    // Switching to s-second after reconnect also re-hydrates it once in the new epoch:
+    nwStore.watchNativeWindowSession("s-second", fetcher);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(fetched, [
+      "/api/session/s-reconn/native-window",
+      "/api/session/s-second/native-window",
+    ]);
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-second"]?.windowId, 35);
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-second"]?.sequence, 4);
+
+    // Switching back to s-second again within the same epoch performs no extra fetch:
+    nwStore.watchNativeWindowSession("s-reconn", fetcher);
+    nwStore.watchNativeWindowSession("s-second", fetcher);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(fetched.length, 2);
+
+    // Switching to s-cleared (where worker restarted and returns window: null) clears the stale cached window:
+    nwStore.watchNativeWindowSession("s-cleared", fetcher);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-cleared"], undefined);
+
+    // In-flight fetch must never overwrite a newer live WS update (higher sequence) that arrived mid-fetch:
+    let releaseSlow;
+    const slowGate = new Promise((r) => { releaseSlow = r; });
+    const slowPromise = nwStore.hydrateNativeWindow("s-race", async () => {
+      await slowGate;
+      return {
+        window: {
+          session_id: "s-race", execution_id: "e1", window_id: 100, pid: 5,
+          app_name: "Safari", sequence: 2, has_frame: true,
+        },
+      };
+    }, { force: true });
+    nwStore.ingestNativeWindow({
+      session_id: "s-race", execution_id: "e1", window_id: 101, pid: 5,
+      app_name: "Safari", sequence: 5, has_frame: true,
+    });
+    releaseSlow();
+    await slowPromise;
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-race"]?.windowId, 101);
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-race"]?.sequence, 5);
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test("Worker restart sequence reset, stale-epoch in-flight hydration guard, and same-epoch watch deduplication", async () => {
+  resetBrowserResources();
+  const nwStore = await import("../../../lib/browser/control/native-window-store.ts");
+  nwStore.resetNativeWindowStore?.();
+  nwStore.useNativeWindows.setState({ windows: {} });
+
+  const targets = new EventTarget();
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    addEventListener: targets.addEventListener.bind(targets),
+    removeEventListener: targets.removeEventListener.bind(targets),
+    dispatchEvent: targets.dispatchEvent.bind(targets),
+    openprogramDesktop: { nativeControl: () => {}, nativeActionCue: () => {} },
+  };
+  try {
+    nwStore.installNativeWindowBridge();
+
+    // 1. Worker restart resets in-memory sequence from 5 back to 1 across connection epochs:
+    nwStore.ingestNativeWindow({
+      session_id: "s-restart", execution_id: "e1", window_id: 10, pid: 1,
+      app_name: "Calculator", sequence: 5, has_frame: true,
+    });
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-restart"]?.sequence, 5);
+
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
+
+    const postRestart = nwStore.ingestNativeWindow({
+      session_id: "s-restart", execution_id: "e2", window_id: 22, pid: 2,
+      app_name: "Calculator", sequence: 1, has_frame: true,
+    });
+    assert.equal(postRestart?.windowId, 22, "post-restart sequence:1 in a new epoch must replace pre-restart sequence:5");
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-restart"]?.sequence, 1);
+
+    // Within the SAME post-restart epoch, duplicate/stale sequence <= 1 is still rejected:
+    nwStore.ingestNativeWindow({
+      session_id: "s-restart", execution_id: "e2", window_id: 99, pid: 2,
+      app_name: "Old", sequence: 1, has_frame: true,
+    });
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-restart"]?.windowId, 22);
+
+    // 2. Stale-epoch in-flight HTTP fetch resolving after a reconnect must NOT poison the new epoch:
+    let releaseStale;
+    const staleGate = new Promise((r) => { releaseStale = r; });
+    const stalePromise = nwStore.hydrateNativeWindow("s-stale-epoch", async () => {
+      await staleGate;
+      return {
+        window: {
+          session_id: "s-stale-epoch", execution_id: "old", window_id: 888, pid: 8,
+          app_name: "StaleApp", sequence: 9, has_frame: true,
+        },
+      };
+    }, { force: true });
+
+    // Reconnect advances connectionEpoch while stalePromise is still in flight:
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));
+    releaseStale();
+    await stalePromise;
+    assert.equal(
+      nwStore.useNativeWindows.getState().windows["s-stale-epoch"],
+      undefined,
+      "stale-epoch HTTP response must not be ingested after connectionEpoch moved on",
+    );
+
+    // 3. Synchronous duplicate watchNativeWindowSession calls in the same epoch (AppShell + AppPreviewPip) share 1 GET:
+    let dedupFetches = 0;
+    let releaseDedup;
+    const dedupGate = new Promise((r) => { releaseDedup = r; });
+    const dedupFetcher = async () => {
+      dedupFetches += 1;
+      await dedupGate;
+      return {
+        window: {
+          session_id: "s-dedup", execution_id: "e3", window_id: 333, pid: 3,
+          app_name: "Notes", sequence: 1, has_frame: true,
+        },
+      };
+    };
+    nwStore.ingestNativeWindow({
+      session_id: "s-dedup", execution_id: "e0", window_id: 111, pid: 3,
+      app_name: "Notes", sequence: 4, has_frame: true,
+    });
+    // Advance epoch so staleEpoch === true on both synchronous watchNativeWindowSession calls:
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));
+    nwStore.watchNativeWindowSession("s-dedup", dedupFetcher);
+    nwStore.watchNativeWindowSession("s-dedup", dedupFetcher);
+    releaseDedup();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(dedupFetches, 1, "two synchronous watchNativeWindowSession calls in the same epoch must share one HTTP GET");
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-dedup"]?.windowId, 333);
+    assert.equal(nwStore.useNativeWindows.getState().windows["s-dedup"]?.sequence, 1);
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test("split-canvas active center session tab switches resolve and trigger watchNativeWindowSession", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const appShellSource = readFileSync(fileURLToPath(new URL("../../../components/app-shell.tsx", import.meta.url)), "utf8");
+  assert.match(
+    appShellSource,
+    /resolveWatchedNativeWindowSession\(tabs,\s*activeId,\s*currentSessionId\)/,
+    "AppShell derives watched native window session from active center session tab before falling back to currentSessionId",
+  );
+
+  const nwStore = await import("../../../lib/browser/control/native-window-store.ts");
+  nwStore.resetNativeWindowStore?.();
+  nwStore.useNativeWindows.setState({ windows: {} });
+
+  const splitTabs = [
+    { id: "tab-s1", kind: "session", sessionId: "sess-left" },
+    { id: "tab-s2", kind: "session", sessionId: "sess-right" },
+    { id: "tab-draft", kind: "session", sessionId: "draft-1", draft: true },
+    { id: "tab-file", kind: "file", path: "README.md" },
+  ];
+
+  // Focusing the right split session pane resolves sess-right even while currentSessionId is still sess-left:
+  assert.equal(nwStore.resolveWatchedNativeWindowSession(splitTabs, "tab-s2", "sess-left"), "sess-right");
+  // Draft session tab resolves null rather than querying /api/session/draft-1/native-window:
+  assert.equal(nwStore.resolveWatchedNativeWindowSession(splitTabs, "tab-draft", "sess-left"), null);
+  // Non-session tab falls back to currentSessionId:
+  assert.equal(nwStore.resolveWatchedNativeWindowSession(splitTabs, "tab-file", "sess-left"), "sess-left");
+
+  const fetched = [];
+  const fetcher = async (url) => {
+    fetched.push(url);
+    return {
+      window: {
+        session_id: "sess-right", execution_id: "e9", window_id: 777, pid: 9,
+        app_name: "Terminal", sequence: 1, has_frame: false,
+      },
+    };
+  };
+  const resolved = nwStore.resolveWatchedNativeWindowSession(splitTabs, "tab-s2", "sess-left");
+  nwStore.watchNativeWindowSession(resolved, fetcher);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fetched, ["/api/session/sess-right/native-window"]);
+  assert.equal(nwStore.useNativeWindows.getState().windows["sess-right"]?.windowId, 777);
+});
+
 test("default resource groups are listed even when they hold nothing", () => {
   const groups = groupSessionResources([], null, ["web", "application", "terminal"]);
   assert.deepEqual(groups.map(group => [group.key, group.rows.length]), [["web", 0], ["terminal", 0], ["application", 0]]);

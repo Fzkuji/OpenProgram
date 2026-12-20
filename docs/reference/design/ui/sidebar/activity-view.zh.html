@@ -1,28 +1,28 @@
-<title>侧栏动态视图</title>
-<meta name="description" content="侧栏铃铛：聊天列表原地切换成需要你处理的对话。">
-<h1>侧栏动态视图</h1>
+<title>侧栏状态按钮</title>
+<meta name="description" content="侧栏聊天列表上方的按钮：全部、运行中、需要处理、未读。">
+<h1>侧栏状态按钮</h1>
 
-<p>列表筛选按钮旁的铃铛把侧栏聊天列表原地切换成<strong>动态</strong>：近 7 天里正在运行、等你输入、失败或未读的对话，按天分组，新的在上。再点铃铛或按 <strong>Cmd+Option+U</strong> 回到项目列表。</p>
-<p class="note">参照：Codex 侧栏的铃铛，它在同样的时间范围内做同样的事。</p>
+<p>聊天列表上方那一行，每种状态一个按钮：<strong>全部</strong>、<strong>运行中</strong>、<strong>需要处理</strong>、<strong>未读</strong>，各带数量。点一个就只显示这些对话，仍然按项目排列；再点一次回到全部。一个对话只算在一种状态里，没有对话的状态不显示按钮。</p>
+<p class="note">以前还有一个铃铛，按天列出同样的对话。它和这些按钮说的是同一件事，所以去掉了。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">部分</th><th scope="col">决定</th><th scope="col">原因</th></tr></thead>
 <tbody>
-<tr><th scope="row">位置</th><td>就是列表本身，不是页面或面板。分区标题显示<strong>动态</strong>，铃铛呈按下状态。</td><td>行上的状态点、Running 面板和任务页的收件箱各自回答了“什么需要我”的一部分；在用户本来就看的位置给一个视图，全部回答，又不离开当前对话。</td></tr>
-<tr><th scope="row">列出谁</th><td>按<a href="session-status.zh.html">会话状态</a>的标记：等待输入、运行中、失败且未读、未读。归档的从不列出。最后活动在 7 天内。</td><td>列表说的正是状态点说的，两者不会矛盾。</td></tr>
-<tr><th scope="row">行</th><td>真实的聊天行（<code translate="no">ConvItem</code>）和它的标记，第二行是项目和状态词（等待、失败、运行），右侧是相对时间，悬停时让位给 ⋯。</td><td>点击、菜单、重命名和打开即清除未读都还是这一行自己的。</td></tr>
-<tr><th scope="row">分组</th><td>今天、昨天，然后是日期</td><td>Codex 也这样分；一周几个标题就够。</td></tr>
-<tr><th scope="row">铃铛小点</th><td>任一未归档对话在等输入时显示琥珀色（<code translate="no">--status-needs-input</code>）</td><td>等待输入是唯一会卡住工作的状态；其余状态可以等用户来看。</td></tr>
-<tr><th scope="row">⋯ 菜单</th><td><strong>全部标为已读</strong>：WebSocket 动作 <code translate="no">mark_sessions_read</code> 清除所列 id 的 <code translate="no">unread</code> 和待处理消息，和逐个打开一样，并广播 <code translate="no">session_updated</code>。不改变任何客户端的焦点。</td><td><code translate="no">mark_session_read</code> 还会记录这个连接的焦点，批量清除不能这样做。</td></tr>
-<tr><th scope="row">为空</th><td>标题加一行浅色文字：“没有要处理的对话”。服务端的对话列表到达之前，这里显示占位行（<code translate="no">list-skeleton.tsx</code>）</td><td>侧栏不放加载、报错或重试提示。列表还没读到不等于为空，所以不这样说。</td></tr>
-<tr><th scope="row">记住</th><td>每个浏览器的列表视图里的 <code translate="no">activity</code>（<code translate="no">lib/prefs/recents-view.ts</code>）</td><td>和其他列表视图选择一样，它描述的是这个浏览器的显示方式。</td></tr>
-<tr><th scope="row">快捷键</th><td><code translate="no">lib/tabs/navigation/tab-shortcuts.ts</code> 里的 <code translate="no">toggle-activity</code>；App 的“视图”菜单用加速键发送它</td><td>沿用 Codex 的按键；App 的菜单加速键在网页有焦点时也有效。</td></tr>
+<tr><th scope="row">运行中</th><td>正在工作的对话，不含在等回答的</td><td>在等回答的对话要用户来推动，所以算在“需要处理”里。</td></tr>
+<tr><th scope="row">需要处理</th><td>在等回答的对话，以及还没看过的失败对话</td><td>两者都要用户动手才会继续。</td></tr>
+<tr><th scope="row">未读</th><td>有结果还没看、既不在运行也不需要处理的对话</td><td>打开对话就清除。</td></tr>
+<tr><th scope="row">标记</th><td>状态就是<a href="session-status.zh.html">会话状态</a>里的那一个</td><td>按钮和行上的圆点不会矛盾。</td></tr>
+<tr><th scope="row">窄列表</th><td>列表窄于 400px 时，按钮只有圆点和数量；选中的那个从 290px 起带文字</td><td>在最窄的宽度下，所有按钮和筛选仍在一行里。</td></tr>
+<tr><th scope="row">选中“未读”时的 ⋯</th><td><strong>全部标为已读</strong>：WebSocket 动作 <code translate="no">mark_sessions_read</code> 清除这些 id 的 <code translate="no">unread</code> 和待处理消息，并广播 <code translate="no">session_updated</code>。不改变任何客户端的焦点。</td><td><code translate="no">mark_session_read</code> 还会记录这个连接的焦点，批量清除不能这样做。</td></tr>
+<tr><th scope="row">收起的侧栏</th><td>一个铃铛，带需要处理的数量；点它会展开侧栏并只看需要处理的</td><td>会卡住工作的状态一直看得到。</td></tr>
+<tr><th scope="row">重新打开后</th><td>回到“全部”</td><td>停在某一种状态会把其他对话藏起来，而用户这次并没有要求这样。</td></tr>
+<tr><th scope="row">快捷键</th><td><strong>Cmd+Option+U</strong>（<code translate="no">app.toggleActivity</code>）只看未读，再按一次切回；App 的“视图”菜单用加速键发送它</td><td>App 的菜单加速键在网页有焦点时也有效。</td></tr>
 </tbody>
 </table>
 
 <ul>
-<li><strong>代码</strong>：<code translate="no">activity.ts</code>（筛选和分组）、<code translate="no">activity-header.tsx</code>（铃铛和菜单）、<code translate="no">sessions-list.tsx</code>（原地切换的列表）、<code translate="no">conv-item.tsx</code>（两行的行）；后端 <code translate="no">openprogram/interfaces/server/websocket_actions/session/lifecycle.py</code>。</li>
-<li><strong>测试</strong>：<code translate="no">apps/web/tests/ui/rails/sidebar-activity.test.mjs</code>、<code translate="no">tests/component/webui/runtime/test_session_unread_dot.py</code>。</li>
+<li><strong>代码</strong>：<code translate="no">activity.ts</code>（对话的状态）、<code translate="no">sections.ts</code>（每个按钮显示什么）、<code translate="no">list-toolbar.tsx</code>（按钮）、<code translate="no">activity-header.tsx</code>（⋯ 菜单）；后端 <code translate="no">openprogram/interfaces/server/websocket_actions/session/lifecycle.py</code>。</li>
+<li><strong>测试</strong>：<code translate="no">apps/web/tests/sidebar/list-filters.test.mjs</code>、<code translate="no">apps/web/tests/ui/rails/sidebar-activity.test.mjs</code>、<code translate="no">tests/component/webui/runtime/test_session_unread_dot.py</code>。</li>
 </ul>
 
 <h2 id="implementation-status">实现状态</h2>

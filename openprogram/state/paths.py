@@ -188,9 +188,8 @@ _root_mode_checked: set[Path] = set()
 def _restrict_profile_root_once(canonical: Path) -> None:
     if canonical in _root_mode_checked:
         return
-    _root_mode_checked.add(canonical)
-    if canonical.is_dir():
-        _restrict_to_owner(canonical, 0o700)
+    if canonical.is_dir() and _restrict_to_owner(canonical, 0o700):
+        _root_mode_checked.add(canonical)
 
 
 def get_config_path() -> Path:
@@ -262,7 +261,7 @@ def ensure_state_dir() -> Path:
     return d
 
 
-def _restrict_to_owner(path: Path, mode: int) -> None:
+def _restrict_to_owner(path: Path, mode: int) -> bool:
     """Best-effort ``chmod``, skipping symlinks and foreign filesystems.
 
     Never raises: a state directory whose mode cannot be tightened —
@@ -272,11 +271,12 @@ def _restrict_to_owner(path: Path, mode: int) -> None:
     """
     try:
         if path.is_symlink():
-            return
-        if (path.stat().st_mode & 0o777) != mode:
+            return False
+        if sys.platform != "win32" and (path.stat().st_mode & 0o777) != mode:
             os.chmod(path, mode)
+        return True
     except OSError:
-        pass
+        return False
 
 
 def get_default_workdir() -> str:

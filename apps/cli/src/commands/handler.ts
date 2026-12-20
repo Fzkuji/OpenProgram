@@ -187,6 +187,13 @@ const normalizePermissionMode = (raw: string): PermissionMode | null => {
   return null;
 };
 
+/** Everything /resume shows: the conversations, which of them run, and the computers they are on. */
+function refreshConversations(client: SlashContext['client']): void {
+  client.send({ action: 'list_sessions', include_archived: false });
+  client.send({ action: 'get_running_sessions' });
+  client.send({ action: 'list_machines' });
+}
+
 export function handleSlash(line: string, ctx: SlashContext): boolean {
   const tokens = tokenize(line);
   if (tokens.length === 0 || !tokens[0]?.startsWith('/')) return false;
@@ -466,7 +473,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       // chats live). Without this refresh the picker only shows the
       // history_list captured at connect time, which omits any
       // wechat / telegram sessions started by the channels worker.
-      ctx.client.send({ action: 'list_sessions' });
+      refreshConversations(ctx.client);
       ctx.openPicker('resume');
       return true;
     }
@@ -515,7 +522,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       //                              picker is opened with those rows
       const query = args.join(' ').trim();
       if (!query) {
-        ctx.client.send({ action: 'list_sessions' });
+        refreshConversations(ctx.client);
         ctx.openPicker('resume');
         return true;
       }

@@ -1,0 +1,175 @@
+<title>Headless CLI architecture</title>
+<meta name="description" content="Architecture for the non-UI OpenProgram CLI: sub-100ms import-isolated startup, single-verb automation grammar, Worker WebSocket bridge and standalone fallback, deterministic stream-json events and exit codes, and cross-platform tool, sandbox, and provider efficiency.">
+<meta name="covers" content="openprogram/interfaces/cli/ openprogram/host/ openprogram/programs/tools/ openprogram/models/providers/">
+<h1>Headless CLI architecture</h1>
+
+<p>The headless CLI provides zero-UI automation, CI/benchmark execution, and deterministic machine-readable control over OpenProgram across macOS, Windows, and Linux without loading terminal UI renderers or browser surfaces.</p>
+
+<h2 id="startup-architecture">Zero-UI execution model and cold-startup budget</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 204" role="img" aria-label="Three-stage headless CLI pipeline: 1. Entry boot configures UTF-8 stdio, lean imports, and plain stdio bypass; 2. Declaration-only build_parser resolves cached version and flags in under 100 ms; 3. Execution splits into direct domain subcommands (--json) or --print turns via the Worker WebSocket bridge or standalone in-process runtime.">
+  <defs><marker id="hc-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="2" y="46" width="176" height="92" rx="8"/>
+  <text class="t-big mid" x="90" y="76">1. Entry &amp; stdio</text>
+  <text class="t-cmd mid" translate="no" x="90" y="100">lean_imports.install</text>
+  <text class="t-soft mid" x="90" y="122">UTF-8 pipes, zero TUI dup2</text>
+  <line class="ln" x1="178" y1="92" x2="206" y2="92" marker-end="url(#hc-a)"/>
+  <rect class="tile" x="210" y="46" width="182" height="92" rx="8"/>
+  <text class="t-big mid" x="301" y="76">2. Pure parser</text>
+  <text class="t-cmd mid" translate="no" x="301" y="100">build_parser()</text>
+  <text class="t-soft mid" x="301" y="122">sub-100ms, zero store load</text>
+  <path class="ln" d="M392 74H430V48H454" marker-end="url(#hc-a)"/>
+  <path class="ln" d="M392 110H430V144H454" marker-end="url(#hc-a)"/>
+  <rect class="tile" x="458" y="12" width="218" height="72" rx="8"/>
+  <text class="t-big mid" x="567" y="38">Domain subcommands</text>
+  <text class="t-soft mid" x="567" y="62">targeted handler + --json stdout</text>
+  <rect class="tile" x="458" y="108" width="218" height="82" rx="8"/>
+  <text class="t-big mid" x="567" y="134">Headless --print turn</text>
+  <text class="t-soft mid" x="567" y="156">Worker WS relay or --standalone</text>
+  <text class="t-soft mid" x="567" y="176">text | json | stream-json</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>Entry &amp; UTF-8 stdio</strong><small><code translate="no">lean_imports.install()</code> and plain pipe preservation</small></li>
+  <li><strong>Pure-declaration parser</strong><small><code translate="no">build_parser()</code> in &lt;100 ms with zero catalogue or runtime imports</small></li>
+  <li class="flow-end"><strong>Targeted dispatch</strong><small>lightweight domain subcommand or dual-transport <code translate="no">--print</code> turn</small></li>
+</ol>
+</figure>
+<p class="note">Interactive Ink/Rich terminal layout and standalone web-browser deployment sit outside this specification; see <a href="headless-print.html">Headless print runs</a> for per-flag behavioral rationale.</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Invariant</th><th scope="col">Implementation contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">Lean third-party imports</th><td><code translate="no">openprogram/host/_platform/lean_imports.py</code> blocks unused CLI subtrees (<code translate="no">httpx._main</code>, saving ~80 <code translate="no">click</code>/<code translate="no">rich</code>/<code translate="no">pygments</code> modules) and provides <code translate="no">on_use</code> lazy module proxies so transport libraries load only when first dereferenced.</td></tr>
+<tr><th scope="row">Declaration-only parser</th><td><code translate="no">openprogram/interfaces/cli/parser.py</code> and <code translate="no">openprogram/interfaces/cli/parser_domains.py</code> declare arguments with stdlib <code translate="no">argparse</code> alone (~90 ms median build). No store, provider SDK, or <code translate="no">models.dev</code> catalogue is imported before subcommand dispatch.</td></tr>
+<tr><th scope="row">Canonical checkout version</th><td><code translate="no">package_version()</code> in <code translate="no">openprogram/host/_platform/environment.py</code> and <code translate="no">--version</code> read <code translate="no">[project].version</code> directly from <code translate="no">pyproject.toml</code> (cached in memory) when running from a source checkout, preventing stale editable <code translate="no">.dist-info</code> metadata from emitting false version-mismatch warnings against the running Worker.</td></tr>
+<tr><th scope="row">Plain UTF-8 stdio</th><td><code translate="no">_looks_like_tui_invocation</code> (<code translate="no">openprogram/interfaces/cli/application.py</code>) returns <code translate="no">False</code> for <code translate="no">-p</code>/<code translate="no">--print</code>, <code translate="no">--help</code>, <code translate="no">--version</code>, <code translate="no">--print-prompt</code>, and every non-TUI subcommand, keeping raw stdout/stderr pipes untouched by <code translate="no">ink-startup.log</code> redirection. <code translate="no">ensure_utf8_stdio</code> reconfigures Windows <code translate="no">cp1252</code>/<code translate="no">gbk</code> handles to UTF-8 with line-buffered flushing.</td></tr>
+</tbody>
+</table>
+
+<h2 id="command-surface">Single-verb grammar and automation subcommands</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Container verbs</th><td>Invoking a domain verb without an action lists its verbs in short (<code translate="no">openprogram/interfaces/cli/usage.py</code>) and exits <code translate="no">2</code>. An unknown command names the closest ones, also with <code translate="no">2</code>.</td></tr>
+<tr><th scope="row">Two writings</th><td><code translate="no">openprogram/interfaces/cli/terminal.py</code> holds the marks, colour, cell width and the live line. A terminal gets them; a pipe keeps the plain lines and exact stdout that scripts read.</td></tr>
+<tr><th scope="row">Short ids</th><td>The start of the id's own part, at least four characters, unique among every stored session (<code translate="no">commands/conversations/targets.py</code>). A changing command takes an id, a short id or an exact title; a reading one also a part of a title.</td></tr>
+<tr><th scope="row">Bounded pipe input</th><td><code translate="no">openprogram/interfaces/cli/print_mode/print_input.py</code> reads full stdin for <code translate="no">-p -</code> or piped bare <code translate="no">-p</code>, appends piped bytes arriving within 0.2 s as an <code translate="no">&lt;stdin&gt;</code> block for <code translate="no">-p TEXT</code> (never hanging on open idle descriptors), exits <code translate="no">2</code> on empty prompts (<code translate="no">-p ""</code>), and admits up to 1,048,576 characters (<code translate="no">AGENT_USER_TEXT_MAX_CHARS</code>).</td></tr>
+<tr><th scope="row">Turn-only overrides</th><td><code translate="no">--model</code>, <code translate="no">--effort</code>, <code translate="no">--permission-mode</code>, <code translate="no">--no-web</code>, and <code translate="no">--no-project-binding</code> scope strictly to the current execution without mutating conversation settings or <code translate="no">config.json</code>.</td></tr>
+</tbody>
+</table>
+
+<table class="stack">
+<thead><tr><th scope="col">Automation domain</th><th scope="col">CLI entry points</th><th scope="col">Headless contract</th></tr></thead>
+<tbody>
+<tr><th scope="row">One-shot turns &amp; executions</th><td><code translate="no">openprogram --print</code>, <code translate="no">openprogram transcript</code>, <code translate="no">openprogram execution</code>, <code translate="no">openprogram jobs</code>, <code translate="no">openprogram subagent</code>, <code translate="no">openprogram approvals</code></td><td>Admits unattended turns, inspects or cancels live execution trees, decides pending approval waits externally, and reconstructs post-mortem JSONL transcripts from state directories.</td></tr>
+<tr><th scope="row">Sessions, projects &amp; memory</th><td><code translate="no">openprogram sessions</code>, <code translate="no">openprogram projects</code>, <code translate="no">openprogram worktrees</code>, <code translate="no">openprogram memory</code>, <code translate="no">openprogram trash</code>, <code translate="no">openprogram backup</code></td><td>Lists, searches, exports, imports, branches, or deletes conversations (<code translate="no">--json</code>), binds or relocates workspace folders, and stages transactional memory edits.</td></tr>
+<tr><th scope="row">Models, providers &amp; routing</th><td><code translate="no">openprogram models</code>, <code translate="no">openprogram providers</code>, <code translate="no">openprogram harnesses</code>, <code translate="no">openprogram routing</code>, <code translate="no">openprogram quotas</code>, <code translate="no">openprogram usage</code></td><td>Manages credential pools, probes provider or external harness health, configures gateway routing/caching and tenant quotas, and exports token/cost ledgers.</td></tr>
+<tr><th scope="row">Capabilities &amp; scheduling</th><td><code translate="no">openprogram programs</code>, <code translate="no">openprogram skills</code>, <code translate="no">openprogram mcp</code>, <code translate="no">openprogram plugins</code>, <code translate="no">openprogram references</code>, <code translate="no">openprogram agents</code>, <code translate="no">openprogram goals</code>, <code translate="no">openprogram scheduler</code></td><td>Runs or installs agentic programs, synchronizes <code translate="no">SKILL.md</code> and MCP servers, manages goal budgets, and schedules cron/monitor/webhook tasks.</td></tr>
+<tr><th scope="row">Worker, security &amp; diagnostics</th><td><code translate="no">openprogram worker</code>, <code translate="no">openprogram status</code>, <code translate="no">openprogram restart</code>, <code translate="no">openprogram stop</code>, <code translate="no">openprogram config</code>, <code translate="no">openprogram permissions</code>, <code translate="no">openprogram policies</code>, <code translate="no">openprogram secrets</code>, <code translate="no">openprogram versions</code>, <code translate="no">openprogram self-update</code>, <code translate="no">openprogram doctor</code>, <code translate="no">openprogram diagnostics</code>, <code translate="no">openprogram performance</code>, <code translate="no">openprogram logs</code></td><td>Controls resident Worker lifecycle and handover, evaluates ABAC and permission rules without running tools, manages sealed versions, and reports p50/p95 performance telemetry.</td></tr>
+</tbody>
+</table>
+
+<h2 id="dual-transport">Dual-transport bridge: Worker relay and standalone fallback</h2>
+<table class="stack">
+<thead><tr><th scope="col">Aspect</th><th scope="col">Worker WebSocket relay (<code translate="no">worker_turn.py</code>)</th><th scope="col">Standalone in-process driver (<code translate="no">print_turn.py</code>)</th></tr></thead>
+<tbody>
+<tr><th scope="row">Selection rule</th><td>Default whenever <code translate="no">resolve_worker()</code> verifies a live profile Worker via <code translate="no">openprogram/host/security/backend_endpoint.py</code>; keeps CLI startup lightweight without importing the runtime loop.</td><td>Automatic fallback when no Worker runs for the profile, or forced explicitly via <code translate="no">--standalone</code> / <code translate="no">OPENPROGRAM_PRINT_IN_PROCESS=1</code> for isolated CI and Harbor benchmarks.</td></tr>
+<tr><th scope="row">Shared admission</th><td>Sends the <code translate="no">chat</code> WebSocket command built by <code translate="no">turn_input.build_turn_request(unattended=True)</code> with <code translate="no">RUN_NOTE</code> and <code translate="no">interaction="non-interactive"</code>; live App windows see the turn stream in real time.</td><td>Calls the same <code translate="no">build_turn_request(unattended=True)</code> and activates <code translate="no">process_user_turn</code> under the production driver in the caller's working directory, writing to multi-writer <code translate="no">SessionLog</code> files.</td></tr>
+<tr><th scope="row">Capabilities &amp; concurrency</th><td>Reaches Worker-hosted capabilities (desktop built-in browser, active MCP sessions, channel bridges, memory watcher). Filters pre-ack frames by <code translate="no">client_request_id</code> and refuses occupied branches with <code translate="no">branch_busy</code>.</td><td>Loads only tools needed by the turn; temporarily enables unlisted provider models in-process via <code translate="no">enabled_models.use_model_in_process</code> and supports <code translate="no">--effort off</code>.</td></tr>
+<tr><th scope="row">Worker restart survival</th><td>Survives mid-turn Worker deploys or updates: reconnects across a 180 s window (2 s poll, 15 s snapshot check) and follows <code translate="no">restart:{execution}:{sequence}</code> continuations via <code translate="no">execution_tree.continuation_key</code>, marking <code translate="no">restarted: true</code>.</td><td>Self-contained inside the CLI OS process; unaffected by background Worker restarts.</td></tr>
+<tr><th scope="row">Unattended approvals</th><td>Any tool call or sandbox escalation requiring interactive confirmation is refused immediately (<code translate="no">NON_INTERACTIVE</code>), logged to stderr and <code translate="no">permission_denials</code>, and returned to the model as a structured refusal so the turn finishes cleanly.</td><td>Identical <code translate="no">policy._ask_or_nobody</code> refusal and <code translate="no">permission_denied</code> event emission; wider scope is granted explicitly per turn via <code translate="no">--permission-mode</code>.</td></tr>
+</tbody>
+</table>
+
+<h2 id="stream-and-exits">Deterministic stream events, stream resets, and exit codes</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 206" role="img" aria-label="Headless stream-json state and event progression: not_started emits init (seq 1) upon admission to enter in_turn, streams request, text_delta, reasoning_delta, tool_call, tool_result, retry reset, and credential_switch with contiguous seq numbers, enters stopping under StopClock (30 s then 2 s) on signal, and terminates with result and deterministic exit code.">
+  <defs><marker id="se-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <rect class="tile" x="2" y="58" width="112" height="52" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="58" y="82">not_started</text>
+  <text class="t-soft mid" x="58" y="100">pre-admission</text>
+  <line class="ln" x1="114" y1="84" x2="140" y2="84" marker-end="url(#se-a)"/>
+  <rect class="tile" x="144" y="58" width="96" height="52" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="192" y="82">init</text>
+  <text class="t-soft mid" x="192" y="100">seq = 1</text>
+  <line class="ln" x1="240" y1="84" x2="266" y2="84" marker-end="url(#se-a)"/>
+  <rect class="tile" x="270" y="34" width="214" height="100" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="377" y="58">in_turn (seq 2..N-1)</text>
+  <text class="t-soft mid" x="377" y="80">request · deltas · tool_call/result</text>
+  <text class="t-soft mid" x="377" y="100">retry(restart=true) · credential_switch</text>
+  <text class="t-soft mid" x="377" y="120">permission_denied · subagent tree</text>
+  <line class="ln-acc" x1="484" y1="84" x2="526" y2="84" marker-end="url(#se-a)"/>
+  <rect class="tile" x="312" y="152" width="144" height="44" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="384" y="172">StopClock</text>
+  <text class="t-soft mid" x="384" y="188">30 s grace / 2 s force</text>
+  <path class="ln" d="M377 134V152" marker-end="url(#se-a)"/>
+  <path class="ln" d="M456 174H588V114" marker-end="url(#se-a)"/>
+  <rect class="tile" x="530" y="54" width="146" height="60" rx="8"/>
+  <text class="t-cmd mid" translate="no" x="603" y="78">result (seq = N)</text>
+  <text class="t-soft mid" x="603" y="100">exit 0 | 1..4 | 128+sig</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong><code translate="no">not_started</code> → <code translate="no">init</code></strong><small>first JSONL line (<code translate="no">seq: 1</code>) announces transport, Worker version, model, effort, permission mode, and tools</small></li>
+  <li><strong><code translate="no">in_turn</code></strong><small>unbuffered line-per-event stream across root, sub-agent, and restart executions</small></li>
+  <li><strong><code translate="no">StopClock</code> (on signal)</strong><small>30 s graceful cancel window; 2 s deadline on second signal</small></li>
+  <li class="flow-end"><strong><code translate="no">result</code></strong><small>terminal outcome record paired with deterministic process exit code</small></li>
+</ol>
+</figure>
+
+<h3 id="stream-events">Output formats and real-time <code translate="no">stream-json</code> invariants</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">Event or mode</th><th scope="col">Wire and state contract (<code translate="no">openprogram/interfaces/cli/print_mode/print_events.py</code>)</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">text</code> and <code translate="no">json</code></th><td><code translate="no">text</code> writes only the final assistant reply to stdout (notices and denials go to stderr). <code translate="no">json</code> emits a single terminal JSON object combining the run outcome, <code translate="no">reply</code>, <code translate="no">structured_output</code>, <code translate="no">wire_facts</code>, and <code translate="no">permission_denials</code>.</td></tr>
+<tr><th scope="row"><code translate="no">stream-json</code> envelope</th><td>One UTF-8 JSON line per event (<code translate="no">schema_version: 1</code>), flushed immediately on write across POSIX and Windows pipes, with gap-free monotonic <code translate="no">seq</code> (<code translate="no">1..N</code>), <code translate="no">execution_id</code>, and <code translate="no">parent_execution_id</code> attributing sub-agent and restart-continuation work across the execution tree.</td></tr>
+<tr><th scope="row">Live deltas &amp; stream reset</th><td>With <code translate="no">--include-partial-messages</code>, <code translate="no">text_delta</code> and <code translate="no">reasoning_delta</code> stream as tokens arrive. If an upstream provider retries after emitting any block start or thinking delta, <code translate="no">EventRetry(restart=True)</code> signals a stream reset so partial uncommitted buffers clear cleanly instead of duplicating output.</td></tr>
+<tr><th scope="row">Failover, tools &amp; gaps</th><td><code translate="no">credential_switch</code> surfaces mid-run pool failover (<code translate="no">from</code>, <code translate="no">to</code>, <code translate="no">cause</code>); <code translate="no">request</code>, <code translate="no">tool_call</code>, <code translate="no">tool_result</code> (<code translate="no">complete: true</code>), and <code translate="no">permission_denied</code> record exact turn steps; <code translate="no">gap</code> explicitly marks missing <code translate="no">tool_result</code>, <code translate="no">requests</code>, or <code translate="no">messages</code> if a run was killed mid-call.</td></tr>
+</tbody>
+</table>
+
+<h3 id="exit-codes">Exit codes and error convergence</h3>
+<table class="stack">
+<thead><tr><th scope="col">Exit code</th><th scope="col"><code translate="no">ended</code> / <code translate="no">phase</code></th><th scope="col">Trigger and classification contract</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">0</code></th><td><code translate="no">completed</code> / <code translate="no">in_turn</code></td><td>Model produced a final reply (or a registered <code translate="no">local_command</code> answered), including runs where unattended <code translate="no">NON_INTERACTIVE</code> tool refusals were handled by the model.</td></tr>
+<tr><th scope="row"><code translate="no">1</code></th><td><code translate="no">failed</code> / <code translate="no">not_started</code> or <code translate="no">in_turn</code></td><td>Admission refusal (<code translate="no">model_unavailable</code>, <code translate="no">branch_busy</code>, <code translate="no">input_too_large</code>, missing <code translate="no">--resume</code> session) or runtime failure classified by closed <code translate="no">error_reason</code> and granular <code translate="no">error_kind</code> (<code translate="no">stream_idle</code>, <code translate="no">stream_total</code>, <code translate="no">memory_unavailable</code>, <code translate="no">auth</code>, or <code translate="no">ToolLoopGuard</code> circuit-breaker trip).</td></tr>
+<tr><th scope="row"><code translate="no">2</code></th><td>not admitted</td><td>CLI argument error, bare container verb without subcommand, or empty prompt (<code translate="no">-p ""</code>).</td></tr>
+<tr><th scope="row"><code translate="no">3</code> / <code translate="no">4</code></th><td><code translate="no">failed</code></td><td><code translate="no">3</code>: <code translate="no">--json-schema</code> structured output unsupported by target transport or model; <code translate="no">4</code>: schema validation failed after bounded retries.</td></tr>
+<tr><th scope="row"><code translate="no">129</code> / <code translate="no">130</code> / <code translate="no">143</code></th><td><code translate="no">cancelled</code></td><td>Stopped by first signal (<code translate="no">129</code> <code translate="no">SIGHUP</code>, <code translate="no">130</code> <code translate="no">SIGINT</code>, <code translate="no">143</code> <code translate="no">SIGTERM</code> or Windows <code translate="no">SIGBREAK</code>) under <code translate="no">print_stop.py</code> <code translate="no">StopClock</code> (30 s cancel wait, shortened to 2 s on a second signal).</td></tr>
+</tbody>
+</table>
+
+<h2 id="cross-platform-core">Cross-platform core, tool, sandbox, and provider efficiency</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Subsystem</th><th scope="col">Efficiency and safety invariants</th></tr></thead>
+<tbody>
+<tr><th scope="row">Memory-bounded &amp; encoding-safe file tools</th><td>Under <code translate="no">openprogram/programs/tools/files/</code>: <code translate="no">glob.py</code> and <code translate="no">grep.py</code> run <code translate="no">rg</code> with <code translate="no">cwd=root</code> for relative globs while blocking recursive scans on dangerous roots. <code translate="no">read.py</code> streams line slices in O(1) memory without <code translate="no">readlines()</code> spikes while keeping <code translate="no">mark_seen</code>. <code translate="no">edit.py</code> preserves file encodings without <code translate="no">\ufffd</code> corruption. <code translate="no">apply_patch.py</code> runs binary-safe <code translate="no">check_fresh</code> deletes, <code translate="no">*** Move to:</code> renames, and strict hunk checks; <code translate="no">list.py</code> enforces <code translate="no">read_denier</code>, and <code translate="no">web_fetch.py</code> clamps <code translate="no">max_chars</code>.</td></tr>
+<tr><th scope="row">Sandbox &amp; process-tree supervision</th><td><code translate="no">validate_write_path</code> (<code translate="no">openprogram/host/sandbox/__init__.py</code>) checks <code translate="no">read_is_denied</code> so in-process writes cannot overwrite <code translate="no">deny_read</code> secrets such as <code translate="no">.env</code>. <code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX</code> stays synchronized between <code translate="no">host/sandbox/</code> and <code translate="no">host/backend/local.py</code>. Subagent spawning (<code translate="no">openprogram/programs/tools/agents/agent/agent/agent.py</code>) validates custom <code translate="no">working_dir</code> against caller sandbox rules and inherits <code translate="no">sandbox_enabled</code> and <code translate="no">permission_mode</code>. Process termination (<code translate="no">host/processes/command.py</code>, <code translate="no">supervisor.py</code>) records <code translate="no">pgid = process.pid</code> upfront, reaps surviving process-group grandchildren, tolerates <code translate="no">ProcessLookupError</code> races on <code translate="no">SIGKILL</code>, and runs Windows <code translate="no">taskkill</code> asynchronously off the event loop.</td></tr>
+<tr><th scope="row">Multi-writer <code translate="no">SessionStore</code> &amp; atomic locks</th><td><code translate="no">openprogram/state/store/session/session_store/index.py</code> recognizes any directory with a valid <code translate="no">SessionLog</code>—including headless CLI, SDK, and subagent runs writing exclusively to <code translate="no">agents/&lt;pid&gt;-&lt;uuid&gt;.jsonl</code>—deriving fallback <code translate="no">created_at</code> without false <code translate="no">no main log</code> warnings while quarantining empty stray folders. Branch tail and message deletions hold <code translate="no">_session_lock</code> + <code translate="no">_head_file_lock</code>, absorb foreign writes first, dirty FTS5 search, and clean PostgreSQL <code translate="no">session_registry</code>. <code translate="no">state/files/private.py</code> and <code translate="no">state/secrets/envelope.py</code> enforce real <code translate="no">expected_revision</code> checks, locked unlinks, <code translate="no">BYOKKeyManager</code> cross-process locks, and POSIX parent <code translate="no">sync_directory</code>.</td></tr>
+<tr><th scope="row">Provider credential failover &amp; transport</th><td><code translate="no">openprogram/models/auth/credential_provider.py</code> wraps refresh faults into <code translate="no">AuthNeedsReauthError</code> or <code translate="no">AuthRefreshError</code> so <code translate="no">credential_failover.py</code> switches pool keys while running lock/SQLite I/O off-loop. <code translate="no">openai_codex/oauth.py</code> reads <code translate="no">chatgpt_account_id</code> from <code translate="no">https://api.openai.com/auth</code> for WebSocket + zstd streaming and off-loop DNS (<code translate="no">shared/responses_ws.py</code>). <code translate="no">github_copilot</code> exchanges session tokens; <code translate="no">google_gemini_cli</code> re-reads <code translate="no">~/.gemini/oauth_creds.json</code>; <code translate="no">amazon_bedrock</code> caches clients off-loop; bandit/cascade accepts <code translate="no">toolUse</code>; gateway streams preserve <code translate="no">Resend</code> with <code translate="no">aclosing</code> cleanup.</td></tr>
+<tr><th scope="row">MCP &amp; skills resilience</th><td><code translate="no">openprogram/extensions/mcp/adapter.py</code> deep-copies top-level JSON Schema keywords (<code translate="no">$defs</code>, <code translate="no">definitions</code>, <code translate="no">anyOf</code>, <code translate="no">oneOf</code>, <code translate="no">allOf</code>, <code translate="no">additionalProperties</code>, <code translate="no">$schema</code>) to prevent HTTP 400 dangling <code translate="no">$ref</code> errors. <code translate="no">MCPClient</code> cancels leaked supervisor tasks on startup timeout, enforces <code translate="no">timeout_seconds</code> on resource/prompt listings, re-runs tool-sync callbacks on reconnect, escapes OAuth HTML error parameters, restricts browser launches to <code translate="no">http(s)://</code>, and closes callback servers via <code translate="no">asyncio.to_thread</code>. Virtual <code translate="no">playbook://</code> skills read <code translate="no">skill.body</code> directly, GitHub archives fetch <code translate="no">/zip/{ref}</code> for branches/tags/SHAs, and <code translate="no">tool_schema.py</code> falls back to signature defaults when <code translate="no">get_type_hints</code> raises <code translate="no">NameError</code>.</td></tr>
+</tbody>
+</table>
+
+<h2 id="platform-matrix">Platform mechanisms and operational budgets</h2>
+<table class="stack even">
+<thead><tr><th scope="col">Dimension</th><th scope="col">macOS</th><th scope="col">Windows</th><th scope="col">Linux</th></tr></thead>
+<tbody>
+<tr><th scope="row">Cold parser &amp; <code translate="no">--version</code></th><td>&lt;100 ms parser build; cached <code translate="no">pyproject.toml</code> / <code translate="no">_build_info.py</code> version</td><td>&lt;100 ms parser build via <code translate="no">lean_imports</code> (avoids multi-ms per-module NTFS import penalty)</td><td>&lt;100 ms parser build; zero network or model-catalogue I/O</td></tr>
+<tr><th scope="row">Stdio &amp; signal polling</th><td>UTF-8 pipes; instant <code translate="no">SIGINT</code>/<code translate="no">SIGTERM</code>/<code translate="no">SIGHUP</code> wakeup</td><td><code translate="no">ensure_utf8_stdio</code> overrides legacy codepages; 0.5 s <code translate="no">_SIGNAL_POLL_S</code> socket read cap so <code translate="no">SIGINT</code>/<code translate="no">SIGBREAK</code> runs promptly</td><td>UTF-8 pipes; instant POSIX signal delivery and exit <code translate="no">129</code>/<code translate="no">130</code>/<code translate="no">143</code></td></tr>
+<tr><th scope="row">Sandbox &amp; process cleanup</th><td>Seatbelt (<code translate="no">sandbox-exec</code>) + in-process <code translate="no">deny_read</code>/<code translate="no">validate_write_path</code>; POSIX <code translate="no">os.killpg</code></td><td>In-process path guards + opt-in <code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX</code>; async <code translate="no">taskkill /F /T</code> off the event loop</td><td><code translate="no">bubblewrap</code> (<code translate="no">bwrap</code>) namespaces + in-process path guards; POSIX <code translate="no">os.killpg</code></td></tr>
+<tr><th scope="row">State locking &amp; file durability</th><td><code translate="no">fcntl.flock</code>; atomic <code translate="no">os.replace</code> + parent directory <code translate="no">fsync</code></td><td><code translate="no">msvcrt.locking</code> at <code translate="no">0x7FFFFFFE</code>; <code translate="no">O_BINARY</code>; <code translate="no">\\?\</code> long paths; 1 s sharing-violation retry</td><td><code translate="no">fcntl.flock</code>; atomic <code translate="no">os.replace</code> + parent directory <code translate="no">fsync</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Component</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Single-verb parser, dual-transport <code translate="no">--print</code>, execution-tree accounting, and <code translate="no">openprogram transcript</code></th><td>Active across macOS, Windows, and Linux; covered by <code translate="no">headless-print.html</code> and startup-latency benchmarks.</td></tr>
+<tr><th scope="row">Checkout version parity, unbuffered <code translate="no">stream-json</code> reset notices, and O(1)-memory file tools</th><td>Specified and wired across <code translate="no">host/_platform/environment.py</code>, <code translate="no">interfaces/cli/</code>, <code translate="no">models/providers/streams/</code>, and <code translate="no">programs/tools/files/</code>.</td></tr>
+<tr><th scope="row">Cross-platform sandbox parity, async Windows process cleanup, credential failover, and MCP schema/reconnect fixes</th><td>Specified and wired across <code translate="no">host/sandbox/</code>, <code translate="no">host/processes/</code>, <code translate="no">models/auth/</code>, <code translate="no">models/providers/</code>, and <code translate="no">extensions/mcp/</code>.</td></tr>
+<tr><th scope="row">Live history-protocol-3 <code translate="no">stream-json</code> relay on the Worker</th><td><code translate="no">init</code>, partial deltas, and retry resets stream live while canonical stored events emit at turn completion; full live protocol-3 event streaming remains tracked in <a href="headless-print.html#implementation-status">Headless print runs</a>.</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="headless-print.html">Headless print runs</a> · <a href="../ui/desktop/installable-app-architecture.html">Installable desktop App architecture</a></p>

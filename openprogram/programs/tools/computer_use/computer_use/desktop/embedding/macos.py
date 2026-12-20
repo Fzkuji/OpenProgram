@@ -211,6 +211,10 @@ class MacEmbedder:
             raise EmbedError("That window is not embedded.")
         return record
 
+    def element_of(self, window_id: int) -> Any:
+        with self._lock:
+            return (self.attached.get(window_id) or {}).get("element")
+
     def layout(self, window_id: int, host: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             record = self._record(window_id)
@@ -283,7 +287,7 @@ class MacEmbedder:
                 _log.debug("input event for window %s not posted", window_id, exc_info=True)
 
     def _post(self, window_id: int, record: dict[str, Any], event: dict[str, Any]) -> None:
-        from ..macos.skylight import SUBTYPE_DEFAULT, SUBTYPE_TOUCH, skylight
+        from ..macos.skylight import SUBTYPE_DEFAULT, skylight
         macos = _desktop()
         _, _, cg, _ = macos._frameworks_cached()
         sky = skylight()
@@ -300,7 +304,7 @@ class MacEmbedder:
             def key(code: int, down: bool, text: str = "", key_flags: int = 0) -> None:
                 ev = cg.CGEventCreateKeyboardEvent(source, code, down)
                 cg.CGEventSetFlags(ev, key_flags)
-                if text:
+                if text and down:
                     cg.CGEventKeyboardSetUnicodeString(ev, len(text.encode("utf-16-le")) // 2, text)
                 if sky.available:
                     sky.post(pid, ev, keyboard=True)
@@ -308,18 +312,29 @@ class MacEmbedder:
                     cg.CGEventPostToPid(pid, ev)
 
             if kind == "text":
-                for char in str(event.get("text") or "")[:4000]:
-                    key(0, True, char)
-                    key(0, False, char)
+                for char in str(event.get("text") or "")[:4000].replace("\r\n", "\n"):
+                    if char in ("\n", "\r"):
+                        key(36, True)
+                        key(36, False)
+                    elif char == "\t":
+                        key(48, True)
+                        key(48, False)
+                    elif char == " ":
+                        key(49, True, " ")
+                        key(49, False)
+                    else:
+                        key(0, True, char)
+                        key(0, False)
                 return
             code = mac_keycode(str(event.get("code") or ""))
+            is_down = bool(event.get("down"))
+            text = typed_text(str(event.get("key") or ""), event.get("mods")) if is_down else ""
             if code is None:
-                text = typed_text(str(event.get("key") or ""), event.get("mods"))
-                if text and event.get("down"):
+                if text and is_down:
                     key(0, True, text, flags)
-                    key(0, False, text, flags)
+                    key(0, False, "", flags)
                 return
-            key(code, bool(event.get("down")), typed_text(str(event.get("key") or ""), event.get("mods")), flags)
+            key(code, is_down, text, flags)
             return
         if kind not in ("move", "down", "up", "wheel") or not sky.available:
             return
@@ -365,14 +380,18 @@ class MacEmbedder:
             }[button]
             ev = cg.CGEventCreateMouseEvent(source, etype, point, code)
             click_state = max(1, min(int(event.get("clicks", 1) or 1), 3))
-            subtype = SUBTYPE_TOUCH
         if flags:
             cg.CGEventSetFlags(ev, flags)
-        group = sky.next_group() if kind == "down" else getattr(sky, "_group", 0) or 1
+        if kind == "down":
+            group = sky.next_group()
+            record["group"] = group
+        else:
+            group = record.get("group") or sky.next_group()
+            record["group"] = group
         if record.pop("primer", False):
             move = cg.CGEventCreateMouseEvent(source, cg.kCGEventMouseMoved, point, cg.kCGMouseButtonLeft)
             sky.stamp_mouse(move, pid=pid, window_id=window_id, click_state=0, button=0,
-                            subtype=SUBTYPE_TOUCH, group=group, location=local)
+                            subtype=SUBTYPE_DEFAULT, group=group, location=local)
             sky.post(pid, move)
             time.sleep(0.012)
         if kind == "up":

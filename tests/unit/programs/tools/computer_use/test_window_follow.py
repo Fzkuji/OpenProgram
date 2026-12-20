@@ -150,3 +150,152 @@ def test_held_windows_are_followed_and_announced(monkeypatch, actions):
 def test_without_following_a_window_has_no_follows_mark(actions):
     window = actions.attach(_Embedder(), 5, "view:a", False, None, embedding.parse_host)
     assert "follows" not in window
+
+
+def test_ax_event_loop_avoids_cf_file_descriptor_and_closes_without_race():
+    import time
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import ax_events
+    import inspect
+
+    src = inspect.getsource(ax_events.AXEventLoop)
+    assert "CFFileDescriptorCreate" not in src, "must not pass unwrapped bound method to CFFileDescriptorCreate"
+
+    import ApplicationServices
+    if not ApplicationServices.AXIsProcessTrusted():
+        pytest.skip("Accessibility not trusted on host")
+    exits = []
+    t0 = time.monotonic()
+    loop = ax_events.AXEventLoop(lambda *_a: None, exits.append, name="test-ax-loop")
+    loop.close()
+    assert time.monotonic() - t0 < 0.5, "close() right after start must not hang 2s"
+
+
+def test_mac_window_events_locks_element_lookup_and_cleans_destroyed_and_exited_windows(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.embedding.follow import macos as mac_follow
+
+    dropped = []
+    unobserved = []
+
+    class FakeLoop:
+        def __init__(self, on_ax, on_exit, *, name):
+            self.on_ax = on_ax
+            self.on_exit = on_exit
+
+        def equal(self, a, b):
+            return a == b
+
+        def observe(self, pid, element, names):
+            return True
+
+        def unobserve(self, pid, element, names):
+            unobserved.append((pid, element))
+
+        def drop(self, pid):
+            dropped.append(pid)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mac_follow, "AXEventLoop", FakeLoop)
+    reported = []
+    events = mac_follow.MacWindowEvents(
+        reported.append,
+        element_of=lambda wid: f"win-{wid}",
+    )
+    events._ax = SimpleNamespace(AXUIElementCreateApplication=lambda pid: f"app-{pid}")
+
+    assert events.add(10, 500) is True
+    assert events.add(11, 500) is True
+    assert events.add(20, 600) is True
+
+    # AXUIElementDestroyed on window 10 removes window 10 from _apps[500] while keeping 11.
+    events._on_ax(500, "win-10", "AXUIElementDestroyed")
+    assert reported == [10]
+    assert 10 not in events._apps[500] and 11 in events._apps[500]
+    assert (500, "win-10") in unobserved
+
+    # AXUIElementDestroyed on last window 11 drops pid 500 entirely.
+    events._on_ax(500, "win-11", "AXUIElementDestroyed")
+    assert 500 not in events._apps
+    assert 500 in dropped
+
+    # Process exit on pid 600 cleans _apps[600] and drops pid 600 from loop.
+    events._on_exit(600)
+    assert 600 not in events._apps
+    assert 600 in dropped
+    assert 20 in reported
+
+    # event_source acquires the embedder's _lock when looking up element_of.
+    lock_entries = []
+
+    class TrackingLock:
+        def __enter__(self):
+            lock_entries.append("enter")
+
+        def __exit__(self, *exc):
+            lock_entries.append("exit")
+
+    fake_embedder = SimpleNamespace(_lock=TrackingLock(), attached={77: {"element": "win-77"}})
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    monkeypatch.setattr(embedding, "embedder", lambda: fake_embedder)
+    src = follow.event_source(lambda _wid: None)
+    src._ax = events._ax
+    assert src.add(77, 700) is True
+    assert lock_entries == ["enter", "exit"]
+
+
+def test_ax_event_loop_partial_startup_cleans_up_fds_without_leak(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import ax_events
+
+    monkeypatch.setitem(sys.modules, "ApplicationServices", SimpleNamespace(
+        AXIsProcessTrusted=lambda: True,
+        AXObserverCreate=lambda *_a: (0, "obs"),
+    ))
+    monkeypatch.setitem(sys.modules, "CoreFoundation", SimpleNamespace(
+        CFRunLoopGetCurrent=lambda: "loop",
+        CFRunLoopStop=lambda _loop: None,
+        CFRunLoopWakeUp=lambda _loop: None,
+        kCFRunLoopDefaultMode="default",
+    ))
+    monkeypatch.setitem(sys.modules, "objc", SimpleNamespace(
+        callbackFor=lambda _fn: (lambda cb: cb),
+    ))
+
+    # Case 1: os.pipe() fails with EMFILE after select.kqueue() succeeded -> kqueue must be closed.
+    kq_closed = []
+
+    class FakeKqueue:
+        def __init__(self):
+            self.closed = False
+
+        def control(self, *_a, **_kw):
+            return []
+
+        def close(self):
+            self.closed = True
+            kq_closed.append(True)
+
+    monkeypatch.setattr(ax_events.select, "kqueue", FakeKqueue)
+    monkeypatch.setattr(ax_events.select, "kevent", lambda *a, **kw: (a, kw))
+    monkeypatch.setattr(ax_events.os, "pipe", lambda: (_ for _ in ()).throw(OSError(24, "Too many open files")))
+    with pytest.raises(OSError, match="Too many open files"):
+        ax_events.AXEventLoop(lambda *_a: None, lambda _pid: None, name="fail-pipe")
+    assert len(kq_closed) == 1, "kqueue must be closed when os.pipe() raises EMFILE"
+
+    # Case 2: Thread.start() fails after kqueue + pipe were opened -> kqueue and both pipe FDs must be closed.
+    closed_fds = []
+    monkeypatch.setattr(ax_events.os, "pipe", lambda: (41, 42))
+    monkeypatch.setattr(ax_events.os, "close", closed_fds.append)
+    monkeypatch.setattr(ax_events.os, "write", lambda _fd, _b: 1)
+
+    def fail_start(_self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(ax_events.threading.Thread, "start", fail_start)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        ax_events.AXEventLoop(lambda *_a: None, lambda _pid: None, name="fail-thread")
+    assert len(kq_closed) == 2, "kqueue must be closed when Thread.start() fails"
+    assert sorted(closed_fds) == [41, 42], "both pipe FDs must be closed when Thread.start() fails"

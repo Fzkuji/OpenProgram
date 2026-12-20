@@ -1,14 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, useInput, RawAnsi } from '../runtime/index';
 import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
 import { fitCells, paint, paintBg, paintBold, paintStyle } from '../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../utils/useTerminalWidth.js';
 
+/** A state before the label, in its colour. */
+export interface PickerMark {
+  glyph: string;
+  tone: 'success' | 'warning' | 'error' | 'primary' | 'muted';
+  word?: string;
+}
+
 export interface PickerItem<V> {
   label: string;
   description?: string;
   value: V;
+  mark?: PickerMark;
+  /** Items in a row with the same section stand under one heading. */
+  section?: string;
+  /** Found by the filter, not shown. */
+  keywords?: string;
 }
 
 export interface PickerProps<V> {
@@ -18,10 +30,14 @@ export interface PickerProps<V> {
   onCancel: () => void;
   /** Cap on visible rows. Default 12. */
   maxVisible?: number;
+  /** The label's share of the width. By default a third, at most 28 cells. */
+  labelShare?: number;
 }
 
 const FOOTER = 'type to filter · ↑↓ choose · enter pick · esc cancel';
 const RESERVE = 2;     // BottomBar + 1-row margin below the picker box
+/** From this many rows a list that does not fit keeps its rule and key hints. */
+const ROOMY_ROWS = 10;
 const MIN_INNER = 5;   // floor that fits worst case: title + ↑ + 2 visible + ↓
 
 /**
@@ -41,7 +57,7 @@ const MIN_INNER = 5;   // floor that fits worst case: title + ↑ + 2 visible + 
  * effectively the picker's own budget.
  */
 export function Picker<V>({
-  title, items, onSelect, onCancel, maxVisible = 12,
+  title, items, onSelect, onCancel, maxVisible = 12, labelShare,
 }: PickerProps<V>): React.ReactElement {
   const colors = useColors();
   const [index, setIndex] = useState(0);
@@ -53,10 +69,29 @@ export function Picker<V>({
   const filtered = needle
     ? items.filter((it) =>
         it.label.toLowerCase().includes(needle) ||
-        (it.description?.toLowerCase().includes(needle) ?? false))
+        (it.description?.toLowerCase().includes(needle) ?? false) ||
+        (it.keywords?.toLowerCase().includes(needle) ?? false))
     : items;
 
+  // The choice is an item, not a place: while the list changes under it
+  // (conversations start, end and arrive) it stays on the same one.
+  const chosen = useRef<V | undefined>(undefined);
+  const seen = useRef(items);
+  if (seen.current !== items) {
+    seen.current = items;
+    const at = chosen.current === undefined ? -1 : filtered.findIndex((it) => it.value === chosen.current);
+    if (at >= 0 && at !== index) setIndex(at);
+  }
+  useEffect(() => { chosen.current = index > 0 ? filtered[index]?.value : undefined; });
   useEffect(() => { if (index >= filtered.length) setIndex(0); }, [filtered.length, index]);
+
+  // What is drawn: the items, and a heading where a section starts.
+  const shown: Array<{ heading: string } | { item: number }> = [];
+  filtered.forEach((it, i) => {
+    if (it.section && it.section !== filtered[i - 1]?.section) shown.push({ heading: it.section });
+    shown.push({ item: i });
+  });
+  const selectedAt = Math.max(0, shown.findIndex((row) => 'item' in row && row.item === index));
 
   useInput((input, key) => {
     if (key.escape) return onCancel();
@@ -73,21 +108,25 @@ export function Picker<V>({
   // both ↑ and ↓ indicators) always fits — guarantees ansiLines.length
   // never exceeds inner, so content can't leak past the bordered box.
   const inner = Math.max(MIN_INNER, rows - RESERVE - 2 /* border */);
-  const wanted = Math.min(maxVisible, filtered.length);
+  const wanted = Math.min(maxVisible, shown.length);
+  // A long list gives up rows before its rule and its key hints.
+  const roomy = inner - rowsNeeded(0, shown.length, true, true);
   const layout =
-       fits(rowsNeeded(wanted, filtered.length, true,  true),  inner) ? { spacers: true,  footer: true,  visible: wanted }
-     : fits(rowsNeeded(wanted, filtered.length, false, true),  inner) ? { spacers: false, footer: true,  visible: wanted }
-     : fits(rowsNeeded(wanted, filtered.length, false, false), inner) ? { spacers: false, footer: false, visible: wanted }
+       roomy < wanted && roomy >= ROOMY_ROWS ? { spacers: true, footer: true, visible: roomy }
+     : fits(rowsNeeded(wanted, shown.length, true,  true),  inner) ? { spacers: true,  footer: true,  visible: wanted }
+     : fits(rowsNeeded(wanted, shown.length, false, true),  inner) ? { spacers: false, footer: true,  visible: wanted }
+     : fits(rowsNeeded(wanted, shown.length, false, false), inner) ? { spacers: false, footer: false, visible: wanted }
      : { spacers: false, footer: false, visible: Math.max(2, inner - 1 - 2) };
 
-  const off = Math.max(0, Math.min(index - Math.floor(layout.visible / 2),
-                                   filtered.length - layout.visible));
+  const off = Math.max(0, Math.min(selectedAt - Math.floor(layout.visible / 2),
+                                   shown.length - layout.visible));
   const above = Math.max(0, off);
-  const below = Math.max(0, filtered.length - off - layout.visible);
-  const slice = filtered.slice(off, off + layout.visible);
+  const below = Math.max(0, shown.length - off - layout.visible);
+  const slice = shown.slice(off, off + layout.visible);
 
   const innerWidth = Math.max(12, panelWidth - 4);
-  const labelWidth = Math.max(6, Math.min(28, Math.floor(innerWidth / 3)));
+  const labelWidth = Math.max(6, labelShare
+    ? Math.floor(innerWidth * labelShare) : Math.min(28, Math.floor(innerWidth / 3)));
 
   const cPB = paintBold(colors.primary);
   const cM = paint(colors.muted);
@@ -111,18 +150,27 @@ export function Picker<V>({
   lines.push(`${cPB(titleText)}${' '.repeat(pad)}${cM(indText)}`);
   if (layout.spacers) lines.push(cRule('─'.repeat(innerWidth)));
   if (above > 0) lines.push(`  ${cB('↑')} ${cM(`${above} more`)}`);
-  const descBudget = Math.max(0, innerWidth - 2 - labelWidth - 2);
+  const marked = items.some((it) => it.mark);
+  const lead = marked ? 4 : 2;
+  const descBudget = Math.max(0, innerWidth - lead - labelWidth - 2);
   for (let i = 0; i < slice.length; i++) {
-    const it = slice[i]!;
-    const sel = off + i === index;
+    const row = slice[i]!;
+    if ('heading' in row) {
+      lines.push(cB(fitCells(row.heading, innerWidth)));
+      continue;
+    }
+    const it = filtered[row.item]!;
+    const sel = row.item === index;
+    const glyph = marked ? `${it.mark?.glyph ?? ' '} ` : '';
+    const tone = it.mark ? colors[it.mark.tone] : colors.muted;
     const label = fitCells(it.label, labelWidth);
     const rawDesc = it.description ? fitCells(it.description, descBudget, false) : '';
     const desc = rawDesc ? `  ${rawDesc}` : '';
-    const usedCells = 2 + labelWidth + (rawDesc ? 2 + stringWidth(rawDesc) : 0);
+    const usedCells = lead + labelWidth + (rawDesc ? 2 + stringWidth(rawDesc) : 0);
     const tailPad = Math.max(0, innerWidth - usedCells);
     lines.push(sel
-      ? `${cSelMark('▌ ')}${cSelLabel(label)}${cSelDesc(desc)}${tailPad > 0 ? cSelPad(' '.repeat(tailPad)) : ''}`
-      : `  ${label}${cM(desc)}`);
+      ? `${cSelMark('▌ ')}${glyph ? paintStyle({ color: tone, backgroundColor: selBg, bold: true })(glyph) : ''}${cSelLabel(label)}${cSelDesc(desc)}${tailPad > 0 ? cSelPad(' '.repeat(tailPad)) : ''}`
+      : `  ${glyph ? paint(tone)(glyph) : ''}${label}${cM(desc)}`);
   }
   if (below > 0) lines.push(`  ${cB('↓')} ${cM(`${below} more`)}`);
   if (layout.spacers) lines.push('');

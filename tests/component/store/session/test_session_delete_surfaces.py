@@ -51,7 +51,7 @@ def test_cli_delete_goes_through_a_running_worker(store, worker_running, capsys)
     from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_delete
     calls, _ = worker_running
 
-    assert _cmd_session_delete("beta", as_json=True) == 0
+    assert _cmd_session_delete("beta", yes=True, as_json=True) == 0
 
     assert calls == [("POST", "/api/sessions/delete", {"session_id": "beta"})]
     assert json.loads(capsys.readouterr().out) == {"deleted": True, "session_id": "beta"}
@@ -64,7 +64,7 @@ def test_cli_delete_reports_a_session_the_worker_does_not_know(store, worker_run
     _, replies = worker_running
     replies.append((404, {"error": "unknown session"}))
 
-    assert _cmd_session_delete("nope", as_json=True) != 0
+    assert _cmd_session_delete("nope", yes=True, as_json=True) != 0
     assert "not found" in capsys.readouterr().out
 
 
@@ -73,14 +73,14 @@ def test_cli_delete_reports_a_worker_refusal(store, worker_running, capsys) -> N
     _, replies = worker_running
     replies.append((500, {"error": "disk full"}))
 
-    assert _cmd_session_delete("beta", as_json=True) != 0
+    assert _cmd_session_delete("beta", yes=True, as_json=True) != 0
     assert "disk full" in capsys.readouterr().out
 
 
 def test_cli_delete_without_a_worker_deletes_here(store, capsys) -> None:
     from openprogram.interfaces.cli.commands.conversations.sessions import _cmd_session_delete
 
-    assert _cmd_session_delete("beta") == 0
+    assert _cmd_session_delete("beta", yes=True) == 0
 
     assert "Deleted session beta" in capsys.readouterr().out
     assert [r["id"] for r in store.list_sessions()] == ["alpha"]

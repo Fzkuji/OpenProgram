@@ -79,12 +79,27 @@ class _CallTrees:
 def _sender_exists(db: Any, address: str) -> bool:
     """Whether the session a receipt names exists, so a typed look-alike stays the person's own message."""
     session_id = address.split(":", 1)[0]
+    if not session_id:
+        return False
     if db is None:
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
     try:
-        return db.get_session(session_id) is not None
+        get_meta = getattr(db, "get_session_meta", None)
+        found = get_meta(session_id) if callable(get_meta) else db.get_session(session_id)
+        if found is not None:
+            return True
+        if len(session_id) == 18 and callable(getattr(db, "list_sessions", None)):
+            try:
+                listed = db.list_sessions(limit=10_000, include_archived=True)
+            except TypeError:
+                listed = db.list_sessions()
+            return any(
+                str((row or {}).get("id") or "").startswith(session_id)
+                for row in (listed or ())
+            )
+        return False
     except Exception:  # noqa: BLE001 - an unreadable store names no sender
         return False
 
@@ -92,6 +107,8 @@ def _sender_exists(db: Any, address: str) -> bool:
 def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
     spawned = row.get("spawned_from") or {}
     origin = row.get("origin")
+    if origin == "agent":
+        origin = "agent_delivery"
     drawn = _present({
         "id": row_id, "role": "user", "content": row.get("content") or "",
         "display": "runtime" if row.get("display") == "runtime" else None,
@@ -101,7 +118,11 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
         "startsGoal": True if row.get("starts_goal") is True else None,
         "speaker": read_speaker(row), "steering": row.get("steering") is True,
         "calledBy": _string(row.get("predecessor")), "pastedElements": read_pasted_elements(row),
-        "spawnedFrom": _present({"callerId": spawned["caller_id"], "label": spawned.get("label") or None})
+        "spawnedFrom": _present({
+            "callerId": spawned["caller_id"],
+            "label": spawned.get("label") or None,
+            "sessionId": _string(spawned.get("session_id")) or None,
+        })
         if spawned.get("caller_id") else None,
         "chapterPinnedAt": chapter_pinned_at(row.get("chapter")),
         **_sibling_fields(row),
@@ -219,17 +240,35 @@ def _move_top_level_cards(out: list[dict]) -> None:
         i += 1
 
 
-def _stamp_steering(out: list[dict], raw_by_id: dict[str, dict]) -> None:
+def _is_agent_steering(user: dict | None, raw_user: dict | None, block_text: str, db: Any) -> bool:
+    if user and user.get("origin") == "agent_delivery":
+        return True
+    if raw_user and raw_user.get("origin") in ("agent", "agent_delivery"):
+        return True
+    address = receipt_address(block_text)
+    return bool(address and _sender_exists(db, address))
+
+
+def _stamp_steering(out: list[dict], raw_by_id: dict[str, dict], db: Any = None) -> None:
     """A steer stays its own row; the reply it steered draws it at its boundary."""
     by_id = {row["id"]: row for row in out}
     for reply in out:
         if reply["role"] != "assistant":
             continue
-        marked = {block.get("message_id") for block in reply.get("blocks") or [] if block.get("type") == "steering"}
-        for message_id in marked:
+        marked: set[str] = set()
+        for block in reply.get("blocks") or []:
+            if block.get("type") != "steering":
+                continue
+            message_id = block.get("message_id")
+            if message_id:
+                marked.add(message_id)
             user = by_id.get(message_id) if message_id else None
             if user and user.get("steering"):
                 user["steeringReplyId"] = reply["id"]
+            raw_user = raw_by_id.get(message_id) if message_id else None
+            block_text = str(block.get("text") or (user or {}).get("content") or "")
+            if block.get("origin") in ("agent", "agent_delivery") or _is_agent_steering(user, raw_user, block_text, db):
+                block["origin"] = "agent_delivery"
         legacy: list[dict] = []
         predecessor = raw_by_id.get(reply["id"], {}).get("predecessor")
         visited: set = set()
@@ -240,8 +279,15 @@ def _stamp_steering(out: list[dict], raw_by_id: dict[str, dict]) -> None:
                 break
             user["steeringReplyId"] = reply["id"]
             if user["id"] not in marked:
-                legacy.insert(0, _present({"type": "steering", "message_id": user["id"], "text": user["content"],
-                                           "timestamp": user.get("timestamp")}))
+                raw_user = raw_by_id.get(user["id"])
+                block_text = str(user.get("content") or "")
+                legacy.insert(0, _present({
+                    "type": "steering",
+                    "message_id": user["id"],
+                    "text": user["content"],
+                    "timestamp": user.get("timestamp"),
+                    "origin": "agent_delivery" if _is_agent_steering(user, raw_user, block_text, db) else None,
+                }))
             predecessor = user.get("calledBy")
         if legacy:
             held = reply.get("blocks") or ([{"index": 0, "type": "text", "text": reply["content"]}] if reply["content"] else [])
@@ -383,7 +429,7 @@ def project_rows(
             continue
         out.append(_system_row(row, row_id, timestamp))
     _move_top_level_cards(out)
-    _stamp_steering(out, raw_by_id)
+    _stamp_steering(out, raw_by_id, db)
     _stamp_continuations(out)
     by_id = {row["id"]: row for row in out}
     for row in out:

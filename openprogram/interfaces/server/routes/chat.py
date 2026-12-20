@@ -381,6 +381,26 @@ def register(app):
         }, default=str))
         return JSONResponse(content={"session_id": session_id, "archived": archived})
 
+    @app.get("/api/sessions/overview")
+    async def get_sessions_overview(request: Request, group: str = "computer", show: str = "all",
+                                    limit: int = 5, known: str = ""):
+        """Conversations by computer and project with their state (``openprogram sessions overview``)."""
+        from openprogram.interfaces.server.rbac import authorize_route_actor
+        from openprogram.interfaces.server.server_runtime.sessions_overview import sessions_overview
+        from openprogram.runtime.conversation.overview import GROUPS, SHOWS
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+        actor, _, err_code = authorize_route_actor(request, "chat:read")
+        # It lists every conversation, so it is the owner's alone.
+        if not err_code and (actor or {}).get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+            err_code = 403
+        if err_code:
+            return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        if group not in GROUPS or show not in SHOWS or limit < 0:
+            return JSONResponse(content={"error": "unknown group, show or limit"}, status_code=400)
+        return JSONResponse(content=await asyncio.to_thread(
+            sessions_overview, group=group, show=show, limit=limit, known=known))
+
     @app.post("/api/sessions/archive")
     async def post_session_archive(request: Request, body: dict = None):
         """Hide a session from the default list. Reversible, deletes nothing."""

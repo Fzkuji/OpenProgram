@@ -146,21 +146,25 @@ def stream_bedrock(
             or "us-east-1"
         )
 
-        # boto3 retry config: "standard" mode retries throttling /
-        # 5xx with exponential backoff; default retries=3. Match
-        # other providers' stream retry budget; override via
-        # ``OPENPROGRAM_BEDROCK_MAX_RETRIES``.
-        boto_config = _build_boto_retry_config()
-
         cache_retention = _resolve_cache_retention(opts.get("cache_retention"))
         try:
             try:
                 from ...shared.bedrock_auth import key_of
                 from .managed_client import bedrock_client
-                # a Bedrock API key the credential layer handed over wins over
-                # the access key (the sentinel is the access key's)
-                client = bedrock_client("bedrock-runtime", region_name=region, config=boto_config,
-                                        profile=opts.get("profile") or "", key=key_of(opts.get("api_key")))
+
+                # Build/reuse the cached boto3 client off the event loop so
+                # botocore service-model loading and AWS profile reads never block.
+                def _acquire_bedrock_client() -> Any:
+                    boto_config = _build_boto_retry_config()
+                    return bedrock_client(
+                        "bedrock-runtime",
+                        region_name=region,
+                        config=boto_config,
+                        profile=opts.get("profile") or "",
+                        key=key_of(opts.get("api_key")),
+                    )
+
+                client = await asyncio.to_thread(_acquire_bedrock_client)
             except ImportError as exc:
                 raise ImportError("The optional Bedrock provider is unavailable in this runtime.") from exc
             messages = _convert_messages_bedrock(context, model, cache_retention)
@@ -409,10 +413,15 @@ def _release(stream: Any) -> None:
 def _build_boto_retry_config():
     from botocore.config import Config as _BotoConfig
 
-    boto_max_retries = int(os.environ.get("OPENPROGRAM_BEDROCK_MAX_RETRIES", "3"))
+    # Disable SDK-internal retries by default (total_max_attempts=1) so
+    # credential_failover and Resend see each failure once without multiplying
+    # backoff delays; still overridable via OPENPROGRAM_BEDROCK_MAX_RETRIES.
+    boto_max_retries = max(0, int(os.environ.get("OPENPROGRAM_BEDROCK_MAX_RETRIES", "0")))
     from ...streaming.budget import provider_retry_attempts
 
-    boto_total_attempts = provider_retry_attempts(boto_max_retries + 1)
+    boto_total_attempts = (
+        1 if boto_max_retries == 0 else provider_retry_attempts(boto_max_retries + 1)
+    )
     return _BotoConfig(
         retries={"total_max_attempts": boto_total_attempts, "mode": "standard"},
     )

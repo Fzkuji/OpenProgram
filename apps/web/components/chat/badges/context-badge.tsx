@@ -94,10 +94,14 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
     Boolean(sid && isCompacting(s.runningTasks[sid])),
   );
 
+  // The messages bring the whole snapshot with them. Asked for beside them
+  // it holds the conversation on its computer, and they wait for it.
+  const reading = useSessionStore((s) => Boolean(sid && s.transcriptReadStatus?.[sid] === "loading"));
+
   // Paint from the ring the moment this session is focused. GET /context
   // only fills category detail, and never blocks the click.
   useEffect(() => {
-    if (!sid) return;
+    if (!sid || reading) return;
     const fromStats = statsSnapshot(sessionUsage, sessionWindow);
     if (!readContextBreakdownCache(sid, headId ?? null) && fromStats) {
       writeContextBreakdownCache(sid, headId ?? null, fromStats);
@@ -108,7 +112,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
         || readContextBreakdownCache(sid, headId ?? null)?.tools == null) {
       warmContextBreakdown(sid, headId ?? null, { focus: true });
     }
-  }, [sid, headId, sessionUsage, sessionWindow]);
+  }, [sid, headId, sessionUsage, sessionWindow, reading]);
 
   // The shared Popover owns placement (above the ring, right edges aligned,
   // lifted 9px: the row's 10px band gap minus the 1px ring, so it sits on

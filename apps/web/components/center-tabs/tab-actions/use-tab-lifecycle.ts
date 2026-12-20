@@ -46,7 +46,7 @@ import { selectTabsReadyForHumanClose } from "@/lib/browser/control/browser-cont
 import { documentControllers } from "@/lib/files/document/document-controller";
 import { applicationRequest } from "@/lib/net/applications";
 import { showToast } from "@/lib/format-utils/toast";
-import { toggleActivityView } from "@/lib/prefs/recents-view";
+import { toggleUnread } from "@/lib/prefs/recents-view";
 
 export function isChatRoute(pathname: string) {
   return pathname === "/chat" || pathname.startsWith("/s/");
@@ -545,7 +545,7 @@ export function useTabLifecycle({
         return;
       }
       if (shortcut.action === "toggle-activity") {
-        toggleActivityView();
+        toggleUnread();
         return;
       }
       const id = tabForShortcut(useCenterTabs.getState(), shortcut);

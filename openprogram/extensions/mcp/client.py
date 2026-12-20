@@ -54,7 +54,6 @@ from .config import (
     AUTH_OAUTH,
     HTTP,
     LOCAL,
-    SANDBOX_AUTO,
     SANDBOX_OFF,
     SANDBOX_REQUIRED,
     SSE,
@@ -459,7 +458,14 @@ class MCPClient:
                 f"server did not become ready within "
                 f"{self.config.timeout_seconds}s"
             )
+            self.error_kind = self.error_kind or "fatal"
             self._shutdown.set()
+            task = self._supervisor_task
+            self._supervisor_task = None
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await asyncio.wait_for(task, timeout=2.0)
             self._announce()
             return
 
@@ -470,11 +476,17 @@ class MCPClient:
     async def stop(self) -> None:
         """Trigger shutdown and wait for the supervisor to clean up."""
         self._shutdown.set()
-        if self._supervisor_task is not None:
+        task = self._supervisor_task
+        if task is not None:
             try:
-                await asyncio.wait_for(self._supervisor_task, timeout=5)
+                await asyncio.wait_for(task, timeout=5)
             except (asyncio.TimeoutError, asyncio.CancelledError):
-                self._supervisor_task.cancel()
+                task.cancel()
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await asyncio.wait_for(task, timeout=2.0)
+            finally:
+                if self._supervisor_task is task:
+                    self._supervisor_task = None
 
     # -- resources / prompts (MCP protocol primitives besides tools) --
 
@@ -488,8 +500,11 @@ class MCPClient:
         if self._session is None:
             raise self._connection_failure()
         try:
-            result = await self._session.list_resources()
-        except Exception:  # noqa: BLE001 — servers without capability raise
+            result = await asyncio.wait_for(
+                self._session.list_resources(),
+                timeout=self.config.timeout_seconds,
+            )
+        except Exception:  # noqa: BLE001 — servers without capability or timed out
             return []
         # A tool's view (``ui://``, MCP Apps) is for the chat to show, not
         # for the model to list; reading one by URI still works (Claude Code
@@ -558,7 +573,10 @@ class MCPClient:
         if self._session is None:
             raise self._connection_failure()
         try:
-            result = await self._session.list_prompts()
+            result = await asyncio.wait_for(
+                self._session.list_prompts(),
+                timeout=self.config.timeout_seconds,
+            )
         except Exception:  # noqa: BLE001
             return []
         return [p.model_dump(mode="json", exclude_none=True)
@@ -980,7 +998,7 @@ class MCPClient:
         from openprogram.host.sandbox.network_policy import parse_domains
         from openprogram.host.sandbox.network_runner import DomainProxy
 
-        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else (self.config.sandbox or SANDBOX_AUTO)
+        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else self.config.sandbox
         proxy: DomainProxy | None = None
         proxy_port: int | None = None
         proxy_url: str | None = None
@@ -1103,7 +1121,7 @@ class MCPClient:
 
         cmd = self.config.command
         self._require_executable(cmd)
-        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else (self.config.sandbox or SANDBOX_AUTO)
+        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else self.config.sandbox
         if eff_mode == SANDBOX_OFF and not self.config.network_domains:
             params = self._unsandboxed_local_parameters(sandbox)
             _log.info(
@@ -1380,6 +1398,12 @@ class MCPClient:
             self.error = None
             self.error_kind = None
             self._last_error = None
+            if self._tools_changed_callbacks:
+                await self._dispatch_callbacks(
+                    self._tools_changed_callbacks,
+                    list(self.tools),
+                    "tools_changed",
+                )
             self._ready.set()
             self._announce()
             # Hold the session open until either shutdown

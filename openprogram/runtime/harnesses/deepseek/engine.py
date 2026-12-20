@@ -419,10 +419,13 @@ class DshTurn:
 
             def prompt() -> None:
                 try:
+                    prompt_blocks = self._prompt(server, note)
+                    if self.cancel_event.is_set():
+                        return
                     self.prompt_sent.set()
                     outcome["answer"] = server.request("session/prompt", {
                         "sessionId": self.session_id,
-                        "prompt": self._prompt(server, note),
+                        "prompt": prompt_blocks,
                     }, timeout=PROMPT_TIMEOUT_SECONDS)
                 except AppServerError as exc:
                     outcome["error"] = exc
@@ -471,9 +474,15 @@ class DshTurn:
                 self.acp.pool().discard(self.pool_key, server)
             else:
                 self.acp.pool().release(self.pool_key, server)
-            if finished:
+            accepted = bool(
+                self.message_ids
+                or self.blocks
+                or self.tool_calls
+                or (self.holds_sent_prompt and self.prompt_sent.is_set())
+            )
+            if finished and (not self.cancel_event.is_set() or accepted):
                 self._remember_seen()
-            elif self.message_ids or (self.holds_sent_prompt and self.prompt_sent.is_set()):
+            elif not finished and (self.message_ids or (self.holds_sent_prompt and self.prompt_sent.is_set())):
                 # What it wrote is the session's, though the turn failed: the session holds the
                 # person's message, so the next turn hands over only what comes after it.
                 self._remember_seen(seen=False, holds=getattr(self.req, "user_msg_id", None))

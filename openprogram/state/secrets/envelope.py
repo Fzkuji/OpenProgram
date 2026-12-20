@@ -7,13 +7,14 @@ installation gets authenticated confidentiality with zero hard dependency.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
 import logging
 import os
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, restrict_to_user, sync_directory
 from pathlib import Path
 import re
 import secrets
@@ -103,7 +104,8 @@ def _atomic_private_write_text(path: Path, text: str, *, encoding: str = "utf-8"
             handle.flush()
             os.fsync(handle.fileno())
         replace_file(tmp, path)
-        os.chmod(path, 0o600)
+        restrict_to_user(path)
+        sync_directory(path.parent)
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
@@ -1005,6 +1007,35 @@ class BYOKKeyManager:
         self._lock = threading.Lock()
         self._registry_path = self._state_dir / "identity" / "byok_keys.json"
 
+    @contextlib.contextmanager
+    def _registry_lock(self, *, create: bool = True, timeout: float = 10.0):
+        from openprogram.host._platform import locking
+
+        with self._lock:
+            if not create and not self._registry_path.exists():
+                yield
+                return
+            self._registry_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            lock_path = self._registry_path.with_suffix(self._registry_path.suffix + ".lock")
+            descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                deadline = time.monotonic() + max(0.0, timeout)
+                while True:
+                    try:
+                        locking.flock(descriptor, locking.LOCK_EX | locking.LOCK_NB)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise OSError(f"could not lock {lock_path}") from None
+                        time.sleep(0.01)
+                restrict_to_user(lock_path)
+                try:
+                    yield
+                finally:
+                    locking.flock(descriptor, locking.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
     def _load_locked(self) -> dict[str, dict[str, Any]]:
         if not self._registry_path.is_file():
             return {}
@@ -1035,7 +1066,7 @@ class BYOKKeyManager:
         if not clean_org or not clean_key:
             raise ValueError("org_id and kms_key_id are required")
         now = time.time()
-        with self._lock:
+        with self._registry_lock():
             reg = self._load_locked()
             existing = reg.get(clean_org)
             version = int(existing.get("key_version", 0)) + 1 if isinstance(existing, dict) else 1
@@ -1059,7 +1090,7 @@ class BYOKKeyManager:
             return dict(entry)
 
     def get_org_key(self, org_id: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._registry_lock(create=False):
             entry = self._load_locked().get(org_id.strip())
             return dict(entry) if isinstance(entry, dict) else None
 
@@ -1071,7 +1102,7 @@ class BYOKKeyManager:
     ) -> dict[str, Any]:
         """Advance the organization's BYOK key version (optionally switching KMS key ID)."""
         clean_org = org_id.strip()
-        with self._lock:
+        with self._registry_lock():
             reg = self._load_locked()
             existing = reg.get(clean_org)
             if not isinstance(existing, dict):

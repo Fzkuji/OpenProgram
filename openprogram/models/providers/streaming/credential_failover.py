@@ -324,30 +324,75 @@ def _notice(attempt: int, reason: str, text: str, delay_ms: int = 0, credential:
                       credential=credential)
 
 
+def _choose_with_import_revival(
+    provider: str,
+    model_id: str = "",
+    *,
+    session_id: str = "",
+    exclude: frozenset = frozenset(),
+    effort: str = "",
+) -> Credential:
+    """Choose a credential, reviving externally renewed ``import`` files once on exhaustion."""
+    try:
+        return choose(
+            provider,
+            model_id,
+            session_id=session_id,
+            exclude=exclude,
+            effort=effort,
+        )
+    except NoUsableCredential:
+        pool = get_store().get(provider)
+        has_stale_import = any(
+            c.enabled and c.kind == "import" and c.status == "needs_login" and c.id not in exclude
+            for c in pool.credentials
+        )
+        if not has_stale_import:
+            raise
+        from openprogram.models.auth.credential_provider import get_provider_config
+
+        cfg = get_provider_config(provider)
+        if cfg.reread_login is not None:
+            with contextlib.suppress(Exception):
+                cfg.reread_login()
+        return choose(
+            provider,
+            model_id,
+            session_id=session_id,
+            exclude=exclude,
+            effort=effort,
+        )
+
+
 def with_credential(model: Any, opts: Any,
                     attempt: Callable[[Any], AsyncIterator[Any]]) -> AsyncIterator[Any]:
     """Send one request through the provider's credentials (module docstring).
 
     ``attempt(opts)`` starts the adapter with ``opts.api_key`` and
     ``opts.credential`` (a ``selection.Lease``) set to the chosen credential.
-    The first credential is chosen before this returns, so a provider with
-    nothing usable fails here, before any request; making it ready to send
-    (a refresh may wait on another process's lock and go over the network)
-    happens off the event loop once the caller iterates. A provider with no credential at all (a local server, a cloud
-    credential chain) is passed through unchanged."""
+    All disk, SQLite, file-lock, and refresh operations run off the event loop
+    once the caller iterates. A provider with no credential at all (a local
+    server, a cloud credential chain) is passed through unchanged."""
+    if getattr(opts, "credential", None) is not None:
+        return attempt(opts)
+
     provider = canonical_provider(getattr(model, "provider", "") or "")
     model_id = getattr(model, "id", "") or ""
-    if getattr(opts, "credential", None) is None:
+
+    async def _dispatch() -> AsyncIterator[Any]:
         from openprogram.models.auth.tenant_resolver import TenantByokPolicyError, resolve_tenant_pool
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
         from openprogram.models.providers.usage_port import call_context
+        from ..streams.event_stream import close_stream
 
         ctx = call_context()
         org_id = getattr(ctx, "org_id", None) if ctx is not None else None
         ws_id = (getattr(ctx, "workspace_id", None) or getattr(ctx, "tenant_id", None)) if ctx is not None else None
         if org_id or ws_id:
             try:
-                deps, byok_only = resolve_tenant_pool(provider, org_id=org_id, workspace_id=ws_id)
+                deps, byok_only = await asyncio.to_thread(
+                    resolve_tenant_pool, provider, org_id=org_id, workspace_id=ws_id
+                )
             except TenantByokPolicyError as err:
                 raise LLMError(
                     message=str(err),
@@ -357,7 +402,7 @@ def with_credential(model: Any, opts: Any,
                     model=model_id,
                 ) from err
             if deps or byok_only:
-                return _TenantPoolRun(
+                tenant_events = _TenantPoolRun(
                     provider,
                     model,
                     model_id,
@@ -367,11 +412,29 @@ def with_credential(model: Any, opts: Any,
                     workspace_id=ws_id,
                     byok_only=byok_only,
                 ).events()
-    store = get_store()
-    if getattr(opts, "credential", None) is not None or not store.get(provider).credentials:
-        return attempt(opts)
-    run = _Run(provider, model, model_id, opts, attempt)
-    return run.events()
+                tenant_exhausted = False
+                try:
+                    async for ev in tenant_events:
+                        yield ev
+                    tenant_exhausted = True
+                finally:
+                    if not tenant_exhausted:
+                        await close_stream(tenant_events)
+                return
+
+        run = _Run(provider, model, model_id, opts, attempt, defer_init=True)
+        has_pool_creds = await asyncio.to_thread(run._init_sync)
+        target_events = run.events() if has_pool_creds else attempt(opts)
+        target_exhausted = False
+        try:
+            async for ev in target_events:
+                yield ev
+            target_exhausted = True
+        finally:
+            if not target_exhausted:
+                await close_stream(target_events)
+
+    return _dispatch()
 
 
 def ensure_not_blocked_by_byok_only(model: Any, opts: Any) -> None:
@@ -487,21 +550,23 @@ class _TenantPoolRun:
                 ) from err
 
             if resolved is None:
-                if not self.byok_only and not self.started and get_store().get(self.provider).credentials:
-                    from ..streams.event_stream import close_stream
+                if not self.byok_only and not self.started:
+                    fallback_run = _Run(
+                        self.provider, self.model, self.model_id, self.opts, self.attempt, defer_init=True
+                    )
+                    if await asyncio.to_thread(fallback_run._init_sync):
+                        from ..streams.event_stream import close_stream
 
-                    run_events = _Run(
-                        self.provider, self.model, self.model_id, self.opts, self.attempt
-                    ).events()
-                    run_exhausted = False
-                    try:
-                        async for event in run_events:
-                            yield event
-                        run_exhausted = True
-                    finally:
-                        if not run_exhausted:
-                            await close_stream(run_events)
-                    return
+                        run_events = fallback_run.events()
+                        run_exhausted = False
+                        try:
+                            async for event in run_events:
+                                yield event
+                            run_exhausted = True
+                        finally:
+                            if not run_exhausted:
+                                await close_stream(run_events)
+                        return
                 if last_error_event is not None and last_exc is None:
                     yield last_error_event
                     return
@@ -570,7 +635,7 @@ class _TenantPoolRun:
                     },
                 )
 
-            sent_lease = lease(cred)
+            sent_lease = await asyncio.to_thread(lease, cred)
             eff_opts = self.opts.model_copy(
                 update={"api_key": sent_lease.auth_value, "credential": sent_lease}
             )
@@ -650,18 +715,24 @@ class _TenantPoolRun:
 class _Run:
     """One request through a provider's credentials."""
 
-    def __init__(self, provider: str, model: Any, model_id: str, opts: Any, attempt) -> None:
+    def __init__(
+        self,
+        provider: str,
+        model: Any,
+        model_id: str,
+        opts: Any,
+        attempt,
+        *,
+        defer_init: bool = False,
+    ) -> None:
         self.provider = provider
         self.model = model
         self.model_id = model_id
         self.opts = opts
         self.attempt = attempt
-        self.session = conversation_of(getattr(opts, "session_id", None))
-        # A request moved here along its keys uses those keys and no other.
-        only = getattr(opts, "only_credentials", None)
-        self.outside: frozenset = frozenset(
-            c.id for c in get_store().get(provider).credentials if c.id not in only) if only else frozenset()
-        self.tried: set[str] = set(self.outside)
+        self.session = ""
+        self.outside: frozenset = frozenset()
+        self.tried: set[str] = set()
         # the reasoning level asked for, and the refusal of it a sign-in
         # sent last (held_accounts: no fault of the request)
         reasoning = getattr(opts, "reasoning", None)
@@ -670,28 +741,62 @@ class _Run:
         self.notices = 0
         self.waited = False
         self.started = False
-        # Chosen now, so a provider with nothing usable fails before the
-        # caller iterates; preparing it and a short wait are left to ``events``.
         self.pending: Optional[NoUsableCredential] = None
         self.first: Optional[Credential] = None
         self.cred = self.lease = self.inner = None
+        self._initialized = False
+        if not defer_init:
+            self._init_sync()
+
+    def _init_sync(self) -> bool:
+        """Select the initial credential off the event loop; return False when pool is empty."""
+        if self._initialized:
+            return True
+        pool = get_store().get(self.provider)
+        if not pool.credentials:
+            return False
+        self.session = conversation_of(getattr(self.opts, "session_id", None))
+        # A request moved here along its keys uses those keys and no other.
+        only = getattr(self.opts, "only_credentials", None)
+        self.outside = (
+            frozenset(c.id for c in pool.credentials if c.id not in only)
+            if only
+            else frozenset()
+        )
+        self.tried = set(self.outside)
+        self._initialized = True
         try:
-            self.first = choose(provider, model_id, session_id=self.session, exclude=self.outside,
-                                effort=self.effort)
+            self.first = _choose_with_import_revival(
+                self.provider,
+                self.model_id,
+                session_id=self.session,
+                exclude=self.outside,
+                effort=self.effort,
+            )
         except NoUsableCredential as none:
             if none.wait_ms is None or none.wait_ms > WAIT_FOR_RECOVERY_MS:
-                raise _llm_error(provider, model, none) from none
+                raise _llm_error(self.provider, self.model, none) from none
             self.pending = none
+        return True
 
     def _choose(self, first: Optional[Credential] = None) -> Credential:
         """The next credential, ready to send (``first`` when given, already
         chosen). One whose sign-in cannot be refreshed now is marked (when
         the refusal says so) and passed over."""
         from openprogram.models.auth.credential_provider import get_credential_provider
-        from openprogram.models.auth.types import AuthError
+        from openprogram.models.auth.types import (
+            AuthError,
+            AuthNeedsReauthError,
+            AuthReadOnlyError,
+        )
         while True:
-            cred = first or choose(self.provider, self.model_id, session_id=self.session,
-                                   exclude=frozenset(self.tried), effort=self.effort)
+            cred = first or _choose_with_import_revival(
+                self.provider,
+                self.model_id,
+                session_id=self.session,
+                exclude=frozenset(self.tried),
+                effort=self.effort,
+            )
             first = None
             if self.effort_refusal is not None and not _takes(self.provider, cred, self.model_id, self.effort):
                 # none left that may take the level: the caller is told so,
@@ -700,12 +805,17 @@ class _Run:
             try:
                 return get_credential_provider().prepare(cred)
             except AuthError as err:
-                if type(err).__name__ in ("AuthNeedsReauthError", "AuthReadOnlyError"):
+                if isinstance(err, (AuthNeedsReauthError, AuthReadOnlyError)):
                     mark(self.provider, cred.id, "needs_login", message=str(err))
                 self.tried.add(cred.id)
 
     def _start(self, cred: Credential):
         sent = lease(cred)
+        opts = self.opts.model_copy(update={"api_key": sent.auth_value, "credential": sent})
+        return sent, self.attempt(opts)
+
+    async def _start_async(self, cred: Credential):
+        sent = await asyncio.to_thread(lease, cred)
         opts = self.opts.model_copy(update={"api_key": sent.auth_value, "credential": sent})
         return sent, self.attempt(opts)
 
@@ -773,9 +883,11 @@ class _Run:
             else:
                 yield item
         self.cred = chosen
-        self.lease, self.inner = self._start(chosen)
+        self.lease, self.inner = await self._start_async(chosen)
 
     async def events(self):
+        if not self._initialized:
+            await asyncio.to_thread(self._init_sync)
         if self.pending is not None:
             none, self.pending = self.pending, None
             async for event in self._wait_for(none):
@@ -843,13 +955,17 @@ class _Run:
                     if expired() or (left is not None and left <= wait_s):
                         raise
                     await _sleep_unless_aborted(wait_s, lambda: _cancelled(self.opts))
-                    self.lease, self.inner = self._start(cred)
+                    self.lease, self.inner = await self._start_async(cred)
                 elif action == "refreshed":
                     refresh_used = True
                     from openprogram.models.auth.credential_provider import get_credential_provider
-                    fresh = get_store().find(self.provider, cred.id) or cred
-                    self.cred = await asyncio.to_thread(get_credential_provider().prepare, fresh)
-                    self.lease, self.inner = self._start(self.cred)
+
+                    def _prepare_refreshed(current_cred: Credential) -> Credential:
+                        fresh_row = get_store().find(self.provider, current_cred.id) or current_cred
+                        return get_credential_provider().prepare(fresh_row)
+
+                    self.cred = await asyncio.to_thread(_prepare_refreshed, cred)
+                    self.lease, self.inner = await self._start_async(self.cred)
                 elif action == "server":
                     if governed or server_tries >= SERVER_RETRIES:
                         raise
@@ -861,7 +977,7 @@ class _Run:
                     if expired() or (left is not None and left <= wait_s):
                         raise
                     await _sleep_unless_aborted(wait_s, lambda: _cancelled(self.opts))
-                    self.lease, self.inner = self._start(cred)
+                    self.lease, self.inner = await self._start_async(cred)
                 else:  # next
                     rate_retry_used = refresh_used = False
                     server_tries = 0
@@ -925,7 +1041,17 @@ class _Run:
                  code="quota", message=outcome.text)
             return "next"
         if outcome.kind == "auth":
-            if cred.kind in ("oauth", "device_code") and not cred.read_only and not refresh_used:
+            if provider == "github-copilot" and not refresh_used:
+                try:
+                    from openprogram.models.providers.adapters.github_copilot.auth_adapter import (
+                        refresh_session_token,
+                    )
+                    refreshed = refresh_session_token(cred)
+                    if refreshed.payload.auth_value and refreshed.payload.auth_value != cred.payload.auth_value:
+                        return "refreshed"
+                except Exception:
+                    _log.info("%s: session token refresh after a refusal failed", provider, exc_info=True)
+            elif cred.kind in ("oauth", "device_code") and not cred.read_only and not refresh_used:
                 try:
                     from openprogram.models.auth.credential_provider import get_credential_provider
                     refreshed = get_credential_provider().force_refresh_sync(cred)
@@ -933,6 +1059,16 @@ class _Run:
                         return "refreshed"
                 except Exception:
                     _log.info("%s: refresh after a refusal failed", provider, exc_info=True)
+            elif cred.kind == "import" and provider == "gemini-subscription" and not refresh_used:
+                try:
+                    from openprogram.models.providers.adapters.google_gemini_cli.auth_adapter import (
+                        refresh_delegated_login,
+                    )
+                    refreshed = refresh_delegated_login(cred)
+                    if refreshed.payload.auth_value and refreshed.payload.auth_value != cred.payload.auth_value:
+                        return "refreshed"
+                except Exception:
+                    _log.info("%s: delegated refresh after a refusal failed", provider, exc_info=True)
             status = "invalid_key" if cred.kind in ("api_key", "credential_process") else "needs_login"
             mark(provider, cred.id, status, code=status, message=outcome.text)
             return "next"

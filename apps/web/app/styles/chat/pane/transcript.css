@@ -92,25 +92,40 @@
 /* 会话切换：数据未到时的骨架占位（claude.ai 式）——右上一个用户气泡
    占位块 + 若干渐短灰条脉冲；capture 到达后 #chatMessages 整体淡入
    （.session-enter 由 MessageList 加、220ms 后移除）。 */
-.transcript-skeleton {
+.transcript-skeleton { padding: 24px 0; }
+.transcript-skeleton .skeleton-blocks {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 24px 0;
+}
+/* 正在读什么、列表里已有的最后一句：读得快就不出现，免得闪一下。 */
+.transcript-on-its-way {
+  margin-bottom: 24px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  animation: session-fade-in 180ms ease-out 200ms backwards;
+}
+.transcript-on-its-way > span { display: flex; align-items: center; gap: 8px; }
+.transcript-on-its-way > p {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .transcript-skeleton .skeleton-bubble {
   align-self: flex-end;
   width: 42%;
   height: 40px;
   border-radius: var(--radius-xl);
-  background: var(--bg-tertiary);
+  background: var(--bg-selected);
   animation: skeleton-pulse 1.4s ease-in-out infinite;
   margin-bottom: 10px;
 }
 .transcript-skeleton .skeleton-bar {
   height: 14px;
   border-radius: var(--radius-sm);
-  background: var(--bg-tertiary);
+  background: var(--bg-selected);
   animation: skeleton-pulse 1.4s ease-in-out infinite;
 }
 @keyframes skeleton-pulse {

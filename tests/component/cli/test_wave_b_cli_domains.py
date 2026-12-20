@@ -161,7 +161,7 @@ def test_cli_sessions_crud_settings_and_branches(monkeypatch, tmp_path: Path, ca
     code, out, _ = _run_cli(["sessions", "move", sid, proj.id, "--json"], capsys)
     assert code == 0 and json.loads(out)["moved"] is True
 
-    code, out, _ = _run_cli(["sessions", "delete", sid, "--json"], capsys)
+    code, out, _ = _run_cli(["sessions", "delete", sid, "--yes", "--json"], capsys)
     assert code == 0 and json.loads(out)["deleted"] is True
 
 

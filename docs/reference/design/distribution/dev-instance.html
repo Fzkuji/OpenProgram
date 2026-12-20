@@ -34,6 +34,16 @@
 <li>Install or restart only the <code translate="no">dev</code> worker as a login service (launchd or systemd; a plain stop and start elsewhere). Wait up to 300 seconds for <code translate="no">/healthz</code>, then record the commit in <code translate="no">runtime/source-revision</code>.</li>
 <li>macOS: run <code translate="no">scripts/local-instances/install-dev-app.sh</code>.</li>
 </ol>
+<p>Each check can be off on one machine. <code translate="no">openprogram dev checks</code> lists them; <code translate="no">openprogram dev checks performance off</code> switches one for every later deploy, whoever starts it.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Check</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">performance</code></th><td>The scenarios and the bundle budget</td></tr>
+<tr><th scope="row"><code translate="no">docs</code></th><td>The docs findings; they never stop a deploy</td></tr>
+<tr><th scope="row"><code translate="no">uncommitted</code></th><td>The refusal in step 1; matters only when the script is run in a checkout</td></tr>
+</tbody>
+</table>
+<p>The deploy log names each one that is off. The choice is kept in <code translate="no">~/.openprogram-dev/deploy-checks</code>; releases do not read it.</p>
 
 <details>
 <summary>The development App</summary>

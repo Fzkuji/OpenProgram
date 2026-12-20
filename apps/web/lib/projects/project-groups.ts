@@ -111,13 +111,33 @@ export function moveProject(order: readonly string[], source: string, target: st
   return next;
 }
 
+const PROJECT_REGISTRY_ID_RE =
+  /^(?:default|proj_[0-9a-z_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+export function isProjectRegistryId(value: string): boolean {
+  return PROJECT_REGISTRY_ID_RE.test(value.trim());
+}
+
 /** Whether a session is in the project `selection` names. Registry ids keep
  *  a filter stable after renames; an older preference holds the name. */
 export function inProject(
   projects: readonly ProjectGroupSource[], owners: ReadonlyMap<string, string>, selection: string,
-): (item: { id: string; project?: string }) => boolean {
+): (item: { id: string; project?: string | null }) => boolean {
+  if (!selection || selection === "all") return () => true;
+  // Before the project registry hydrates (empty `projects`), never compare
+  // display names (`item.project`) against an unhydrated project ID/UUID and
+  // silently blank out 100% of active conversations.
+  if (projects.length === 0) {
+    return () => true;
+  }
   const project = projects.find(p => p.id === selection) ?? projects.find(p => p.name === selection);
-  if (!project) return item => item.project === selection;
+  if (!project) {
+    // If a stored registry ID/UUID points to a project deleted from the
+    // registry, fall back cleanly instead of comparing `item.project` (human
+    // display name) against the UUID and hiding every conversation.
+    if (isProjectRegistryId(selection)) return () => true;
+    return item => item.project === selection;
+  }
   const fallback = projects.find(p => p.is_default)?.id;
   return item => (owners.get(item.id) ?? fallback) === project.id;
 }

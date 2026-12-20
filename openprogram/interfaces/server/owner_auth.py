@@ -84,6 +84,7 @@ _PUBLIC_STATIC_FILES = frozenset(
 )
 _PUBLIC_STATIC_PREFIXES = (
     "/_next/",
+    "/audio/",
     "/html/",
     "/icons/",
     "/images/",

@@ -61,6 +61,7 @@ def start_owner_turn(
     unattended: bool = False,
     on_event: Callable[[dict], None] | None = None,
     attachments: list[dict[str, Any]] | None = None,
+    notify_on_pause: bool = False,
 ) -> str:
     """Admit the turn now and run it in the background; return its execution id.
 
@@ -120,6 +121,8 @@ def start_owner_turn(
     usage_ctx_snapshot = snapshot()
 
     def activate():
+        from openprogram.runtime.conversation.turn_endings import has_ended
+
         result = None
         usage_token = apply_snapshot(usage_ctx_snapshot)
         try:
@@ -132,7 +135,15 @@ def start_owner_turn(
             reset_snapshot(usage_token)
             run_slot.finish(session_id, msg_id, execution_id=admission.execution_id)
         if on_done is not None:
-            on_done(result)
+            execution = None
+            store = getattr(adapter, "store", None)
+            if store is not None:
+                try:
+                    execution = store.get_execution(admission.execution_id)
+                except Exception:
+                    execution = None
+            if notify_on_pause or has_ended(result, execution):
+                on_done(result)
     try:
         thread = threading.Thread(target=activate, name=name, daemon=True)
         if not run_slot.activate(session_id, msg_id, execution_id=admission.execution_id,

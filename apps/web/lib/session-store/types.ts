@@ -180,6 +180,8 @@ export interface NoticeItem {
   kind: "report" | "reply" | "idle" | "stalled";
   name: string;
   failed: boolean;
+  status?: string;
+  reason?: string;
   address: string;
   /** The line that starts this agent's part of the notice text. */
   line: string;
@@ -295,7 +297,7 @@ export interface ChatMsg {
    *  back at the main-lane turn (LLM reply) that called task() to
    *  create it. Frontend renders a "Spawned from" card at the top
    *  of the sub branch so the user can switch back. */
-  spawnedFrom?: { callerId: string; label?: string };
+  spawnedFrom?: { callerId: string; label?: string; sessionId?: string };
   timestamp?: number;
   /** When a reply ended, in seconds, however it ended. `timestamp` is when
    *  the row was made, which for a reply is its start. */
@@ -519,6 +521,7 @@ export interface ConvSummary {
   origin?: string | null;
   peer_display?: string;
   channel?: string;
+  /** Remote machine identifier hosting this conversation; omitted for local chats. */
   machine_id?: string;
   /** The outside agent it runs in now (`codex`) and that agent's model. */
   harness?: string;
@@ -529,7 +532,8 @@ export interface ConvSummary {
   pinned?: boolean;
   archived?: boolean;
   group?: string;
-  status?: string;
+  /** Sidebar lifecycle status (`needs_input`, `done`, `failed`, `running`, `idle`). */
+  status?: "needs_input" | "done" | "failed" | "running" | "idle" | (string & {});
   unread?: boolean;
   project?: string;
   workspace_alignment?: {

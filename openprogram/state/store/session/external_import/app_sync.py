@@ -424,22 +424,140 @@ def _link_existing(store, session_id: str, item: Item, row: dict, entry: dict) -
         _write_records(store, session_id, item.id, None, tip, provider=provider)
 
 
+def _turn_own_key(turn: Any) -> Optional[str]:
+    key = getattr(turn, "turn_id", None) or getattr(turn, "key", None)
+    return str(key) if key else None
+
+
+def _own_turns(store, session_id: str, item: Item, row: Optional[dict] = None) -> set[str]:
+    """External turn keys created by OpenProgram's own engine turns on ``session_id``."""
+    provider = _provider(item)
+    if not provider:
+        return set()
+    meta = row if row is not None else (_session_meta(store, session_id) or {})
+    records = thread_records(meta, item.id, provider=provider)
+    return {str(t) for r in records for t in (r.get("own_turns") or []) if t}
+
+
 def _common_written(store, session_id: str, item: Item, session: ExternalSession,
                     last: int) -> tuple[Optional[int], int, bool]:
     """Deepest stored user node whose turn is still in ``session.turns``, and whether any later
-    stored turns were rewound (as opposed to skipped Claude interruption notes)."""
+    stored turns were rewound (as opposed to skipped Claude interruption notes or OpenProgram's
+    own native turns)."""
     prefix = node_prefix(item.agent, item.id)
+    own = _own_turns(store, session_id, item)
     index_of = {turn.fingerprint(): k for k, turn in enumerate(session.turns)}
     rewound = False
+    missing_slots = 0
     for node in range(last, -1, -1):
         found = store.get_messages_by_id(session_id, [user_id(prefix, node)])
-        written = found[0] if found else {}
+        if not found:
+            # OpenProgram stores its own harness turns under native message IDs
+            # rather than ``user_id(prefix, node)``.
+            missing_slots += 1
+            continue
+        written = found[0]
         index = index_of.get(written.get("import_fingerprint"))
         if index is not None:
-            return node, index, rewound
+            found_idx = index
+            if own:
+                while (
+                    found_idx + 1 < len(session.turns)
+                    and (_turn_own_key(session.turns[found_idx + 1]) in own)
+                ):
+                    found_idx += 1
+            if (found_idx - index) < missing_slots:
+                rewound = True
+            return node, found_idx, rewound
         if not str(written.get("content") or "").startswith(claude_code.INTERRUPTED):
             rewound = True
-    return None, -1, True
+    found_idx = -1
+    if own:
+        while (
+            found_idx + 1 < len(session.turns)
+            and (_turn_own_key(session.turns[found_idx + 1]) in own)
+        ):
+            found_idx += 1
+    if (found_idx + 1) < missing_slots:
+        rewound = True
+    return None, found_idx, (True if found_idx < 0 else rewound)
+
+
+def _resolve_rewind_branch_after(
+    store,
+    session_id: str,
+    item: Item,
+    session: ExternalSession,
+    common_node: Optional[int],
+    found: int,
+    last: int,
+    tip: Optional[str],
+) -> str:
+    """Resolve the stored node immediately preceding an external rewind.
+
+    Accounts for OpenProgram's own native turns that sit after ``common_node``
+    and remain present in ``session.turns[:found + 1]``.
+    """
+    prefix = node_prefix(item.agent, item.id)
+    index_of = {turn.fingerprint(): k for k, turn in enumerate(session.turns)}
+    anchor_reply: Optional[str] = None
+    common_turn_idx = -1
+    if common_node is not None:
+        anchor_candidate = reply_id(prefix, common_node)
+        if store.message_exists(session_id, anchor_candidate):
+            anchor_reply = anchor_candidate
+        common_rows = store.get_messages_by_id(session_id, [user_id(prefix, common_node)])
+        if common_rows:
+            matched = index_of.get(common_rows[0].get("import_fingerprint"))
+            if matched is not None:
+                common_turn_idx = matched
+
+    surviving_own = max(0, found - common_turn_idx)
+    if surviving_own == 0:
+        return anchor_reply if anchor_reply is not None else "ROOT"
+
+    # Walk forward on the stored branch from ``anchor_reply`` across
+    # ``surviving_own`` non-import turns to locate the exact native reply node.
+    row = _session_meta(store, session_id) or {}
+    branch_tip = tip or row.get("head_id")
+    if branch_tip and callable(getattr(store, "get_branch", None)):
+        branch = store.get_branch(session_id, branch_tip) or []
+        start_pos = 0
+        if anchor_reply is not None:
+            anchor_idx = next((i for i, m in enumerate(branch) if m.get("id") == anchor_reply), -1)
+            start_pos = anchor_idx + 1 if anchor_idx >= 0 else len(branch)
+        own_seen = 0
+        last_own_node = anchor_reply
+        i = start_pos
+        while i < len(branch) and own_seen < surviving_own:
+            msg = branch[i]
+            if msg.get("role") == "user" and msg.get("source") != "import":
+                own_seen += 1
+                last_own_node = msg.get("id")
+                if i + 1 < len(branch) and branch[i + 1].get("role") == "assistant":
+                    last_own_node = branch[i + 1].get("id")
+                    i += 2
+                    continue
+            i += 1
+        if own_seen == surviving_own and last_own_node:
+            return str(last_own_node)
+
+    # Fallback: use the predecessor of the earliest rewound external user node.
+    earliest_pred: Optional[str] = None
+    for node in range(last, (common_node if common_node is not None else -1), -1):
+        rows = store.get_messages_by_id(session_id, [user_id(prefix, node)])
+        if not rows:
+            continue
+        written = rows[0]
+        if index_of.get(written.get("import_fingerprint")) is None and not str(
+            written.get("content") or ""
+        ).startswith(claude_code.INTERRUPTED):
+            pred = written.get("predecessor")
+            if isinstance(pred, str) and pred:
+                earliest_pred = pred
+    if earliest_pred:
+        return earliest_pred
+    return anchor_reply if anchor_reply is not None else "ROOT"
 
 
 from .engine_turns import Busy as _Busy  # noqa: E402 - an engine turn started after the reading
@@ -472,12 +590,15 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
                 offset += 1
             done = found + 1
             rerun = False
-            if common_node is not None and store.message_exists(session_id, reply_id(prefix, common_node)):
-                branch_after = reply_id(prefix, common_node)
-            elif common_node is None:
-                branch_after = "ROOT"
+            row_for_tip = _session_meta(store, session_id) or {}
+            prov_for_tip = _provider(item)
+            recs_for_tip = thread_records(row_for_tip, item.id, provider=prov_for_tip) if prov_for_tip else []
+            cur_tip = _tip(recs_for_tip, entry.get("last_node_id"))
+            branch_after = _resolve_rewind_branch_after(
+                store, session_id, item, session, common_node, found, last, cur_tip
+            )
         else:
-            if common_node is None:
+            if common_node is None and found < 0:
                 return -1
             # New turns are numbered after every node written, the notes' too. The last turn
             # written may still have been running then, unless it was a note skipped here.
@@ -494,7 +615,7 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     provider = _provider(item)
     records = thread_records(row, item.id, provider=provider) if provider else []
     tip = _tip(records, tip)
-    own = {t for r in records for t in (r.get("own_turns") or [])}
+    own = _own_turns(store, session_id, item, row=row)
     # After what the conversation shows now: when it went on here, the app's new turns
     # follow that; when another branch is shown, they follow the thread's own.
     after, on_head = _after(store, session_id, row, tip)
@@ -503,7 +624,8 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
 
     def engine_ran(turn) -> bool:
         nonlocal shown
-        if own and turn.turn_id in own:
+        turn_key = _turn_own_key(turn)
+        if own and turn_key and turn_key in own:
             return True
         if not records or turn.blocks or turn.turn_id:
             return False

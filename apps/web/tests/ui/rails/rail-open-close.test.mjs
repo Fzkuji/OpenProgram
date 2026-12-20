@@ -41,13 +41,15 @@ const sidebarStubs = {
   '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr; export const translateText=(en)=>en; export const getLocale=()=>"en";',
   '../animated-icons': 'import React,{forwardRef} from "react"; const Icon=forwardRef(({className},ref)=>React.createElement("i",{className})); export const PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon,PlusIcon=Icon,SearchIcon=Icon;',
   '@/lib/command-palette': 'export const openCommandPalette=()=>{};',
-  '@/lib/keybindings/use-keybindings': 'export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
+  '@/lib/keybindings/use-keybindings': 'export const useShortcut=()=>{}; export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
   'framer-motion': 'import React,{forwardRef} from "react"; export const motion={div:forwardRef(({layoutScroll,...props},ref)=>React.createElement("div",{...props,ref}))};',
   '../user-menu-footer': 'import React from "react"; export const UserMenuFooter=()=>React.createElement("div",{className:"user-menu-footer"});',
   './sessions/sessions-list': 'import React from "react"; export const SessionsList=()=>React.createElement("output",{"data-sessions":""});',
   './sessions/favorites-list': 'export const FavoritesList=()=>null;',
   './sessions/section-header': 'export const SectionHeader=()=>null;',
-  './sidebar-primary-nav': 'import React from "react"; export const SidebarPrimaryNav=()=>React.createElement("nav",{"data-links":""});',
+  './sidebar-primary-nav': 'import React from "react"; export const NAV_LINKS=5; export const SidebarPrimaryNav=()=>React.createElement("nav",{"data-links":""});',
+  './rail-summary': 'export const RailSummary=()=>null;',
+  './sessions/session-detail': 'export const SessionDetail=()=>null;',
   './use-window-globals': 'const g={availableFunctions:[{name:"f"}],programsMeta:{favorites:["f"]}}; export const useWindowGlobals=()=>g;',
   '@/lib/runtime-bridge/state': 'export const runtimeState={};',
   '@/lib/tabs/navigation/open-session': 'export const openNewChat=()=>"draft";',
@@ -261,14 +263,14 @@ test('the left sidebar keeps every element through a close, its settle, an open 
   const all = () => snapshot(shell());
   try {
     const open = all();
-    const parts = ['#convSection', '#favSection', '.rail-wordmark', '[data-sessions]', '[data-links]', '.rail-header', '#navNewChat .sidebar-nav-label', '.rail-toggle-close', '.rail-toggle-open'];
+    const parts = ['#convSection', '.rail-wordmark', '[data-sessions]', '[data-links]', '.rail-header', '#navNewChat .sidebar-nav-label', '.rail-toggle-close', '.rail-toggle-open'];
     for (const part of parts) assert.ok(shell().querySelector(part), part);
     await click(toggle);
     assert.equal(shell().style.width, '62px');
     assert.equal(shell().classList.contains('collapsed'), true, 'the collapsed look comes with the click, so the fades start there');
     assert.equal(toggle.getAttribute('aria-label'), 'Show sidebar');
     sameNodes(open, shell(), 'closing');
-    const openOnly = ['#convSection', '#favSection', '.rail-wordmark'];
+    const openOnly = ['#convSection', '.rail-wordmark'];
     for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('data-rail-hidden'), false, `${part} is drawn while the close moves`);
     for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('aria-hidden'), false, `${part}: data-rail-hidden alone takes it out of reach`);
     await timeout(SETTLE_MS);
@@ -357,32 +359,20 @@ test('a scrolled list brings the links back on the close and resets its scroll o
   const scroller = view.host.querySelector('.rail-scroll');
   const links = scroller.firstElementChild;
   assert.ok(links.querySelector('[data-links]'));
-  const calls = [];
-  let animation;
-  links.animate = (keyframes, options) => {
-    animation = { playbackRate: 1, reversed: 0, cancelled: 0, reverse() { this.reversed += 1; this.playbackRate *= -1; }, cancel() { this.cancelled += 1; } };
-    calls.push({ keyframes, options });
-    return animation;
-  };
-  // Scrolled by 400px; the links (bottom 150px) are 250px above the top.
   scroller.scrollTop = 400;
-  scroller.getBoundingClientRect = () => ({ top: 100, bottom: 700 });
-  links.getBoundingClientRect = () => ({ top: -310, bottom: -150 });
   try {
     await click(toggle);
-    assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0].keyframes, [{ transform: 'translateY(250px)' }, { transform: 'translateY(400px)' }]);
-    assert.equal(calls[0].options.duration, 200);
-    assert.equal(calls[0].options.easing, 'cubic-bezier(0.4, 0, 0.2, 1)');
     assert.equal(scroller.scrollTop, 400, 'the scroll stays while the list fades');
+    assert.equal(links.style.transform, 'translateY(400px)', 'they stand at the top from the click; moves.tsx takes them there');
+    assert.equal(links.hasAttribute('data-returning'), true, 'over the list, on a ground of their own');
     await click(toggle);
-    assert.equal(animation.reversed, 1, 'reopening mid-close plays the slide back');
+    assert.equal(links.style.transform, '', 'reopening mid-close sends them back up with the list');
+    assert.equal(links.hasAttribute('data-returning'), false);
     await click(toggle);
-    assert.equal(animation.reversed, 2, 'closing again plays it forward');
-    assert.equal(calls.length, 1, 'one animation for the whole back and forth');
     await timeout(SETTLE_MS);
-    assert.equal(animation.cancelled, 1, 'the slide is dropped at the settle');
-    assert.equal(scroller.scrollTop, 0, 'in the same frame as the scroll goes back');
+    assert.equal(scroller.scrollTop, 0);
+    assert.equal(links.style.transform, '', 'the shift goes in the same frame as the scroll goes back');
+    assert.equal(links.hasAttribute('data-returning'), false);
   } finally { await view.done(); }
 });
 

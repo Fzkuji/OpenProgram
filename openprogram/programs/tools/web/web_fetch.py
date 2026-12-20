@@ -281,6 +281,7 @@ def _decode_body(body: bytes, content_type: str) -> str:
 
 
 def _truncate(text: str, max_chars: int) -> str:
+    max_chars = max(1, int(max_chars))
     if len(text) <= max_chars:
         return text
     head = text[:max_chars]
@@ -300,7 +301,8 @@ def execute(
     if url is None:
         url = read_string_param(kw, "url", "Url", "URL")
     fmt = read_string_param(kw, "format", default=format) or format
-    max_chars = read_int_param(kw, "max_chars", "maxChars", default=max_chars or DEFAULT_MAX_CHARS)
+    default_max = DEFAULT_MAX_CHARS if max_chars is None else max_chars
+    max_chars = max(1, read_int_param(kw, "max_chars", "maxChars", default=default_max) or DEFAULT_MAX_CHARS)
     timeout_val = float(
         read_int_param(kw, "timeout", "Timeout") or (timeout if timeout is not None else DEFAULT_TIMEOUT)
     )

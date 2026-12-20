@@ -53,13 +53,46 @@ def pending_due(root: Path) -> float | None:
         return None
 
 
+def _checkpoint_all_roots() -> float | None:
+    """Commit due manual-edit checkpoints across personal and project memory roots."""
+    from . import store
+
+    candidates: list[Path] = [Path(store.root())]
+    try:
+        from .project_layer import project_roots
+
+        candidates.extend(project_roots())
+    except Exception:
+        logging.getLogger(__name__).debug("Project memory roots unavailable", exc_info=True)
+
+    seen: set[Path] = set()
+    earliest_due: float | None = None
+    for raw_root in candidates:
+        root = Path(raw_root)
+        try:
+            key = root.resolve()
+        except OSError:
+            key = root
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            checkpoint(root)
+            root_due = pending_due(root)
+            if root_due is not None and (earliest_due is None or root_due < earliest_due):
+                earliest_due = root_due
+        except Exception:
+            logging.getLogger(__name__).exception("Memory checkpoint failed for %s", root)
+    return earliest_due
+
+
 async def run_checkpoints(stop: asyncio.Event) -> None:
     """The server owns and joins this task; pending deadlines survive restarts.
 
     It sleeps until the pending checkpoint is due; a manual edit that makes
     one pending wakes it (``TOPIC``)."""
     from openprogram.host._platform import changes
-    from . import is_enabled, store
+    from . import is_enabled
 
     loop = asyncio.get_running_loop()
     wake = asyncio.Event()
@@ -77,9 +110,7 @@ async def run_checkpoints(stop: asyncio.Event) -> None:
             due = None
             try:
                 if is_enabled():
-                    root = store.root()
-                    await asyncio.to_thread(checkpoint, root)
-                    due = await asyncio.to_thread(pending_due, root)
+                    due = await asyncio.to_thread(_checkpoint_all_roots)
             except Exception:
                 logging.getLogger(__name__).exception("Memory checkpoint failed")
             timeout = RESYNC_SECONDS if due is None else min(RESYNC_SECONDS, max(0.0, due - time.time()) + 0.5)

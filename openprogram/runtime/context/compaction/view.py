@@ -78,6 +78,28 @@ class CompactionView:
                    for i in self.rendered_ids)
 
 
+#: Rows from which a view's token counts are made on several threads.
+COUNT_TOGETHER_FROM = 64
+COUNT_THREADS = 4
+
+
+def _count_each(rendered_rows: list[list]) -> list[int]:
+    """Each row's tokens, in order.
+
+    The tokenizer works without the interpreter lock, so a long
+    conversation's rows are counted on :data:`COUNT_THREADS` threads: the
+    first count after a start encodes every message (14 million tokens took
+    4 s of a 6.5 s count on one thread). Later counts read the remembered
+    numbers either way.
+    """
+    if len(rendered_rows) < COUNT_TOGETHER_FROM:
+        return [estimate_history_tokens(rendered) for rendered in rendered_rows]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=COUNT_THREADS, thread_name_prefix="openprogram-token-count") as pool:
+        return list(pool.map(estimate_history_tokens, rendered_rows))
+
+
 def load_compaction_view(db, session_id: str, head_id: str | None = None,
                          *, audience: str = 'own_prompt',
                          reasoning_for=None, frozen: bool = True) -> CompactionView:
@@ -116,13 +138,16 @@ def load_compaction_view(db, session_id: str, head_id: str | None = None,
             owner = node.caller if node else ''
         if owner in groups:
             groups[owner].append(nid)
-    enriched = []
-    for row in history:
-        rendered = render_dag_messages(graph, groups[row['id']], audience=audience,
-                                       reasoning_for=reasoning_for, latest_media=media,
-                                       _result_text_cache=result_text_cache)
-        enriched.append({**row, 'content': _text(rendered),
-                         '_context_tokens': estimate_history_tokens(rendered)})
+    rendered_rows = [
+        render_dag_messages(graph, groups[row['id']], audience=audience,
+                            reasoning_for=reasoning_for, latest_media=media,
+                            _result_text_cache=result_text_cache)
+        for row in history
+    ]
+    enriched = [
+        {**row, 'content': _text(rendered), '_context_tokens': tokens}
+        for row, rendered, tokens in zip(history, rendered_rows, _count_each(rendered_rows))
+    ]
     return CompactionView(
         graph, head_id, enriched, messages, ids,
         audience=audience, reasoning_for=reasoning_for,

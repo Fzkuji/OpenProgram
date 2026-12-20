@@ -1066,3 +1066,26 @@ def test_only_a_run_that_ends_with_its_answer_is_named_on_the_tab(
     finally:
         reset_turn_request(token)
     assert opened_store.tabs_opened_in("exec_7") == ({("main", "n")} if named else set())
+
+
+def test_app_may_come_back_is_false_without_registered_desktop_link(monkeypatch):
+    from openprogram.host.resources import desktop_link
+    from openprogram.programs.applications.browser import app_endpoint
+
+    raw_driver = tabs.Driver()
+    try:
+        monkeypatch.delenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", raising=False)
+        monkeypatch.setattr(app_endpoint, "desktop_app_ws_url", lambda timeout=0.6: "ws://127.0.0.1:9223/devtools/browser/1")
+        monkeypatch.setattr(desktop_link, "current", lambda: None)
+        assert raw_driver._app_may_come_back() is False
+
+        # When a worker server registers a desktop link, a running App can reconnect.
+        monkeypatch.setattr(desktop_link, "current", lambda: object())
+        assert raw_driver._app_may_come_back() is True
+
+        # Agentic subprocesses forward through the parent bridge and still wait for reconnect.
+        monkeypatch.setattr(desktop_link, "current", lambda: None)
+        monkeypatch.setenv("OPENPROGRAM_IN_AGENTIC_SUBPROCESS", "1")
+        assert raw_driver._app_may_come_back() is True
+    finally:
+        raw_driver._owner.shutdown()

@@ -259,29 +259,40 @@ export function recentConversations(table: ConversationTable): readonly ConvSumm
   return recent.sync(table).groups.get("active")?.rows ?? EMPTY;
 }
 
+/** Waiting for the user, or failed and not looked at since. */
+export function needsAttention(row: ConvSummary): boolean {
+  return !row.archived && (row.status === "needs_input" || (row.status === "failed" && !!row.unread));
+}
+
 /** What the whole list adds up to. Every field keeps its identity until it changes. */
 export interface ConversationTotals {
   count: number;
   archived: number;
   /** Conversations (not archived) that wait for the user. */
   needsInput: number;
+  /** Conversations that wait for the user, or failed and were not looked at since. */
+  attention: ReadonlySet<string>;
   /** Conversations (not archived) with a result nobody has read. */
   unread: ReadonlySet<string>;
   /** The names of the user's own groups, sorted. */
   groups: readonly string[];
+  /** The computers that have conversations (not archived), by id; one that names none is on this computer. */
+  machines: ReadonlySet<string>;
 }
 
 const totals = new class {
   private table: ConversationTable | null = null;
   private seen = 0;
   private named = new Map<string, number>();
-  value: ConversationTotals = { count: 0, archived: 0, needsInput: 0, unread: new Set(), groups: [] };
+  private hosted = new Map<string, number>();
+  value: ConversationTotals = { count: 0, archived: 0, needsInput: 0, attention: new Set(), unread: new Set(), groups: [], machines: new Set() };
 
   sync(table: ConversationTable): ConversationTotals {
     let changes = table === this.table ? conversationChanges(table, this.seen) : null;
     if (!changes) {
       this.named.clear();
-      this.value = { count: 0, archived: 0, needsInput: 0, unread: new Set(), groups: [] };
+      this.hosted.clear();
+      this.value = { count: 0, archived: 0, needsInput: 0, attention: new Set(), unread: new Set(), groups: [], machines: new Set() };
       changes = Object.entries(table).map(([id, after]) => ({ id, after }));
     }
     this.table = table;
@@ -289,17 +300,36 @@ const totals = new class {
     if (!changes.length) return this.value;
     const next = { ...this.value };
     let unread: Set<string> | null = null;
+    let attention: Set<string> | null = null;
     let named = false;
+    let moved = false;
     for (const { id, before, after } of changes) {
       next.count += Number(!!after) - Number(!!before);
       next.archived += Number(!!after?.archived) - Number(!!before?.archived);
       const waits = (row?: ConvSummary) => Number(!!row && !row.archived && row.status === "needs_input");
       next.needsInput += waits(after) - waits(before);
+      const needs = !!after && needsAttention(after);
+      if (needs !== (attention ?? next.attention).has(id)) {
+        attention ??= new Set(next.attention);
+        if (needs) attention.add(id);
+        else attention.delete(id);
+      }
       const isUnread = !!after && !!after.unread && !after.archived;
       if (isUnread !== (unread ?? next.unread).has(id)) {
         unread ??= new Set(next.unread);
         if (isUnread) unread.add(id);
         else unread.delete(id);
+      }
+      const host = (row?: ConvSummary) => (row && !row.archived ? row.machine_id || "local" : "");
+      const [from, to] = [host(before), host(after)];
+      if (from !== to) {
+        const left = (this.hosted.get(from) ?? 0) - 1;
+        if (from && left > 0) this.hosted.set(from, left);
+        else if (from) moved = this.hosted.delete(from) || moved;
+        if (to) {
+          moved ||= !this.hosted.has(to);
+          this.hosted.set(to, (this.hosted.get(to) ?? 0) + 1);
+        }
       }
       if ((before?.group || "") !== (after?.group || "")) {
         named = true;
@@ -311,7 +341,9 @@ const totals = new class {
         if (after?.group) this.named.set(after.group, (this.named.get(after.group) ?? 0) + 1);
       }
     }
+    if (moved) next.machines = new Set(this.hosted.keys());
     if (unread) next.unread = unread;
+    if (attention) next.attention = attention;
     if (named) {
       const groups = [...this.named.keys()].sort((a, b) => a.localeCompare(b));
       if (groups.length !== next.groups.length || groups.some((name, index) => name !== next.groups[index])) next.groups = groups;

@@ -224,7 +224,7 @@ describe('handleDomainSlash', () => {
     expect(sent).toContainEqual({ action: 'set_sandbox', session_id: 'local_s1', sandbox_enabled: true });
 
     expect(handleDomainSlash('/machines', ctx)).toBe(true);
-    emit({ type: 'machines', data: { machines: [{ id: 'gpu-1', name: 'GPU Box', enabled: true, kind: 'ssh' }] } });
+    emit({ type: 'machines', data: { items: [{ id: 'gpu-1', name: 'GPU Box', enabled: true, kind: 'ssh' }] } });
     expect(system.join('\n')).toContain('gpu-1');
 
     expect(handleDomainSlash('/delete', ctx)).toBe(true);

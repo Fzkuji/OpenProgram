@@ -161,6 +161,12 @@ _execution_policy_override: contextvars.ContextVar[
 
 # --- availability ----------------------------------------------------------
 
+def _windows_native_job_sandbox_enabled() -> bool:
+    return os.environ.get("OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def unavailable_reason() -> str | None:
     """Why the sandbox cannot run here, or None when it can."""
     from openprogram.host.sandbox import native_isolation
@@ -182,9 +188,7 @@ def unavailable_reason() -> str | None:
     if sys.platform == "win32":
         if platform_environment.windows_wsl_sandbox_reason() is None:
             return None
-        if os.environ.get("OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX", "").strip().lower() in {
-            "1", "true", "yes", "on",
-        } and native_isolation.windows_native_unavailable_reason() is None:
+        if _windows_native_job_sandbox_enabled() and native_isolation.windows_native_unavailable_reason() is None:
             return None
         reason = platform_environment.windows_wsl_sandbox_reason()
         return (
@@ -212,9 +216,7 @@ def active_backend_name() -> str:
     if sys.platform == "win32":
         if platform_environment.windows_wsl_sandbox_reason() is None:
             return "wsl-bwrap"
-        if os.environ.get("OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX", "").strip().lower() in {
-            "1", "true", "yes", "on",
-        } and native_isolation.windows_native_unavailable_reason() is None:
+        if _windows_native_job_sandbox_enabled() and native_isolation.windows_native_unavailable_reason() is None:
             return "windows-job-object"
         return "none"
     return "none"
@@ -288,7 +290,7 @@ def _config_section() -> dict:
 
 
 def _config_mode_on(sb: dict) -> bool:
-    mode = str(sb.get("mode") or MODE_AUTO).strip().lower()
+    mode = str(sb.get("mode") or MODE_OFF).strip().lower()
     if mode == MODE_AUTO:
         return unavailable_reason() is None
     return mode == MODE_WORKSPACE_WRITE
@@ -834,10 +836,16 @@ def host_service_denial_text() -> str:
 
 def validate_write_path(path, *, cwd: str | None = None) -> str | None:
     """Return a sandbox-policy violation for a direct file write, if any."""
-    target = os.path.realpath(os.path.expanduser(os.fspath(path)))
+    raw_abs = os.path.abspath(os.path.expanduser(os.fspath(path)))
+    target = os.path.realpath(raw_abs)
     policy = resolve_policy()
     if policy is None:
         return None
+    for candidate in (target, raw_abs):
+        if read_is_denied(candidate, policy):
+            hits = _matching_patterns(candidate, policy.deny_read)
+            rule = max(hits, key=_pattern_specificity) if hits else None
+            return named_denial_text(candidate, rule)
     if cwd is None:
         try:
             from openprogram.state.worktree.context import current_worktree_path
@@ -1079,6 +1087,19 @@ def wrap_command(command: str, cwd: str,
     if sys.platform == "win32":
         if platform_environment.windows_wsl_sandbox_reason() is None:
             return (_wsl_bwrap_args(command, cwd, policy), False)
+        from openprogram.host.sandbox import native_isolation
+
+        if _windows_native_job_sandbox_enabled():
+            win_reason = native_isolation.windows_native_unavailable_reason()
+            if win_reason is None:
+                payload = dict(
+                    command=command,
+                    cwd=cwd,
+                    policy=policy_to_dict(policy),
+                    read_only_roots=list(read_only_roots),
+                )
+                return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.native_isolation", json.dumps(payload)], False)
+            raise SandboxUnavailable(f"Windows native Job Object sandbox unavailable ({win_reason})")
         raise SandboxUnavailable(
             f"Sandbox requires WSL2 + bubblewrap on Windows ({platform_environment.windows_wsl_sandbox_reason()})"
         )

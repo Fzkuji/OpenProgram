@@ -5,12 +5,12 @@ import time
 from typing import Any
 
 from ..cross_platform import keys as keymap
-from ..cross_platform.base import (CUE_LEAD_SECONDS, HOVER_SECONDS, MAX_TEXT_CHARS, BadArgument, ComputerUseError,
+from ..cross_platform.base import (HOVER_SECONDS, MAX_TEXT_CHARS, BadArgument, ComputerUseError,
     NotDispatched, Report, check_cancelled as _check_cancelled, click_args, click_words as _click_words, find_text,
     scroll_args, seconds_arg as _seconds)
 from .skylight import SUBTYPE_TOUCH
 from ..cross_platform.tree import role_name
-from .frameworks import _NOT_TEXT_ROLES, _ROW_DEPTH, _TEXT_ROLES, _unlocked
+from .frameworks import _NOT_TEXT_ROLES, _ROW_DEPTH, _TEXT_ROLES, UNANSWERED_ACT_MAX, _unlocked
 from .clipboard import utf16_len
 from . import frameworks
 
@@ -22,6 +22,7 @@ class Actions:
     # it only to resolve an element (otherwise they act on the focus).
     STATELESS = frozenset({"menu", "show_window", "wait", "open_file"})
     AT_FOCUS = frozenset({"copy", "press_key", "type_text", "paste"})
+    POINTER_ACTIONS = frozenset({"click", "drag", "hover", "scroll"})
 
     def act(self, session: str, action: str, args: dict[str, Any]) -> str:
         """Run one action and return a short description of what happened."""
@@ -36,7 +37,7 @@ class Actions:
             self._state_for(session, args.get("app") or "", app)
         if action != "wait":
             # A step sent to a busy app would run whenever it comes back, on whatever it shows then.
-            self._await_answer(app)
+            self._await_answer(app, seconds=UNANSWERED_ACT_MAX)
         with self._lock:
             if stateless:
                 return handler(app, int(app.processIdentifier()), self._states.get(
@@ -45,17 +46,21 @@ class Actions:
             # The window may have moved since it was read; points follow it.
             self._follow_window(state)
             self._control(session, state.pid, str(app.localizedName() or ""), None, state.window_id)
-            self._cue(app, state, action, args)
+            if action in self.POINTER_ACTIONS:
+                self._cue(app, state, action, args)
             return handler(app, int(app.processIdentifier()), state, args)
 
     def _cue(self, app, state, action: str, args: dict[str, Any]) -> None:
-        """Show the user where this step lands: the App draws its agent cursor there."""
+        """Show the user where this step lands: the App draws its agent cursor there. The step does not wait
+        for the cursor to arrive."""
+        if action not in self.POINTER_ACTIONS:
+            return
         try:
             # A window on another Space or in the Dock is not where the point is.
             if state.window_id and state.window_id not in self._onscreen_ids(int(app.processIdentifier())):
                 return
             if args.get("element") is not None:
-                point = self._center(self._element(state, args["element"]))
+                point = self._reachable_center(state, self._element(state, args["element"]))
             elif args.get("x") is not None and args.get("y") is not None:
                 point = self._point(state, args.get("x"), args.get("y"))
             else:
@@ -65,8 +70,6 @@ class Actions:
         except Exception:
             # The cue is a courtesy; a step never fails because of it.
             return
-        # Let the cursor arrive before the step acts.
-        time.sleep(CUE_LEAD_SECONDS)
 
     def _do_click(self, app, pid, state, args) -> str:
         button, count = click_args(args)
@@ -83,7 +86,11 @@ class Actions:
             simple = count == 1 and not flags and not hold
             if simple and button == "left":
                 row = self._row_of(element, node)
-                for action in ("AXPress", "AXConfirm", "AXPick"):
+                # On text fields (e.g. Finder list-view filename cells), AXConfirm means
+                # commit/Return rather than mouse click and can silently no-op without
+                # selecting or focusing the element.
+                press_actions = ("AXPress", "AXPick") if node.role in _TEXT_ROLES else ("AXPress", "AXConfirm", "AXPick")
+                for action in press_actions:
                     if action in actions and self._perform(element, action) == 0:
                         return f"pressed {node.body()}"
                     # Outlook's message cells answer a press with an error and select the row all the same.
@@ -177,11 +184,13 @@ class Actions:
             node = self._node_at(state, index)
             action = {"up": "AXScrollUpByPage", "down": "AXScrollDownByPage",
                       "left": "AXScrollLeftByPage", "right": "AXScrollRightByPage"}[direction]
+            # Coarse integer AXScroll*ByPage jumps a full page even for pages=0.25.
+            use_page_action = pages >= 0.75
             target = element
             for _ in range(12):
                 if target is None:
                     break
-                if action in self._actions(target):
+                if use_page_action and action in self._actions(target):
                     for _ in range(max(1, int(round(pages)))):
                         self._perform(target, action)
                         time.sleep(0.05)
@@ -207,14 +216,18 @@ class Actions:
         except keymap.KeyNameError as exc:
             raise BadArgument(str(exc)) from exc
         if args.get("element") is not None:
-            self._focus(self._element(state, args["element"]))
-        if chord.text:
-            self._refuse_secure_input()
+            element = self._element(state, args["element"])
+            self._refuse_secure(self._node_at(state, args["element"]))
+            self._focus_key_window(pid, state)
+            self._focus(element)
+        self._refuse_secure(None, self._focused_element(pid))
+        self._refuse_secure_input()
         if not self._keys_reach(pid, state):
             raise ComputerUseError(
                 "The window is on another Space, where macOS does not deliver keys to it. Use element actions "
                 "(click, set_value, menu) instead; type_text and paste still insert text into a focused field.")
         self._refuse_file_panel(app, pid)
+        self._focus_key_window(pid, state)
         self._post_chord(pid, chord, _seconds(args.get("seconds")))
         return f"pressed {args.get('key')}"
 
@@ -232,6 +245,7 @@ class Actions:
                 raise NotDispatched(
                     f"element {args['element']} is a {role_name(node.role)}, not a text field: typed text "
                     "would land in whatever field has focus. Click it, use set_value, or pick the text field.")
+            self._focus_key_window(pid, state)
             self._focus(element)
         self._refuse_secure(None, self._focused_element(pid))
         self._refuse_secure_input()
@@ -244,6 +258,7 @@ class Actions:
             return (f"inserted {len(text)} character(s) at the focused field (the window is on another Space, "
                     f"where keys do not arrive{newline_note})")
         self._refuse_file_panel(app, pid)
+        self._focus_key_window(pid, state)
         self._post_text(pid, text)
         return f"typed {len(text)} character(s)"
 

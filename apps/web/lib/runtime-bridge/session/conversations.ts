@@ -3,7 +3,7 @@ import { branchSettingsPatch } from "@/lib/session-store/branch-settings";
 import { translateText } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onChanged } from "@/lib/net/ws/changes";
-import { sendRuntimeCommand } from "./session-load";
+import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { registerSessionHistory } from "@/lib/chat/history/session-history";
 import { seedWholeRead } from "./session-history-loader";
 import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
@@ -21,7 +21,7 @@ import {
   draftChannelChoiceHost,
   switchDraftChannelChoice,
 } from "../actions/draft-channel-choice";
-import { runtimeState, getSocket, type TreeEntry } from "../state";
+import { runtimeState, getSocket, type TreeEntry } from "@/lib/runtime-bridge/state";
 import { updateSessionGoal } from "../actions/goal-state";
 import { useTaskStore } from "@/lib/chat/transcript/task-blocks";
 import { setWelcomeVisible } from "../helpers";
@@ -43,6 +43,7 @@ import {
 } from "../dag";
 import { rowsOfTurns } from "@/lib/chat/transcript/turn-rows";
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
+import { isReadAhead } from "./read-ahead";
 import { showNewChatRoute } from "@/lib/tabs/navigation/route";
 import { useSessionStore } from "@/lib/session-store";
 import {
@@ -50,7 +51,9 @@ import {
   writeContextBreakdownCache,
 } from "@/lib/chat/context-breakdown-cache";
 import { pushBranchInfo } from "@/lib/tabs/top-bar-sync";
-import { isDraftSession } from "@/lib/tabs/center-tabs-store";
+import { findCenterTabGroup } from "@/lib/tabs/center-tab-groups";
+import { isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { navigate } from "@/lib/nav/navigate";
 import { showToast } from "@/lib/format-utils/toast";
 
 interface LegacyConv {
@@ -382,6 +385,8 @@ export function onBranchesListMessage(payload: BranchesListPayload): void {
     } else {
       repaintBranchTags();
     }
+  } else if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("peer-branches-updated", { detail: { sessionId: sid } }));
   }
 }
 
@@ -432,6 +437,121 @@ export async function checkoutBranch(sessionId: string, headMsgId: string): Prom
   } finally {
     answeredCheckouts.delete(key);
   }
+}
+
+export interface OpenSessionAtBranchOptions {
+  split?: boolean;
+  /** Optional caller session id (e.g. from a split pane or panel scope). */
+  currentSessionId?: string | null;
+}
+
+function openSessionInSplitView(targetSessionId: string, currentSessionId: string | null): boolean {
+  let state = useCenterTabs.getState();
+  if (!state.tabs.length && currentSessionId) {
+    const curTitle =
+      useSessionStore.getState().conversations[currentSessionId]?.title ||
+      (runtimeState.conversations[currentSessionId] as { title?: string } | undefined)?.title ||
+      "";
+    state.openSessionTab(currentSessionId, curTitle);
+    state = useCenterTabs.getState();
+  }
+  const anchorTab =
+    (currentSessionId
+      ? state.tabs.find((t) => t.kind === "session" && t.sessionId === currentSessionId)
+      : undefined) ?? state.tabs.find((t) => t.id === state.activeId);
+  if (!anchorTab) return false;
+
+  let peerTab = state.tabs.find((t) => t.kind === "session" && t.sessionId === targetSessionId);
+  if (!peerTab) {
+    const peerTitle =
+      useSessionStore.getState().conversations[targetSessionId]?.title ||
+      (runtimeState.conversations[targetSessionId] as { title?: string } | undefined)?.title ||
+      "";
+    state.openSessionTab(targetSessionId, peerTitle, { newTab: true });
+    state = useCenterTabs.getState();
+    peerTab = state.tabs.find((t) => t.kind === "session" && t.sessionId === targetSessionId);
+  }
+  if (!peerTab || peerTab.id === anchorTab.id) return false;
+
+  let anchorGroup = findCenterTabGroup(state.groups, anchorTab.id);
+  if (anchorGroup?.memberIds.includes(peerTab.id)) {
+    state.setActive(peerTab.id);
+    return true;
+  }
+  const peerGroup = findCenterTabGroup(state.groups, peerTab.id);
+  if (peerGroup) {
+    state.ungroupTab(peerTab.id);
+    state = useCenterTabs.getState();
+    anchorGroup = findCenterTabGroup(state.groups, anchorTab.id);
+  }
+  if (anchorGroup && anchorGroup.memberIds.length >= 2) {
+    for (const memberId of anchorGroup.memberIds) {
+      if (memberId !== anchorTab.id) state.ungroupTab(memberId);
+    }
+    state = useCenterTabs.getState();
+    anchorGroup = findCenterTabGroup(state.groups, anchorTab.id);
+  }
+  const memberIndex = anchorGroup ? anchorGroup.memberIds.indexOf(anchorTab.id) + 1 : 1;
+  return state.groupTab(peerTab.id, anchorTab.id, memberIndex, anchorGroup?.id);
+}
+
+/** Navigate to `targetSessionId` (or open side-by-side when `options.split` is
+ *  true) and check out `targetHeadId` if provided. If the target session is
+ *  mid-turn and refuses branch checkout, navigation still proceeds without
+ *  raising a false error toast. */
+export async function openSessionAtBranch(
+  targetSessionId: string,
+  targetHeadId?: string | null,
+  options?: OpenSessionAtBranchOptions,
+): Promise<{ ok: boolean; split: boolean }> {
+  const sid = (targetSessionId || "").trim();
+  const rawHead = typeof targetHeadId === "string" ? targetHeadId.trim() : "";
+  const head = rawHead && rawHead !== "?" ? rawHead : undefined;
+  if (!sid) return { ok: false, split: false };
+
+  const store = useSessionStore.getState();
+  const current =
+    options?.currentSessionId ??
+    store.activeChatKey ??
+    store.currentSessionId ??
+    runtimeState.currentSessionId ??
+    null;
+
+  if (sid === current) {
+    if (!head) return { ok: true, split: false };
+    const sock = getSocket();
+    if (sock && sock.readyState === WebSocket.OPEN) {
+      const res = await checkoutBranch(sid, head);
+      return { ok: res.ok, split: false };
+    }
+    sendRuntimeCommand({ action: "checkout_branch", session_id: sid, head_msg_id: head });
+    sendRuntimeCommand({ action: "load_session", session_id: sid });
+    return { ok: true, split: false };
+  }
+
+  if (head) {
+    const sock = getSocket();
+    if (sock && sock.readyState === WebSocket.OPEN) {
+      try {
+        await checkoutBranch(sid, head);
+      } catch {
+        /* ignore refusal/timeout when target session is mid-turn so navigation still succeeds */
+      }
+    } else {
+      sendRuntimeCommand({ action: "checkout_branch", session_id: sid, head_msg_id: head });
+    }
+  }
+
+  if (options?.split) {
+    const openedSplit = openSessionInSplitView(sid, current);
+    if (openedSplit) {
+      navigate("/s/" + sid);
+      return { ok: true, split: true };
+    }
+  }
+
+  navigate("/s/" + sid);
+  return { ok: true, split: false };
 }
 
 export function onBranchCheckedOut(payload: {
@@ -547,7 +667,7 @@ export function loadSessionData(data: LegacyConv): void {
   }
   const loadedSettings = data.settings as Record<string, unknown> | undefined;
   if (loadedSettings) {
-    if ("external_permission_preset" in loadedSettings) {
+    if ("external_permission_preset" in loadedSettings && (id === runtimeState.currentSessionId || !isReadAhead(id))) {
       const preset = typeof loadedSettings.external_permission_preset === "string" && loadedSettings.external_permission_preset
         ? loadedSettings.external_permission_preset
         : null;

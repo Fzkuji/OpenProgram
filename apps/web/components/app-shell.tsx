@@ -42,6 +42,11 @@ import { ViewControls } from "./chat/pane/view-controls";
 import { useSessionStore } from "@/lib/session-store";
 import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
 import { useWebTabPip } from "@/lib/browser/web-tab/web-tab-pip-store";
+import {
+  installNativeWindowBridge,
+  resolveWatchedNativeWindowSession,
+  watchNativeWindowSession,
+} from "@/lib/browser/control/native-window-store";
 import { useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
 import { useTranslation } from "@/lib/i18n";
@@ -202,6 +207,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   // Desktop notifications open their session; keep-awake follows running sessions.
   useEffect(() => startAttentionBridge(openSession), []);
+  useEffect(() => { installNativeWindowBridge(); }, []);
+  const currentSessionId = useSessionStore((s) => s.currentSessionId);
 
   // CLI / deep-link session launch (`/chat?open_session=<id>`): strip the query
   // parameter immediately without touching any auth fragment and open the session.
@@ -487,6 +494,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const groups = useCenterTabs((s) => s.groups);
   const activeId = useCenterTabs((s) => s.activeId);
   const activeTab = tabs.find((tab) => tab.id === activeId);
+  const watchedNativeSessionId = resolveWatchedNativeWindowSession(tabs, activeId, currentSessionId);
+  useEffect(() => { watchNativeWindowSession(watchedNativeSessionId); }, [watchedNativeSessionId]);
   // An application window that is a conversation (Auto Research) has no right sidebar.
   const applicationHoldsChat = useHoldsOwnConversation(
     activeTab?.kind === "application" ? activeTab.applicationInstanceId : null);

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -57,6 +59,30 @@ def test_what_starts_after_the_power_cut_is_left_alone(cut_short):
     finally:
         worker.kill()
         worker.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
+def test_what_a_process_of_the_drill_started_ends_with_it(cut_short, tmp_path):
+    """The browser that checks a page names nothing of the drill."""
+    found, command = cut_short
+    noted = tmp_path / "browser.pid"
+    Path(command[1]).write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "browser = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+        f"pathlib.Path({str(noted)!r}).write_text(str(browser.pid))\n"
+        "time.sleep(60)\n", encoding="utf-8")
+    parent = subprocess.Popen(command)
+    try:
+        deadline = time.monotonic() + 20
+        while not (noted.exists() and noted.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        browser = int(noted.read_text())
+        assert {parent.pid, browser} <= set(found.processes())
+        for pid in found.processes():
+            os.kill(pid, signal.SIGKILL)
+    finally:
+        parent.kill()
+        parent.wait()
 
 
 def test_an_update_that_was_not_cut_short_fails_the_drill(drill, cut_short):

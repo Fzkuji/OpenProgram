@@ -254,17 +254,31 @@ def _extract_branch_message_texts(
     has_tool_snapshot: bool,
     latest_system: str,
     session_id: Optional[str],
+    *,
+    texts: bool = True,
 ) -> tuple[list[dict], list, str]:
-    """Render message text payloads and recover fallback tools/system prompt from branch extras."""
+    """Render message text payloads and recover fallback tools/system prompt from branch extras.
+
+    The texts are the estimate for a conversation whose rendered view cannot
+    be loaded. With ``texts=False`` they are not built (the result's first
+    item is empty) and a message's ``extra``, which holds every tool result
+    of its turn, is parsed only when it can name the tools or the prompt
+    still looked for.
+    """
     from openprogram.runtime.context.prompt_assembly.turn_context import block as _turn_block
 
     msgs: list[dict] = []
     latest_tools: list = []
     for m in branch:
-        content = m.get("content") or ""
-        if m.get("role") == "user":
-            content = with_turn_block(content, _turn_block(m, audience))
         extra = m.get("extra")
+        if not texts:
+            wanted = [key for key, missing in (('"tools_available"', not has_tool_snapshot),
+                                               ('"system_prompt"', not latest_system)) if missing]
+            if not extra or not wanted or (isinstance(extra, str) and not any(key in extra for key in wanted)):
+                continue
+        content = m.get("content") or ""
+        if texts and m.get("role") == "user":
+            content = with_turn_block(content, _turn_block(m, audience))
         if extra:
             try:
                 ex = json.loads(extra) if isinstance(extra, str) else extra
@@ -273,6 +287,8 @@ def _extract_branch_message_texts(
                         latest_tools = ex["tools_available"]
                     if not latest_system and ex.get("system_prompt"):
                         latest_system = ex["system_prompt"]
+                    if not texts:
+                        continue
                     parts = [content]
                     _append_extra_block_texts(ex, content, parts, session_id)
                     content = "\n".join(p for p in parts if p)
@@ -367,8 +383,11 @@ def _compute_breakdown(
         (bool(m.get("memory_map_notes")) for m in reversed(branch)
          if isinstance(m, dict) and m.get("role") == "user"), False))
 
+    # The rendered view below is what gets counted; the texts of the stored
+    # messages stand in for it only when it cannot be loaded.
+    recorded_system = latest_system
     msgs, latest_tools, latest_system = _extract_branch_message_texts(
-        branch, audience, has_tool_snapshot, latest_system, session_id,
+        branch, audience, has_tool_snapshot, latest_system, session_id, texts=False,
     )
     model_id, row_window = session_model_window(sess)
     ctx_window = int(context_window or 0) or row_window or 0
@@ -389,6 +408,9 @@ def _compute_breakdown(
         message_rows = view.history
     except (AttributeError, KeyError, TypeError):
         _log.debug("DAG view unavailable; using legacy message estimate", exc_info=True)
+        msgs = _extract_branch_message_texts(
+            branch, audience, has_tool_snapshot, recorded_system, session_id,
+        )[0]
 
     return _classify(
         session_id=session_id, sess=sess, model_id=model_id,

@@ -24,6 +24,7 @@ TOPIC = "recordings"
 MAX_SECONDS = 600
 WARN_SECONDS = 30
 MAX_IMAGES = 60
+MAX_RETAINED_RECORDINGS = 32
 SCREENSHOT_GAP = 0.6
 TYPING_PAUSE = 1.5
 PURPOSES = ("workflow", "context")
@@ -118,11 +119,17 @@ class Recording:
                 self._file.close()
                 self._file = None
             self._write_meta()
+        with _lock:
+            _prune_finished()
         changes.signal(TOPIC, self.id)
 
     def discard(self) -> None:
         self.finish("discarded")
         shutil.rmtree(self.directory, ignore_errors=True)
+        with _lock:
+            if _recordings.get(self.id) is self:
+                _recordings.pop(self.id, None)
+        changes.signal(TOPIC, self.id)
 
     def _write_meta(self) -> None:
         import platform
@@ -285,6 +292,12 @@ def _same_element(a: dict | None, b: dict | None) -> bool:
 
 _lock = threading.Lock()
 _recordings: dict[str, Recording] = {}
+
+
+def _prune_finished() -> None:
+    finished = [rid for rid, rec in _recordings.items() if rec.state == "finished"]
+    for rid in finished[:-MAX_RETAINED_RECORDINGS]:
+        _recordings.pop(rid, None)
 
 
 def support(system: str | None = None) -> dict:

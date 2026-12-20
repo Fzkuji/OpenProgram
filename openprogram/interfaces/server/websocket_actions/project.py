@@ -114,7 +114,8 @@ def _session_id_sets() -> tuple[set[str], set[str]]:
             if not sid:
                 continue
             alive.add(sid)
-            if not r.get("archived"):
+            # One with neither title nor message is in no list, so it is not counted.
+            if not r.get("archived") and (r.get("title") or r.get("preview")):
                 unarchived.add(sid)
         return alive, unarchived
     except Exception:
@@ -162,7 +163,13 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
                 unarchived = {r.get("id") for r in default_db().list_sessions(limit=100_000) if r.get("id")}
             except Exception:
                 unarchived = alive
-        projects = [_project_dict(p, alive, unarchived) for p in _projects.list_projects()]
+        registered = _projects.list_projects()
+        projects = [_project_dict(p, alive, unarchived) for p in registered]
+        # A conversation no project names is the home folder's, as every list shows it.
+        loose = unarchived.difference(*(p.session_ids or () for p in registered))
+        for row in projects:
+            if row["is_default"]:
+                row["unarchived_session_count"] += len(loose)
         current_project_id = None
         if session_id:
             cur = _projects.project_for_session(session_id)

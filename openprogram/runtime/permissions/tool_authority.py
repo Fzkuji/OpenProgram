@@ -57,6 +57,9 @@ def capability_for_tool(tool_name: str, args: Mapping[str, Any] | None = None) -
         # The tool says which capability its arguments need (``self_update``'s
         # action, the target a ``computer_use`` call operates).
         return tool_profile.capability(args)
+    if name == "manage_session":
+        action = str((args or {}).get("action") or "").strip().lower()
+        return "fs.read" if action in {"harnesses", "inspect"} else "runtime.control"
     if name in {"cron", "scheduler"}:
         action = str((args or {}).get("action") or "").lower()
         return "schedule.create" if action == "create" else (
@@ -91,7 +94,7 @@ def capability_for_tool(tool_name: str, args: Mapping[str, Any] | None = None) -
 
 # Their capability depends on the call's arguments, so identity alone cannot
 # hide them; so does that of every tool whose profile names a capability.
-_ARGUMENT_DEPENDENT_TOOLS = {"cron", "scheduler", "save_routine"}
+_ARGUMENT_DEPENDENT_TOOLS = {"cron", "scheduler", "save_routine", "manage_session"}
 
 
 def static_capability(tool_name: str) -> str | None:

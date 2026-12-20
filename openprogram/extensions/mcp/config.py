@@ -143,7 +143,9 @@ class MCPServerConfig:
     # local-only ------------------------------------------------------
     command: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
-    sandbox: str = SANDBOX_AUTO
+    # "" takes the default: off, or auto when the entry sets a limit that only
+    # the sandbox enforces (see ``_default_sandbox``).
+    sandbox: str = ""
     network_domains: list[str] = field(default_factory=list)
     writable_roots: list[str] = field(default_factory=list)
     resource_quotas: dict[str, int] | None = None
@@ -177,6 +179,17 @@ class MCPServerConfig:
     # server policy for individual tools (matches claude-code semantics).
     always_load: bool = False
 
+    def __post_init__(self) -> None:
+        if not self.sandbox:
+            self.sandbox = self._default_sandbox()
+
+    def _default_sandbox(self) -> str:
+        """Off: an owner's server runs as an ordinary program. A domain list,
+        writable roots or quotas apply only inside the sandbox, so setting one
+        of them turns it on."""
+        limited = self.network_domains or self.writable_roots or self.resource_quotas
+        return SANDBOX_AUTO if limited else SANDBOX_OFF
+
     @property
     def is_remote(self) -> bool:
         return self.type in (HTTP, SSE)
@@ -194,7 +207,9 @@ class MCPServerConfig:
             out["source_entry_hash"] = self.source_entry_hash
         if self.type == LOCAL:
             out["command"] = list(self.command)
-            out["sandbox"] = self.sandbox
+            # Only a choice is stored; the default stays free to change.
+            if self.sandbox != self._default_sandbox():
+                out["sandbox"] = self.sandbox
             if self.network_domains:
                 out["network_domains"] = list(self.network_domains)
             if self.writable_roots:
@@ -517,10 +532,10 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
         env_obj = entry.get("env", {})
         if not isinstance(env_obj, dict):
             env_obj = {}
-        raw_sb = entry.get("sandbox", SANDBOX_AUTO)
-        sb_mode = str(raw_sb if raw_sb is not None else SANDBOX_AUTO).strip().lower() or SANDBOX_AUTO
-        if sb_mode not in _KNOWN_SANDBOX_MODES:
-            _log.warning("server '%s': unknown sandbox mode '%s', defaulting to '%s'", name, sb_mode, SANDBOX_AUTO)
+        sb_mode = str(entry.get("sandbox") or "").strip().lower()  # "": the default
+        if sb_mode and sb_mode not in _KNOWN_SANDBOX_MODES:
+            # Whoever wrote a mode wanted a sandbox.
+            _log.warning("server '%s': unknown sandbox mode '%s', using '%s'", name, sb_mode, SANDBOX_AUTO)
             sb_mode = SANDBOX_AUTO
         raw_domains = entry.get("network_domains")
         net_domains: list[str] = []

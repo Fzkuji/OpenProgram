@@ -28,6 +28,8 @@ export function readNotice(raw: unknown): NoticeItem[] | undefined {
       kind: o.kind as NoticeItem["kind"],
       name: typeof o.name === "string" ? o.name : "",
       failed: o.failed === true,
+      ...(typeof o.status === "string" && o.status ? { status: o.status } : {}),
+      ...(typeof o.reason === "string" && o.reason ? { reason: o.reason } : {}),
       address: typeof o.address === "string" ? o.address : "",
       line: o.line,
     }];
@@ -87,7 +89,10 @@ export interface Receipt {
   body: string;
 }
 
-const RECEIPT = /^\[(task|message) from (\S+?)(?: \((.*?)\))?\][^\n]*\n+/;
+const RECEIPT = /^\[(task|message|steer) from (\S+?)(?: \((.*?)\))?\][^\n]*\n+/;
+
+const EXTERNAL_RECEIPT =
+  /^\[From OpenProgram session (?:"([^"\n]*)" \(([^()\s]+)\)|([^\s—\]]+)) — [^\n]*\]\n+/;
 
 const HANDOFF = /^(📨 Message from|↩️ Reply from) “([^”\n]*)” \(([^()\s]+)\)[^\n]*:\n+/;
 /** The note a hand-off ended with, addressed to the agent that received it. */
@@ -95,21 +100,30 @@ const HANDOFF_NOTE = /\n+\(Another of your conversations handed this to you\.[^\
 
 export function readReceipt(content: string): Receipt | null {
   const m = RECEIPT.exec(content);
-  if (!m) {
-    const handed = HANDOFF.exec(content);
-    if (!handed) return null;
+  if (m) {
     return {
-      kind: handed[1].startsWith("📨") ? "message" : "reply",
-      address: handed[3],
-      from: handed[2],
-      body: content.slice(handed[0].length).replace(HANDOFF_NOTE, ""),
+      kind: m[1] === "task" ? "task" : "message",
+      address: m[2],
+      from: m[3] ?? "",
+      body: content.slice(m[0].length),
     };
   }
+  const external = EXTERNAL_RECEIPT.exec(content);
+  if (external) {
+    return {
+      kind: "message",
+      from: external[1] ?? "",
+      address: external[2] || external[3] || "",
+      body: content.slice(external[0].length),
+    };
+  }
+  const handed = HANDOFF.exec(content);
+  if (!handed) return null;
   return {
-    kind: m[1] as Receipt["kind"],
-    address: m[2],
-    from: m[3] ?? "",
-    body: content.slice(m[0].length),
+    kind: handed[1].startsWith("📨") ? "message" : "reply",
+    address: handed[3],
+    from: handed[2],
+    body: content.slice(handed[0].length).replace(HANDOFF_NOTE, ""),
   };
 }
 

@@ -370,26 +370,55 @@ def init_data(run: Any) -> dict[str, Any]:
 
 class Stream:
     """One JSON event per line on ``out``: ``init`` first, ``result`` last,
-    ``seq`` counting from 1 with no holes across both and the stored events
-    between them."""
+    ``seq`` counting from 1 with no holes across live state transitions,
+    optional deltas, the stored events and the closing ``result``."""
 
     def __init__(self, out: Any = None, *, partial: bool = False) -> None:
         import sys
 
-        self.out = out if out is not None else sys.stdout
+        if out is None:
+            out = sys.stdout
+            enc = str(getattr(out, "encoding", "") or "").lower().replace("-", "")
+            if enc != "utf8" and hasattr(out, "reconfigure"):
+                try:
+                    out.reconfigure(encoding="utf-8", errors="replace")
+                except (AttributeError, OSError, ValueError):
+                    pass
+        self.out = out
         self.partial = partial
         self.seq = 0
         self.started = False
         self.ended = False
+        self._last_status: tuple[str | None, str | None] | None = None
 
     def _write(self, kind: str, data: dict[str, Any], execution_id: str | None = None,
                parent: str | None = None) -> None:
         self.seq += 1
-        self.out.write(json.dumps({
+        line = json.dumps({
             "schema_version": SCHEMA_VERSION, "seq": self.seq, "execution_id": execution_id,
             "parent_execution_id": parent, "type": kind, "data": data,
-        }, ensure_ascii=False, default=str) + "\n")
+        }, ensure_ascii=False, default=str) + "\n"
+        try:
+            self.out.write(line)
+        except UnicodeEncodeError:
+            buf = getattr(self.out, "buffer", None)
+            if buf is not None:
+                try:
+                    self.out.flush()
+                except (AttributeError, OSError, ValueError, UnicodeEncodeError):
+                    pass
+                buf.write(line.encode("utf-8", errors="replace"))
+                buf.flush()
+                return
+            enc = getattr(self.out, "encoding", None) or "ascii"
+            self.out.write(line.encode(enc, errors="replace").decode(enc, errors="replace"))
         self.out.flush()
+        buf = getattr(self.out, "buffer", None)
+        if buf is not None:
+            try:
+                buf.flush()
+            except (AttributeError, OSError, ValueError):
+                pass
 
     def init(self, run: Any) -> None:
         """Write ``init`` once, as soon as the run knows its transport."""
@@ -402,6 +431,137 @@ class Stream:
         if self.partial and text and not self.ended:
             self.init(run)
             self._write(f"{kind}_delta", {"text": text}, run.execution_id)
+
+    def retry(self, run: Any, event: dict[str, Any]) -> None:
+        """Real-time provider/transport retry notice; ``restart: true`` tells
+        downstream consumers to discard buffered partial deltas for the reset attempt."""
+        if self.ended or not isinstance(event, dict):
+            return
+        self.init(run)
+        restart = bool(event.get("restart"))
+        payload: dict[str, Any] = {
+            "reason": event.get("reason"),
+            "restart": restart,
+            "stream_reset": restart,
+        }
+        if event.get("attempt") is not None:
+            payload["attempt"] = event.get("attempt")
+        delay = event.get("delay_s") if "delay_s" in event else event.get("delay")
+        if delay is not None:
+            payload["delay_s"] = delay
+        if isinstance(event.get("credential"), dict):
+            payload["credential"] = dict(event["credential"])
+        if isinstance(event.get("message"), str) and event["message"]:
+            payload["message"] = event["message"]
+        self._write("retry", payload, run.execution_id)
+
+    def tool_start(self, run: Any, event: dict[str, Any]) -> None:
+        """Real-time notice that a tool call began executing."""
+        if self.ended or not isinstance(event, dict):
+            return
+        self.init(run)
+        raw_input = event.get("input") if "input" in event else event.get("arguments")
+        arguments: Any = raw_input
+        if isinstance(raw_input, str) and raw_input:
+            try:
+                arguments = json.loads(raw_input)
+            except ValueError:
+                arguments = raw_input
+        payload: dict[str, Any] = {
+            "tool_call_id": event.get("tool_call_id") or event.get("call_id"),
+            "name": event.get("tool") or event.get("name"),
+            "arguments": arguments,
+        }
+        if event.get("args_preview") is not None and arguments is None:
+            payload["args_preview"] = event.get("args_preview")
+        if event.get("provider_executed"):
+            payload["provider_executed"] = True
+        self._write("tool_start", payload, run.execution_id)
+
+    def tool_progress(self, run: Any, event: dict[str, Any]) -> None:
+        """Real-time incremental progress from a running tool call."""
+        if self.ended or not isinstance(event, dict):
+            return
+        text = (
+            event.get("delta")
+            if "delta" in event
+            else (event.get("progress") if "progress" in event else event.get("text"))
+        )
+        has_view = isinstance(event.get("mcp_app"), dict)
+        if not text and not has_view:
+            return
+        self.init(run)
+        payload: dict[str, Any] = {
+            "tool_call_id": event.get("tool_call_id") or event.get("call_id"),
+            "name": event.get("tool") or event.get("name"),
+        }
+        if isinstance(text, str) and text:
+            payload["text"] = text
+        if has_view:
+            payload["has_app_view"] = True
+        self._write("tool_progress", payload, run.execution_id)
+
+    def tool_end(self, run: Any, event: dict[str, Any]) -> None:
+        """Real-time notice that a tool call finished executing."""
+        if self.ended or not isinstance(event, dict):
+            return
+        self.init(run)
+        payload: dict[str, Any] = {
+            "tool_call_id": event.get("tool_call_id") or event.get("call_id"),
+            "name": event.get("tool") or event.get("name"),
+            "is_error": bool(event.get("is_error") or event.get("ok") is False),
+        }
+        if event.get("outcome") is not None:
+            payload["outcome"] = event.get("outcome")
+        if event.get("result") is not None:
+            payload["preview"] = event.get("result")
+        if event.get("provider_executed"):
+            payload["provider_executed"] = True
+        self._write("tool_end", payload, run.execution_id)
+
+    def status(self, run: Any, state: str, *, reason: str | None = None,
+               detail: str | None = None, retryable: bool | None = None,
+               kind: str | None = None, waiting_on: str | None = None) -> None:
+        """Real-time execution state transition (e.g. waiting on approval, paused, error)."""
+        if self.ended or not state:
+            return
+        dedupe_key = (state, reason or waiting_on or detail)
+        if self._last_status == dedupe_key:
+            return
+        self._last_status = dedupe_key
+        self.init(run)
+        payload: dict[str, Any] = {"status": state}
+        if reason is not None:
+            payload["reason"] = reason
+        if waiting_on is not None:
+            payload["waiting_on"] = waiting_on
+        if detail is not None:
+            payload["detail"] = detail
+        if retryable is not None:
+            payload["retryable"] = retryable
+        if kind is not None:
+            payload["kind"] = kind
+        self._write("status", payload, run.execution_id)
+
+    def stream_event(self, run: Any, event: dict[str, Any]) -> None:
+        """Route one live ``stream_event`` inner payload to real-time stream writers."""
+        if self.ended or not isinstance(event, dict):
+            return
+        etype = event.get("type")
+        if etype == "text":
+            from openprogram.state.messages.reply_text import stream_text
+
+            self.delta(run, "text", stream_text(event))
+        elif etype == "thinking":
+            self.delta(run, "reasoning", str(event.get("text") or ""))
+        elif etype == "retry":
+            self.retry(run, event)
+        elif etype in ("tool_use", "tool_start"):
+            self.tool_start(run, event)
+        elif etype in ("tool_output_delta", "tool_view", "tool_progress"):
+            self.tool_progress(run, event)
+        elif etype in ("tool_result", "tool_end"):
+            self.tool_end(run, event)
 
     def finish(self, run: Any, events: list[dict[str, Any]], record: dict[str, Any]) -> None:
         """The stored events (``run`` left out), then ``result``."""

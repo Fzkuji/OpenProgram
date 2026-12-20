@@ -381,7 +381,7 @@ export function WebTabPipSurface({ tabId, url, native, holdOnMount = false }: {
   // rounds on all four corners at the frame's radius (setBorderRadius in
   // apps/desktop/main/web-views/web-views.js): the still picture and the
   // edge colour under it keep that shape, so a hold changes no corner.
-  if (native) return <div ref={bodyRef} className="absolute inset-[0] overflow-hidden rounded-t-lg" data-pip-live="native">
+  if (native) return <div ref={bodyRef} className="absolute inset-[0] overflow-hidden rounded-t-lg" data-native-page="" data-pip-live="native">
     {/* The still picture, shown only while a hold stands. */}
     <img ref={stillRef} hidden alt="" draggable={false} data-pip-gesture-frame="true" className={styles.webPipGestureFrame} />
   </div>;

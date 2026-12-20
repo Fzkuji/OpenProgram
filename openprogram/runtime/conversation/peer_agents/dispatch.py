@@ -36,7 +36,8 @@ def should_advance_head(
         return True
     try:
         from openprogram.runtime.context.session_database import default_db
-        sess = default_db().get_session(run_session) or {}
+        from .addressing import _session_meta
+        sess = _session_meta(default_db(), run_session) or {}
         head = sess.get("head_id")
         return (not head) or (head == tip)
     except Exception:  # noqa: BLE001
@@ -52,14 +53,42 @@ def resolve_branch_harness_model(
     When a helper was spawned via ``agent(agent="codex", ...)`` (or any other
     outside harness), its ``model_override`` lives on the branch's turns/job
     rather than the caller session's branch config. Follow-up ``send_message``
-    turns inherit that harness model so they stay on the helper's harness.
+    turns (both same-session and cross-session) inherit that harness model so
+    they stay on the helper's harness — unless ``target_tip`` is a recorded
+    branch whose ``branch_config`` was explicitly switched to a native provider.
     """
     if not run_session or not target_tip:
         return None
     try:
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.harness_link import is_harness_provider
+        from openprogram.state.store.session.branch_config import (
+            BranchConfigConflict,
+            config_for_branch,
+        )
+        from .addressing import _session_meta
         db = default_db()
+        meta = _session_meta(db, run_session) or {}
+        refs = meta.get("branch_refs") if isinstance(meta.get("branch_refs"), dict) else {}
+        matched_bid = None
+        for bid, ref in refs.items():
+            if isinstance(ref, dict) and ref.get("status") != "aborted" and ref.get("head_id") == target_tip:
+                matched_bid = str(bid)
+                break
+        if matched_bid is None and meta.get("head_id") == target_tip:
+            matched_bid = meta.get("active_branch_id")
+        if matched_bid is not None or (meta.get("head_id") == target_tip and not refs):
+            try:
+                cfg = config_for_branch(meta, matched_bid)
+            except (BranchConfigConflict, Exception):
+                cfg = meta
+            if not cfg.get("harness") and not meta.get("harness"):
+                prov = str(cfg.get("provider_override") or meta.get("provider_override") or "").strip()
+                if prov and not is_harness_provider(prov):
+                    return None
+                if isinstance(meta.get("imported_from"), dict) and not prov:
+                    return None
+
         chain = db.get_branch(run_session, target_tip) or []
         for msg in reversed(chain):
             if not isinstance(msg, dict) or msg.get("role") != "user":
@@ -71,9 +100,12 @@ def resolve_branch_harness_model(
                 provider = candidate.partition("/")[0]
                 if is_harness_provider(provider):
                     return candidate
-        from openprogram.runtime.jobs.store import list_jobs
+                # A newer user turn on this branch explicitly ran on a native
+                # non-harness provider; do not resurrect an older harness turn.
+                return None
+        from .addressing import _fast_jobs
         msg_ids = {m.get("id") for m in chain if isinstance(m, dict) and m.get("id")}
-        for job in sorted(list_jobs(run_session, limit=200), key=lambda j: j.created_at or 0, reverse=True):
+        for job in sorted(_fast_jobs(run_session)[:200], key=lambda j: j.created_at or 0, reverse=True):
             if not job.model_override or "/" not in job.model_override:
                 continue
             provider = job.model_override.partition("/")[0]
@@ -114,8 +146,10 @@ def deliver(
     from openprogram.state.authority import normalize_authority
     from .delivery import (
         external_harness_header,
+        external_harness_steer_header,
         sender_header,
         sender_name,
+        steer_header,
         target_label,
         target_uses_harness,
     )
@@ -124,10 +158,11 @@ def deliver(
     label = target_label(run_session, target_tip, sid)
     from_name = sender_name(sid, run_session)
     tip = target_tip or None
+    target_addr = f"{run_session}:{target_tip}" if target_tip else run_session
     advance_head = should_advance_head(run_session, sid, tip)
-    target_model = resolve_branch_harness_model(run_session, tip) if (run_session == sid and tip) else None
+    target_model = resolve_branch_harness_model(run_session, tip) if tip else None
     use_external_header = (
-        run_session != sid and target_uses_harness(run_session, target_tip or None)
+        run_session != sid and target_uses_harness(run_session, tip)
     )
     header = (
         external_harness_header(sid, from_name)
@@ -150,10 +185,23 @@ def deliver(
             return steered
         if steer:
             steered = _steer_active_session(
-                message=message, delivery_message=delivery_message, sid=sid, aid=aid,
-                parent_agent=parent_agent, chosen_agent=chosen_agent, run_session=run_session,
-                target_tip=target_tip, caller_authority=caller_authority, messages=messages,
-                generations=generations, from_name=from_name, label=label, ancestors=ancestors,
+                message=message,
+                delivery_message=delivery_message,
+                use_external_header=use_external_header,
+                external_harness_steer_header=external_harness_steer_header,
+                steer_header=steer_header,
+                sid=sid,
+                aid=aid,
+                parent_agent=parent_agent,
+                chosen_agent=chosen_agent,
+                run_session=run_session,
+                target_tip=target_tip,
+                caller_authority=caller_authority,
+                messages=messages,
+                generations=generations,
+                from_name=from_name,
+                label=label,
+                ancestors=ancestors,
             )
             if steered is not None:
                 return steered
@@ -172,7 +220,7 @@ def deliver(
             "agent_id": chosen_agent,
             "chain_messages": messages,
             "chain_generations": generations,
-            "target_head_id": target_tip,
+            "target_head_id": tip,
             "job_id": job_id,
             "tracked_job": False,
             "authority": caller_authority,
@@ -245,14 +293,14 @@ def deliver(
         except Exception:
             _log.debug("inbox drain failed for session %s", run_session, exc_info=True)
         return (
-            f"[queued] execution_id={job.id} target={run_session}:{target_tip}\n"
+            f"[queued] execution_id={job.id} target={target_addr}\n"
             "The target is busy; your message runs when its current turn ends. "
             "Its reply comes back to you automatically. You are not blocked — continue."
         )
 
     from openprogram.runtime.events import emit_safe
     emit_safe("branch.message_sent", "agent",
-              {"from": f"{sid}:{aid}", "to": f"{run_session}:{target_tip}"})
+              {"from": f"{sid}:{aid}", "to": target_addr})
     try:
         from openprogram.runtime.conversation.peer_agents.sub_agent_run import run_agent_turn_async
         job_id = run_agent_turn_async(
@@ -281,9 +329,11 @@ def deliver(
         )
     except Exception as e:  # noqa: BLE001
         return f"[send_message error] {type(e).__name__}: {e}"
+    if run_session != sid:
+        inbox.note_session_delivery(run_session, job_id)
     hold_for_relay(job_id)
     return (
-        f"[delivered] execution_id={job_id} target={run_session}:{target_tip}\n"
+        f"[delivered] execution_id={job_id} target={target_addr}\n"
         "The target is running your message as its next turn; its reply comes "
         "back to you automatically when it finishes. You are not blocked — "
         "continue, or end your turn to wait."
@@ -302,7 +352,7 @@ def _enqueue_steer_fallback(
         inbox.enqueue(
             run_session, message=message, sender_session_id=sid, sender_msg_id=aid,
             sender_agent_id=parent_agent, agent_id=chosen_agent, chain_messages=messages,
-            chain_generations=generations, target_head_id=target_tip,
+            chain_generations=generations, target_head_id=target_tip or None,
             authority=caller_authority, scope="session" if run_session != sid else "branch",
             sender_name=from_name, label=label, chain_ancestors=ancestors,
             steer={"command_id": command_id, "execution_id": execution_id}, dedup=False,
@@ -337,8 +387,9 @@ def _steer_own_helper(
         target_tip=target_tip, caller_authority=caller_authority, messages=messages,
         generations=generations, from_name=from_name, label=label, ancestors=ancestors,
     )
+    target_addr = f"{run_session}:{target_tip}" if target_tip else run_session
     return (
-        f"[steering] execution_id={helper.id} target={run_session}:{target_tip}\n"
+        f"[steering] execution_id={helper.id} target={target_addr}\n"
         "It is your helper and still running: your message reaches it at its "
         "next tool step. Its result comes back to you as before. You are not "
         "blocked — continue."
@@ -346,19 +397,53 @@ def _steer_own_helper(
 
 
 def _steer_active_session(
-    *, message: str, delivery_message: str, sid: str, aid: str, parent_agent: str | None,
-    chosen_agent: str, run_session: str, target_tip: str, caller_authority: dict,
-    messages: int, generations: int, from_name: str, label: str,
+    *,
+    message: str,
+    delivery_message: str,
+    use_external_header: bool,
+    external_harness_steer_header,
+    steer_header,
+    sid: str,
+    aid: str,
+    parent_agent: str | None,
+    chosen_agent: str,
+    run_session: str,
+    target_tip: str,
+    caller_authority: dict,
+    messages: int,
+    generations: int,
+    from_name: str,
+    label: str,
     ancestors: list[str] | None,
 ) -> str | None:
     """Explicit mid-turn steer (``steer=True``) into a busy target session when supported."""
     from . import steer
 
-    exec_id = steer.active_steerable_execution(run_session, target_tip or None)
+    exec_id = steer.active_steerable_execution(run_session, target_tip or None, sender_session_id=sid)
     if exec_id is None:
         return None
+
+    auto_returns = False
+    try:
+        from openprogram.runtime.jobs import get_runner
+        steered_job = get_runner().get_job(exec_id)
+        if steered_job is not None and (steered_job.caller_session_id or steered_job.parent_session_id) == sid:
+            auto_returns = True
+    except Exception:  # noqa: BLE001
+        auto_returns = False
+
+    if auto_returns:
+        steered_text = delivery_message
+    else:
+        hdr = (
+            external_harness_steer_header(sid, from_name)
+            if use_external_header
+            else steer_header(sid, aid, from_name, other_conversation=run_session != sid)
+        )
+        steered_text = hdr + message
+
     command_id = steer.submit(
-        exec_id, delivery_message, sender_session_id=sid, sender_name=from_name,
+        exec_id, steered_text, sender_session_id=sid, sender_name=from_name,
         authority=caller_authority,
     )
     if command_id is None:
@@ -369,10 +454,21 @@ def _steer_active_session(
         target_tip=target_tip, caller_authority=caller_authority, messages=messages,
         generations=generations, from_name=from_name, label=label, ancestors=ancestors,
     )
+    target_addr = f"{run_session}:{target_tip}" if target_tip else run_session
+    if auto_returns:
+        return (
+            f"[steering] execution_id={exec_id} target={target_addr}\n"
+            "Injected into the target's running turn at its next safe point; its "
+            "reply comes back to you automatically when the turn completes. You are "
+            "not blocked — continue."
+        )
     return (
-        f"[steering] execution_id={exec_id} target={run_session}:{target_tip}\n"
-        "Injected into the target's running turn at its next safe point; its "
-        "reply comes back when the turn completes. You are not blocked — continue."
+        f"[steering] execution_id={exec_id} target={target_addr}\n"
+        "Injected into the target's running foreground turn at its next safe point. "
+        "Because that turn is not a delivery job owned by this session, no automatic "
+        "reply notice will be pushed back — pass wait_for_reply=true, "
+        f"notify_when_idle=true, or read_conversation({run_session!r}) when you need "
+        "its final output."
     )
 
 

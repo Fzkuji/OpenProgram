@@ -9,6 +9,7 @@ Public API:
     uninstall()   — unload + remove the service file
     status()      — service-manager view (loaded? scheduled to run?)
     is_supported() — current platform has an implementation
+    is_installed() — the service file is there: the worker starts at login
 """
 from __future__ import annotations
 
@@ -26,6 +27,12 @@ def _backend():
 
 def is_supported() -> bool:
     return _backend() is not None
+
+
+def is_installed() -> bool:
+    """Whether the worker starts at login, told from the service's own file."""
+    backend = _backend()
+    return backend is not None and backend.is_installed()
 
 
 def install() -> int:

@@ -101,6 +101,25 @@
 </tbody>
 </table>
 
+<h2 id="brief-foreground-delivery">可选：短暂切到前台（macOS）</h2>
+<p>macOS 会丢弃发给其他桌面空间窗口或系统文件对话框的后台按键。默认的 <code translate="no">computer_use.delivery_mode = "background"</code> 绝不激活应用；设为 <code translate="no">foreground_when_needed</code> 时，仅在 <code translate="no">_keys_reach()</code> 为假或文件对话框打开时，才允许单个键盘步骤短暂上前。</p>
+<ol class="flow">
+<li>在 <code translate="no">front.forward()</code> 内（轮询与事件拦截点同时让开），若最近 2 秒内有键鼠输入则等待，最多等 10 秒；超时返回 <code translate="no">SCREEN_BUSY</code> 且什么都不发送。</li>
+<li>记录当前前台应用、焦点窗口和窗口顺序。</li>
+<li>激活目标应用并将目标窗口提到最前。</li>
+<li>最多等 1 秒确认前台应用与焦点窗口均为目标，否则直接还原并返回未发送。</li>
+<li>再次检查锁屏、前台归属、敏感/拒绝应用和密码框，然后发送单个步骤（<code translate="no">press_key</code>、纯 <code translate="no">type_text</code> 或 <code translate="no">paste</code>）。</li>
+<li class="flow-end">在 <code translate="no">finally</code> 中恢复窗口顺序、焦点窗口和原前台应用；若用户中途切换到了别的应用，则以用户选择为准。</li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">锁获取</th><td><code translate="no">AppProvider.lock()</code> 在加锁前判断是否需要前台，直接申请独占 <code translate="no">machine_key("local")</code>（不从共享锁升级）。每次调用只切一步。</td></tr>
+<tr><th scope="row">禁止条件</th><td>锁屏时、定时任务（<code translate="no">cron</code> / <code translate="no">scheduler</code>）和无人值守请求（<code translate="no">identity.unattended()</code>）一律不允许。</td></tr>
+<tr><th scope="row">失败与回退</th><td>发送后出错一律返回 <code translate="no">OUTCOME_UNKNOWN</code> 不重试，仍执行还原。连续两次还原失败时，本次 Worker 运行期间把 <code translate="no">computer_use.delivery_mode</code> 改回 <code translate="no">background</code> 并通知用户。结果记录 <code translate="no">delivery=foreground</code>。</td></tr>
+</tbody>
+</table>
+
 <h2 id="Linux-和-Windows">Linux 和 Windows</h2>
 <p>这两个系统没有能拦下事件的位置，所以读取前台、还回去，再把窗口顺序放回。</p>
 <table class="stack fixed">

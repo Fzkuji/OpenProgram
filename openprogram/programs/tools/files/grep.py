@@ -68,6 +68,87 @@ _FILE_TYPE_EXTS: dict[str, tuple[str, ...]] = {
 }
 
 
+_RG_CONTENT_SEP_RE = re.compile(r"([:-])(\d+)\1")
+_RG_COUNT_SEP_RE = re.compile(r":(\d+)$")
+
+
+def _normalize_rg_glob(glob_pat: str) -> str:
+    neg = glob_pat.startswith("!")
+    body = (glob_pat[1:] if neg else glob_pat).replace("\\", "/")
+    while body.startswith("./"):
+        body = body[2:]
+    body = body.lstrip("/")
+    return f"!{body}" if neg else body
+
+
+def _restore_rg_dir_lines(raw_stdout: str, base_dir: str, output_mode: str) -> str:
+    """Resolve relative paths emitted by `rg` running with `cwd=base_dir` back to absolute paths."""
+    if not raw_stdout:
+        return ""
+    restored: list[str] = []
+    for line in raw_stdout.split("\n"):
+        if not line or line == "--":
+            restored.append(line)
+            continue
+        trimmed = line[2:] if line.startswith(("./", ".\\")) else line
+        if os.path.isabs(trimmed):
+            restored.append(line)
+            continue
+        if output_mode == "files_with_matches":
+            restored.append(os.path.normpath(os.path.join(base_dir, trimmed)))
+            continue
+        if output_mode == "count":
+            m = _RG_COUNT_SEP_RE.search(trimmed)
+            if m is not None:
+                rel_file = trimmed[: m.start()]
+                full = os.path.normpath(os.path.join(base_dir, rel_file))
+                restored.append(f"{full}{trimmed[m.start():]}")
+            else:
+                restored.append(os.path.normpath(os.path.join(base_dir, trimmed)))
+            continue
+        # Content mode (`path:line:text` or `path-line-text`): prefer an existing file boundary.
+        chosen_idx: int | None = None
+        first_idx: int | None = None
+        for m in _RG_CONTENT_SEP_RE.finditer(trimmed):
+            if first_idx is None:
+                first_idx = m.start()
+            candidate = os.path.join(base_dir, trimmed[: m.start()])
+            if os.path.exists(candidate) and not os.path.isdir(candidate):
+                chosen_idx = m.start()
+                break
+        split_at = chosen_idx if chosen_idx is not None else first_idx
+        if split_at is not None:
+            full = os.path.normpath(os.path.join(base_dir, trimmed[:split_at]))
+            restored.append(f"{full}{trimmed[split_at:]}")
+        else:
+            restored.append(line)
+    return "\n".join(restored)
+
+
+def _compile_fallback_glob(glob_pat: str | None):
+    """Compile a basename or relative-path glob matcher (with optional `!` negation)."""
+    if not glob_pat:
+        return None
+    neg = glob_pat.startswith("!")
+    pat = (glob_pat[1:] if neg else glob_pat).replace("\\", "/").strip()
+    while pat.startswith("./"):
+        pat = pat[2:]
+    pat = pat.lstrip("/")
+    if not pat:
+        return None
+    from ._remote import _glob_regex
+
+    has_slash = "/" in pat
+    rx = _glob_regex(pat)
+
+    def _matches(rel_posix: str, basename: str) -> bool:
+        target = rel_posix if has_slash else basename
+        matched = bool(rx.match(target))
+        return (not matched) if neg else matched
+
+    return _matches
+
+
 def _paginate_lines(lines: list[str], *, offset: int, head_limit: int | None) -> list[str]:
     start = max(0, int(offset))
     cap = 500 if head_limit is None else max(1, int(head_limit))
@@ -112,15 +193,29 @@ def _run_rg(
         if context_lines is not None and before_context is None and after_context is None:
             cmd.extend(["-C", str(max(0, int(context_lines)))])
     if glob:
-        cmd.extend(["--glob", glob])
-    cmd.extend(["--", pattern, path])
+        norm_glob = _normalize_rg_glob(glob)
+        if norm_glob and norm_glob != "!":
+            cmd.extend(["--glob", norm_glob])
+    is_dir = os.path.isdir(path)
+    cmd.extend(["--", pattern, "." if is_dir else path])
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(
+            cmd,
+            cwd=path if is_dir else None,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
     except subprocess.TimeoutExpired:
         return "Error: rg timed out after 60s; narrow `path` or add `glob`/`file_type`."
     if proc.returncode not in (0, 1):
         return f"Error: rg exited {proc.returncode}: {proc.stderr.strip()}"
-    out = _drop_denied_lines(proc.stdout.rstrip("\n"))
+    raw_out = proc.stdout.rstrip("\n")
+    if is_dir and raw_out:
+        raw_out = _restore_rg_dir_lines(raw_out, path, output_mode)
+    out = _drop_denied_lines(raw_out)
     if not out:
         return "No matches"
     paged = _paginate_lines(out.split("\n"), offset=offset, head_limit=head_limit)
@@ -196,8 +291,6 @@ def _run_python_fallback(
     head_limit: int | None = None,
     offset: int = 0,
 ) -> str:
-    import fnmatch
-
     flags = re.IGNORECASE if case_insensitive else 0
     if multiline:
         flags |= re.MULTILINE | re.DOTALL
@@ -207,6 +300,8 @@ def _run_python_fallback(
     except re.error as e:
         return f"Error: invalid regex: {e}"
 
+    glob_matcher = _compile_fallback_glob(glob)
+
     files_with_matches: list[str] = []
     content_lines: list[str] = []
     counts: dict[str, int] = {}
@@ -215,7 +310,11 @@ def _run_python_fallback(
     denied = read_denier()
 
     if os.path.isfile(path):
-        candidates = [path] if _matches_file_type(os.path.basename(path), file_type) else []
+        bname = os.path.basename(path)
+        keep = _matches_file_type(bname, file_type) and (
+            glob_matcher is None or glob_matcher(bname, bname)
+        )
+        candidates = [path] if keep else []
     else:
         candidates = []
         root_real = os.path.realpath(path)
@@ -224,12 +323,14 @@ def _run_python_fallback(
                 d for d in dirs
                 if d not in _SKIP_DIRS and not os.path.islink(os.path.join(root, d))
             ]
+            rel_dir = os.path.relpath(root, path)
             for f in files:
-                if glob and not fnmatch.fnmatch(f, glob):
+                fp = os.path.join(root, f)
+                rel_posix = f if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/{f}"
+                if glob_matcher is not None and not glob_matcher(rel_posix, f):
                     continue
                 if not _matches_file_type(f, file_type):
                     continue
-                fp = os.path.join(root, f)
                 if os.path.islink(fp):
                     try:
                         if os.path.commonpath([root_real, os.path.realpath(fp)]) != root_real:

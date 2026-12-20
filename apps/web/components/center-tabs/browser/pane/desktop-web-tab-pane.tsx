@@ -741,6 +741,7 @@ export function DesktopWebTabPane({
       <WebPaneStage>
       <div
         ref={bodyRef}
+        data-native-page=""
         className={styles.webFrame}
         data-web-frame={tabId}
         style={{ position: "relative", overflow: "hidden" }}

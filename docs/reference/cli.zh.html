@@ -3,6 +3,7 @@
 <span id="cli"></span>
 <h1>CLI 命令参考</h1>
 <p class="note">完整参数：<code translate="no">openprogram &lt;command&gt; -h</code>、<code translate="no">openprogram logs tail -h</code>，或<a href="cli/README.zh.md">每个命令的生成页</a>。</p>
+<p class="note">命令不存在时会给出最接近的几个；只写了命令没写动作时会列出它的动作。两种情况都以 2 退出。</p>
 <h2 id="global-usage">全局</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
@@ -40,7 +41,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">status</code></th><td>是否运行：PID、端口、运行时长</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td>是否运行、在哪里打开、有多少会话在运行或在等你、日志位置；没在运行时退出码为 1</td></tr>
 <tr><th scope="row"><code translate="no">stop</code></th><td>停止</td></tr>
 <tr><th scope="row"><code translate="no">restart</code></th><td>代码或配置改动后重启</td></tr>
 <tr><th scope="row"><code translate="no">upgrade</code></th><td>更新代码，确认可用才重启。<code translate="no">--check</code>、<code translate="no">--dry-run</code>、<code translate="no">--channel</code>、<code translate="no">--no-restart</code>、<code translate="no">--yes</code>、<code translate="no">--json</code>；<code translate="no">upgrade status</code>。</td></tr>
@@ -53,7 +54,7 @@
 <tr><th scope="row"><code translate="no">worker start</code></th><td>后台启动后返回</td></tr>
 <tr><th scope="row"><code translate="no">worker stop</code></th><td>已安装的服务保持停止，直到下次启动或登录</td></tr>
 <tr><th scope="row"><code translate="no">worker restart</code></th><td>停止并启动新实例</td></tr>
-<tr><th scope="row"><code translate="no">worker status</code></th><td>是否运行、PID、端口、运行时长</td></tr>
+<tr><th scope="row"><code translate="no">worker status</code></th><td>与 <code translate="no">status</code> 相同</td></tr>
 <tr><th scope="row"><code translate="no">worker install</code></th><td>登录服务：macOS launchd、Linux systemd --user、Windows 任务计划程序。登录时启动，崩溃后重启。</td></tr>
 <tr><th scope="row"><code translate="no">worker uninstall</code></th><td>移除服务</td></tr>
 </tbody>
@@ -63,7 +64,7 @@
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">setup</code></th><td>首次运行向导。<code translate="no">menu</code> 打开选择器；分区名直达：model、tools、agent、skills、ui、memory、profile、search、tts、channels、backend。</td></tr>
-<tr><th scope="row"><code translate="no">config</code></th><td><code translate="no">list</code>（值、分组、生效方式）、<code translate="no">get &lt;key&gt;</code>、<code translate="no">set &lt;key&gt; &lt;value&gt;</code></td></tr>
+<tr><th scope="row"><code translate="no">config</code></th><td><code translate="no">list</code>（值、分组、生效方式）、<code translate="no">get &lt;key&gt;</code>、<code translate="no">set &lt;key&gt; &lt;value&gt;</code>；不接受的值或名称以 2 退出</td></tr>
 <tr><th scope="row"><code translate="no">ports</code></th><td>查看或保存唯一的 Web UI 端口。<code translate="no">--port PORT</code>，默认 18100。</td></tr>
 <tr><th scope="row"><code translate="no">completion</code></th><td>打印 shell 补全脚本：<code translate="no">bash</code>、<code translate="no">zsh</code>、<code translate="no">powershell</code>、<code translate="no">pwsh</code></td></tr>
 <tr><th scope="row"><code translate="no">recordings</code></th><td>录制和回放 provider 调用：<code translate="no">status</code>、<code translate="no">record</code>、<code translate="no">replay</code>、<code translate="no">off</code>、<code translate="no">list</code>、<code translate="no">show</code>、<code translate="no">delete</code>、<code translate="no">prune</code></td></tr>
@@ -80,7 +81,7 @@
 <tr><th scope="row"><code translate="no">logout</code></th><td>移除 provider 凭据</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>按账号列出凭据池</td></tr>
 <tr><th scope="row"><code translate="no">available</code> (<code translate="no">search</code>, <code translate="no">catalog</code>)</th><td>所有可配置 provider；可加 QUERY</td></tr>
-<tr><th scope="row"><code translate="no">status</code></th><td>provider 当前凭据</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td>每个 provider 一行，有问题的排在最前；给出名称则显示该 provider 的凭据。需要重新登录时退出码为 1</td></tr>
 <tr><th scope="row"><code translate="no">use</code></th><td>provider 使用的账号</td></tr>
 <tr><th scope="row"><code translate="no">discover</code>, <code translate="no">adopt</code></th><td>扫描外部凭据来源并导入</td></tr>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>过期、刷新、冷却、冲突</td></tr>
@@ -122,7 +123,10 @@ openprogram mcp serve</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">子命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">list</code></th><td>所有 agent 的会话</td></tr>
+<tr><th scope="row"><code translate="no">list</code></th><td>终端里列最近 10 个会话，管道里列全部。<code translate="no">--all</code>、<code translate="no">--running</code>、<code translate="no">--attention</code>、<code translate="no">--archived</code>、<code translate="no">--limit N</code>、<code translate="no">--json</code></td></tr>
+<tr><th scope="row"><code translate="no">overview</code></th><td>按电脑和项目排列；<code translate="no">--watch</code> 会持续更新</td></tr>
+<tr><th scope="row"><code translate="no">watch</code>, <code translate="no">send</code></th><td>等待一个会话；给它发消息。需要你回答时 <code translate="no">watch</code> 以 3 退出</td></tr>
+<tr><th scope="row"><code translate="no">delete</code></th><td>先询问再永久删除；<code translate="no">--yes</code> 表示事先同意</td></tr>
 <tr><th scope="row"><code translate="no">archive</code>, <code translate="no">unarchive</code></th><td>从默认列表隐藏或恢复，不删除</td></tr>
 <tr><th scope="row"><code translate="no">resume</code></th><td>回答等待中的会话</td></tr>
 <tr><th scope="row"><code translate="no">attach</code>, <code translate="no">detach</code></th><td>把渠道用户路由到会话或移除。必需 <code translate="no">--channel</code>、<code translate="no">--peer</code>；可选 <code translate="no">--account</code>、<code translate="no">--peer-kind</code>。</td></tr>

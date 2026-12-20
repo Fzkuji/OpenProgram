@@ -139,3 +139,13 @@ test('project order persists, reloads, synchronizes, and survives a storage erro
   const legacyTime = await import('../../lib/prefs/recents-view.ts?legacy-time');
   assert.equal(legacyTime.getRecentsView().sortDirection,'desc');
 });
+
+test('a computer is pinned once, and unpinned', async () => {
+  const values = new Map();
+  window.localStorage = globalThis.localStorage = { getItem: key => values.get(key) ?? null, setItem: (key,value) => values.set(key,value) };
+  const prefs = await import('../../lib/prefs/recents-view.ts?machines');
+  prefs.setMachinePinned('pc',true); prefs.setMachinePinned('pc',true);
+  assert.deepEqual(JSON.parse(values.get('recents_view')).pinnedMachines,['pc']);
+  prefs.setMachinePinned('pc',false);
+  assert.deepEqual(prefs.getRecentsView().pinnedMachines,[]);
+});

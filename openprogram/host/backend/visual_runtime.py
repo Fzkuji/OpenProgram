@@ -610,6 +610,8 @@ class VirtualViewportDriver(VisualRuntimeDriver):
                 outcome.update({"width": self._width, "height": self._height})
             elif act == "wait":
                 ms = max(0, min(int(params.get("ms", 100)), 10_000))
+                if ms > 0:
+                    time.sleep(min(max(0, ms), 10_000) / 1000.0)
                 outcome["waited_ms"] = ms
             else:
                 raise ValueError(f"unsupported visual action: {action!r}")

@@ -652,10 +652,11 @@ def close_page(context: dict | None) -> dict:
     return page_cleanup_failure(error)
 
 
-def capture_pages(context: dict | None = None) -> dict:
+def capture_pages(context: dict | None = None, *, wake_tab_id: str = "") -> dict:
     """Capture context-authorized Pages, or all registered Pages directly."""
     from openprogram.host.resources import desktop_link
 
+    wake_tab_id = _text(wake_tab_id, 512)
     binding_id = next((
         str(item.get("binding_id"))
         for item in (context or {}).get("surfaces") or []
@@ -684,6 +685,7 @@ def capture_pages(context: dict | None = None) -> dict:
             **({"binding_id": binding_id} if binding_id else {}),
             **({"window_id": origin_window_id} if not binding_id else {}),
             **({"tab_id": preferred_tab_id} if preferred_tab_id else {}),
+            **({"wake_tab_id": wake_tab_id} if wake_tab_id else {}),
         }
         if not binding_id and not origin_window_id:
             raise RuntimeError("no accepted Page or origin window is available")
@@ -699,10 +701,25 @@ def capture_pages(context: dict | None = None) -> dict:
             raise RuntimeError(message)
         return captured
 
+    def _wake_page(owner_ws: Any, window_id: str, tab_id: str) -> dict:
+        wake_command: dict[str, Any] = {"op": "resolve", "tab_id": tab_id}
+        if window_id:
+            wake_command["window_id"] = window_id
+        return desktop_link.request_on_ws(owner_ws, wake_command)
+
     connected = desktop_link.connections()
     inventories: list[tuple[object, dict, int]] = []
     if context is not None:
         if binding_id:
+            if wake_tab_id:
+                owner = desktop_link.binding_owner_revision(binding_id)
+                if owner is None:
+                    raise DesktopUnavailableError("accepted Page binding is unavailable")
+                descriptor = desktop_link.binding_page_descriptor(binding_id)
+                wake_window_id = _text(
+                    descriptor.get("window_id") or origin_window_id, 160,
+                )
+                _wake_page(owner[0], wake_window_id, wake_tab_id)
             result = desktop_link.request_page_inventory(binding_id)
             owner = desktop_link.binding_owner_revision(binding_id)
             if owner is None:
@@ -723,6 +740,8 @@ def capture_pages(context: dict | None = None) -> dict:
             if selected is None:
                 raise DesktopUnavailableError("originating Desktop window is unavailable")
             owner_ws, _window_id, connection_revision = selected
+            if wake_tab_id:
+                _wake_page(owner_ws, origin_window_id, wake_tab_id)
             result = desktop_link.request_on_ws(
                 owner_ws,
                 {"op": "list", "window_id": origin_window_id},
@@ -746,6 +765,11 @@ def capture_pages(context: dict | None = None) -> dict:
             raise DesktopUnavailableError(
                 "direct Page selection requires a registered Desktop window"
             )
+        if wake_tab_id:
+            for owner_ws, expected_window_id, _conn_rev in registered:
+                woke = _wake_page(owner_ws, expected_window_id, wake_tab_id)
+                if isinstance(woke, dict) and woke.get("ok"):
+                    break
         for owner_ws, expected_window_id, connection_revision in registered:
             command = {"op": "list"}
             if expected_window_id:
@@ -778,6 +802,7 @@ def capture_pages(context: dict | None = None) -> dict:
         raise RuntimeError("OpenProgram Page inventory is unavailable")
 
     surfaces = []
+    sleeping_pages = []
     aliases: dict[str, str] = {}
     windows = []
     try:
@@ -787,6 +812,7 @@ def capture_pages(context: dict | None = None) -> dict:
             seen_tabs: set[str] = set()
             seen_targets: set[str] = set()
             window_pages = []
+            window_sleeping = []
             for raw in raw_pages[:32]:
                 if len(surfaces) >= 32:
                     break
@@ -794,10 +820,20 @@ def capture_pages(context: dict | None = None) -> dict:
                     continue
                 tab_id = _text(raw.get("tab_id"), 512)
                 target_id = _text(raw.get("target_id"), 512)
-                if (
-                    not tab_id or not target_id
-                    or tab_id in seen_tabs or target_id in seen_targets
-                ):
+                if not tab_id or tab_id in seen_tabs:
+                    continue
+                if not target_id:
+                    seen_tabs.add(tab_id)
+                    sleeping_pages.append({
+                        "window_id": window_id,
+                        "tab_id": tab_id,
+                        "title": _text(raw.get("title"), 240),
+                        "origin": _origin(str(raw.get("url") or "")),
+                        "opener_tab_id": _text(raw.get("opener_tab_id"), 512),
+                    })
+                    window_sleeping.append(tab_id)
+                    continue
+                if target_id in seen_targets:
                     continue
                 seen_tabs.add(tab_id)
                 seen_targets.add(target_id)
@@ -851,8 +887,8 @@ def capture_pages(context: dict | None = None) -> dict:
                 for alias in page_aliases:
                     aliases.setdefault(alias, surface_key)
 
-            if raw_pages and not window_pages and len(surfaces) < 32:
-                raise RuntimeError("OpenProgram Page inventory has no valid Page")
+            if raw_pages and not window_pages and not window_sleeping and len(surfaces) < 32:
+                continue
 
             tab_entries = []
             surface_by_key = {
@@ -955,6 +991,8 @@ def capture_pages(context: dict | None = None) -> dict:
                 "tab_entries": tab_entries,
                 "pages": window_pages,
             })
+        if not windows:
+            raise RuntimeError("OpenProgram Page inventory has no valid Page")
     except Exception:
         for surface in surfaces:
             desktop_link.release_binding(str(surface["binding_id"]))
@@ -963,12 +1001,18 @@ def capture_pages(context: dict | None = None) -> dict:
         item["surface_key"] for item in surfaces
         if preferred_tab_id and item.get("tab_id") == preferred_tab_id
     ), "")
-    if preferred_tab_id and not preferred:
+    preferred_sleeping_window = next((
+        item["window_id"] for item in sleeping_pages
+        if preferred_tab_id and not preferred and item.get("tab_id") == preferred_tab_id
+    ), "")
+    if preferred_tab_id and not preferred and not preferred_sleeping_window:
         for surface in surfaces:
             desktop_link.release_binding(str(surface["binding_id"]))
         raise RuntimeError("the submitted Page is unavailable")
     primary_window = next((
-        window for window in windows if preferred in window["pages"]
+        window for window in windows
+        if (preferred and preferred in window["pages"])
+        or (preferred_sleeping_window and window["window_id"] == preferred_sleeping_window)
     ), windows[0])
     primary = preferred or primary_window["focused_page"] or next((
         item["surface_key"]
@@ -987,13 +1031,19 @@ def capture_pages(context: dict | None = None) -> dict:
         "primary_surface_key": primary,
         "alias_map": aliases,
         "surfaces": surfaces,
+        "sleeping_pages": sleeping_pages,
     }
 
 
 _ALL_WINDOWS = object()
 
 
-def capture_pages_for_listing(context: Any = _ALL_WINDOWS, *, wait: bool = True) -> dict:
+def capture_pages_for_listing(
+    context: Any = _ALL_WINDOWS,
+    *,
+    wait: bool = True,
+    wake_tab_id: str = "",
+) -> dict:
     """Capture Pages for ``list_pages`` without depending on one window.
 
     A disconnected originating window or binding is not an inventory failure.
@@ -1010,15 +1060,16 @@ def capture_pages_for_listing(context: Any = _ALL_WINDOWS, *, wait: bool = True)
 
     confined = os.environ.get("OPENPROGRAM_IN_AGENTIC_SUBPROCESS") == "1"
     deadline = time.monotonic() + (max(0.0, DESKTOP_RECONNECT_WAIT_SECONDS) if wait else 0.0)
+    wake_kwargs = {"wake_tab_id": wake_tab_id} if wake_tab_id else {}
     while True:
         try:
             if context is _ALL_WINDOWS:
-                return capture_pages()
-            return capture_pages(context)
+                return capture_pages(**wake_kwargs)
+            return capture_pages(context, **wake_kwargs)
         except DesktopUnavailableError:
             if context is not _ALL_WINDOWS and context is not None and not confined:
                 try:
-                    return capture_pages()
+                    return capture_pages(**wake_kwargs)
                 except DesktopUnavailableError:
                     pass
             if time.monotonic() >= deadline:

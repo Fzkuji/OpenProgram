@@ -60,8 +60,9 @@ def test_a_list_of_keys_is_one_chord():
 @pytest.mark.parametrize("ours, theirs", [
     ("Return", "Enter"),
     ("ctrl+shift+Tab", "Control+Shift+Tab"),
-    ("ctrl+a", "Control+A"),
-    ("super+c", "Meta+C"),
+    ("ctrl+a", "Control+a"),
+    ("super+c", "Meta+c"),
+    ("super+z", "Meta+z"),
     ("Up", "ArrowUp"),
     ("Page_Down", "PageDown"),
     ("BackSpace", "Backspace"),

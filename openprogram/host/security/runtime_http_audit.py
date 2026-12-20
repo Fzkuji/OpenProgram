@@ -184,6 +184,20 @@ BOUNDARY_MANIFEST = (
         kinds=frozenset({"urllib.request.build_opener"}),
     ),
     BoundaryExclusion(
+        path="interfaces/cli/commands/background_processes/status.py",
+        boundary_owner="owner-control-plane",
+        reason="openprogram status probes the local Worker's /healthz on a fixed numeric 127.0.0.1 port, with no proxy",
+        kinds=frozenset({"urllib.request.build_opener"}),
+        call_counts=(("urllib.request.build_opener", 1),),
+    ),
+    BoundaryExclusion(
+        path="interfaces/cli/commands/conversations/sessions.py",
+        boundary_owner="owner-control-plane",
+        reason="owner CLI session commands call the authenticated OpenProgram Worker endpoint with no proxy",
+        kinds=frozenset({"urllib.request.build_opener"}),
+        call_counts=(("urllib.request.build_opener", 1),),
+    ),
+    BoundaryExclusion(
         path="interfaces/sdk/connection.py",
         boundary_owner="owner-control-plane",
         reason="the client SDK calls the authenticated Worker it was pointed at, and streams its server-sent events, without redirects or proxy inheritance",
@@ -256,7 +270,7 @@ BOUNDARY_MANIFEST = (
         boundary_owner="owner-control-plane",
         reason="pairing with and probing another OpenProgram the owner linked, on the addresses its own pairing link names, with no proxy or redirects",
         kinds=frozenset({"httpx.post", "httpx.get"}),
-        call_counts=(("httpx.post", 1), ("httpx.get", 1)),
+        call_counts=(("httpx.post", 1), ("httpx.get", 2)),
     ),
     BoundaryExclusion(
         path="programs/tools/computer_use/computer_use/providers/paired.py",

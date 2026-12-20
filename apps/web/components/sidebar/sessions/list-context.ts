@@ -50,8 +50,11 @@ export interface ListState {
   projectOf: (id: string) => NamedProject | undefined;
   /** Set where rows are dragged between projects. */
   dragProps?: (id: string, projectId: string) => ChatRowProps;
-  /** Activity's rows have a second line and a time (epoch seconds: now). */
+  /** By state the rows have a second line and a time (epoch seconds: now). */
   activityAt: number | null;
+  /** A row names the other computer its chat is on: the list is not by project,
+   *  where the project's place already says it. */
+  rowMachines: boolean;
   actions: RowActions;
 }
 

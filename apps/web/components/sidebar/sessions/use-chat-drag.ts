@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HTMLAttributes } from "react";
-import { projectPlaces } from "./undrawn";
+import { inColumns, projectPlaces, type ProjectPlace } from "./undrawn";
+import { viewBottom } from "../view-bottom";
 
 /** A header or chat row of the project lists, in document order. */
 type Item = { key: string; group: string; row: boolean; top: number; bottom: number };
@@ -9,6 +10,9 @@ type Drag = {
   startX: number; startY: number; x: number; y: number; active: boolean;
   scroller: HTMLElement; scrollTop: number;
   items: Item[]; source: number; height: number;
+  /** The projects' boxes while they stand side by side, else null: there the
+   *  box under the pointer is the target, and only its own rows make room. */
+  cards: ProjectPlace[] | null;
 };
 /**
  * Where the carried row would land: the project (its own when it is
@@ -18,7 +22,7 @@ type Drag = {
 type Placement = { project: string | null; insertion: number; before: string | null; after: string | null };
 
 /** A chat row picked up and carried onto another project group. */
-export interface DraggingChat { id: string; dy: number }
+export interface DraggingChat { id: string; dx: number; dy: number }
 
 /** Props a chat row spreads: `data-dragging` marks the row being carried. */
 export type ChatRowProps = HTMLAttributes<HTMLDivElement> & { "data-dragging"?: true; "data-chat-row": string };
@@ -78,8 +82,24 @@ export function useChatDrag(
   function placementAt(drag: Drag): Placement {
     const nowhere = { project: null, insertion: drag.source, before: null, after: null };
     const rect = drag.scroller.getBoundingClientRect();
-    if (drag.x < rect.left || drag.x > rect.right || drag.y < rect.top || drag.y > rect.bottom) return nowhere;
+    if (drag.x < rect.left || drag.x > rect.right || drag.y < rect.top || drag.y > viewBottom(drag.scroller)) return nowhere;
     const { items, source, height } = drag;
+    if (drag.cards) {
+      const y = listY(drag);
+      const card = drag.cards.find(({ left, right, top, height: tall }) =>
+        drag.x >= left && drag.x <= right && y >= top && y <= top + tall);
+      if (!card) return nowhere;
+      const first = items.findIndex((item) => item.group === card.id);
+      let end = first + 1;
+      while (end < items.length && items[end].group === card.id) end += 1;
+      let place = end;
+      for (let index = first + 1; index < end; index++) {
+        if (index === source) continue;
+        const moved = card.id === drag.from && index > source ? height : 0;
+        if ((items[index].top + items[index].bottom) / 2 - moved > y) { place = index; break; }
+      }
+      return settle(drag, card.id, place);
+    }
     const centre = (items[source].top + items[source].bottom) / 2 + listY(drag) - drag.startY;
     // Items after the old place sit one row higher once the row has left it.
     let insertion = items.length;
@@ -90,7 +110,12 @@ export function useChatDrag(
     if (insertion === 0) insertion = 1;
     const place = insertion >= items.length ? items[items.length - 1]
       : items[insertion].row ? items[insertion] : items[insertion - 1];
-    const project = place.group;
+    return settle(drag, place.group, insertion);
+  }
+  /** The place before item `insertion` of `project`, with its neighbours. */
+  function settle(drag: Drag, project: string, insertion: number): Placement {
+    const { items, source } = drag;
+    const nowhere = { project: null, insertion: source, before: null, after: null };
     if (project === drag.from && (!latest.current.reorder || insertion === source || insertion === source + 1)) return nowhere;
     let before: string | null = null;
     for (let index = insertion - 1; index >= 0 && items[index].group === project; index--) {
@@ -102,6 +127,12 @@ export function useChatDrag(
   }
   function offsetsFor(drag: Drag, insertion: number): Record<string, number> {
     const next: Record<string, number> = {};
+    const into = drag.cards && (drag.items[insertion - 1] ?? drag.items[insertion])?.group;
+    if (into && into !== drag.from) {
+      // Another card: its rows after the place open the gap; the rest stay.
+      for (let index = insertion; index < drag.items.length && drag.items[index].group === into; index++) next[drag.items[index].key] = drag.height;
+      return next;
+    }
     // Items between the row's old place and the gap move by one row.
     if (insertion > drag.source) {
       for (let index = drag.source + 1; index < insertion; index++) next[drag.items[index].key] = -drag.height;
@@ -113,12 +144,12 @@ export function useChatDrag(
   function update(drag: Drag) {
     // The row follows the pointer vertically, in its own scroller: the
     // scroll the drag itself caused moves it along with the list.
-    setDraggingChat({ id: drag.id, dy: drag.y - drag.startY + drag.scroller.scrollTop - drag.scrollTop });
+    setDraggingChat({ id: drag.id, dx: drag.cards ? drag.x - drag.startX : 0, dy: drag.y - drag.startY + drag.scroller.scrollTop - drag.scrollTop });
     const { project, insertion } = placementAt(drag);
     const next = project !== drag.from ? project : null;
     setDropProject(prev => (prev === next ? prev : next));
     const shifted = offsetsFor(drag, insertion);
-    const grow = !next ? NO_GROW : insertion > drag.source ? { top: drag.height, bottom: 0 } : { top: 0, bottom: drag.height };
+    const grow = !next ? NO_GROW : !drag.cards && insertion > drag.source ? { top: drag.height, bottom: 0 } : { top: 0, bottom: drag.height };
     setDropGrow(prev => (prev.top === grow.top && prev.bottom === grow.bottom ? prev : grow));
     setOffsets(prev => {
       const keys = Object.keys(shifted);
@@ -158,7 +189,7 @@ export function useChatDrag(
     if (!drag?.active) return;
     const rect = drag.scroller.getBoundingClientRect();
     if (drag.x >= rect.left && drag.x <= rect.right) {
-      const delta = drag.y < rect.top + 28 ? -8 : drag.y > rect.bottom - 28 ? 8 : 0;
+      const delta = drag.y < rect.top + 28 ? -8 : drag.y > viewBottom(drag.scroller) - 28 ? 8 : 0;
       if (delta) {
         const previous = drag.scroller.scrollTop;
         drag.scroller.scrollTop += delta;
@@ -179,7 +210,7 @@ export function useChatDrag(
     const shift = rowOffset(id);
     return {
       style: carried
-        ? { touchAction: "none", transform: `translateY(${draggingChat.dy}px)`, zIndex: 5 }
+        ? { touchAction: "none", transform: draggingChat.dx ? `translate(${draggingChat.dx}px, ${draggingChat.dy}px)` : `translateY(${draggingChat.dy}px)`, zIndex: 5 }
         : shift ? { touchAction: "none", transform: `translateY(${shift}px)` } : { touchAction: "none" },
       "data-dragging": carried || undefined,
       "data-chat-row": id,
@@ -192,7 +223,8 @@ export function useChatDrag(
         const sidebar = element.closest<HTMLElement>("#sidebar");
         const scroller = element.closest<HTMLElement>(".overflow-y-auto");
         if (!sidebar || !scroller) return;
-        const items: Item[] = projectPlaces(sidebar).flatMap((project): Item[] => [
+        const places = projectPlaces(sidebar);
+        const items: Item[] = places.flatMap((project): Item[] => [
           { key: headerKey(project.id), group: project.id, row: false, top: project.top, bottom: project.top + project.header },
           ...project.rows.map(({ id: chat, top, bottom }) => ({ key: rowKey(chat), group: project.id, row: true, top, bottom })),
         ]);
@@ -201,7 +233,7 @@ export function useChatDrag(
         const after = items[source + 1];
         const height = after && after.group === from ? after.top - items[source].top : items[source].bottom - items[source].top + 1;
         current.current = { id, from, element, pointerId: event.pointerId, scroller, scrollTop: scroller.scrollTop,
-          items, source, height, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false };
+          items, source, height, cards: inColumns(places) ? places : null, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false };
         element.setPointerCapture(event.pointerId);
       },
       onPointerMove: event => {

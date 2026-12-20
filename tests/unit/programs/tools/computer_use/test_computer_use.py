@@ -426,6 +426,85 @@ def test_refused_apps_are_refused_before_launch_whether_or_not_running(monkeypat
     assert launched == []
 
 
+def _fake_running(pid, bundle, name, path="", policy=0):
+    url = SimpleNamespace(path=lambda: path) if path else None
+    return SimpleNamespace(isTerminated=lambda: False, processIdentifier=lambda: pid, bundleURL=lambda: url,
+                           bundleIdentifier=lambda: bundle, localizedName=lambda: name,
+                           activationPolicy=lambda: policy)
+
+
+@pytest.fixture
+def running(monkeypatch):
+    """The running applications and their normal windows (pid -> count), as one scan sees them."""
+    apps: list = []
+    windows: dict[int, int] = {}
+    monkeypatch.setattr(mac_frameworks, "_appkit", lambda: SimpleNamespace(NSApplicationActivationPolicyProhibited=2))
+    monkeypatch.setattr(mac_processes, "running_applications", lambda appkit: list(apps))
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    computer = macos.MacComputer()
+    monkeypatch.setattr(computer, "_window_rows", lambda: [
+        {"kCGWindowLayer": 0, "kCGWindowAlpha": 1, "kCGWindowOwnerPID": pid}
+        for pid, count in windows.items() for _ in range(count)] + [
+        {"kCGWindowLayer": 25, "kCGWindowAlpha": 1, "kCGWindowOwnerPID": pid} for pid in windows])
+    return SimpleNamespace(apps=apps, windows=windows, computer=computer)
+
+
+def test_two_running_apps_with_one_name_are_listed_and_nothing_is_sent(running, monkeypatch):
+    running.apps += [_fake_running(512, "com.apple.Notes", "Notes", "/System/Applications/Notes.app"),
+                     _fake_running(733, "com.example.notes", "Notes", "/Applications/Notes.app")]
+    running.windows.update({512: 2, 733: 1})
+    launched = []
+    monkeypatch.setattr(mac_apps.subprocess, "run", lambda *a, **k: launched.append(a))
+    with pytest.raises(base.BadArgument) as raised:
+        running.computer.resolve_app("Notes")
+    text = str(raised.value)
+    assert text.startswith('2 running applications are named "Notes"; nothing was sent. Call again with one of:')
+    assert '- app="pid:512"  Notes (com.apple.Notes, 2 windows, /System/Applications/Notes.app)' in text
+    assert '- app="pid:733"  Notes (com.example.notes, 1 window, /Applications/Notes.app)' in text
+    assert launched == []
+    # Rules and locks fall back to the name the caller wrote; a permission decision never raises.
+    assert running.computer.app_key("Notes") == ""
+    assert running.computer.app_name("Notes") == ""
+
+
+def test_two_processes_of_one_app_are_listed_not_guessed(running):
+    running.apps += [_fake_running(41, "com.example.Editor", "Editor", "/Applications/Editor.app"),
+                     _fake_running(42, "com.example.Editor", "Editor", "/Applications/Editor.app")]
+    running.windows.update({41: 1, 42: 1})
+    with pytest.raises(base.BadArgument, match=r'app="pid:41".*\n- app="pid:42"'):
+        running.computer.resolve_app("com.example.Editor")
+
+
+def test_of_two_apps_with_one_name_the_one_with_a_window_is_chosen(running):
+    windowed = _fake_running(733, "com.example.notes", "Notes", "/Applications/Notes.app")
+    running.apps += [_fake_running(512, "com.apple.Notes", "Notes", "/System/Applications/Notes.app"), windowed]
+    running.windows.update({733: 1})
+    assert running.computer._running_match("Notes") is windowed
+    assert running.computer.app_key("Notes") == "com.example.notes"
+
+
+def test_of_apps_that_all_have_windows_the_exact_name_is_chosen(running):
+    exact = _fake_running(9, "com.example.mail", "Mail", "/Applications/Mail.app")
+    running.apps += [_fake_running(8, "com.apple.mail", "mail", "/System/Applications/Mail.app"), exact]
+    running.windows.update({8: 1, 9: 1})
+    assert running.computer._running_match("Mail") is exact
+
+
+def test_pid_and_a_full_path_name_one_process_exactly(running):
+    first = _fake_running(512, "com.apple.Notes", "Notes", "/System/Applications/Notes.app")
+    second = _fake_running(733, "com.example.notes", "Notes", "/Applications/Notes.app")
+    running.apps += [first, second]
+    running.windows.update({512: 1, 733: 1})
+    assert running.computer._running_match("pid:733") is second
+    assert running.computer._running_match("/System/Applications/Notes.app") is first
+
+
+def test_a_single_app_without_a_window_is_still_found(running):
+    lonely = _fake_running(77, "com.example.agent", "Helper", "/Applications/Helper.app")
+    running.apps.append(lonely)
+    assert running.computer._running_match("Helper") is lonely
+
+
 def test_the_rule_name_of_an_app_is_its_display_name_looked_up_once_without_an_icon(monkeypatch):
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as macos
 
@@ -493,7 +572,8 @@ def test_no_application_is_refused_by_default_and_own_windows_only_where_cards_s
     from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import RefusedApps
     from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
     own = frozenset({"ai.openprogram.desktop"})
-    assert not RefusedApps(own).hits("com.apple.Passwords")
+    assert not RefusedApps(own).hits("com.apple.Notes")
+    assert RefusedApps(own).hits("com.apple.Passwords")
     assert RefusedApps(own).hits("ai.openprogram.desktop")  # no turn: nothing says cards are off
     for mode, refused in (("ask", True), ("auto", True), ("bypass", False)):
         token = set_turn_request(SimpleNamespace(permission_mode=mode))
@@ -994,7 +1074,7 @@ def test_list_windows_and_show_window_report_other_space_vs_showing(monkeypatch)
     monkeypatch.setattr(mac_frameworks, "_unlocked", lambda: None)
     monkeypatch.setattr(mac_frameworks, "_frameworks", lambda: (None, _AxShow, _CgShow, None))
     monkeypatch.setattr(computer, "resolve_app", lambda query, launch=False: app)
-    monkeypatch.setattr(computer, "_await_answer", lambda a: None)
+    monkeypatch.setattr(computer, "_await_answer", lambda a, **_k: None)
     monkeypatch.setattr(computer, "_windows", lambda root: [win_showing, win_other])
     monkeypatch.setattr(computer, "_attr", lambda elem, name: attrs.get((elem, name)))
     monkeypatch.setattr(computer, "_frame", lambda elem: (8.0, 138.0, 300.0, 200.0))
@@ -1020,11 +1100,14 @@ def test_a_step_reports_its_screen_point_for_the_agent_cursor(monkeypatch):
     app = SimpleNamespace(processIdentifier=lambda: 1, localizedName=lambda: "Calculator")
     points = []
     monkeypatch.setattr(nw, "note_action_point", lambda name, point, action: points.append((name, point, action)))
-    monkeypatch.setattr(mac_actions, "CUE_LEAD_SECONDS", 0)
+    slept = []
+    monkeypatch.setattr(mac_actions.time, "sleep", lambda seconds: slept.append(seconds))
     monkeypatch.setattr(computer, "_onscreen_ids", lambda pid: {70})
 
     computer._cue(app, state, "click", {"x": 100, "y": 60})
     assert points == [("Calculator", (850.0, 430.0), "click")]
+    assert slept == [], "the cue is drawn without holding the click back"
+    assert not hasattr(mac_actions, "CUE_LEAD_SECONDS") and not hasattr(base, "CUE_LEAD_SECONDS")
 
     computer._cue(app, state, "press_key", {"key": "return"})
     assert len(points) == 1, "a step without a target shows no cursor"

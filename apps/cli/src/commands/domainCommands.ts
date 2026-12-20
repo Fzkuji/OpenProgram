@@ -502,14 +502,15 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
         ['machines'],
         (ev) => {
           if (ev.type !== 'machines') return;
-          const items = ev.data.machines ?? [];
+          const items = (ev.data.items ?? []).filter((m) => m.id !== 'local');
           if (!items.length) { ctx.pushSystem('No remote machines configured (local only).'); return; }
           const lines = formatTableLines(
             items.map((m) => [
               String(m.id ?? '?'),
               String(m.name ?? '-'),
               m.enabled === false ? 'disabled' : 'enabled',
-              String(m.kind ?? m.connection ?? '-'),
+              String((m.connection as { kind?: string } | undefined)?.kind ?? '-'),
+              String((m.status as { state?: string } | undefined)?.state ?? '-'),
             ]),
           );
           ctx.pushSystem(['Machines:', ...lines].join('\n'));

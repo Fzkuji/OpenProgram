@@ -52,10 +52,13 @@ test("wait answers preserve the canonical typed payload for each wait kind", () 
 
   assert.equal(buildWaitAnswer({ kind: "confirm", request: { multi: false } }, "yes"), "yes");
   assert.deepEqual(buildWaitAnswer({ kind: "ask", request: { multi: true } }, ["a", "b"]), ["a", "b"]);
+  assert.deepEqual(buildWaitAnswer({ kind: "human_takeover" }, { action: "handback" }), { action: "handback" });
+  assert.deepEqual(buildWaitAnswer({ kind: "human_takeover" }, { note: "solved" }), { action: "handback", note: "solved" });
 });
 
 test("approval and structured waits reject payloads outside their declared schema", () => {
   assert.throws(() => buildWaitAnswer({ kind: "approval", policy_snapshot: { allowed_scopes: ["once"] } }, undefined, "always"));
   assert.throws(() => buildWaitAnswer({ kind: "form", request: { schema: { retries: { type: "integer" } } } }, { retries: 1.5 }));
   assert.throws(() => buildWaitAnswer({ kind: "ask_many", request: { questions: [{ prompt: "one", options: [], multi: false, allow_custom: true }] } }, []));
+  assert.throws(() => buildWaitAnswer({ kind: "human_takeover" }, "handback"));
 });

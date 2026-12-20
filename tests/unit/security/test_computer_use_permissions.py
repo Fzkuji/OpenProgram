@@ -314,12 +314,75 @@ def test_the_approval_card_offers_the_conversation_scope():
     assert "session" in _APPROVAL_SCOPES
 
 
+def test_allow_any_app_respects_deny_and_ask_rules_in_action_and_code_mode(decide, monkeypatch):
+    from openprogram.host import machines
+    from openprogram.programs.tools.computer_use.computer_use.code_mode import calls as code_mode
+    from openprogram.programs.tools.computer_use.computer_use.desktop import backends
+    from openprogram.programs.tools.computer_use.computer_use.providers.window import provider as window_provider
+    from openprogram.runtime.agent.turns import request as turn_request
+    from openprogram.runtime.permissions.refusal import Refused
+    from openprogram.state.user import config as user_config
+
+    fake_computer = SimpleNamespace(app_name=lambda q: "", app_key=lambda q: q.lower())
+    monkeypatch.setattr(backends, "backend", lambda: fake_computer)
+    monkeypatch.setattr(window_provider, "_rule_names", {})
+    cfg = {"allow_any_app": True, "refused_apps": []}
+    monkeypatch.setattr(user_config, "read_config_value", lambda key, default=None: cfg if key == "computer_use" else default)
+    monkeypatch.setattr(user_config, "read_config", lambda: {"computer_use": cfg})
+
+    real_window = window_provider.AppProvider(machines.local_machine({}), "s-test", system="Darwin")
+    screen_targets.install(monkeypatch, real_window)
+
+    notes_call = {"type": "window", "action": "click", "args": {"app": "Notes", "element": 1}}
+    terminal_call = {"type": "window", "action": "click", "args": {"app": "Terminal", "element": 1}}
+    chrome_call = {"type": "window", "action": "click", "args": {"app": "Google Chrome", "element": 1}}
+
+    # Ordinary calls: Notes allowed without asking; deny & ask rules still win for Terminal; browser still asks.
+    req_default = decide.request("default", deny=["computer_use(window terminal)"])
+    tok = turn_request.set_turn_request(req_default)
+    try:
+        assert decide(notes_call, "default", deny=["computer_use(window terminal)"]) == ("allow", "APP_GRANT_FREE")
+        assert decide(terminal_call, "default", deny=["computer_use(window terminal)"]) == ("deny", "RULE_DENY")
+        assert decide(chrome_call, "default") == ("ask", "MODE_APPROVAL")
+
+        # Code mode _validator re-checks shown=None window steps via _as_action_calls:
+        # denied app is refused even though needed.shown is None!
+        validate_denied = code_mode._validator(real_window, real_window.surface(), {}, None)
+        with pytest.raises(Refused):
+            validate_denied("click", {"app": "Terminal", "element": 1}, None)
+        # Ordinary non-denied app passes _validator.
+        validate_denied("click", {"app": "Notes", "element": 1}, None)
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Ask rule on Terminal applies to both ordinary call and code mode step.
+    req_ask = decide.request("default", ask=["computer_use(window terminal)"])
+    tok = turn_request.set_turn_request(req_ask)
+    try:
+        assert decide(terminal_call, "default", ask=["computer_use(window terminal)"]) == ("ask", "RULE_ASK")
+        validate_ask = code_mode._validator(real_window, real_window.surface(), {}, None)
+        with pytest.raises(Refused):
+            validate_ask("click", {"app": "Terminal", "element": 1}, None)
+    finally:
+        turn_request.reset_turn_request(tok)
+
+    # Auto mode is unaffected by allow_any_app=True.
+    req_auto = decide.request("auto")
+    tok = turn_request.set_turn_request(req_auto)
+    try:
+        assert decide(notes_call, "auto") == ("auto", "AUTO_CLASSIFY")
+    finally:
+        turn_request.reset_turn_request(tok)
+
+
 # ------------------------------------------------------------------ Pages, the user's browser, page scripts
 
 def test_the_conversations_pages_have_their_own_grant(decide, pages):
     for mode in ("default", "acceptEdits", "auto"):
         assert decide(CLICK_PAGE, mode) == ("allow", "SURFACE_GRANT")
-        assert decide({"type": "browser", "code": "pass"}, mode) == ("allow", "SURFACE_GRANT")
+    # Code needs process.exec, so the Pages grant never auto-allows it without approval/review.
+    assert decide({"type": "browser", "code": "pass"}, "default") == ("ask", "MODE_APPROVAL")
+    assert decide({"type": "browser", "code": "pass"}, "auto") == ("auto", "AUTO_CLASSIFY")
     # An upload is approved alone where the modes ask.
     upload = {"type": "browser", "action": "upload_file", "args": {"path": "/tmp/a.txt"}}
     assert decide(upload, "default") == ("ask", "MODE_APPROVAL")
@@ -396,7 +459,8 @@ def test_system_access_is_what_the_provider_needs():
     assert _desktop_operation(NAME, {"type": "window", "action": "list_apps"}) is None
     assert _desktop_operation(NAME, {"type": "window"}) is None
     assert _desktop_operation(NAME, CLICK_CALCULATOR) == "computer_use:desktop"
-    assert _desktop_operation(NAME, {"type": "window", "code": "pass"}) == "computer_use:desktop"
+    assert _desktop_operation(NAME, {"type": "window", "app": "Notes", "code": "pass"}) == "computer_use:desktop"
+    assert _desktop_operation(NAME, {"type": "window", "code": "pass"}) is None
     assert _desktop_operation(NAME, CLICK_SCREEN) == "computer_use:desktop"
     assert _desktop_operation(NAME, {"type": "screen", "action": "list_displays"}) is None
     for call in (CLICK_PAGE, CLICK_CHROME, CLICK_LAB, {"type": "printer"},

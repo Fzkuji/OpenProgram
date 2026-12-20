@@ -118,6 +118,7 @@ function WindowPicker({ tabId }: { tabId: string }) {
 
 function EmbeddedWindow({ tabId, windowId, app }: { tabId: string; windowId: number; app?: string }) {
   const { text } = useTranslation();
+  const active = useCenterTabs((state) => state.activeId === tabId);
   const setTarget = useCenterTabs((state) => state.setWindowTabTarget);
   const setTitle = useCenterTabs((state) => state.setWindowTabTitle);
   const [problem, setProblem] = useState<LiveWindowProblem | null>(null);
@@ -134,5 +135,5 @@ function EmbeddedWindow({ tabId, windowId, app }: { tabId: string; windowId: num
       <Button variant="elevated" size="sm" onClick={() => setTarget(tabId, null)}>{text("Choose another window", "选择其他窗口")}</Button>
     } />;
   }
-  return <LiveWindowView windowId={windowId} app={app} place onTitle={onTitle} onProblem={onProblem} />;
+  return <LiveWindowView windowId={windowId} app={app} place active={active} onTitle={onTitle} onProblem={onProblem} />;
 }

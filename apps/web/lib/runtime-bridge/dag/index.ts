@@ -111,6 +111,12 @@ export function setHistoryContextRange(
   }
 }
 
+/** The graph is on screen: hidden, its panel stays in the page. */
+export function historyGraphShows(): boolean {
+  const panel = typeof document === "undefined" ? null : document.getElementById("historyPanel");
+  return !!panel && panel.getAttribute("aria-hidden") !== "true";
+}
+
 // Opening a conversation asks for its range from several places at once.
 const RANGE_READ_WINDOW_MS = 1500;
 let lastRangeRead: { url: string; at: number } | null = null;
@@ -125,6 +131,10 @@ export function refreshHistoryContextRange(
     setHistoryContextRange(null);
     return;
   }
+  // Only the graph is filled in with it, and it asks when it opens
+  // (``enterExclusiveCoverageMode``). A long conversation's takes its
+  // computer over a second, with the conversation held meanwhile.
+  if (!historyGraphShows()) return;
   // Pin the range to the head the GRAPH is rendered at: the fold pass
   // (ghosts, inert capsule) and the white fill must read one head, or
   // a race between checkout and repaint paints "out of the next

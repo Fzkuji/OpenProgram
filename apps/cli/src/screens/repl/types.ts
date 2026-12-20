@@ -213,6 +213,16 @@ export interface PastConversation {
   source?: string;
   /** Display name for the bound peer (e.g. WeChat nickname). */
   peer_display?: string;
+  channel?: string | null;
+  updated_at?: number;
+  project?: string;
+  /** The computer it is on; none for this one. */
+  machine_id?: string;
+  status?: string;
+  unread?: boolean;
+  archived?: boolean;
+  /** What it is doing in its own app (the Claude app, Codex). */
+  app_activity?: unknown;
 }
 
 export interface SearchResultRow {

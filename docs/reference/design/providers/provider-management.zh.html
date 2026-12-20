@@ -51,7 +51,7 @@
 <tr><th scope="row">分组</th><td>一张表 <code translate="no">COMPANIES</code>，带每种方式的中英文名字。状态数据把一家公司的方式排在一起，放在它第一种方式原来的位置，按表里的顺序</td></tr>
 <tr><th scope="row">布局</th><td>两列（窄于 720 px 时一列）；每张卡片保持自己的高度，下一张按列表顺序放进最短的那一列，在上一张下方 12 px。高度靠测量，测量前用估计值，所以不会跳动；Tab 按列表顺序</td></tr>
 <tr><th scope="row">行</th><td>公司一行，所有方式都不能用时带标签；它的方式缩进列在下面，用短名（"ChatGPT"、"API"、"Go"），悬停显示标题</td></tr>
-<tr><th scope="row"><code translate="no">openprogram providers status</code></th><td>先是公司和它最好的状态，每种方式按标题缩进列在下面；<code translate="no">--json</code> 带上 <code translate="no">family</code>、<code translate="no">family_label</code>、<code translate="no">way_label</code>；<code translate="no">login</code>、<code translate="no">keys</code>、<code translate="no">logout</code> 接收目录 id</td></tr>
+<tr><th scope="row"><code translate="no">openprogram providers status</code></th><td>终端里每个 provider 一行，有问题的排在最前。管道里先是公司和它最好的状态，每种方式按标题缩进列在下面；<code translate="no">--json</code> 带上 <code translate="no">family</code>、<code translate="no">family_label</code>、<code translate="no">way_label</code>；<code translate="no">login</code>、<code translate="no">keys</code>、<code translate="no">logout</code> 接收目录 id</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

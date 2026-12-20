@@ -146,5 +146,5 @@ def dispatch_voice(args, parser) -> int:
         return _cmd_download_model(getattr(args, "model", None), as_json=as_json)
     if verb == "remove-models":
         return _cmd_remove_models(as_json=as_json)
-    parser.print_help()
+    parser.print_commands()
     return 2

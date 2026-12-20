@@ -186,5 +186,5 @@ def dispatch_worktrees(args, parser) -> int:
         )
     if verb == "keep":
         return _cmd_keep(args.worktree_id, as_json=as_json)
-    parser.print_help()
+    parser.print_commands()
     return 2
