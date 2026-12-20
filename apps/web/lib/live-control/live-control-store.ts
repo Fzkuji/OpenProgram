@@ -39,6 +39,7 @@ import type { VoiceRecorder } from "@/lib/voice/recorder";
 
 export interface LiveControlAudioSnapshot extends LiveControlSnapshot {
   realtime_model?: string | null;
+  annotations?: Array<Record<string, unknown>>;
   audio?: {
     input_rate?: number;
     output_rate?: number;
