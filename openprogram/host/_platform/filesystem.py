@@ -31,6 +31,28 @@ def filesystem_path(path) -> str:
     return "\\\\?\\" + absolute
 
 
+def deep_directory(path):
+    """``path`` spelled so that files at any depth below it open on Windows.
+
+    :func:`filesystem_path` answers for one file. A folder whose own layout
+    goes deeper than ``MAX_PATH`` (260 characters) allows is spelled with the
+    extended-length prefix once, whatever its own length, and every path
+    joined below it inherits the prefix. Unchanged on POSIX.
+    """
+    from pathlib import Path
+
+    # os.name and not ``_sys.platform``: the prefix means nothing to a POSIX
+    # kernel, also where a test names another platform.
+    if os.name != "nt":
+        return Path(path)
+    absolute = os.path.abspath(os.fspath(path))
+    if absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
 # ``os.open`` hands back a text-mode descriptor on Windows unless this flag
 # is set: ``os.write`` then turns every LF into CRLF and ``os.read`` stops at
 # Ctrl-Z, so byte offsets and hashes stop matching what was written. Every
@@ -273,7 +295,8 @@ def remove_tree(path, *, ignore_errors: bool = False) -> None:
 
     # onerror supports the project's Python 3.11 minimum. Passing
     # ignore_errors to shutil would bypass the read-only recovery callback.
-    shutil.rmtree(path, onerror=onerror)
+    # Files past MAX_PATH below ``path`` go too (:func:`deep_directory`).
+    shutil.rmtree(deep_directory(path) if os.name == "nt" else path, onerror=onerror)
 
 
 def user_private_metadata(info, *, exact_mode: int | None = None) -> bool:

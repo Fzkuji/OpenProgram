@@ -27,7 +27,7 @@ import io
 import json
 import os
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import O_BINARY, deep_directory, replace_file
 import secrets
 import shutil
 import sqlite3
@@ -450,7 +450,7 @@ def create_backup(
     def _write_archive(handle) -> None:
         with tarfile.open(fileobj=handle, mode="w:gz", compresslevel=COMPRESS_LEVEL) as tar:
             for name in _entries_to_archive(state, include_credentials):
-                _add_path(tar, state / name, name)
+                _add_path(tar, deep_directory(state / name), name)
             run_state_dir = state / "run-state"
             if run_state_dir.is_dir():
                 preserved = [
@@ -868,6 +868,8 @@ def recover_interrupted_restore(state: Path, *, _lock_held: bool = False) -> boo
             "restore journal cannot be safely read"
         ) from exc
 
+    # What it puts back can lie past Windows' 260 characters, as below.
+    state = deep_directory(state)
     validated = _validate_restore_journal(record)
     if validated is None:
         raise UnrecoverableRestoreJournalError("restore journal schema is invalid")
@@ -1264,6 +1266,9 @@ def restore_archive(
         with _restore_state_lock(state):
             return restore_archive(archive, state, _lock_held=True)
     recover_interrupted_restore(state, _lock_held=True)
+    # Document history and file recovery are archived from below 260
+    # characters on Windows, and the writers add to a name.
+    state = deep_directory(state)
 
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
@@ -1367,7 +1372,7 @@ def restore_archive(
             staged_file = staging / f"{index:08d}.payload"
             descriptor = _staging_open(
                 staged_file,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | O_BINARY,
                 0o600,
             )
             try:

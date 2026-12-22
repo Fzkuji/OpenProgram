@@ -6,10 +6,10 @@ import json
 import logging
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 from typing import Any
 
+from openprogram.host._platform.filesystem import remove_tree
 from openprogram.runtime.events.webhooks import WebhookStore
 from openprogram.state.audit_chain import AuditChainStore
 from openprogram.state.paths import get_state_dir
@@ -519,7 +519,7 @@ def purge_workspace_data(
             files_removed += 1
             if not dry_run:
                 if target.is_dir():
-                    shutil.rmtree(target, ignore_errors=True)
+                    remove_tree(target, ignore_errors=True)
                 else:
                     target.unlink(missing_ok=True)
 

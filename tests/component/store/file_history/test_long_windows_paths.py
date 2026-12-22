@@ -1,0 +1,179 @@
+"""Recovery data opens on Windows where its own layout passes 260 characters.
+
+Two digests, an operation id and a versioned blob name come to about 250
+characters below the home folder, so an ordinary home already passed the limit
+and every save of a document failed.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from openprogram.host._platform import filesystem
+from openprogram.state.store.document_history import DocumentHistory
+from openprogram.state.store.project import project_store
+from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+from openprogram.state.store.snapshot.checkpoint.paths import session_backup_root, turn_backup_dir
+
+windows = pytest.mark.skipif(os.name != "nt", reason="Windows path limit")
+
+
+def _deep(root: Path, length: int) -> Path:
+    """A folder below ``root`` whose own path has at least ``length`` characters."""
+    while len(str(root)) < length:
+        root = root / "folder-name"
+    root.mkdir(parents=True)
+    return root
+
+
+@windows
+@pytest.mark.parametrize("path, spelled", [
+    (r"C:\Users\someone\data", r"\\?\C:\Users\someone\data"),
+    (r"C:\Users\someone\x\..\data", r"\\?\C:\Users\someone\data"),
+    (r"\\server\share\data", r"\\?\UNC\server\share\data"),
+    (r"\\?\C:\Users\someone\data", r"\\?\C:\Users\someone\data"),
+])
+def test_a_deep_directory_has_the_extended_prefix_once(path, spelled):
+    assert str(filesystem.deep_directory(path)) == spelled
+    assert str(filesystem.deep_directory(path) / "child") == spelled + r"\child"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX paths are unchanged")
+def test_a_deep_directory_is_unchanged_on_posix():
+    assert filesystem.deep_directory("/home/someone/data") == Path("/home/someone/data")
+    assert filesystem.deep_directory("relative") == Path("relative")
+
+
+def test_a_document_is_saved_read_back_and_restored_below_a_long_home(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "note.md").write_bytes(b"first")
+    monkeypatch.setattr(project_store, "get_project",
+                        lambda project_id: SimpleNamespace(id=project_id, path=str(project), is_default=True))
+    history = DocumentHistory(_deep(tmp_path / "home", 150))
+
+    saved = history.publish("p1", "note.md", b"second", baseline_revision=hashlib.sha256(b"first").hexdigest())
+    assert (project / "note.md").read_bytes() == b"second"
+    blobs = [os.path.join(folder, name) for folder, _, names in os.walk(history._dir("p1", "note.md"))
+             for name in names]
+    assert max(len(path.removeprefix("\\\\?\\")) for path in blobs) > 260
+
+    [entry, *_] = history.list("p1", "note.md")["entries"]
+    version = entry["version_id"]
+    assert saved["status"] == "committed"
+    assert history.content("p1", "note.md", version, "after") == b"second"
+    assert history.content("p1", "note.md", version, "before") == b"first"
+    history.restore("p1", "note.md", version, side="before", baseline_revision=hashlib.sha256(b"second").hexdigest(),
+                    idempotency_key="restore")
+    assert (project / "note.md").read_bytes() == b"first"
+
+
+def test_a_turns_edit_is_recorded_and_restored_below_a_long_session_folder(tmp_path):
+    session = _deep(tmp_path / "sessions", 170) / "session-id"
+    session.mkdir()
+    target = tmp_path / "work.txt"
+    target.write_text("before")
+    store = CheckpointStore(session)
+    store.backup_before_edit("turn-" + "1" * 32, str(target))
+    target.write_text("after")
+    assert store.restore_turn("turn-" + "1" * 32) == [str(target)]
+    assert target.read_text() == "before"
+    assert turn_backup_dir(session, "turn-" + "1" * 32).is_relative_to(session_backup_root(session))
+
+
+@windows
+def test_a_target_near_the_limit_is_replaced_through_its_longer_siblings(tmp_path):
+    # The target itself fits in 260 characters; the temporary and guard names
+    # beside it, about 60 characters longer, don't.
+    folder = _deep(tmp_path / "project", 215)
+    target = folder / "document.md"
+    assert len(str(target)) < 248 < len(str(target)) + 40
+    target.write_bytes(b"old")
+    source = tmp_path / "candidate"
+    source.write_bytes(b"new")
+    journal = CheckpointStore(recovery_root=tmp_path / "history")
+    done = journal.publish_document("0" * 32, target, source, fingerprint="f")
+    assert done["status"] == "committed" and target.read_bytes() == b"new"
+    assert os.listdir(folder) == ["document.md"]
+
+
+#: Line ends, and a Ctrl-Z at the end, which a text-mode descriptor changes.
+KEPT = b"kept\nline\r\n\x1a"
+
+
+def _long_blob(root: Path) -> Path:
+    """A file below ``root`` past 260 characters, as a save leaves one."""
+    folder = filesystem.deep_directory(root / ("a" * 64) / ("b" * 64) / "operations" / ("c" * 32))
+    folder.mkdir(parents=True)
+    blob = folder / f"candidate.{'d' * 32}"
+    blob.write_bytes(KEPT)
+    return blob
+
+
+def test_a_backup_holds_long_files_and_restores_them(tmp_path, monkeypatch):
+    from openprogram.operations import backup
+
+    state = _deep(tmp_path / "home", 100)
+    monkeypatch.setattr(backup, "_state_dir", lambda: state)
+    blob = _long_blob(state / "project-file-history")
+    assert len(str(blob)) > 260
+    (state / "config.json").write_text("{}")
+    with sqlite3.connect(state / "usage.db") as database:
+        database.execute("CREATE TABLE t (x)")
+        database.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(3000)])
+    database.close()
+    archive = backup.create_backup()
+    # over the file as it is now, then where it is missing
+    blob.write_bytes(b"later")
+    backup.restore_archive(archive, state)
+    assert blob.read_bytes() == KEPT
+    with sqlite3.connect(state / "usage.db") as database:
+        assert database.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert database.execute("SELECT count(*) FROM t").fetchone() == (3000,)
+    database.close()
+    filesystem.remove_tree(state / "project-file-history")
+    assert not (state / "project-file-history").exists()
+    backup.restore_archive(archive, state)
+    assert blob.read_bytes() == KEPT
+
+
+def test_a_restore_that_fails_puts_long_files_back(tmp_path, monkeypatch):
+    from openprogram.operations import backup
+
+    state = _deep(tmp_path / "home", 100)
+    monkeypatch.setattr(backup, "_state_dir", lambda: state)
+    blob = _long_blob(state / "project-file-history")
+    archive = backup.create_backup()
+    blob.write_bytes(b"later")
+    monkeypatch.setattr(backup._RestoreJournal, "finish", lambda self: (_ for _ in ()).throw(OSError("stopped")))
+    with pytest.raises(backup.RestoreRollbackCompletedError):
+        backup.restore_archive(archive, state)
+    assert blob.read_bytes() == b"later"
+
+
+def test_deleting_a_conversation_removes_its_long_recovery_files(tmp_path):
+    from openprogram.state.store import SessionStore
+
+    store = SessionStore(root_path=_deep(tmp_path / "home", 120))
+    store.create_session("s1", agent_id="main", title="t")
+    root = session_backup_root(store._session_dir("s1"))
+    blob = _long_blob(root)
+    store.delete_session("s1")
+    assert not blob.exists() and not root.exists()
+
+
+def test_a_session_moved_out_of_its_project_takes_its_long_recovery_files(tmp_path):
+    from openprogram.state.store.session.files import migration
+
+    source, dest = tmp_path / "project" / "recovery", _deep(tmp_path / "staged", 120) / "recovery"
+    _long_blob(_deep(source, 60))
+    inventory = migration._inventory_tree(source)
+    assert [row["size"] for row in inventory] == [len(KEPT)]
+    migration._copy_tree(source, dest)
+    migration._fsync_tree(dest)
+    migration._verify_inventory(dest, inventory)

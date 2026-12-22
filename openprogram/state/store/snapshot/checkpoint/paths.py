@@ -29,17 +29,23 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import deep_directory
+
 
 def session_backup_root(session_dir: Path) -> Path:
-    """Recovery data lives outside the session Git worktree."""
+    """Recovery data lives outside the session Git worktree.
+
+    A session id, a turn id and a versioned blob name together pass Windows'
+    260 characters below an ordinary home folder.
+    """
     session_dir = Path(session_dir)
-    return session_dir.parent / ".file-recovery" / session_dir.name
+    return deep_directory(session_dir.parent / ".file-recovery" / session_dir.name)
 
 
 def turn_backup_dir(session_dir: Path, turn_id: str) -> Path:
     """Per-turn directory under the session backup root."""
     external = session_backup_root(session_dir) / turn_id
-    legacy = Path(session_dir) / "file_backups" / turn_id
+    legacy = deep_directory(Path(session_dir) / "file_backups" / turn_id)
     return legacy if legacy.exists() and not external.exists() else external
 
 
