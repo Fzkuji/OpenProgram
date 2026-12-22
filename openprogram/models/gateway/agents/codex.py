@@ -1087,6 +1087,12 @@ def _notice() -> str:
         keys = ", ".join(dict.fromkeys(hold.key for hold in held))
         notes.append(f"Codex's config.toml sets {keys}, which comes before each model's own window; "
                      "take it out for Codex to compact where the model's window says.")
+    from . import codex_cli
+    # Last, so that the command ends the text and can be copied.
+    said = codex_cli.start_notice("the Codex app's settings too", "For the terminal's own settings") \
+        if codex_cli.installed() else ""
+    if said:
+        notes.append(said)
     return " ".join(notes)
 
 
