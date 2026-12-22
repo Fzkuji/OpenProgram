@@ -62,8 +62,65 @@ def _seed() -> None:
                 raise
 
 
-def _function(kind: str, _program: list[str]) -> str:
-    program = [sys.executable, "-I", str(Path(__file__).with_name("codex_cli_launch.py")), str(codex.home())]
+def _program() -> list[str]:
+    """What starts Codex on the terminal's own settings, before the user's arguments."""
+    return [sys.executable, "-I", str(Path(__file__).with_name("codex_cli_launch.py")), str(codex.home())]
+
+
+def without_function() -> str:
+    """How to start Codex on the terminal's own settings while no shell
+    profile holds the function ``codex``; "" while one does.
+
+    Windows PowerShell runs no profile under its default execution policy
+    (Restricted), so there is none to put the function in.
+    """
+    if shellfn.shell_function_in("codex"):
+        return ""
+    if sys.platform == "win32":
+        return "& " + " ".join(map(shellfn.ps_quote, _program()))
+    return " ".join(map(shellfn.posix_quote, _program()))
+
+
+def start_notice(settings: str, aim: str) -> str:
+    """What to know while typing ``codex`` doesn't start it on the terminal's
+    settings: ``settings`` is what it uses instead, ``aim`` what the command
+    is for."""
+    command = without_function()
+    if not command:
+        return ""
+    windows = sys.platform == "win32"
+    why = " (PowerShell's execution policy may forbid running one)" if windows else ""
+    return (f"OpenProgram's codex function is in no shell profile{why}, so typing codex uses {settings}. "
+            f"{aim}, in {'PowerShell' if windows else 'a terminal'} run {command}")
+
+
+def _notice() -> str:
+    from .. import stash
+    plain = "the Codex app's settings" if stash.entry("codex") else "Codex's own settings"
+    return start_notice(plain, "For the settings chosen here")
+
+
+def restore_function() -> None:
+    """Put the function in a profile that can run by now, where none could
+    when this OpenProgram connected Codex (PowerShell's execution policy was
+    changed since). A function the user took out stays out."""
+    from .engine import owned
+    with _lock:
+        if not _waiting().is_file() or not shellfn.home_profiles():
+            return
+        if not (owned("codex") or owned("codex_cli")):
+            return
+        if shellfn.shell_function("codex", _function):
+            _waiting().unlink(missing_ok=True)
+
+
+def _waiting() -> Path:
+    """There while the function waits for a profile that can run."""
+    return home() / ".no-profile"
+
+
+def _function(kind: str, _cli: list[str]) -> str:
+    program = _program()
     quote = {"fish": shellfn.fish_quote, "powershell": shellfn.ps_quote}.get(kind, shellfn.posix_quote)
     words = " ".join(map(quote, program))
     launcher = quote(program[2])
@@ -106,8 +163,14 @@ def ensure_split() -> None:
     from .engine import AgentConfigError
     with _lock:
         _seed()
-        if not shellfn.shell_function("codex", _function):
+        # Without a shell that runs a profile there is nowhere to put the
+        # function, and the settings stand without it (:func:`without_function`).
+        if shellfn.shell_function("codex", _function):
+            _waiting().unlink(missing_ok=True)
+        elif shellfn.home_profiles():
             raise AgentConfigError("Could not configure Codex CLI in a supported terminal shell profile")
+        else:
+            _waiting().touch(mode=0o600)
         _markers()
         (home() / ".active").touch(mode=0o600)
 
@@ -118,6 +181,7 @@ def release_if_unused() -> None:
             return
         if not _markers():
             (home() / ".active").unlink(missing_ok=True)
+            _waiting().unlink(missing_ok=True)
             shellfn.drop_shell_function("codex")
 
 
@@ -167,5 +231,5 @@ def _on_route(_folder: Path, connected: bool, _record: dict) -> None:
 def agent() -> Agent:
     return Agent(id="codex_cli", name="Codex CLI", icon="openai", aliases=("codex-cli",),
                  kind="cli", protocol="openai-responses", bin="codex", path=config_path,
-                 fields=[Field("model", "Model")], wire=_wire, on_route=_on_route,
+                 fields=[Field("model", "Model")], wire=_wire, on_route=_on_route, notice=_notice,
                  detect=installed, detect_only=True)

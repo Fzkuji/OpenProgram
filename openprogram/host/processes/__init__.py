@@ -64,6 +64,7 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None):
     command shown and recorded (a workdir prefix, for instance).
     """
     from openprogram.host.machines import get_active_backend
+    from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
     from openprogram.host.backend.base import spawned_on
     session_id, execution_id, tool_call_id = current_owner()
     if not isinstance(command, str) or not command.strip():
@@ -80,9 +81,11 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None):
                           tool_call_id=tool_call_id, command=command,
                           cwd=cwd or (os.getcwd() if backend.backend_id == "local" else None), backend_id=backend.backend_id,
                           tty=tty, sandboxed=bool(launch.get("sandboxed")))
-    options = {"start_new_session": True} if os.name == "posix" else {
-        "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
-    }
+    # On Windows the supervisor gets a console without a window rather than no
+    # console (DETACHED_PROCESS): a virtual environment's python.exe only starts
+    # the base interpreter, and Windows opens a console window for a console
+    # program whose parent has none.
+    options = process_tree_popen_kwargs()
     supervisor = None
     try:
         supervisor = subprocess.Popen(

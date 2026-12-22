@@ -15,7 +15,7 @@ from typing import Any
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from openprogram.host._platform.filesystem import is_link_metadata
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, is_link_metadata
 
 from . import manifest
 from .paths import (
@@ -132,19 +132,20 @@ class CheckpointStore:
         if session_dir is None and recovery_root is None:
             raise TypeError("session_dir or recovery_root is required")
         self.session_dir = Path(session_dir) if session_dir is not None else None
-        self.recovery_root = Path(recovery_root) if recovery_root is not None else None
+        self.recovery_root = deep_directory(recovery_root) if recovery_root is not None else None
 
     def _capture_regular(self, source: Path, destination: Path) -> dict:
         """Publish a durable, immutable version before any manifest references it."""
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}")
+        native_source = filesystem_path(source)
         try:
-            observed = os.lstat(source)
+            observed = os.lstat(native_source)
             if (not stat.S_ISREG(observed.st_mode) or is_link_metadata(observed)
                     or observed.st_nlink != 1):
                 raise OSError("snapshot source must be an ordinary non-linked file")
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-            with os.fdopen(os.open(source, flags), "rb") as handle:
+            with os.fdopen(os.open(native_source, flags), "rb") as handle:
                 before = os.fstat(handle.fileno())
                 if (before.st_dev, before.st_ino) != (observed.st_dev, observed.st_ino):
                     raise OSError("snapshot source changed before opening")
@@ -159,7 +160,7 @@ class CheckpointStore:
                     output.flush()
                     os.fsync(output.fileno())
                 after = os.fstat(handle.fileno())
-                current = os.lstat(source)
+                current = os.lstat(native_source)
                 identity = lambda info: (info.st_dev, info.st_ino, info.st_size,
                                          info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
                 # Windows descriptor and pathname stat APIs can represent mode
@@ -619,6 +620,7 @@ class CheckpointStore:
 
     @staticmethod
     def _inspect_state_path(path: Path) -> dict:
+        path = filesystem_path(path)
         try:
             info = os.lstat(path)
         except FileNotFoundError:
@@ -1068,8 +1070,11 @@ class CheckpointStore:
         guard_name: str,
     ) -> str | None:
         parent = self._verify_parent_path(str(target), chain)
-        tmp_path = parent / tmp_name
-        guard_path = parent / guard_name
+        # The names beside the target are about 60 characters longer than its
+        # own, so they pass 260 for a target that is still well inside it.
+        tmp_path = filesystem_path(parent / tmp_name)
+        guard_path = filesystem_path(parent / guard_name)
+        native_target = filesystem_path(target)
         try:
             if state.get("kind") == "regular":
                 blob = Path(str(state.get("blob_path"))) \
@@ -1098,11 +1103,11 @@ class CheckpointStore:
                     os.close(tmp_descriptor)
 
             if expected.get("kind") == "regular":
-                os.rename(target, guard_path)
+                os.rename(native_target, guard_path)
                 moved = self._inspect_state_path(guard_path)
                 if not self._state_matches(moved, expected):
                     try:
-                        os.rename(guard_path, target)
+                        os.rename(guard_path, native_target)
                     except FileExistsError:
                         pass
                     raise OSError(f"stale current state for {target}")
@@ -1111,7 +1116,7 @@ class CheckpointStore:
 
             if state.get("kind") == "regular":
                 try:
-                    os.link(tmp_path, target)
+                    os.link(tmp_path, native_target)
                 except FileExistsError as exc:
                     raise OSError(f"external writer created {target}") from exc
                 os.unlink(tmp_path)
@@ -1120,7 +1125,7 @@ class CheckpointStore:
 
             sync_directory(parent)
             guard_exists = self._inspect_state_path(guard_path).get("kind") != "absent"
-            return str(guard_path) if guard_exists else None
+            return str(parent / guard_name) if guard_exists else None
         finally:
             try:
                 os.unlink(tmp_path)
@@ -1173,11 +1178,11 @@ class CheckpointStore:
         applied_path = parent / applied_name
         guard_path = parent / guard.name
         if self._inspect_state_path(target).get("kind") != "absent":
-            os.rename(target, applied_path)
+            os.rename(filesystem_path(target), filesystem_path(applied_path))
             action["recovery_artifact"] = str(applied_path)
         if self._inspect_state_path(target).get("kind") != "absent":
             raise OSError(f"external writer recreated {target}")
-        os.rename(guard_path, target)
+        os.rename(filesystem_path(guard_path), filesystem_path(target))
         sync_directory(parent)
 
     @staticmethod
@@ -1188,7 +1193,7 @@ class CheckpointStore:
     def _unlink_sibling(self, action: dict, name: str) -> None:
         chain = action["expected_current"].get("parent_chain") or self._capture_parent_chain(action["path"])
         if not _DIR_FD_APPLY_SUPPORTED:
-            os.unlink(self._verify_parent_path(action["path"], chain) / name)
+            os.unlink(filesystem_path(self._verify_parent_path(action["path"], chain) / name))
             return
         descriptor = self._open_verified_parent(action["path"], chain)
         try:
@@ -1251,8 +1256,9 @@ class CheckpointStore:
                     os.close(descriptor)
             else:
                 parent = self._verify_parent_path(action["path"], chain)
-                os.link(parent / guard.name, target)
-                os.unlink(parent / guard.name)
+                native_guard = filesystem_path(parent / guard.name)
+                os.link(native_guard, filesystem_path(target))
+                os.unlink(native_guard)
                 sync_directory(parent)
         except OSError:
             _log.warning("could not put back %s", guard, exc_info=True)
