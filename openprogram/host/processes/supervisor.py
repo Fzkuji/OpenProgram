@@ -13,20 +13,22 @@ The control loop sleeps until something wakes it, never on a tick:
   (``ProcessTreeOwner.watch_members``);
 * a stop, interrupt or stdin row: its writer connects to this supervisor's
   doorbell (``channel.Doorbell``) after inserting it;
-* a blocked stdin write: the pipe becoming writable (POSIX), or the writer
-  thread finishing it (Windows);
+* a blocked stdin write: the pipe becoming writable (POSIX);
 * the end of a stop's five-second grace, the one deadline.
 
 After each write to the record (output, status, an acknowledgement) the
 doorbell rings every waiter.
+
+A command without a terminal reads its stdin as closed: the null device, from
+``group_guard`` on POSIX and from here on Windows, which has no terminal
+sessions. An open pipe nobody writes to would hold every program that reads
+to the end of its input (``cat``, ``sort``, ``rg`` without a path).
 """
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
 from pathlib import Path
-import queue
 import select
 import selectors
 import signal
@@ -82,49 +84,6 @@ class _Wake:
         self.write.close()
 
 
-@dataclass
-class _StdinWrite:
-    command_id: str
-    payload: bytes
-    delivered: int = 0
-    error: Exception | None = None
-    done: threading.Event = field(default_factory=threading.Event)
-
-
-class _WindowsStdinWriter:
-    """One writer keeps a blocked Windows pipe off the control loop, and
-    wakes the loop when a write finishes."""
-
-    def __init__(self, fd: int, wake):
-        self.fd = fd
-        self.wake = wake
-        self.jobs: queue.Queue[_StdinWrite | None] = queue.Queue()
-        self.closed = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def _run(self):
-        while (job := self.jobs.get()) is not None:
-            try:
-                while job.delivered < len(job.payload):
-                    written = os.write(self.fd, job.payload[job.delivered:])
-                    if written <= 0:
-                        raise BrokenPipeError("stdin write made no progress")
-                    job.delivered += written
-            except Exception as exc:
-                job.error = exc
-            finally:
-                job.done.set()
-                self.wake()
-
-    def close(self):
-        if self.closed.is_set():
-            return
-        self.closed.set()
-        self.jobs.put(None)
-        self.thread.join(timeout=1)
-
-
 def _announce_ready() -> None:
     """Tell the starter the record runs, then let go of its pipe."""
     try:
@@ -142,9 +101,7 @@ def main():
     proc = None
     tree = None
     reader = None
-    stdin_writer = None
     stop_members = None
-    pending_write = None
     selector = None
     ctl_w = None
     read_error = []
@@ -189,7 +146,7 @@ def main():
             from openprogram.host._platform.process_ownership import ProcessTreeOwner
             launch.pop("_tty", None)
             tree = ProcessTreeOwner()
-            proc = tree.popen(**launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            proc = tree.popen(**launch, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, bufsize=0)
             stop_members = tree.watch_members(wake)
         store.update(process_id, status="running", pid=proc.pid,
@@ -211,9 +168,7 @@ def main():
         stopping_at = None
         killed = False
         write_offsets = {}
-        if os.name != "posix":
-            stdin_writer = _WindowsStdinWriter(proc.stdin.fileno(), wake)
-        else:
+        if proc.stdin is not None:
             os.set_blocking(proc.stdin.fileno(), False)
 
         def members_alive():
@@ -223,7 +178,7 @@ def main():
             """Carry out every pending command; whether any was settled or
             the status changed, and whether a POSIX stdin write waits for
             room in the pipe."""
-            nonlocal stopping_at, pending_write
+            nonlocal stopping_at
             acted = False
             write_blocked = False
             for command in store.commands(process_id):
@@ -263,30 +218,14 @@ def main():
                             (json.dumps({"op": "resize", "rows": rows, "cols": cols}) + "\n").encode("utf-8"),
                         )
                     else:
-                        if stdin_writer is not None and pending_write is not None and pending_write.command_id == command["id"]:
-                            if not pending_write.done.is_set():
-                                write_blocked = True
-                                continue
-                            completed = pending_write
-                            pending_write = None
-                            write_offsets[command["id"]] = completed.delivered
-                            if completed.error is not None:
-                                raise completed.error
-                            write_offsets.pop(command["id"], None)
-                            store.acknowledge(command["id"])
-                            acted = True
-                            continue
+                        if proc.stdin is None:
+                            raise RuntimeError("stdin is closed")
                         if stopping_at is not None:
                             raise RuntimeError("process is stopping")
-                        if write_blocked or pending_write is not None:
+                        if write_blocked:
                             continue
                         # Raw bytes, as typed: a line needs its own "\n" or "\r".
                         payload = (command["input"] or "").encode("utf-8")
-                        if stdin_writer is not None:
-                            pending_write = _StdinWrite(command["id"], payload)
-                            stdin_writer.jobs.put(pending_write)
-                            write_blocked = True
-                            continue
                         # Keep offsets until the full command is delivered;
                         # retrying the drain never repeats already written bytes.
                         offset = write_offsets.get(command["id"], 0)
@@ -306,7 +245,7 @@ def main():
                     sent = write_offsets.pop(command["id"], 0)
                     store.acknowledge(command["id"], f"{type(exc).__name__}; delivered_bytes={sent}")
                     acted = True
-            return acted, write_blocked and stdin_writer is None
+            return acted, write_blocked
 
         selector = selectors.DefaultSelector()
         selector.register(wake.read, selectors.EVENT_READ)
@@ -339,10 +278,6 @@ def main():
                     bell.handle(key.fileobj)
                 # A writable stdin needs nothing here: the next pass writes.
         code = proc.wait()
-        if stdin_writer is not None:
-            # Tree termination closes the pipe's readers. Never wait forever
-            # for a Windows write if a handle remains open unexpectedly.
-            stdin_writer.close()
         if tree is not None:
             tree.release()  # ActiveProcesses reached zero; no descendants are detached.
             tree = None
@@ -354,11 +289,7 @@ def main():
         store.update(process_id, status="stopped" if stopping_at is not None else "exited",
                      exit_code=code, ended_at=time.time())
         for command in store.commands(process_id):
-            if pending_write is not None and command["id"] == pending_write.command_id:
-                complete = pending_write.done.is_set() and pending_write.error is None and pending_write.delivered == len(pending_write.payload)
-                store.acknowledge(command["id"], None if complete else f"process exited; delivered_bytes={pending_write.delivered}")
-            else:
-                store.acknowledge(command["id"], None if command["kind"] == "stop" else "process exited")
+            store.acknowledge(command["id"], None if command["kind"] == "stop" else "process exited")
         bell.ring()
     except BaseException as exc:
         confirmed_exit = proc is None
@@ -402,8 +333,6 @@ def main():
     finally:
         if stop_members is not None:
             stop_members()
-        if stdin_writer is not None:
-            stdin_writer.close()
         if ctl_w is not None:
             try:
                 os.close(ctl_w)
@@ -415,9 +344,7 @@ def main():
             except OSError:
                 pass
         if proc is not None:
-            # Closing a descriptor under a still-blocked Windows write can
-            # itself block. Process teardown owns that final exceptional case.
-            if proc.stdin and (stdin_writer is None or not stdin_writer.thread.is_alive()):
+            if proc.stdin:
                 proc.stdin.close()
             if proc.stdout:
                 proc.stdout.close()

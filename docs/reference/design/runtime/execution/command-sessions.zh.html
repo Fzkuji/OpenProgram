@@ -68,7 +68,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">谁在等</th><th scope="col">被什么唤醒</th></tr></thead>
 <tbody>
-<tr><th scope="row">supervisor 的控制循环</th><td>命令结束：进程组组长的 <code translate="no">SIGCHLD</code> 经 <code translate="no">signal.set_wakeup_fd</code> 送来（POSIX）；作业对象的 I/O 完成端口，由一个线程跟着（Windows）。停止、中断或 stdin 行：写入方插入后连上门铃。stdin 管道重新有空间（POSIX）或写线程写完（Windows）。唯一的截止时间：停止后到 SIGKILL 前的 5 秒宽限</td></tr>
+<tr><th scope="row">supervisor 的控制循环</th><td>命令结束：进程组组长的 <code translate="no">SIGCHLD</code> 经 <code translate="no">signal.set_wakeup_fd</code> 送来（POSIX）；作业对象的 I/O 完成端口，由一个线程跟着（Windows）。停止、中断或 stdin 行：写入方插入后连上门铃。stdin 管道重新有空间（POSIX）。唯一的截止时间：停止后到 SIGKILL 前的 5 秒宽限</td></tr>
 <tr><th scope="row"><code translate="no">collect</code></th><td>supervisor 每写一段输出、每改一次状态后的响铃；它的连接关闭（supervisor 已结束：仍为活动状态的记录转为 <code translate="no">unknown</code>，调用返回）；这一轮被停止（<code translate="no">cancellation.on_cancel</code>）；等待时间到；10 秒一次的重新同步</td></tr>
 <tr><th scope="row">等待确认的 <code translate="no">control</code></th><td>supervisor 执行完后的响铃；停止最多 8 秒，其他 3 秒</td></tr>
 <tr><th scope="row"><code translate="no">processes.start</code></th><td>supervisor 在继承来的 stdout 上写的 <code translate="no">ready</code> 行，或这条管道关闭；最多 10 秒</td></tr>
@@ -121,6 +121,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">group_guard</code>，管道</th><td>以 <code translate="no">/dev/null</code> 作 stdin 运行命令</td></tr>
+<tr><th scope="row">Windows</th><td>没有 <code translate="no">group_guard</code>：supervisor 在作业对象里启动命令，stdin 接空设备；supervisor 自己运行在没有窗口的控制台里</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>，tty</th><td>打开 pty 作为自身会话的控制终端，把进程组置前台，设 30×120，并泵送 master 与 supervisor 管道。进程组和会话里其他进程组（<code translate="no">set -m</code> 的作业、调用过 setpgid 的子进程）都空了以后停止读取，最晚在进程组结束两秒后：macOS 上 guard 持有终端时不会报告输出结束，而完全关闭的 pty 会丢弃未读输出</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>，信号</th><td>忽略 SIGINT 和 SIGTERM，因此中断到达命令</td></tr>
 <tr><th scope="row">Supervisor</th><td><code translate="no">write</code> 不加换行；<code translate="no">interrupt</code> 向进程组发 SIGINT（Windows：终止进程树）。写入 <code translate="no">running</code> 时一并记下门铃的端口和令牌（从不进 <code translate="no">public_record</code>）</td></tr>
