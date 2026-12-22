@@ -114,7 +114,7 @@ class FunctionLog:
                     return
             except OSError:
                 return
-            records, self._offset, _damaged = read_appended(self.path, self._offset)
+            records, self._offset, _skipped = read_appended(self.path, self._offset)
             for record in records:
                 self._apply(record.get("type"), record.get("data") or {})
 

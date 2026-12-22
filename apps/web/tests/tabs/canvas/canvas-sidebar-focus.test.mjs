@@ -26,7 +26,7 @@ await build({ absWorkingDir:web, stdin:{contents:`export {RightSidebar} from './
 const {window}=parseHTML('<html><body></body></html>');
 Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,IS_REACT_ACT_ENVIRONMENT:true});
 globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
-window.location={pathname:'/s/a'};
+window.location={pathname:'/s/a',hash:''};
 window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
 const {act,createElement}=await import('react');
 const {createRoot}=await import('react-dom/client');

@@ -388,6 +388,11 @@ def test_fresh_public_session_open_recovers_prepared_rewind_before_head_use(
     assert recover_session_rewinds("s-lazy-recovery", store=reopened) == []
 
 
+def _leave_rewind_unfinished(store, session_id):
+    """What a Worker that stopped during a rewind leaves; the row alone does not open a session without it."""
+    manifest.save(CheckpointStore(store._session_dir(session_id))._rewind_intent_path("k"), {"status": "prepared"})
+
+
 def test_failed_lazy_recovery_withdraws_session_cache_and_retries(
     tmp_path, monkeypatch,
 ):
@@ -395,6 +400,7 @@ def test_failed_lazy_recovery_withdraws_session_cache_and_retries(
 
     store = SessionStore(tmp_path / "sessions")
     store.create_session("s-recovery-retry", "main")
+    _leave_rewind_unfinished(store, "s-recovery-retry")
     store.invalidate_cache("s-recovery-retry")
 
     def fail(_session_id, *, store):
@@ -421,6 +427,7 @@ def test_recovery_scope_isolated_by_store_identity(tmp_path, monkeypatch):
     root = tmp_path / "sessions"
     first = SessionStore(root)
     first.create_session("same-session", "main")
+    _leave_rewind_unfinished(first, "same-session")
     second = SessionStore(root)
     calls = []
     monkeypatch.setattr(

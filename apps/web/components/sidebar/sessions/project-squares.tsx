@@ -47,14 +47,36 @@ const Squares = memo(function Squares({ rows, pending, current, runs, actions }:
     if (id) actions.click(id, event);
   };
   const move = (event: KeyboardEvent<HTMLElement>) => {
-    const step = event.key === "ArrowRight" ? "nextElementSibling" : event.key === "ArrowLeft" ? "previousElementSibling" : null;
-    const next = step && (event.target as Element)[step];
-    if (!next) return;
+    if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const currentButton = (event.target as Element).closest<HTMLButtonElement>("button[data-square]");
+    if (!currentButton) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-square]"));
+    const idx = buttons.indexOf(currentButton);
+    if (idx < 0) return;
+    let targetIdx = idx;
+    if (event.key === "ArrowRight") targetIdx = Math.min(buttons.length - 1, idx + 1);
+    else if (event.key === "ArrowLeft") targetIdx = Math.max(0, idx - 1);
+    else if (event.key === "Home") targetIdx = 0;
+    else if (event.key === "End") targetIdx = buttons.length - 1;
+    else {
+      const firstTop = buttons[0]?.getBoundingClientRect().top ?? 0;
+      let cols = 1;
+      for (let i = 1; i < buttons.length; i += 1) {
+        if (Math.abs(buttons[i].getBoundingClientRect().top - firstTop) <= 2) cols += 1;
+        else break;
+      }
+      targetIdx = event.key === "ArrowDown"
+        ? Math.min(buttons.length - 1, idx + cols)
+        : Math.max(0, idx - cols);
+    }
+    if (targetIdx === idx) return;
     event.preventDefault();
-    (next as HTMLElement).focus();
+    buttons[targetIdx]?.focus();
   };
   return (
-    <div role="group" aria-label={text("Chats by state", "按状态显示的会话")} className={styles.squares} onClick={open} onKeyDown={move}
+    <div role="group" aria-label={text("Chats by state", "按状态显示的会话")}
+      className={`${styles.squares} grid grid-cols-[repeat(auto-fill,11px)] justify-between gap-[3px] px-[8px] pt-[4px] pb-[8px]`}
+      onClick={open} onKeyDown={move}
       onAuxClick={(event) => {
         const id = event.button === 1 ? idOf(event.target) : undefined;
         if (id) actions.openInNewTab(id);

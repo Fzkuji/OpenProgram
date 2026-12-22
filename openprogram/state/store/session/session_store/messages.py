@@ -131,7 +131,8 @@ class MessagesOperations:
         with self._head_file_lock(session_log):
             if session_log.path != old_path:
                 idx.rebuild(session_log.list_history(), session_log.read_meta(),
-                                       shared._node_conv_predecessor, shared._node_caller)
+                                       shared._node_conv_predecessor, shared._node_caller,
+                                       skipped_lines=session_log.skipped_lines)
             # Another writer may have moved the head while this one waited.
             self._absorb_foreign_writes(session_log, idx)
             # Idempotent — skip if id already known.
@@ -246,7 +247,8 @@ class MessagesOperations:
         with self._head_file_lock(session_log):
             if session_log.path != old_path:
                 idx.rebuild(session_log.list_history(), session_log.read_meta(),
-                                       shared._node_conv_predecessor, shared._node_caller)
+                                       shared._node_conv_predecessor, shared._node_caller,
+                                       skipped_lines=session_log.skipped_lines)
             node = idx.nodes_by_id.get(node_id)
             if node is None:
                 return

@@ -19,7 +19,7 @@ export function DensityToggle() {
           onClick={() => setRecentsView({ density })}
           className={HEADER_ACTION_BUTTON + " isolate cursor-pointer" + (view.density === density ? " text-text-primary" : " text-text-muted")}>
           {view.density === density ? <span aria-hidden="true" data-flip="density-chosen" data-flip-size="" className={styles.chosen} /> : null}
-          <Icon size={17} aria-hidden="true" />
+          <Icon size={16} aria-hidden="true" />
         </button>
       ))}
     </div>

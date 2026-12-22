@@ -220,7 +220,8 @@ def _open_wait(reason, speaker="owner/local"):
     answers = []
 
     class Service:
-        executions = SimpleNamespace(get_execution=lambda _id: SimpleNamespace(execution_id="e", status_version=1),
+        executions = SimpleNamespace(get_execution=lambda _id: SimpleNamespace(execution_id="e", session_id="s",
+                                                                                status_version=1),
                                      get_agent_turn_input=lambda _id: {})
 
         async def request_wait_answer(self, **kwargs):

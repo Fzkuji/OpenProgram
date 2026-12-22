@@ -6,6 +6,7 @@ const https = require("node:https");
 const path = require("node:path");
 
 const WORKER_PID_FILE = "worker.pid";
+const WORKER_LOCK_FILE = "worker.lock";
 
 function defaultProcessAlive(pid) {
   try {
@@ -16,29 +17,45 @@ function defaultProcessAlive(pid) {
   }
 }
 
-/**
- * Hint only: check whether `<stateDir>/worker.pid` names a currently alive PID.
- * Never treated as an ownership or authentication credential (`worker.lock` and
- * the HTTP challenge remain authoritative); only used to avoid blind multi-round
- * loopback timeouts before spawning a worker on Windows.
- */
-function hasLiveWorkerPid(stateDir, isAlive = defaultProcessAlive) {
-  if (!stateDir) return false;
+/** The PID that `<stateDir>/<file>` names, or null when it names no live process. */
+function livePidIn(stateDir, file, isAlive) {
+  if (!stateDir) return null;
   let raw = "";
   try {
-    raw = fs.readFileSync(path.join(stateDir, WORKER_PID_FILE), "utf8");
+    raw = fs.readFileSync(path.join(stateDir, file), "utf8");
   } catch {
-    return false;
+    return null;
   }
   const match = raw.match(/^\s*(\d+)/);
-  if (!match) return false;
+  if (!match) return null;
   const pid = Number.parseInt(match[1], 10);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   try {
-    return Boolean(isAlive(pid));
+    return isAlive(pid) ? pid : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * The PID of this profile's worker, or null when no named process is alive.
+ * `worker.lock` comes first: a worker writes its PID there when it starts, and
+ * to `worker.pid` only once its web server runs. Hint only, never an ownership
+ * or authentication credential: after a crash either file can name a PID that
+ * another program now uses. The lock itself and the HTTP challenge decide.
+ */
+function liveWorkerPid(stateDir, isAlive = defaultProcessAlive) {
+  return livePidIn(stateDir, WORKER_LOCK_FILE, isAlive) ?? livePidIn(stateDir, WORKER_PID_FILE, isAlive);
+}
+
+/**
+ * Whether `worker.pid` names a live process: the worker's web server has run,
+ * so another health attempt before the first `worker start` is worth its time.
+ * A PID only in `worker.lock` does not count here: such a worker has nothing
+ * to answer with yet, and a stale one must not hold back that first start.
+ */
+function hasServedWorkerPid(stateDir, isAlive = defaultProcessAlive) {
+  return livePidIn(stateDir, WORKER_PID_FILE, isAlive) !== null;
 }
 
 function startupProbePlan({ platform = process.platform, workerPidAlive = false } = {}) {
@@ -144,6 +161,9 @@ function probeLocalHealth(urlString, timeoutMs = 450) {
  */
 const HUNG_WORKER_MS = 10 * 60_000;
 
+/** How long it may be silent before the wait page says so and offers a restart. */
+const SILENT_NOTICE_MS = 20_000;
+
 /** Whether an outage of `unreachableMs` may still end on its own. */
 function workerMayStillAnswer({ workerAlive = false, unreachableMs = 0 } = {}) {
   return Boolean(workerAlive) && unreachableMs < HUNG_WORKER_MS;
@@ -151,8 +171,11 @@ function workerMayStillAnswer({ workerAlive = false, unreachableMs = 0 } = {}) {
 
 module.exports = {
   HUNG_WORKER_MS,
+  SILENT_NOTICE_MS,
+  WORKER_LOCK_FILE,
   WORKER_PID_FILE,
-  hasLiveWorkerPid,
+  hasServedWorkerPid,
+  liveWorkerPid,
   workerMayStillAnswer,
   probeLocalHealth,
   startupProbePlan,

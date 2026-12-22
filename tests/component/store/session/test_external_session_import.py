@@ -163,6 +163,23 @@ def test_import_writes_native_dag_and_is_idempotent(homes, store, tmp_path):
     assert {r["state"] for r in states} == {"imported"}
 
 
+def test_listing_reads_no_conversation(homes, store, tmp_path, monkeypatch):
+    from openprogram.state.store.session.files.session_log import SessionLog
+
+    _import(homes, store, tmp_path)
+    codex_log = homes["codex"] / "sessions" / "2026" / "10" / "02" / "rollout-cx-1.jsonl"
+    _jsonl(codex_log, _codex_records(extra_turn=True))
+    with store._lock:
+        store._sessions.clear()
+    read: list[str] = []
+    list_history = SessionLog.list_history
+    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+
+    rows = service.list_candidates(homes=homes, store=store, ledger_root=tmp_path / "ledger")
+    assert {r["agent"]: r["state"] for r in rows} == {"claude-code": "imported", "codex": "updated"}
+    assert read == [] and not store._sessions
+
+
 def test_grown_source_appends_to_the_same_session(homes, store, tmp_path):
     path = homes["codex"] / "sessions" / "2026" / "10" / "02" / "rollout-cx-1.jsonl"
     first = _import(homes, store, tmp_path, agents=["codex"])[0]

@@ -11,8 +11,9 @@
  * a loading spinner — it paints cache (or zeros) immediately.
  */
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ChevronDown, ChevronRight, FoldVertical } from "lucide-react";
+import { ArrowLeft, ChevronRight, FoldVertical } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { FillIcon } from "@/components/ui/fill-icon";
 import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
@@ -221,26 +222,39 @@ function StackedBar({
         const left = (offset / total) * 100;
         offset += segment.tokens;
         const active = hovered === segment.key;
+        const segmentStyle: React.CSSProperties = {
+          left: `${left}%`,
+          width: `${(segment.tokens / total) * 100}%`,
+          minWidth: 2,
+          top: active ? 0 : 3,
+          height: active ? 12 : 6,
+          background: segment.color,
+          zIndex: active ? 2 : 1,
+          // A hairline in the card colour keeps neighbouring shades apart.
+          boxShadow: "inset -1px 0 0 var(--surface-popover)",
+        };
+        if (onPick) {
+          return (
+            <button
+              key={segment.key}
+              type="button"
+              aria-label={`${segment.label}: ${fmt(segment.tokens)}`}
+              className="absolute cursor-pointer border-0 p-0 transition-[top,height] duration-150 focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              style={segmentStyle}
+              onPointerEnter={() => onHover(segment.key)}
+              onFocus={() => onHover(segment.key)}
+              onBlur={() => onHover(null)}
+              onClick={() => onPick(segment.key)}
+            />
+          );
+        }
         return (
           <span
             key={segment.key}
-            role={onPick ? "button" : undefined}
             aria-label={`${segment.label}: ${fmt(segment.tokens)}`}
             className="absolute transition-[top,height] duration-150"
-            style={{
-              left: `${left}%`,
-              width: `${(segment.tokens / total) * 100}%`,
-              minWidth: 2,
-              top: active ? 0 : 3,
-              height: active ? 12 : 6,
-              background: segment.color,
-              zIndex: active ? 2 : 1,
-              // A hairline in the card colour keeps neighbouring shades apart.
-              boxShadow: "inset -1px 0 0 var(--surface-popover)",
-              cursor: onPick ? "pointer" : undefined,
-            }}
+            style={segmentStyle}
             onPointerEnter={() => onHover(segment.key)}
-            onClick={onPick ? () => onPick(segment.key) : undefined}
           />
         );
       })}
@@ -268,9 +282,14 @@ function Trailing({ value, chevron }: { value: string; chevron?: "right" | "down
   return (
     <span className={MENU_TRAILING}>
       <span className="text-fs-2xs text-text-muted">{value}</span>
-      {chevron === "right" ? <ChevronRight className="size-4 text-text-muted" />
-        : chevron === "down" ? <ChevronDown className="size-4 text-text-muted" />
-        : <span className={CHECK_SLOT_PAD} />}
+      {chevron ? (
+        <ChevronRight
+          className={cn("op-disclosure-chev size-4 text-text-muted", chevron === "down" && "rotate-90")}
+          aria-hidden="true"
+        />
+      ) : (
+        <span className={CHECK_SLOT_PAD} />
+      )}
     </span>
   );
 }
@@ -293,6 +312,7 @@ function ItemRow({
     <>
       <button
         type="button"
+        aria-expanded={expandable ? open : undefined}
         onClick={item.onOpen ?? (expandable ? onToggle : undefined)}
         onPointerEnter={() => onHover(true)}
         onPointerLeave={() => onHover(false)}
@@ -307,12 +327,14 @@ function ItemRow({
           chevron={expandable ? (open ? "down" : "right") : null}
         />
       </button>
-      {expandable && open && (
-        // Starts under the label (row padding + icon column + gap).
-        <pre className="max-h-42 shrink-0 overflow-y-auto whitespace-pre-wrap break-words py-1 pr-1.5 pl-6 font-mono text-fs-2xs text-text-muted">
-          {item.text}
-        </pre>
-      )}
+      {expandable ? (
+        <MotionDrawer open={open}>
+          {/* Starts under the label (row padding + icon column + gap). */}
+          <pre className="max-h-42 shrink-0 overflow-y-auto whitespace-pre-wrap break-words py-1 pr-1.5 pl-6 font-mono text-fs-2xs text-text-muted">
+            {item.text}
+          </pre>
+        </MotionDrawer>
+      ) : null}
     </>
   );
 }

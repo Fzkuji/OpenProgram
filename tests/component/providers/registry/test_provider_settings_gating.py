@@ -11,8 +11,10 @@ default-clearing helper.
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+
+from openprogram.runtime.permissions.authority import owner_authority
 
 
 # ---- 3. GET /api/agent_settings gates on the enabled set ----------------
@@ -121,6 +123,13 @@ def providers_client(monkeypatch):
                         lambda aid, patch: updates.append((aid, patch)))
 
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _as_owner(request: Request, call_next):
+        # the provider routes answer the host owner alone
+        request.scope.setdefault("state", {})["authority"] = owner_authority("owner/install/0123456789abcdef")
+        return await call_next(request)
+
     _providers.register(app)
     return TestClient(app), _s.runtime_management, frames, updates
 

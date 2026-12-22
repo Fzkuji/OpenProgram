@@ -101,14 +101,14 @@ def test_appended_lines_are_read_one_at_a_time_with_the_same_answer(tmp_path, mo
     log.write_bytes(wanted + other * 400 + wanted)
     whole = len(wanted) * 2 + len(other) * 400
 
-    records, offset, stopped = session_log.read_appended(log, 0, containing=session_state_file._MARKERS)
+    records, offset, skipped = session_log.read_appended(log, 0, containing=session_state_file._MARKERS)
     assert [record["data"]["content"] for record in records] == ["first", "first"]
-    assert (offset, stopped) == (whole, False)
+    assert (offset, skipped) == (whole, 0)
 
     with open(log, "ab") as handle:
         handle.write(damaged + later + unfinished)
-    records, offset, stopped = session_log.read_appended(log, whole, containing=session_state_file._MARKERS)
-    assert records == [] and stopped, "reading stops at a damaged line"
+    records, offset, skipped = session_log.read_appended(log, whole, containing=session_state_file._MARKERS)
+    assert [record["data"]["content"] for record in records] == ["later"] and skipped == 1, "only the damaged line is lost"
     assert offset == whole + len(damaged) + len(later), "and the line still being written is left for later"
 
     import tracemalloc

@@ -244,14 +244,14 @@ export function EditDialog({
 
   return (
     <Dialog open={true} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="sm:max-w-[560px]">
+      <DialogContent className="flex max-h-[86vh] flex-col overflow-hidden sm:max-w-[560px]" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>
             {isAdd ? text("Add MCP server", "添加 MCP 服务器") : text(`Edit ${target.name}`, `编辑 ${target.name}`)}
           </DialogTitle>
         </DialogHeader>
 
-        <div className="flex flex-col gap-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 pr-1">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="mcp-name">{text("Name", "名称")}</Label>
             <Input
@@ -268,7 +268,7 @@ export function EditDialog({
             <Label htmlFor="mcp-transport">{text("Transport", "传输")}</Label>
             <SimpleSelect label={text("Transport", "传输")}
               id="mcp-transport"
-              className="w-full"
+              className="w-full max-w-none"
               value={state.transport}
               onValueChange={(value) => setState({ ...state, transport: value })}
               options={[
@@ -333,7 +333,7 @@ export function EditDialog({
                 <Label htmlFor="mcp-auth">{text("Authentication", "认证")}</Label>
                 <SimpleSelect label={text("Authentication", "认证")}
                   id="mcp-auth"
-                  className="w-full font-mono"
+                  className="w-full max-w-none font-mono"
                   value={state.authKind}
                   onValueChange={(value) => setState({ ...state, authKind: value })}
                   options={[
@@ -363,7 +363,7 @@ export function EditDialog({
               )}
 
               {state.authKind === "oauth" && (
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="mcp-oa-name">{text("Client name", "客户端名称")}</Label>
                     <Input
@@ -450,8 +450,7 @@ export function EditDialog({
             </div>
           </div>
 
-          <div className="flex items-start gap-3 rounded-md border p-3"
-               style={{ borderColor: "var(--border)", background: "var(--bg-secondary)" }}>
+          <div className="flex items-start gap-3 rounded-md border border-border bg-bg-secondary p-3">
             <Switch
               id="mcp-always-load"
               checked={state.alwaysLoad}
@@ -476,14 +475,12 @@ export function EditDialog({
           </div>
 
           {err && (
-            <div className="rounded-md border p-2 text-fs-xs"
-                 style={{ borderColor: "var(--accent-red)", color: "var(--accent-red)" }}>
+            <div className="rounded-md border border-accent-red p-2 text-fs-xs text-accent-red">
               {err}
             </div>
           )}
           {note && (
-            <div className="rounded-md border p-2 text-fs-xs"
-                 style={{ borderColor: "var(--accent-green)", color: "var(--accent-green)" }}>
+            <div className="rounded-md border border-accent-green p-2 text-fs-xs text-accent-green">
               {note}
             </div>
           )}

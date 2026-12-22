@@ -1,5 +1,6 @@
 /** One serialized writer per document; navigation does not discard in-flight edits. */
 import { errorDetailText } from "../../../lib/net/error-text.ts";
+import type { TopicOrigins } from "../markdown/origin-marks.ts";
 
 /** The pause before a failed read is tried again: 0.5 s doubling to 30 s (as lib/abilities/kept-read.ts). */
 function retryDelay(attempt: number): number {
@@ -14,9 +15,18 @@ function permanent(status: number): boolean {
 /** What a memory file read or save answers. */
 interface MemoryFileReply {
   content?: unknown;
+  origin?: unknown;
+  paragraphs?: unknown;
   warning?: unknown;
   removed?: unknown;
   error?: unknown;
+}
+
+export function parseMemoryOrigins(data: MemoryFileReply | null | undefined): TopicOrigins | null {
+  if (!data) return null;
+  const origin = data.origin === "runtime" || data.origin === "outside" ? data.origin : undefined;
+  const paragraphs = Array.isArray(data.paragraphs) ? data.paragraphs as TopicOrigins["paragraphs"] : undefined;
+  return origin || paragraphs ? { origin, paragraphs } : null;
 }
 
 export interface DraftState {
@@ -32,9 +42,14 @@ export interface DraftState {
   removed: boolean;
   /** The file is not there (or the server refuses it): its editor closes. */
   gone: boolean;
+  /** File and paragraph origins parsed from the document read. */
+  origins: TopicOrigins | null;
+  /** Incremented after each completed save or restore so callers only re-read
+   *  origins when the document actually changed on the server. */
+  saveCount: number;
 }
 export class MemoryDraft {
-  state: DraftState = { content: "", base: "", original: "", loaded: false, saving: false, restoring: false, error: "", warning: "", removed: false, gone: false };
+  state: DraftState = { content: "", base: "", original: "", loaded: false, saving: false, restoring: false, error: "", warning: "", removed: false, gone: false, origins: null, saveCount: 0 };
   listeners = new Set<() => void>();
   timer: ReturnType<typeof setTimeout> | undefined;
   loading: Promise<void> | undefined;
@@ -95,6 +110,7 @@ export class MemoryDraft {
           // What the server answers with is a file it keeps.
           removed: false,
           gone: false,
+          origins: parseMemoryOrigins(data),
         });
         if (valid && !this.state.error) this.schedule();
       } catch (error) {
@@ -134,11 +150,14 @@ export class MemoryDraft {
       const result = await response.json() as MemoryFileReply;
       if (!response.ok) throw new Error(errorDetailText(result.error, "Could not save memory"));
       const saved = typeof result.content === "string" ? result.content : content;
+      const nextOrigins = parseMemoryOrigins(result);
       this.publish({
         base: saved,
         content: this.state.content === content ? saved : this.state.content,
         warning: typeof result.warning === "string" ? result.warning : "",
         removed: result.removed === true,
+        ...(nextOrigins ? { origins: nextOrigins } : {}),
+        saveCount: this.state.saveCount + 1,
       });
       this.persist();
     } catch (error) { this.publish({ error: error instanceof Error ? error.message : String(error) }); }

@@ -4,6 +4,9 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import server as state
@@ -33,6 +36,58 @@ def _cleanup_session_resources(session_id: str, conv: dict):
         state._running_tasks.pop(session_id, None)
         for key in [key for key in state._branch_running_tasks if key[0] == session_id]:
             state._branch_running_tasks.pop(key, None)
+
+
+#: Conversations being deleted, by the number of deletions under way;
+#: guarded by ``_sessions_lock``.
+_deleting: Counter[str] = Counter()
+
+
+@contextmanager
+def _deleting_sessions(*session_ids: str) -> Iterator[None]:
+    """Refuse new work for conversations while they are deleted.
+
+    A deletion stops their work first, and the clear that sends lets every
+    client start the next queued message before the deletion is on disk."""
+    with state._sessions_lock:
+        _deleting.update(session_ids)
+    try:
+        yield
+    finally:
+        with state._sessions_lock:
+            _deleting.subtract(session_ids)
+            for session_id in session_ids:
+                if _deleting[session_id] <= 0:
+                    del _deleting[session_id]
+
+
+def _session_deleted(session_id: str) -> bool:
+    """Whether the conversation was deleted or is being deleted."""
+    with state._sessions_lock:
+        if session_id in _deleting:
+            return True
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.session.files.placement import is_deleted
+
+    root = getattr(default_db(), "root_path", None)
+    return bool(root) and is_deleted(root, session_id)
+
+
+def _remove_deleted_session_files(session_id: str) -> None:
+    """Remove what a request refused because its conversation was deleted had
+    stored in it meanwhile (attachments, pictures): the deletion is over and
+    would leave them on disk."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.session.files.placement import is_deleted
+
+    db = default_db()
+    root = getattr(db, "root_path", None)
+    try:
+        if root and is_deleted(root, session_id) and db._session_dir(session_id).exists():  # noqa: SLF001
+            db.delete_session(session_id)
+    except Exception:
+        # The request is refused all the same; only the files stay behind.
+        _log.warning("files stored in deleted session %s not removed", session_id, exc_info=True)
 
 
 def _stop_session_work(session_id: str, *, reason: str) -> list[str]:

@@ -3,10 +3,6 @@
   container-type: inline-size;
 }
 
-.headerSearch {
-  width: clamp(150px, 24vw, 320px);
-}
-
 .content {
   flex: 1;
   min-width: 0;
@@ -104,25 +100,6 @@
   font-size: var(--fs-xs);
 }
 
-.form textarea {
-  width: 100%;
-  padding: 9px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--ui-button-radius);
-  outline: none;
-  background: var(--bg-primary);
-  color: var(--text-bright);
-  font: inherit;
-  box-sizing: border-box;
-}
-.form textarea:focus {
-  border-color: var(--accent-blue);
-}
-
-.form textarea {
-  resize: vertical;
-}
-
 .error {
   color: var(--accent-red);
   font-size: var(--fs-xs);
@@ -157,21 +134,12 @@
 }
 
 @media (max-width: 760px) {
-  /* The header toolbar has its own full-width row here; let search fill it. */
-  .headerSearch {
-    width: auto;
-    flex: 1 1 120px;
-    min-width: 0;
+  .content {
+    padding: 14px 16px 16px;
   }
 }
 
 @media (max-width: 700px) {
-
-  .content {
-    padding-right: 14px;
-    padding-left: 14px;
-  }
-
   .description {
     /* stretch, not flex-start: the prompt span must take the column width
        for its ellipsis to apply. */

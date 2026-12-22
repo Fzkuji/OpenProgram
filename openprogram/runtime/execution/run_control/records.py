@@ -40,11 +40,28 @@ def _execution_dto(session_id: str, node: Any) -> dict[str, Any]:
     }
 
 
+def _node_among(nodes: Any, execution_id: str) -> Any | None:
+    return next((node for node in nodes if node.id == execution_id), None)
+
+
 def _get_node(store: Any, session_id: str, execution_id: str) -> Any | None:
-    return next(
-        (node for node in store.get_nodes(session_id) if node.id == execution_id),
-        None,
-    )
+    return _node_among(store.get_nodes(session_id), execution_id)
+
+
+def _recorded_session(execution_id: str) -> str | None:
+    """The session ``run_index.jsonl`` names for an execution, or None.
+
+    The execution store holds that index in memory and reads only what was
+    appended to the file since; it opens no conversation.
+    """
+    try:
+        from openprogram.runtime.execution import default_store
+        record = default_store().get_execution(execution_id)
+    except Exception:
+        # Lookup only: the caller scans the sessions instead.
+        _log.debug("run index lookup failed for %s", execution_id, exc_info=True)
+        return None
+    return None if record is None else record.session_id
 
 
 _JOB_STATUS_TO_EXEC = {
@@ -117,6 +134,15 @@ def _find_job(
             _log.debug("job %s lookup failed in session %s", execution_id, session_id, exc_info=True)
         return None
 
+    # Asked before the live runner, which looks an id up in every session too.
+    recorded = _recorded_session(execution_id)
+    if recorded is not None:
+        # A Job is stored in the session of its execution.
+        try:
+            return jobs.load(recorded, execution_id)
+        except Exception:
+            # Lookup only: fall through to the runner and the session scan.
+            _log.debug("job %s lookup failed in session %s", execution_id, recorded, exc_info=True)
     try:
         job = jobs.live_job(execution_id)
         if job is not None:
@@ -165,13 +191,28 @@ def _find_dag_execution(
             return session_id, node
         if strict_session:
             return None
+    recorded = _recorded_session(execution_id)
+    if recorded is not None:
+        nodes = store.get_nodes(recorded)
+        if nodes or store.get_session_meta(recorded) is not None:
+            node = _node_among(nodes, execution_id)
+            return None if node is None else (recorded, node)
+        # ``store`` does not hold that session: it was deleted, or the run
+        # index belongs to another store.
     try:
         sessions = store.list_sessions(limit=10**9, include_archived=True)
     except Exception:
         return None
+    if not sessions:
+        return None
+    # Those in memory first. A running call's conversation is there, and this
+    # pass keeps nothing it reads: each lookup would read the newer ones again.
+    held = store.in_memory()
+    sessions = sorted(sessions, key=lambda session: session["id"] not in held)
     for session in sessions:
         sid = session["id"]
-        node = _get_node(store, sid, execution_id)
+        with store.passing_through(sid):
+            node = _get_node(store, sid, execution_id)
         if node is not None:
             return sid, node
     return None

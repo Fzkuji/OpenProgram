@@ -10,6 +10,7 @@ export type NativeWindow = {
   sessionId: string;
   executionId: string;
   windowId: number;
+  pid?: number;
   appName: string;
   windowTitle?: string;
   sequence: number;
@@ -65,6 +66,7 @@ export function ingestNativeWindow(data: unknown): NativeWindow | null {
     sessionId: item.session_id,
     executionId: typeof item.execution_id === "string" ? item.execution_id : "",
     windowId: item.window_id as number,
+    ...(typeof item.pid === "number" ? { pid: item.pid } : {}),
     appName: item.app_name,
     ...(typeof item.window_title === "string" && item.window_title ? { windowTitle: item.window_title } : {}),
     sequence: item.sequence as number,

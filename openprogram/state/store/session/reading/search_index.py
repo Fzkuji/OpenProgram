@@ -454,9 +454,11 @@ class SessionSearchIndex:
         if is_ephemeral:
             # Never permanently cache a transient :memory: fallback in self._conn;
             # leave self._conn as None so subsequent calls retry opening self.db_path.
-            if self._ephemeral_conn is not None and self._ephemeral_conn is not conn:
-                with contextlib.suppress(Exception):
-                    self._ephemeral_conn.close()
+            # The fallback already in use holds what was indexed since the lock began,
+            # so it is kept until the file opens.
+            if self._ephemeral_conn is not None:
+                conn.close()
+                return self._ephemeral_conn
             self._ephemeral_conn = conn
             return conn
         if self._ephemeral_conn is not None:

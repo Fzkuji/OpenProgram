@@ -24,7 +24,14 @@ import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
-from openprogram.state.store.session.nodes import ROLE_CODE, Call
+from openprogram.state.store.session.nodes import ROLE_CODE, Call, is_spawn_branch_root
+
+
+def _continues_chat(node: Call) -> bool:
+    """Whether the next message of the main line could follow this node."""
+    metadata = node.metadata or {}
+    return (node.role != ROLE_CODE and metadata.get("display") not in ("root", "runtime")
+            and not str(node.name or "").startswith("context/") and not is_spawn_branch_root(metadata))
 
 
 @dataclass
@@ -45,6 +52,8 @@ class SessionMemoryIndex:
     # compaction summary's metadata is patched (its rows are drawn from it).
     token: object = field(default_factory=object)
     shape_version: int = 0
+    # Lines of the log could not be read, so nodes may be missing.
+    has_gaps: bool = False
     # Every seq currently held by a node. Guards against handing out a
     # seq an abandoned node already owns (see ``append``); a set instead
     # of scanning nodes_by_seq keeps append O(1) on long sessions.
@@ -198,6 +207,8 @@ class SessionMemoryIndex:
         meta: dict,
         get_predecessor,
         get_caller,
+        *,
+        skipped_lines: int = 0,
     ) -> None:
         """Repopulate from node payloads in seq order.
 
@@ -207,8 +218,16 @@ class SessionMemoryIndex:
         because the field layout (``predecessor`` vs
         ``caller``) belongs to the message-dict adapter, not the
         index.
+
+        With ``skipped_lines`` (damaged log lines) a node's predecessor can
+        be lost. Such a node continues from the nearest earlier node of the
+        main line and carries ``metadata.unreadable_before``: a branch walk
+        would otherwise end there and drop all that came before it.
         """
-        fresh = SessionMemoryIndex()
+        fresh = SessionMemoryIndex(has_gaps=skipped_lines > 0)
+        present = {payload.get("id") for payload in payloads} if fresh.has_gaps else set()
+        main_line: Optional[str] = None
+        off_main_line: set[str] = set()  # sub-calls and agent branches
         for payload in payloads:
             # Drop fields not on the Call dataclass; tolerate extras.
             kwargs = {k: payload.get(k) for k in (
@@ -221,11 +240,17 @@ class SessionMemoryIndex:
                 node = Call(**kwargs)
             except TypeError:
                 continue
-            fresh.append(
-                node,
-                predecessor=get_predecessor(payload),
-                caller=get_caller(payload),
-            )
+            predecessor, caller = get_predecessor(payload), get_caller(payload)
+            if fresh.has_gaps:
+                if predecessor and predecessor != "ROOT" and predecessor not in present and main_line:
+                    predecessor = node.predecessor = main_line
+                    node.metadata = {**(node.metadata or {}), "unreadable_before": True}
+                if ((caller or "ROOT") != "ROOT" or predecessor in off_main_line
+                        or is_spawn_branch_root(node.metadata)):
+                    off_main_line.add(node.id)
+                elif _continues_chat(node):
+                    main_line = node.id
+            fresh.append(node, predecessor=predecessor, caller=caller)
         fresh.take_meta(dict(meta or {}))
         # A lock-free reader sees the old index or the new one, never a
         # part-filled one.
@@ -238,6 +263,7 @@ class SessionMemoryIndex:
             self.head_id = fresh.head_id
             self.next_seq = fresh.next_seq
             self._taken_seqs = fresh._taken_seqs
+            self.has_gaps = fresh.has_gaps
             self.token = object()
 
     def _conversation_head(self, head_id: Optional[str]) -> Optional[str]:
@@ -249,8 +275,14 @@ class SessionMemoryIndex:
         finds a one-node branch: the next request would carry no history
         and the chat would load empty. So a stored HEAD on a call resolves
         to the reply that made it.
+
+        A HEAD whose own line was damaged resolves to the newest node of the
+        conversation; the chat would load empty otherwise.
         """
         cur = head_id
+        if self.has_gaps and cur and cur not in self.nodes_by_id:
+            return next((node.id for node in reversed(self.nodes_by_seq)
+                         if (node.caller or "ROOT") == "ROOT" and _continues_chat(node)), cur)
         for _ in range(10000):
             node = self.nodes_by_id.get(cur) if cur else None
             if (node is None or node.role != ROLE_CODE or node.predecessor

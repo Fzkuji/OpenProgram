@@ -830,7 +830,17 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
    and no fills. The renderer wraps each table in .md-table, the scroll
    container, so the table itself can span the column and still scroll
    when its cells cannot fit. */
-.message-content .md-table { overflow-x: auto; }
+.message-content .md-table {
+  overflow-x: auto;
+  /* Edge scroll cues that appear only when wide tables overflow horizontally:
+     local opaque covers scroll with the table edges while fixed shadows stay
+     visible whenever hidden columns extend past the viewport. */
+  background:
+    linear-gradient(to right, var(--bg-primary) 30%, transparent) left center / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--bg-primary) 30%, transparent) right center / 28px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text-bright) 14%, transparent), transparent) left center / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text-bright) 14%, transparent), transparent) right center / 12px 100% no-repeat scroll;
+}
 .message-content table {
   width: 100%;
   border-collapse: separate;
@@ -844,7 +854,7 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
    row, the bottom too) so the reply gap reads the same around a table as
    around anything else. */
 .message-content .md-rendered > .md-table:not(:first-child) { margin-top: -9px; }
-.message-content .md-rendered > .md-table:not(:last-child) { margin-bottom: -13px; }
+.message-content .md-rendered > .md-table:not(:last-child) { margin-bottom: -7px; }
 .message-content th, .message-content td {
   border: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--text-bright) 9%, transparent);
@@ -939,15 +949,15 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
 }
 
 /* Edit state: the bubble turns into an input box that matches the main
-   composer — --bg-input fill, 23px corners, resting --composer-shadow
-   that deepens to --composer-shadow-focus on hover and while focused. */
+   composer — --bg-input fill, --radius-xl (12px) corners, resting
+   --composer-shadow that deepens to --composer-shadow-focus on hover/focus. */
 .message.user.is-editing .message-content {
   width: 100%;
   max-width: 100%;
   padding: 4px;
   border: 0;
   background: var(--bg-input);
-  border-radius: 23px; /* shape: the editing bubble matches the composer */
+  border-radius: var(--radius-xl);
   box-shadow: var(--composer-shadow);
   transition: box-shadow var(--motion-medium) var(--ease-standard);
 }
@@ -997,19 +1007,20 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
 }
 .turn-error-title { color: var(--text-primary); font-weight: 500; line-height: 18px; }
 .turn-error-details { color: var(--text-secondary); font-size: var(--fs-xs); line-height: 17px; }
-.turn-error-details summary {
+.turn-error-details-trigger {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   width: fit-content;
-  list-style: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
-.turn-error-details summary::-webkit-details-marker { display: none; }
-.turn-error-details summary:hover { color: var(--text-primary); }
-.turn-error-details summary svg { transition: transform var(--motion-medium) var(--ease-standard); }
-.turn-error-details[open] summary svg { transform: rotate(180deg); }
-.turn-error-details summary:focus-visible { border-radius: var(--radius-xs); }
+.turn-error-details-trigger:hover { color: var(--text-primary); }
+.turn-error-details-trigger:focus-visible { border-radius: var(--radius-xs); }
 .turn-error-details pre {
   margin: 8px 0 0;
   padding: 10px 12px;

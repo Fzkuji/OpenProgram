@@ -384,12 +384,47 @@ async def _converse_events(client: Any, request: dict[str, Any]):
             elif kind == "end":
                 return
             else:
-                raise value
+                raise _with_status(value)
     finally:
         closed.set()
         stream = opened.get("stream")
         if stream is not None:
             _release(stream)
+
+
+# The status the service model gives each exception an open stream can carry.
+# ``modelStreamErrorException`` (424) is left out: it is a failure of the model,
+# which a 4xx status would classify as an invalid request.
+_STREAM_EXCEPTION_STATUS = {
+    "internalServerException": 500,
+    "serviceUnavailableException": 503,
+    "throttlingException": 429,
+    "validationException": 400,
+}
+
+
+def _with_status(exc: BaseException) -> BaseException:
+    """``exc`` with the HTTP status and ``Retry-After`` of the reply it reports.
+
+    botocore keeps both in the ``response`` dict of its ``ClientError``;
+    credential failover and the failure taxonomy read them as attributes, and
+    are the ones that retry a throttled or failed request. An exception
+    inside an open stream (``EventStreamError``) has no status of its own, so
+    its type decides it.
+    """
+    from botocore.exceptions import EventStreamError
+
+    response = getattr(exc, "response", None)
+    metadata = (response.get("ResponseMetadata") if isinstance(response, dict) else None) or {}
+    status = metadata.get("HTTPStatusCode")
+    if isinstance(exc, EventStreamError):
+        status = _STREAM_EXCEPTION_STATUS.get(exc.response.get("Error", {}).get("Code", ""))
+    if isinstance(status, int) and status >= 400:
+        from openprogram.models.providers.failures.errors import parse_retry_after
+
+        exc.http_status = status  # type: ignore[attr-defined]
+        exc.retry_after_s = parse_retry_after(metadata.get("HTTPHeaders"))  # type: ignore[attr-defined]
+    return exc
 
 
 def _release(stream: Any) -> None:

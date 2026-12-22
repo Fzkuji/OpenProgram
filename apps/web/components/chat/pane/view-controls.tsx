@@ -49,23 +49,38 @@ export function hasSessionMenu(tab: CenterTab | undefined): boolean {
 }
 
 // Memoized: the shell redraws on every tab and route change, and this takes no part in those.
-export const ViewControls = memo(function ViewControls() {
+export const ViewControls = memo(function ViewControls({
+  tabId: boundTabId,
+  sessionId: boundSessionId,
+  showPipDock = true,
+}: {
+  /** Bind controls to a specific center tab (used by split PeerSessionPane). */
+  tabId?: string;
+  /** Explicit session id override for a bound split pane. */
+  sessionId?: string | null;
+  /** Whether to render the floating PiP dock slot beside the controls. */
+  showPipDock?: boolean;
+} = {}) {
   const { text } = useTranslation();
   const activeId = useCenterTabs((s) => s.activeId);
-  const tab = useCenterTabs((s) => s.tabs.find((x) => x.id === s.activeId));
+  const targetTabId = boundTabId ?? activeId;
+  const tab = useCenterTabs((s) => s.tabs.find((x) => x.id === (boundTabId ?? s.activeId)));
+  const setActive = useCenterTabs((s) => s.setActive);
   const setTabDagView = useCenterTabs((s) => s.setTabDagView);
   const full = useSyncExternalStore(subscribeCanvasFullscreen, canvasFullscreen, () => false);
   const sessionTab = tab?.kind === "session";
   // Full screen is the session pane's: another kind of tab coming to the
   // front, or every tab closing, ends it.
-  useEffect(() => { if (full && !sessionTab) setCanvasFullscreen(false); }, [full, sessionTab]);
+  useEffect(() => {
+    if (!boundTabId && full && !sessionTab) setCanvasFullscreen(false);
+  }, [boundTabId, full, sessionTab]);
 
   // Only session tabs have a perspective / session actions. File, web
   // and new-tab panes render their own chrome.
-  if (!tab || tab.kind !== "session" || !activeId) return null;
+  if (!tab || tab.kind !== "session" || !targetTabId) return null;
 
   const dagView = !!tab.dagView;
-  const sessionId = tab.sessionId ?? null;
+  const sessionId = boundSessionId !== undefined ? boundSessionId : (tab.sessionId ?? null);
   const saved = hasSessionMenu(tab);
 
   const toggleLabel = dagView
@@ -82,22 +97,25 @@ export const ViewControls = memo(function ViewControls() {
 
   return (
     <>
-    {dagView ? null : (
+    {showPipDock && !dagView ? (
       <div className="dag-side-column chat-side-column">
         <PipDockSlot sessionId={sessionId} />
       </div>
-    )}
+    ) : null}
     <div className="chat-view-controls">
       <HoverTip label={toggleLabel} side="bottom">
         <button
           type="button"
           className="chat-view-control-btn"
-          id="sessionPerspectiveToggle"
+          id={boundTabId ? undefined : "sessionPerspectiveToggle"}
           data-session-id={sessionId}
-          data-tab-id={activeId}
+          data-tab-id={targetTabId}
           aria-label={toggleLabel}
           aria-pressed={dagView}
-          onClick={() => setTabDagView(activeId!, !dagView)}
+          onClick={() => {
+            if (boundTabId && activeId !== boundTabId) setActive(boundTabId);
+            setTabDagView(targetTabId, !dagView);
+          }}
         >
           <SolarIcon name={dagView ? "git-graph" : "chat-round-line"} size={16} />
         </button>
@@ -115,14 +133,17 @@ export const ViewControls = memo(function ViewControls() {
           aria-label={full ? text("Leave full screen", "退出全屏") : text("Full screen", "全屏")}
           aria-pressed={full}
           aria-keyshortcuts={full ? "Escape" : undefined}
-          onClick={() => setCanvasFullscreen(!full)}
+          onClick={() => {
+            if (boundTabId && activeId !== boundTabId) setActive(boundTabId);
+            setCanvasFullscreen(!full);
+          }}
         >
           <SolarIcon name={full ? "quit-full-screen-square" : "full-screen-square"} size={16} />
         </button>
       </HoverTip>
 
       {saved ? (
-        <SessionActionsMenu tip={text("Session actions", "会话操作")}>
+        <SessionActionsMenu tip={text("Session actions", "会话操作")} sessionId={boundTabId ? sessionId : undefined}>
           <button
             type="button"
             className="chat-view-control-btn"

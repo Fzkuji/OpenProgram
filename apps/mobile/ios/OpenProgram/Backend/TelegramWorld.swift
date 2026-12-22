@@ -285,6 +285,17 @@ final class TelegramWorld {
     }
 
     private var sends: [String: Send] = [:]
+
+    /// An answer or decline the computer has not reported a result for.
+    private struct WaitCommand {
+        let wait: TelegramWaitItem
+        let chat: Chat
+        let summary: String
+        let frame: [String: Any]
+    }
+
+    /// By command id.
+    private var waitCommands: [String: WaitCommand] = [:]
     private var connected = false
     var built = false
     /// The lists being read are another computer's: its projects are news.
@@ -569,6 +580,7 @@ final class TelegramWorld {
             self.rawSessions = nil
             self.agentsRead = false
         }
+        self.resendWaitCommands()
         self.connection.send(["action": "list_projects", "session_id": "", "local_only": self.onlyLocalSessions])
         self.connection.send(["action": "list_sessions", "history_version": 3, "local_only": self.onlyLocalSessions])
         if self.isCatalogue && !self.onlyLocalSessions {
@@ -793,6 +805,10 @@ final class TelegramWorld {
             if let dict = data as? [String: Any], let waitId = dict["id"] as? String {
                 let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
                 self.handleWaitEnded(id: waitId, summary: zh ? "已取消" : "Cancelled")
+            }
+        case "execution.command.updated":
+            if let command = (data as? [String: Any])?["command"] as? [String: Any] {
+                self.handleWaitCommandResult(command)
             }
         case "permission_changed":
             if let dict = data as? [String: Any], dict["error"] == nil,
@@ -1863,7 +1879,7 @@ final class TelegramWorld {
     }
 
     func openCustomQuestion(in chat: Chat) -> TelegramWaitItem? {
-        let open = chat.waits.filter { $0.isOpen && $0.kind != "approval" && $0.allowCustom }
+        let open = chat.waits.filter { $0.acceptsAnswer && $0.kind != "approval" && $0.allowCustom }
         return open.count == 1 ? open.first : nil
     }
 
@@ -1872,7 +1888,8 @@ final class TelegramWorld {
               let id = dict["id"] as? String, !id.isEmpty else {
             return
         }
-        if chat.waits.contains(where: { $0.id == id }) {
+        if let held = chat.waits.first(where: { $0.id == id }) {
+            held.refresh(from: dict)
             return
         }
         let orderIndex = chat.waitOrder[id] ?? {
@@ -1899,43 +1916,107 @@ final class TelegramWorld {
     }
 
     func answerWait(_ wait: TelegramWaitItem, in chat: Chat, answer: Any, summary: String) {
-        wait.resolvedSummary = summary
-        if self.isDemo {
-            self.demoAnswerWait(wait, in: chat, summary: summary)
-            return
-        }
-        self.connection.send([
-            "type": "execution.command",
-            "action": "execution.wait.answer",
-            "command_id": UUID().uuidString.lowercased(),
-            "execution_id": wait.executionId,
-            "expected_version": wait.expectedVersion,
-            "payload": [
-                "wait_id": wait.id,
-                "wait_generation": wait.waitGeneration,
-                "answer": answer,
-            ] as [String: Any],
-        ])
+        self.submitWait(wait, in: chat, action: "execution.wait.answer", decision: ["answer": answer], summary: summary)
     }
 
     func declineWait(_ wait: TelegramWaitItem, in chat: Chat, summary: String) {
-        wait.resolvedSummary = summary
+        self.submitWait(wait, in: chat, action: "execution.wait.decline", decision: ["reason": "declined"], summary: summary)
+    }
+
+    private func submitWait(_ wait: TelegramWaitItem, in chat: Chat, action: String, decision: [String: Any], summary: String) {
+        guard wait.acceptsAnswer else {
+            return
+        }
         if self.isDemo {
+            wait.resolvedSummary = summary
             self.demoAnswerWait(wait, in: chat, summary: summary)
             return
         }
-        self.connection.send([
+        let commandId = UUID().uuidString.lowercased()
+        var payload = decision
+        payload["wait_id"] = wait.id
+        payload["generation"] = wait.waitGeneration
+        let frame: [String: Any] = [
             "type": "execution.command",
-            "action": "execution.wait.decline",
-            "command_id": UUID().uuidString.lowercased(),
+            "action": action,
+            "command_id": commandId,
             "execution_id": wait.executionId,
             "expected_version": wait.expectedVersion,
-            "payload": [
-                "wait_id": wait.id,
-                "wait_generation": wait.waitGeneration,
-                "reason": "declined",
-            ] as [String: Any],
-        ])
+            "payload": payload,
+        ]
+        self.waitCommands[commandId] = WaitCommand(wait: wait, chat: chat, summary: summary, frame: frame)
+        wait.sendingCommand = commandId
+        wait.refusal = nil
+        // While the computer cannot be reached, resendWaitCommands sends it.
+        if self.connected {
+            self.connection.send(frame)
+        }
+        self.queue.asyncAfter(deadline: .now() + 30.0) { [weak self] in
+            // The command stays known: a result that comes after this still counts.
+            guard let self, let sent = self.waitCommands[commandId] else {
+                return
+            }
+            self.reopenWait(sent, commandId: commandId, code: nil)
+        }
+    }
+
+    /// The computer reports a command only on the connection it came on. After
+    /// a reconnect the same command, with its id, is answered with the result
+    /// it already has, or carried out if it never arrived.
+    private func resendWaitCommands() {
+        // Not a command whose buttons are back, nor one of another computer's chat.
+        self.waitCommands = self.waitCommands.filter { commandId, sent in
+            sent.wait.sendingCommand == commandId && sent.wait.isOpen && self.chats[sent.chat.id] === sent.chat
+        }
+        for sent in self.waitCommands.values {
+            self.connection.send(sent.frame)
+        }
+    }
+
+    private func handleWaitCommandResult(_ command: [String: Any]) {
+        guard let commandId = command["command_id"] as? String, let sent = self.waitCommands.removeValue(forKey: commandId) else {
+            return
+        }
+        switch command["status"] as? String {
+        case "accepted", "applying", "applied":
+            // Looked up again: the chat may have been deleted or moved since,
+            // and drawing one that is gone would hand Telegram its messages anew.
+            if let (chat, wait) = self.wait(id: sent.wait.id) {
+                wait.resolvedSummary = sent.summary
+                self.touched?(chat)
+            }
+        default:
+            if let version = (command["latest_snapshot"] as? [String: Any])?["status_version"] as? Int {
+                sent.wait.refresh(from: ["expected_version": version])
+            }
+            self.reopenWait(sent, commandId: commandId, code: (command["rejection_code"] as? String) ?? "rejected")
+        }
+    }
+
+    /// Brings the buttons back with the reason, unless the wait has ended or
+    /// another command is on its way, then reads whether the computer still
+    /// holds the wait open.
+    private func reopenWait(_ sent: WaitCommand, commandId: String, code: String?) {
+        let wait = sent.wait
+        let chat = sent.chat
+        guard wait.sendingCommand == commandId, wait.isOpen, self.chats[chat.id] === chat else {
+            return
+        }
+        wait.sendingCommand = nil
+        wait.refusal = TelegramWaitItem.refusal(of: sent.summary, code: code)
+        self.touched?(chat)
+        self.connection.http("/api/questions?session_id=\(chat.id)") { [weak self] value in
+            guard let self, let list = (value as? [String: Any])?["questions"] as? [[String: Any]],
+                  wait.acceptsAnswer, self.chats[chat.id] === chat else {
+                return
+            }
+            if let current = list.first(where: { ($0["id"] as? String) == wait.id }) {
+                wait.refresh(from: current)
+            } else {
+                wait.closed = true
+                self.touched?(chat)
+            }
+        }
     }
 
     private func response(_ data: [String: Any]) {

@@ -12,9 +12,8 @@ import type { CallTarget } from "@/lib/computer-use/computer-use-call";
 import { useComputerUseApps } from "@/lib/net/computer-use-apps";
 import { useTranslation } from "@/lib/i18n";
 
-import { OperationCode } from "./operation-code";
+import { ExecutionDetails, OperationCode } from "./operation-code";
 import { AUDIO_ACTIONS, computerUseStep, needsForeground, readsWhat, setArgs, str, type Args } from "./computer-use-step";
-import approvalStyles from "../../approval/approval-mode.module.css";
 import questionStyles from "../question-mode.module.css";
 import styles from "./computer-use-approval.module.css";
 
@@ -74,10 +73,9 @@ export function ComputerUseApproval({ args, target, allowedScopes }: { args: Arg
         {app?.bundle_id && <Badge variant="outline">{app.bundle_id}</Badge>}
       </div>
       <div className={questionStyles.prompt}>{effect} {scopeLine}</div>
-      <details className={approvalStyles.executionDetails}>
-        <summary><SolarIcon name="alt-arrow-right" size={16} aria-hidden="true" />{text("Execution details", "查看执行详情")}</summary>
+      <ExecutionDetails label={text("Execution details", "查看执行详情")}>
         <OperationCode value={JSON.stringify(setArgs(args), null, 2)} language="json" />
-      </details>
+      </ExecutionDetails>
     </>
   );
 }

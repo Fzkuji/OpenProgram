@@ -9,27 +9,41 @@ import { ManagePageHeader, ManageSubnav, managePageStyles as styles } from "@/co
 import { useTranslation } from "@/lib/i18n";
 import { PlusIcon } from "@/components/animated-icons";
 
-type Tab = "browse" | "discovery";
+export type SkillsTab = "browse" | "discovery";
 
 export function SkillsPage({
   embedded,
   query,
+  activeTab: activeTabProp,
+  searchBody,
+  onSearchBodyChange,
+  onTabChange,
   newOpen: newOpenProp,
   onNewClose,
 }: {
   embedded?: boolean;
   query?: string;
+  activeTab?: SkillsTab;
+  searchBody?: boolean;
+  onSearchBodyChange?: (next: boolean) => void;
+  onTabChange?: (tab: SkillsTab) => void;
   newOpen?: boolean;
   onNewClose?: () => void;
 } = {}) {
   const { t, text } = useTranslation();
   const { skills, fetchSkills, ready } = useSkills();
-  const [tab, setTab] = useState<Tab>("browse");
+  const [localTab, setLocalTab] = useState<SkillsTab>("browse");
+  const tab = activeTabProp ?? localTab;
   const [localNewOpen, setLocalNewOpen] = useState(false);
   const newOpen = newOpenProp ?? localNewOpen;
   const closeNew = onNewClose ?? (() => setLocalNewOpen(false));
 
   useEffect(() => { fetchSkills(); }, [fetchSkills]);
+
+  const handleTabChange = (next: SkillsTab) => {
+    if (activeTabProp === undefined) setLocalTab(next);
+    onTabChange?.(next);
+  };
 
   const tabs = [
     { id: "browse", label: text("Installed", "已安装"), count: ready ? skills.length : undefined },
@@ -40,7 +54,13 @@ export function SkillsPage({
   // Until the first list arrives the panel stays empty: "No skills yet"
   // then would be untrue. Later visits draw the kept list at once.
   const body = tab === "browse"
-    ? ready ? <SkillsList externalFilter={query} /> : null
+    ? ready ? (
+        <SkillsList
+          externalFilter={query}
+          searchBody={searchBody}
+          onSearchBodyChange={onSearchBodyChange}
+        />
+      ) : null
     : <DiscoverySources query={query} />;
 
   const content = (
@@ -48,7 +68,7 @@ export function SkillsPage({
       <ManageSubnav
         tabs={tabs}
         activeTab={tab}
-        onTabChange={(id) => setTab(id as Tab)}
+        onTabChange={(id) => handleTabChange(id as SkillsTab)}
         summary={ready ? text(`${enabledCount} available`, `可用 ${enabledCount} 个`) : undefined}
         action={{
           label: text("Add skill", "添加技能"),

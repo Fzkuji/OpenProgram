@@ -1,9 +1,9 @@
 /* The secondary rail: the list column between the main sidebar and a page's
    content (Settings tabs, History projects, Agents, the Programs catalog).
-   Rows are the main sidebar's rows (`ui-list-item`, --nav-color text,
-   --bg-hover on hover and when selected), so the two columns read as one
-   family. Every page that shows such a column uses these classes through
-   components/ui/secondary-rail.tsx; none styles its own rows. */
+   Rows are the main sidebar's rows (`ui-list-item`, --nav-color text, one
+   sliding <ActivePill> for selection and text-brighten on hover), so the two
+   columns read as one family. Every page that shows such a column uses these
+   classes through components/ui/secondary-rail.tsx; none styles its own rows. */
 
 .split {
   flex: 1;
@@ -21,6 +21,7 @@
 }
 
 .rail {
+  isolation: isolate;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -30,6 +31,15 @@
   overflow-x: hidden;
   overflow-y: auto;
   border-right: 1px solid var(--border);
+}
+
+/* Shared stacking order inside the isolated rail:
+   1 sliding <ActivePill>, 2 row icon & content wrapper. */
+.rail :global([data-active-pill]) {
+  z-index: 1;
+}
+.item > :not(:global([data-active-pill])) {
+  z-index: 2;
 }
 
 .withAction {
@@ -44,6 +54,7 @@
 
 .item {
   composes: ui-list-item from global;
+  position: relative;
   width: 100%;
   flex-shrink: 0;
   background: transparent;
@@ -53,21 +64,28 @@
   text-decoration: none;
   white-space: nowrap;
 }
-.item:hover,
-.item:focus-visible {
-  background: var(--bg-hover);
-  color: var(--nav-color-hover);
-}
-.item.active {
-  background: var(--bg-hover);
+/* Single-highlight contract (matches the main sidebar): only the active item's
+   <ActivePill> paints --bg-hover; hovering or focusing another item brightens
+   its ink instead of painting a second competing gray box. */
+.rail .item:hover,
+.rail .item:focus-visible {
+  background: transparent;
   color: var(--text-bright);
+}
+.rail .item.active,
+.rail .item.active:hover,
+.rail .item.active:focus-visible {
+  background: transparent;
+  color: var(--text-bright);
+  transition: color var(--motion-medium) var(--ease-standard), border-color var(--motion-medium) var(--ease-standard);
 }
 .item.quiet {
   color: var(--text-muted);
 }
-.item.quiet:hover,
-.item.quiet:focus-visible {
-  color: var(--nav-color-hover);
+.rail .item.quiet:hover,
+.rail .item.quiet:focus-visible {
+  background: transparent;
+  color: var(--text-bright);
 }
 /* A row with a second line of description. */
 .item.tall {
@@ -76,6 +94,9 @@
   align-items: flex-start;
   padding-top: 7px;
   padding-bottom: 7px;
+}
+.item.tall .contentInner {
+  align-items: flex-start;
 }
 
 .icon {
@@ -127,19 +148,30 @@
   margin: 6px 0;
 }
 
-/* A collapsible rail never rearranges its rows. The column narrows and each
-   row, already 100% wide, narrows with it and covers its own text. The text
-   keeps its full width so it is cut off rather than re-wrapped or ellipsized. */
+/* A collapsible rail never rearranges its rows. The row itself stays
+   overflow: visible so <ActivePill> glides cleanly across rows without
+   clipping; `.content` clips `.contentInner` as the column narrows.
+   `.contentInner` holds both `.text` (flex: 1; min-width: 0) and `.trailing`
+   together at the open inner row width (rail = --sidebar-width - 1px, minus
+   1px border, 16px rail padding, 2px item border, 6px+8px item padding,
+   16px icon, 12px gap = 62px), so trailing icons/counts stay visible when
+   expanded while text never re-wraps or re-ellipsizes mid-collapse. */
 .rail[data-collapsible] .item {
-  overflow: hidden;
+  overflow: visible;
   /* The 20px glyph sits 1px right of its 16px slot, so 6px here puts it in
      the middle of the collapsed 30px square (5px each side); open rows use
      the same padding, so nothing moves when the rail opens. */
   padding-left: 6px;
 }
-.rail[data-collapsible] .text {
-  flex: none;
-  width: calc(var(--sidebar-width) - 66px);
+.rail[data-collapsible] .contentInner {
+  width: 100%;
+  min-width: calc(var(--sidebar-width) - 62px);
+}
+.rail[data-collapsible] .item.noIcon .contentInner {
+  min-width: calc(var(--sidebar-width) - 34px);
+}
+.rail[data-collapsible] .item.nested .contentInner {
+  min-width: 0;
 }
 
 /* Collapsed: an icon column like the main sidebar's. Search, group labels
@@ -183,14 +215,15 @@
 .rail[data-collapsed] .groupLabel:not(:first-child)::after {
   opacity: 1;
 }
-/* Row names fade as the column covers them, and come back as it opens. */
-.rail[data-collapsible] .text,
-.rail[data-collapsible] .trailing {
-  transition: opacity var(--motion-medium) ease;
+/* Row labels and trailing slots fade faster than column resize (120ms vs 160ms)
+   so text clears cleanly before the moving edge settles. */
+.rail[data-collapsible] .content {
+  transition: opacity var(--motion-fast) var(--ease-standard);
 }
-.rail[data-collapsed] .text,
-.rail[data-collapsed] .trailing {
+.rail[data-collapsed] .content {
   opacity: 0;
+  max-height: 100%;
+  pointer-events: none;
 }
 .rail[data-collapsed] .item {
   height: var(--ui-list-h);
@@ -217,9 +250,8 @@
     border-right: 0;
     padding: 8px 12px max(12px, env(safe-area-inset-bottom));
   }
-  .split[data-collapsible] .rail[data-collapsible] .text {
-    flex: 1;
-    width: auto;
+  .split[data-collapsible] .rail[data-collapsible] .contentInner {
+    min-width: 0;
   }
   .split[data-collapsible] .rail .item {
     height: auto;

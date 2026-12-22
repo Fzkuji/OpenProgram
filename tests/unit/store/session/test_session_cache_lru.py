@@ -172,10 +172,11 @@ def test_get_session_meta_matches_get_session_without_opening_or_evicting(tmp_pa
     _append(writer, "c", "n0", content="three")
 
     reader = SessionStore(root, cache_cap=2)
+    reader.get_messages("c")
     expected_c = reader.get_session("c")
     # Populate cache at cap with a and b (evicting c).
-    reader.get_session("a")
-    reader.get_session("b")
+    reader.get_messages("a")
+    reader.get_messages("b")
     assert set(reader._sessions) == {"a", "b"}
 
     monkeypatch.setattr(reader, "_open", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("_open called")))

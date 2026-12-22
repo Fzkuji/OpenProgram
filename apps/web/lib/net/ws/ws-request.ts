@@ -9,6 +9,7 @@
  */
 import { getSocket } from "@/lib/runtime-bridge/state";
 import { onChanged } from "@/lib/net/ws/change-bus";
+import { onSocketFrame, type WsFrame } from "@/lib/net/ws/history-fragments";
 
 /** The Worker's `changed` topic for durable write receipts: its keys are
  *  the idempotency keys whose receipt was written or became final
@@ -584,7 +585,6 @@ const CORRELATED_ACTIONS = new Set([
   "turn_history_state", "revert_turn", "reapply_turn",
 ]);
 
-type WsFrame = { type?: unknown; data?: Record<string, unknown> };
 type FrameHandler = (frame: WsFrame) => void;
 
 interface SocketDispatch {
@@ -594,10 +594,11 @@ interface SocketDispatch {
   detach: () => void;
 }
 
-// One `message` listener per socket serves every pending request and
-// wsListen subscriber: each frame is JSON-parsed once and routed by
-// `request_id` (correlated replies) or by `type` (uncorrelated replies,
-// listeners). It detaches once nothing waits, so an idle socket carries none.
+// One frame listener per socket serves every pending request and wsListen
+// subscriber: the socket's reader hands over whole frames, a reply sent in
+// fragments among them, and each is routed by `request_id` (correlated
+// replies) or by `type` (uncorrelated replies, listeners). It detaches once
+// nothing waits, so an idle socket carries none.
 const dispatchers = new WeakMap<WebSocket, SocketDispatch>();
 
 function dispatcherFor(ws: WebSocket): SocketDispatch {
@@ -609,14 +610,7 @@ function dispatcherFor(ws: WebSocket): SocketDispatch {
     onClose: new Set(),
     detach: () => {},
   };
-  const onMessage = (event: MessageEvent) => {
-    let frame: WsFrame | null;
-    try {
-      frame = JSON.parse(String(event.data));
-    } catch {
-      return; /* ignore non-JSON frames */
-    }
-    if (!frame || typeof frame !== "object") return;
+  const onFrame = (frame: WsFrame) => {
     const replyId = frame.data?.request_id;
     const routed: FrameHandler[] = [];
     if (typeof replyId === "string") {
@@ -632,10 +626,10 @@ function dispatcherFor(ws: WebSocket): SocketDispatch {
   const onClose = () => {
     for (const handler of [...dispatch.onClose]) handler();
   };
-  ws.addEventListener("message", onMessage);
+  const stopFrames = onSocketFrame(ws, onFrame);
   ws.addEventListener("close", onClose);
   dispatch.detach = () => {
-    ws.removeEventListener("message", onMessage);
+    stopFrames();
     ws.removeEventListener("close", onClose);
     dispatchers.delete(ws);
   };

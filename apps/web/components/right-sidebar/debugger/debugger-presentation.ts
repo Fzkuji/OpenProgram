@@ -1,3 +1,4 @@
+import { decodeHTMLStrict } from "entities";
 import type { ExecutionSnapshot } from "@/lib/execution/execution-debugger";
 import type { PersistedExecutionEvent } from "@/lib/net/execution/execution-client";
 
@@ -23,19 +24,25 @@ export function executionStatusLabel(snapshot: ExecutionSnapshot, text: Text): s
     ? text("Ended · response record incomplete", "已结束 · 响应记录不完整")
     : statusLabel(snapshot.status, text);
 }
+function decodeEntityText(value: string): string {
+  if (!value || !value.includes("&")) return value;
+  return decodeHTMLStrict(value);
+}
+
 export function executionRequest(snapshot: ExecutionSnapshot): string {
-  return (snapshot.task_label || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return decodeEntityText(snapshot.task_label || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 }
 /** The words a person would recognise the request by: attachment markers
  *  become their file names, and the automatic resume prompt a short name. */
 export function readableRequest(request: string, text: Text): string {
-  if (/^Continue the interrupted task using saved conversation history\b/.test(request)) return text("Continue the interrupted task", "继续被中断的任务");
+  const decoded = decodeEntityText(request);
+  if (/^Continue the interrupted task using saved conversation history\b/.test(decoded)) return text("Continue the interrupted task", "继续被中断的任务");
   const files: string[] = [];
   // A channel message starts with its sender's address: "[id@im.wechat] text".
-  const rest = request.replace(/^\[[^\]\s]+@[^\]\s]+\]\s*/, "").replace(/\[attachment: (.+?) \([^)]*\)[^\]]*(?:\]|$)/g, (_, name: string) => { files.push(name.trim()); return " "; })
+  const rest = decoded.replace(/^\[[^\]\s]+@[^\]\s]+\]\s*/, "").replace(/\[attachment: (.+?) \([^)]*\)[^\]]*(?:\]|$)/g, (_, name: string) => { files.push(name.trim()); return " "; })
     .replace(/\s+/g, " ").trim();
   if (rest) return rest;
-  return files.length ? `${text("Attachment", "附件")} ${files.join(", ")}` : request;
+  return files.length ? `${text("Attachment", "附件")} ${files.join(", ")}` : decoded;
 }
 export function executionTitle(snapshot: ExecutionSnapshot, ordinal: number, text: Text): string {
   const display = snapshot.display;

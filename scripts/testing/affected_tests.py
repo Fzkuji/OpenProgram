@@ -8,6 +8,7 @@ Usage (from the repository root):
     python -m scripts.testing.affected_tests --explain       # why each test was picked
     python -m scripts.testing.affected_tests --run           # run the selection
     python -m scripts.testing.affected_tests --run --slow    # include slow tests
+    python -m scripts.testing.affected_tests --run --report FILE  # results as JSON
 
 Python: a static import graph of ``openprogram/``, ``tests/`` and ``scripts/``
 (``import`` statements, relative imports, ``from package import submodule``,
@@ -49,7 +50,8 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -786,18 +788,18 @@ def web_test_count(lines: Iterable[str]) -> int | None:
 
 
 def _stream(command: list[str], directory: Path) -> tuple[int, list[str]]:
-    """Run, echoing output as it comes, and return the last lines as well."""
+    """Run, echoing output as it comes, and return its lines as well."""
     process = subprocess.Popen(
         command, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace",
     )
-    tail: deque[str] = deque(maxlen=40)
+    lines: list[str] = []
     assert process.stdout is not None
     for line in process.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
-        tail.append(line)
-    return process.wait(), list(tail)
+        lines.append(line)
+    return process.wait(), lines
 
 
 def needs_node(root: Path, test: str) -> bool:
@@ -832,17 +834,87 @@ def _label(command: list[str]) -> str:
     return "docs check" if "scripts.docs_site.check" in command else "pytest"
 
 
-def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs_tool_blocks: bool = True) -> int:
+@dataclass
+class FailedCommand:
+    """One failed command of a run, as ``--report`` writes it."""
+
+    directory: str
+    command: list[str]
+    status: int
+    failures: list[str]  # test ids, or the lines naming what is wrong
+    files: list[str]  # the test files among them, relative to ``directory``
+    # Every failure is in ``failures``. False when the command stopped early
+    # or failed without naming anything: then the rest was not judged.
+    complete: bool
+
+
+_PYTEST_FAILURE = re.compile(r"^(?:FAILED|ERROR) ((tests/\S+?\.py)(?:::[^\[\s]+(?:\[.*?\](?= - |$))?)?)(?: - .*)?$")
+# pytest-xdist refuses to run anything when its workers collected different tests.
+_NOTHING_RAN = re.compile(r"^ERROR gw\d+ - Different tests were collected")
+_NODE_FAILURE = re.compile(r"^test at (\S+?):\d+:\d+$")
+# How each other check names a problem. Positions in the file are left out, so
+# the same problem reads the same after lines moved.
+_CHECK_FAILURE = {
+    "tsc": re.compile(r"^\S+\(\d+,\d+\): error .*$|^error TS\d+: .*$"),
+    "lint ratchet": re.compile(r"^\S+: \S+ \d+, the baseline allows \d+$"),
+    "async blocking check": re.compile(r"^\S+: .+ \d+, the baseline allows \d+$"),
+    "scenario coverage": re.compile(r"^  /\S*$"),
+    "docs check": re.compile(r"^\S+?(?::\d+)?: error \S+: .*$"),
+}
+_POSITION = re.compile(r"\(\d+,\d+\)(?=:)|:\d+(?=:)")
+
+
+def judge(directory: str, command: list[str], status: int, lines: Iterable[str]) -> FailedCommand | None:
+    """What failed in a finished command, read from its output; None when it passed."""
+    label = _label(command)
+    clean = [_ANSI.sub("", line).rstrip() for line in lines]
+    if status == 0 and (label != "node --test" or web_test_count(clean)):
+        return None
+    if label == "pytest" and status == 5 and (
+            WITHOUT_SLOW in command or any(re.search(r"\b\d+ deselected\b", line) for line in clean)):
+        return None  # tests are there, all left out by their markers (pytest-xdist does not say so)
+    failures: list[str] = []
+    files: set[str] = set()
+    if label == "pytest":
+        for match in filter(None, map(_PYTEST_FAILURE.match, clean)):
+            failures.append(match.group(1))
+            files.add(match.group(2))
+        failures = list(dict.fromkeys(failures))
+    elif label == "node --test":
+        for line, following in zip(clean, clean[1:]):
+            if match := _NODE_FAILURE.match(line):
+                name = re.sub(r" \([\d.]+ms\)$", "", following.lstrip("✖ "))
+                failures.append(f"{match.group(1)}: {name}")
+                files.add(match.group(1))
+    else:
+        seen: dict[str, int] = {}
+        for line in clean:
+            if _CHECK_FAILURE[label].match(line):
+                line = _POSITION.sub("", line).strip()
+                seen[line] = seen.get(line, 0) + 1
+                # A second identical problem in one file is a further failure.
+                failures.append(line if seen[line] == 1 else f"{line} ({seen[line]})")
+    # tsc exits 2 when it reports type errors; for the others 2 means they stopped early.
+    finished = status == 1 or label == "tsc" and status == 2
+    complete = finished and bool(failures) and not (label == "pytest" and any(map(_NOTHING_RAN.match, clean)))
+    return FailedCommand(directory, list(command), status, failures, sorted(files), complete)
+
+
+def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs_tool_blocks: bool = True,
+                report: dict | None = None) -> int:
     """Run everything that can run. 0 all passed, 1 a failure, 2 Web checks could not run.
 
     ``docs_tool_blocks`` is off in the main checkout without named paths: the
     docs tool failing there may come from another session's half-edited file.
+    ``report`` receives the failed commands and why anything could not run.
     """
     web_commands = [command for directory, command in planned if directory == WEB_ROOT]
     node_tests = [arg for _directory, command in planned if _is_pytest(command) for arg in command
                   if arg.startswith("tests/") and needs_node(root, arg)]
     unavailable = prepare_web(root) if web_commands or node_tests else None
     failed: list[str] = []
+    if report is not None:
+        report.update(unavailable=unavailable, failed=[])
     for directory, command in planned:
         label = _label(command)
         if unavailable and directory == WEB_ROOT:
@@ -852,7 +924,10 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
             if not any(arg.startswith("tests/") for arg in command):
                 continue
         print(f"\n$ {render_command(directory, command)}", flush=True)
-        status, tail = _stream(command, root / directory)
+        status, lines = _stream(command, root / directory)
+        failure = judge(directory, command, status, lines)
+        if report is not None and failure and (docs_tool_blocks or label != "docs check" or status != 2):
+            report["failed"].append(asdict(failure))
         if label == "docs check" and status == 2:
             print("docs check could not run (exit 2): this is the tool, not a page", file=sys.stderr)
             if docs_tool_blocks:
@@ -861,7 +936,7 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
             print("every selected test here is slow; --slow runs them")
         elif status != 0:
             failed.append(label)
-        elif label == "node --test" and not web_test_count(tail):
+        elif label == "node --test" and not web_test_count(lines):
             print("node --test finished without running a test", file=sys.stderr)
             failed.append("node --test (0 tests)")
     if unavailable:
@@ -896,6 +971,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--explain", action="store_true", help="show why each test was picked")
     parser.add_argument("--slow", action="store_true",
                         help="also run the slow tests of files that did not change")
+    parser.add_argument("--report", metavar="FILE", type=Path,
+                        help="with --run, write what failed as JSON (scripts/testing/gate.py reads it)")
     arguments = parser.parse_args(argv)
 
     files = repository_files(ROOT)
@@ -946,7 +1023,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {render_command(directory, command)}")
     if not arguments.run:
         return 0
-    return run_planned(planned, ROOT, docs_tool_blocks=bool(arguments.paths) or linked)
+    report = {"uncovered": sorted(set(selection.uncovered))}
+    status = run_planned(planned, ROOT, docs_tool_blocks=bool(arguments.paths) or linked, report=report)
+    if arguments.report:
+        arguments.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return status
 
 
 if __name__ == "__main__":

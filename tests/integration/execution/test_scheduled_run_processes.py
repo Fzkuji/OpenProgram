@@ -121,6 +121,9 @@ def hold_a_turn(folder, ready):
 
     store = default_store()
     release = Path(folder) / "release"
+    if (Path(folder) / "cut_off").exists():
+        from openprogram.runtime.execution import event_effects
+        event_effects._apply_ending = lambda *_a, **_k: os.kill(os.getpid(), 9)
 
     def work(*, request, cancel_event):
         from openprogram.runtime.execution.agent_journal import AgentJournal
@@ -156,6 +159,51 @@ def start_holder(folder):
     send.close()
     assert receive.poll(60), "the turn never started"
     return process, receive.recv()
+
+
+def killed_after_its_commit(folder):
+    """Have the next holder die by SIGKILL between recording its ending and applying it."""
+    (Path(folder) / "cut_off").touch()
+
+
+def what_the_conversation_shows(store, execution_id):
+    from openprogram.runtime.context.session_database import default_db
+    return {"status": store.get_execution(execution_id).status.value, "owed": store.ending_owed(execution_id),
+            "reply": default_db().get_node(SESSION, "a").metadata["status"],
+            "marked": SESSION in store.tables.log.active_sessions()}
+
+
+def worker_takes_up_a_cut_off_ending(folder):
+    """The Worker finds the ending when the process exits: ``watch`` for a turn that
+    outlived the last Worker, ``relay`` for a run this Worker started."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.execution import default_control_service, default_store
+    from openprogram.runtime.scheduler import time_limits
+    from openprogram.state.store.session.files.session_log import claim_main_writer
+
+    lock = worker_lock()
+    claim_main_writer()
+    new_session(folder)
+    default_db().append_message(SESSION, {"id": "u", "role": "user", "content": "check"})
+    default_db().append_message(SESSION, {"id": "a", "role": "assistant", "content": "", "status": "running",
+                                          "predecessor": "u"})
+    killed_after_its_commit(folder)
+    process, execution_id = start_holder(folder)
+    store = default_store()
+    store.tables.forget_session(SESSION)
+    store.tables.ensure_session(SESSION)
+    if sys.argv[3] == "watch":
+        default_control_service().recover_startup()
+    (Path(folder) / "release").write_text("go")
+    process.join(60)
+    assert process.exitcode == -9
+    before = what_the_conversation_shows(store, execution_id)
+    if sys.argv[3] == "relay":
+        time_limits.end_runs_of_exited_processes(SESSION)
+    else:
+        wait_for(lambda: not what_the_conversation_shows(store, execution_id)["marked"], 20)
+    print(json.dumps({"before": before["reply"], "after": what_the_conversation_shows(store, execution_id)}))
+    lock.release()
 
 
 def finish(folder, process):
@@ -324,11 +372,15 @@ def recover_written_over(folder):
     before = store.get_execution(execution_id)
     default_control_service().recover_startup()
     after = store.get_execution(execution_id)
+    owed = store.ending_owed(execution_id) == after.status_version
     commands = [row["status"] for row in store.tables.handle.rows("commands", execution_id=execution_id)]
     second = default_control_service().recover_startup()
+    from openprogram.runtime.execution.event_effects import ExecutionEventEffects
+    ExecutionEventEffects(store).catch_up()  # Startup settles the ending it took from the log.
     print(json.dumps({
         "before": before.status.value,
         "after": after.status.value,
+        "owed": owed,
         "reason": after.reason_code,
         "owner": dict(after.owner_lease),
         "commands": commands,
@@ -564,6 +616,7 @@ def report_in_its_own_conversation(folder):
 if __name__ == "__main__":
     {"sub_agent": sub_agent, "worker_dies": worker_dies, "restart_leaves_turn": restart_leaves_turn,
      "new_worker_follows_a_surviving_turn": new_worker_follows_a_surviving_turn,
+     "worker_takes_up_a_cut_off_ending": worker_takes_up_a_cut_off_ending,
      "leave_written_over": leave_written_over, "recover_written_over": recover_written_over,
      "worker_continues_a_scheduled_run": worker_continues_a_scheduled_run,
      "stop_from_the_worker": stop_from_the_worker, "kill_the_process": kill_the_process,
@@ -616,12 +669,20 @@ def test_a_new_worker_sees_how_a_surviving_turn_ended(tmp_path):
     assert report == {"at_start": "running", "after_it_ended": "completed"}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="kills a process with SIGKILL")
+@pytest.mark.parametrize("found_by", ["watch", "relay"])
+def test_the_worker_applies_an_ending_its_process_was_killed_before_applying(tmp_path, found_by):
+    report = _run(tmp_path, "worker_takes_up_a_cut_off_ending", found_by)
+    assert report == {"before": "running",
+                      "after": {"status": "completed", "owed": None, "reply": "completed", "marked": False}}
+
+
 def test_a_turn_written_over_after_it_ended_recovers_its_ending(tmp_path):
     written = _run(tmp_path, "leave_written_over")
     assert written["status"] == "pausing"
     report = _run(tmp_path, "recover_written_over", written["execution_id"])
     assert report["before"] == "pausing" and report["failures"] == []
-    assert report["after"] == "completed" and report["owner"] == {}
+    assert report["after"] == "completed" and report["owner"] == {} and report["owed"]
     assert report["commands"] == ["rejected"] and report["second_pass"] == 0
     assert report["unfinished"] == 0 and not report["active"] and report["released"] == 1
 

@@ -14,6 +14,11 @@
 </table>
 <p class="note">A healthy turn is left alone. Nothing here caps output length, round count or wall time.</p>
 
+<h2 id="activity">Repeated activity</h2>
+<p>After 12 rounds of alternating tools and actions with a period of two, three or four, the guard asks the model to check progress once per streak. A useful batch can have the same pattern. The sequence alone never stops a turn.</p>
+<p>A foreground turn can alternate recording an application and processing each clip. The paths and tool results change on every pass. The guard counts completed start and stop pairs on the same application independently of those values.</p>
+<p>It warns after two pairs and ends the turn after four. It checks the stop result, so a limit does not strand an active recording.</p>
+<p>New user input resets the count. The guard never starts a background recording. Long observations require an explicit task with a defined end and a cancellation path. Other changing tool results remain eligible for the existing progress checks.</p>
 <h2>Repeated text</h2>
 <dl class="pairs">
 <dt>Checked on</dt><dd>A response offered tools; a bounded tail of its text</dd>

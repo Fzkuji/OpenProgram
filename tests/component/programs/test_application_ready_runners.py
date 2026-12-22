@@ -10,7 +10,8 @@ def _app(tmp_path, digest="d1"):
     root = tmp_path / "app"
     root.mkdir(exist_ok=True)
     (root / "backend.py").write_text(
-        "import time\nLOADED = time.time()\n"
+        "import os, pathlib, time\nLOADED = time.time()\n"
+        "pathlib.Path(__file__).with_name(f'loaded-{os.getpid()}').touch()\n"
         "operations = {'when': lambda value, context: {'loaded': LOADED, 'echo': value['x']}}\n")
     return {"id": "test.ready", "path": str(root), "digest": digest, "capabilities": [],
             "backend": {"kind": "python", "entry": "backend:operations"},
@@ -27,7 +28,11 @@ def test_a_ready_runner_has_loaded_the_backend_before_its_operation(tmp_path):
     service, app = _service(), _app(tmp_path)
     service._refill(app, sys.executable)
     assert len(service.ready[app["id"]]) == ApplicationService.READY
-    time.sleep(3)                       # the runner loads while nobody waits
+    # The runners load while nobody waits.
+    deadline = time.monotonic() + 30
+    while len(list((tmp_path / "app").glob("loaded-*"))) < ApplicationService.READY:
+        assert time.monotonic() < deadline, "the ready runners did not load the backend"
+        time.sleep(0.05)
     process, owner = service._take_ready(app, sys.executable)
     sent = time.time()
     service._send(process, {"run_id": "r1", "instance": {"id": "i1", "project_id": ""}, "definition": app,

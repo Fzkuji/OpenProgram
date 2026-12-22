@@ -33,18 +33,18 @@ test("native perspective target names the real session toggle and invokes its ac
   let button;
   function visit(node) {
     if (ts.isJsxOpeningElement(node) && node.tagName.getText(file) === "button" &&
-        node.attributes.properties.some((attr) => attr.name?.getText(file) === "id" && attr.initializer?.text === "sessionPerspectiveToggle")) button = node;
+        node.attributes.properties.some((attr) => attr.name?.getText(file) === "id" && attr.initializer?.getText(file).includes('"sessionPerspectiveToggle"'))) button = node;
     ts.forEachChild(node, visit);
   }
   visit(file);
   assert.ok(button);
   const attrs = Object.fromEntries(button.attributes.properties.map((attr) => [attr.name.getText(file), attr.initializer]));
   assert.equal(attrs["data-session-id"].expression.getText(file), "sessionId");
-  assert.equal(attrs["data-tab-id"].expression.getText(file), "activeId");
+  assert.match(attrs["data-tab-id"].expression.getText(file), /^(?:activeId|targetTabId)$/);
   const calls = [];
   const handler = vm.runInNewContext(ts.transpileModule(`(${attrs.onClick.expression.getText(file)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText, { activeId: "s:p1", dagView: false, setTabDagView: (...args) => calls.push(args) });
+  }).outputText, { boundTabId: undefined, activeId: "s:p1", targetTabId: "s:p1", dagView: false, setActive: () => {}, setTabDagView: (...args) => calls.push(args) });
   handler();
   assert.deepEqual(calls, [["s:p1", true]]);
 });

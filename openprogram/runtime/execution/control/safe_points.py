@@ -3,14 +3,15 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from typing import Any, Mapping
-from .. import hooks
 from ..attempts import AttemptConflict
+from ..event_effects import EndingNotSettled, settle_ending, settling
 from ..recovery.checkpoints import CheckpointFragment
 from ..model import CommandKind, CommandStatus, ExecutionStatus, TERMINAL_EXECUTION_STATUSES, _thaw_json
 
 from .shared import (
     AttemptCompletion,
     SafePointCompletion,
+    _log,
 )
 
 
@@ -801,35 +802,41 @@ class SafePointsOperations:
         actual_target = (
             ExecutionStatus.RECONCILIATION_REQUIRED if needs_reconciliation else target
         )
-        ended, execution = self.attempts.finish(
-            attempt_id,
-            generation=generation,
-            expected_execution_version=expected_execution_version,
-            target=actual_target,
-            outcome=("reconciliation_required" if needs_reconciliation else outcome),
-            reason_code=("effect_reconciliation" if needs_reconciliation else reason_code),
-            failure_text=failure_text,
-        )
-        self.registry.unbind(
-            execution.execution_id,
-            attempt_id=attempt_id,
-            generation=generation,
-        )
-        try:
-            if command is not None and execution.status in TERMINAL_EXECUTION_STATUSES:
-                command = self._mark_applied(command, execution)
-        finally:
-            if execution.status in TERMINAL_EXECUTION_STATUSES:
-                self._forget_cancel_delivery(execution.execution_id)
-        if execution.status in TERMINAL_EXECUTION_STATUSES:
+        # Held from before the commit, which wakes the event thread: this
+        # thread applies the ending, and only then does that one announce it.
+        with settling(self.executions, attempt.execution_id):
+            ended, execution = self.attempts.finish(
+                attempt_id,
+                generation=generation,
+                expected_execution_version=expected_execution_version,
+                target=actual_target,
+                outcome=("reconciliation_required" if needs_reconciliation else outcome),
+                reason_code=("effect_reconciliation" if needs_reconciliation else reason_code),
+                failure_text=failure_text,
+            )
+            self.registry.unbind(
+                execution.execution_id,
+                attempt_id=attempt_id,
+                generation=generation,
+            )
             try:
-                hooks.settle_terminal(self.executions, execution)
+                if command is not None and execution.status in TERMINAL_EXECUTION_STATUSES:
+                    command = self._mark_applied(command, execution)
             finally:
-                # The execution is already terminal: a stopped turn's
-                # cancelled reply and resource release never wait on the
-                # engine's settlement.
-                if execution.status is ExecutionStatus.CANCELLED:
-                    self._observe_terminal(execution)
+                if execution.status in TERMINAL_EXECUTION_STATUSES:
+                    self._forget_cancel_delivery(execution.execution_id)
+                try:
+                    settle_ending(self.executions, execution.execution_id)
+                except EndingNotSettled:
+                    # The attempt has finished; the ending stays owed and the
+                    # event thread applies the rest.
+                    _log.warning("ending of execution %s settled later", execution.execution_id, exc_info=True)
+                finally:
+                    # The execution is already terminal: a stopped turn's
+                    # cancelled reply and resource release never wait on the
+                    # engine's settlement.
+                    if execution.status is ExecutionStatus.CANCELLED:
+                        self._observe_terminal(execution)
         return AttemptCompletion(
             execution=execution,
             attempt=ended,

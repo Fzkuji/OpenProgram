@@ -173,6 +173,40 @@ def test_edit_keeps_terminal_usage_without_continuing_old_revision(runtime, monk
     assert chat.resume("goal-chat")["usage"]["total_tokens"] == 50
 
 
+@pytest.mark.parametrize("failed", [False, True])
+def test_an_ending_settled_three_times_is_accounted_once(runtime, monkeypatch, failed):
+    """A Worker that dies before it clears the ending has the next one settle it again."""
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.execution import ExecutionEventEffects, ExecutionStore
+
+    goals, chat, store = runtime
+    accounted, continued = [], []
+    accumulate = goals.accumulate_goal_usage
+    monkeypatch.setattr(goals, "accumulate_goal_usage",
+                        lambda *args, **kwargs: (accounted.append(args[0]), accumulate(*args, **kwargs))[1])
+    monkeypatch.setattr(chat, "start_next", lambda _store, execution_id, **_kwargs: continued.append(execution_id))
+    monkeypatch.setattr(chat, "continue_after_failure", lambda *_args, **_kwargs: None)
+    adapter = CanonicalAgentAdapter(
+        turn_runner=lambda **_kwargs: SimpleNamespace(failed=failed, error="no answer" if failed else None))
+    admission = adapter.admit(TurnRequest("goal-chat", "work", "main", "web"),
+                              trusted_actor={}, user_message_id="u1", config_snapshot_ref="session:goal-chat")
+    with monkeypatch.context() as cut_off:
+        cut_off.setattr(ExecutionStore, "clear_ending_owed", lambda *_args: False)
+        asyncio.run(adapter.activate(admission))
+        once = (len(accounted), goals.load_goal("goal-chat")["run_turns"])
+        ExecutionEventEffects(store).catch_up()
+        assert store.ending_owed(admission.execution_id) is not None
+    assert ExecutionEventEffects(store).catch_up() == 1
+
+    goal = goals.load_goal("goal-chat")
+    assert (len(accounted), goal["run_turns"]) == once and goal["run_turns"] == 1
+    assert goal["status"] == ("paused_recoverable" if failed else "active")
+    # The next turn's admission key is the ended turn's id, so asking again starts nothing new.
+    assert set(continued) == (set() if failed else {admission.execution_id})
+    assert store.ending_owed(admission.execution_id) is None
+
+
 def test_failed_chat_stops_goal_without_continuation(runtime, monkeypatch):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.agent.turns.request import TurnRequest

@@ -68,6 +68,30 @@
 </table>
 <p class="note">拒绝：tox、nox、任意的全局覆盖率阈值。<code translate="no">apps/web/scripts/check-*.mjs</code> 的 Web 源码检查只在源码结构本身是契约时保留。</p>
 
+<h2 id="gate">进入 dev 前的测试</h2>
+<p><code translate="no">python -m scripts.testing.gate</code> 只对一次改动运行受影响测试，并记录通过。测试不能在 hook 里运行：<code translate="no">pre-commit</code> 运行期间 Git 一直锁着共享 index。所以 hook 只查记录。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">gate -- &lt;paths&gt;</code></th><td>测试 HEAD 加上这些路径在磁盘上的内容，然后打印提交命令。取的文件和 <code translate="no">git commit -- &lt;paths&gt;</code> 一样：指定文件夹时只取 Git 已知的文件；新文件要单独写出</td></tr>
+<tr><th scope="row"><code translate="no">gate --merge &lt;branch&gt;</code></th><td>构建合并提交，测试它，再把 <code translate="no">dev</code> 快进到它。遇到冲突、分支的 worktree 有未提交改动、或主检出里有未提交改动的文件会被这次合并修改时停止，并列出文件。无关的改动保持原样。<code translate="no">dev</code> 在此期间前进了就重新构建合并，最多三次</td></tr>
+<tr><th scope="row"><code translate="no">gate --unrecorded &lt;rev&gt;</code></th><td>列出某个版本以来没有记录的提交。<code translate="no">post-merge</code> 和 <code translate="no">refresh-dev-instance.sh</code> 会运行它；从不阻断</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">测试用的工作树</th><td>每个仓库一个 detached worktree，<code translate="no">~/.cache/openprogram-gate/&lt;hash&gt;/tree</code>。里面只有这次改动；<code translate="no">node_modules</code> 一直保留，直到 lockfile 或主检出安装的包变了</td></tr>
+<tr><th scope="row">同时只运行一个</th><td>整台机器一把锁；等待的运行会打印自己的位置。锁随进程结束而释放，下一次运行会先结束被杀掉的那次留下的测试。优先级 10，四个 worker</td></tr>
+<tr><th scope="row">失败</th><td>失败的部分再运行一次，不并行；仍然失败的在父提交上运行。在父提交上也失败的测试只报告，不阻断。第二次才通过的会如实记录</td></tr>
+<tr><th scope="row">记录</th><td><code translate="no">&lt;git-common-dir&gt;/openprogram-gate/passed.jsonl</code>，键由改动前后的文件模式、blob 和路径算出。提交其他文件不影响它；同一个文件再改就失效</td></tr>
+<tr><th scope="row"><code translate="no">pre-commit</code></th><td>在主检出的 <code translate="no">dev</code> 上：没有记录时打印 gate 命令，提交照常通过。<code translate="no">git config openprogram-gate.refuse true</code> 让它拒绝</td></tr>
+<tr><th scope="row">不需要记录</th><td>只改 <code translate="no">docs/</code>、<code translate="no">drafts/</code>、<code translate="no">plans/</code> 或 <code translate="no">website/</code> 的提交；文档有自己的检查</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_SKIP_GATE='&lt;原因&gt;'</code></th><td>放行一次提交，把原因写入记录旁边的 <code translate="no">skipped.jsonl</code></td></tr>
+</tbody>
+</table>
+<p class="note">预计 1.5 分钟以上，被广泛导入的模块要几分钟。小提交先收在分支上，一次进入。不判断：<code translate="no">apps/desktop</code>、<code translate="no">apps/cli</code> 和 <code translate="no">apps/mobile</code>（<code translate="no">affected_tests</code> 没有对应规则），以及分别通过的两个改动合在一起是否仍通过。</p>
+
 <h2 id="full-run">全量运行</h2>
 <p>日常改动只跑 <code translate="no">scripts/testing/affected_tests.py</code>，其中标了 <code translate="no">slow</code> 的测试（打真实的包、交叉编译、长时间跑真实进程）不跑，除非它们自己的文件改了；加 <code translate="no">--slow</code> 才一起跑。全量（包括慢测试）就是下面这些任务，在 <code translate="no">CI</code> workflow 里，发布前手动启动。</p>
 <table class="stack fixed">
@@ -100,4 +124,4 @@
 </details>
 
 <h2>实现状态</h2>
-<p>已实现：层级优先目录、unit 守卫、覆盖率下限、上述任务。</p>
+<p>已实现：层级优先目录、unit 守卫、覆盖率下限、默认只报告的 gate、上述任务。</p>

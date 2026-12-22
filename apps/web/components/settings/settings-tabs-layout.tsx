@@ -31,7 +31,8 @@ import { prefetchSettings } from "@/lib/prefs/settings-cache";
 import { versionsQuery } from "@/lib/settings/versions";
 import { ChromeIcon } from "../animated-icons";
 import { ManagePageHeader } from "../ui/manage-page";
-import { RailGroupLabel, RailItem, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
+import { RailGroupLabel, RailItem, RailSearch, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
+import { filterSettingsGroups } from "./settings-nav-search";
 
 export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "general" | "permissions" | "appearance" | "versions";
 
@@ -55,6 +56,7 @@ export function SettingsTabsLayout({
 }) {
   const { t, text } = useTranslation();
   const queryClient = useQueryClient();
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Every tab's data is read as Settings opens, so clicking a tab finds its
   // answer already kept and the page appears filled. The open tab's own reads
@@ -136,6 +138,8 @@ export function SettingsTabsLayout({
     },
   ];
 
+  const visibleGroups = filterSettingsGroups(groups, searchQuery);
+
   return (
     <div className="main">
       <div className={styles.view} data-settings-view="">
@@ -158,7 +162,17 @@ export function SettingsTabsLayout({
         <PhoneSettingsProfile />
         <RailSplit railKey={SETTINGS_RAIL}>
           <SecondaryRail railKey={SETTINGS_RAIL} id="settings-nav-items" label={t("settings.title")}>
-            {groups.map((group) => (
+            <RailSearch
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder={text("Search settings…", "搜索设置…")}
+              aria-label={text("Search settings", "搜索设置")}
+            />
+            {visibleGroups.length === 0 ? (
+              <p className="px-2 py-3 text-fs-sm text-text-muted">
+                {text("No matching settings.", "没有匹配的设置。")}
+              </p>
+            ) : visibleGroups.map((group) => (
               <Fragment key={group.label}>
                 <RailGroupLabel>{group.label}</RailGroupLabel>
                 {group.tabs.map(({ id, href, label, Icon }) => (

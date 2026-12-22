@@ -3,6 +3,7 @@
  *  Shows the first ITEM_PAGE items with a "Show N more" affordance
  *  that progressively reveals the rest. */
 import { useEffect, useState } from "react";
+import { useTranslation } from "@/lib/i18n";
 import { ItemRow } from "./item-row";
 import type { CommitItem } from "../types";
 import { activateOnKey } from "@/lib/utils";
@@ -10,12 +11,14 @@ import { activateOnKey } from "@/lib/utils";
 const ITEM_PAGE = 100;
 
 export function ItemList(props: { items: CommitItem[] }) {
+  const { text } = useTranslation();
   const { items } = props;
   const [shown, setShown] = useState(ITEM_PAGE);
   // Reset window when the items array identity changes (different commit).
   useEffect(() => { setShown(ITEM_PAGE); }, [items]);
   const visible = items.slice(0, shown);
   const remaining = items.length - visible.length;
+  const nextBatch = Math.min(ITEM_PAGE, remaining);
   return (
     <>
       {visible.map((it, idx) => (
@@ -36,7 +39,7 @@ export function ItemList(props: { items: CommitItem[] }) {
             userSelect: "none",
           }}
         >
-          Show {Math.min(ITEM_PAGE, remaining)} more ({remaining} left)
+          {text(`Show ${nextBatch} more (${remaining} left)`, `再显示 ${nextBatch} 项（剩余 ${remaining} 项）`)}
         </div>
       )}
     </>

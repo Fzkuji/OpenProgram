@@ -5,6 +5,7 @@ import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { useSkills } from "@/lib/abilities/skills-store";
@@ -45,26 +46,30 @@ export function NewSkillDialog({ open, onClose }: { open: boolean; onClose: () =
         <DialogHeader>
           <DialogTitle>{text("New skill", "新建技能")}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-3">
-          <div>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="skill-name">{text("Name", "名称")}</Label>
             <Input id="skill-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="my-skill" />
           </div>
-          <div>
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="skill-desc">{text("Description", "描述")}</Label>
             <Input id="skill-desc" value={description} onChange={(e) => setDescription(e.target.value)}
               placeholder={text("One-line trigger description", "一行触发描述")} />
           </div>
-          <div>
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="skill-cat">{text("Category", "分类")}</Label>
             <Input id="skill-cat" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="devops" />
           </div>
-          <div>
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="skill-body">{text("Body (markdown)", "正文（Markdown）")}</Label>
-            <textarea id="skill-body" value={body} onChange={(e) => setBody(e.target.value)}
+            <Textarea
+              id="skill-body"
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
               rows={10}
-              className="ui-text-input mt-1 w-full rounded-md border border-[color:var(--accent-blue)] bg-bg-input p-2 font-mono text-fs-xs outline-none focus:outline-none"
-              placeholder={text("# My Skill\n\nWhat this skill does...", "# 我的技能\n\n这个技能的用途...")} />
+              className="min-h-[180px] font-mono text-fs-xs"
+              placeholder={text("# My Skill\n\nWhat this skill does...", "# 我的技能\n\n这个技能的用途...")}
+            />
           </div>
           {err && <div className="text-fs-xs text-destructive">{err}</div>}
         </div>

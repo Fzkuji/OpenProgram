@@ -59,8 +59,8 @@ describe("thinking effort control", () => {
 
   test("max effort is purple on the label and the fire", async () => {
     const { view, trigger, fire } = await mount({ thinking: "max" });
-    assert.equal(fire.style.getPropertyValue("--effort-color"), "#8E6BD9");
-    assert.match(trigger.getAttribute("style") ?? "", /#8E6BD9/i);
+    assert.equal(fire.style.getPropertyValue("--effort-color"), "var(--accent-purple)");
+    assert.match(trigger.getAttribute("style") ?? "", /var\(--accent-purple\)/);
     await view.unmount();
   });
 

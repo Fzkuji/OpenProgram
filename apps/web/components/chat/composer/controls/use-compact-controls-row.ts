@@ -4,6 +4,30 @@ import { useLayoutEffect, type RefObject } from "react";
 
 const COMPACT_HYSTERESIS = 12;
 
+/** Progressive collapse tiers for the composer bottom controls row:
+ *  0  full — all labels visible
+ *  1  AgentConfigBadge ("Default") icon-only
+ *  2  + ThinkingEffort icon-only
+ *  3  + HarnessBadge icon-only
+ *  4  + PermissionBadge icon-only
+ *  5  + AgentBadge (model name) icon-only (`data-compact="true"`) */
+export const MAX_COMPACT_TIER = 5;
+
+/** Pick the least-collapsed tier whose measured width fits `available`,
+ *  requiring `hysteresis` px of slack before expanding back to a roomier tier. */
+export function pickCompactTier(
+  available: number,
+  tierNeeds: readonly number[],
+  currentTier: number,
+  hysteresis = COMPACT_HYSTERESIS,
+): number {
+  for (let candidate = 0; candidate < tierNeeds.length; candidate += 1) {
+    const slack = candidate < currentTier ? hysteresis : 0;
+    if (tierNeeds[candidate] <= available + 1 - slack) return candidate;
+  }
+  return tierNeeds.length;
+}
+
 /** A content change is measured once the row has been still this long.
  *  Labels change with an animation (an effort level slides its words,
  *  a model name fades in) and the copy costs a forced layout of the row,
@@ -77,15 +101,30 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
 
     let frame = 0;
     let settle = 0;
-    let compact = false;
-    let need = 0;
+    let tier = 0;
+    let fullNeed = 0;
+    let tierNeeds: number[] | null = null;
     let stale = true;
 
-    const fullWidth = () => {
+    const writeTier = (target: HTMLElement, next: number) => {
+      const tierAttr = next > 0 ? String(next) : undefined;
+      if (target.dataset.compactTier !== tierAttr) {
+        if (tierAttr) target.dataset.compactTier = tierAttr;
+        else delete target.dataset.compactTier;
+      }
+      const compactAttr = next >= MAX_COMPACT_TIER ? "true" : undefined;
+      if (target.dataset.compact !== compactAttr) {
+        if (compactAttr) target.dataset.compact = compactAttr;
+        else delete target.dataset.compact;
+      }
+    };
+
+    const measureTiers = (): number[] => {
       const host = row.parentElement;
-      if (!host) return 0;
+      if (!host) return [];
       const probe = row.cloneNode(true) as HTMLElement;
-      probe.removeAttribute("data-compact");
+      delete probe.dataset.compact;
+      delete probe.dataset.compactTier;
       probe.dataset.measuring = "true";
       probe.setAttribute("aria-hidden", "true");
       probe.setAttribute("inert", "");
@@ -98,7 +137,12 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
         "visibility:hidden;pointer-events:none;contain:layout style;";
       host.appendChild(probe);
       try {
-        return clustersWidth(probe);
+        const out: number[] = [];
+        for (let candidate = 0; candidate < MAX_COMPACT_TIER; candidate += 1) {
+          writeTier(probe, candidate);
+          out.push(Math.ceil(clustersWidth(probe)));
+        }
+        return out;
       } finally {
         probe.remove();
       }
@@ -107,11 +151,10 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     // A full-size row with room to spare needs no copy: flex items shrink
     // only when there is no free space, so its clusters already sit at
     // their natural widths. Measured once the row is still, it is read
-    // as laid out. The copy is a new element for each node of the row,
-    // styled from scratch: 12 to 20 ms (traced), paid now only when the
-    // row is compact or full.
+    // as laid out. The copy is paid only when the row actually overflows
+    // or is already collapsed.
     const liveWidth = (available: number) => {
-      if (row.dataset.compact === "true") return 0;
+      if (row.dataset.compact === "true" || row.dataset.compactTier) return 0;
       const width = clustersWidth(row);
       return width < available - 1 ? width : 0;
     };
@@ -120,15 +163,44 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
       const available = row.clientWidth;
       if (available <= 0) return;
       if (stale) {
-        need = Math.ceil(liveWidth(available) || fullWidth());
-        stale = need <= 0;
+        const live = Math.ceil(liveWidth(available));
+        if (live > 0) {
+          fullNeed = live;
+          tierNeeds = null;
+          stale = false;
+        } else {
+          const measured = measureTiers();
+          if (measured.length > 0 && measured[0] > 0) {
+            tierNeeds = measured;
+            fullNeed = measured[0];
+            stale = false;
+          } else {
+            return;
+          }
+        }
       }
-      if (need <= 0) return;
-      const slack = compact ? COMPACT_HYSTERESIS : 0;
-      compact = need > available + 1 - slack;
-      if (compact === (row.dataset.compact === "true")) return;
-      if (compact) row.dataset.compact = "true";
-      else delete row.dataset.compact;
+      if (fullNeed <= 0) return;
+      let next: number;
+      if (tier === 0 && !tierNeeds && fullNeed <= available + 1) {
+        next = 0;
+      } else {
+        if (!tierNeeds) {
+          const measured = measureTiers();
+          if (measured.length === 0 || measured[0] <= 0) return;
+          tierNeeds = measured;
+          fullNeed = measured[0];
+        }
+        next = pickCompactTier(available, tierNeeds, tier);
+      }
+      if (
+        next === tier
+        && (next >= MAX_COMPACT_TIER) === (row.dataset.compact === "true")
+        && (next > 0 ? String(next) : undefined) === row.dataset.compactTier
+      ) {
+        return;
+      }
+      tier = next;
+      writeTier(row, tier);
     };
 
     // Content changes measure the copy once the row has settled, once for
@@ -139,6 +211,7 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
     };
     const measure = () => {
       stale = true;
+      tierNeeds = null;
       later();
     };
     const measureSettled = () => {
@@ -185,6 +258,7 @@ export function useCompactControlsRow(ref: RefObject<HTMLDivElement | null>) {
       mutationObserver?.disconnect();
       fonts?.removeEventListener?.("loadingdone", measure);
       delete row.dataset.compact;
+      delete row.dataset.compactTier;
     };
   }, [ref]);
 }

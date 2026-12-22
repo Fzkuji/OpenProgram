@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { SolarIcon } from "@/components/solar-icons";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useTranslation } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import styles from "../../approval/approval-mode.module.css";
 
 /** Shared presentation for the command and its exact JSON arguments. */
@@ -34,6 +36,32 @@ export function OperationCode({ value, language }: { value: string; language: st
         </button>
       </div>
       <span role="status" className="sr-only">{status === "idle" ? "" : label}</span>
+    </div>
+  );
+}
+
+/** Shared MotionDrawer disclosure for raw approval execution arguments. */
+export function ExecutionDetails({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="m-0">
+      <button
+        type="button"
+        className={styles.executionSummary}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <SolarIcon
+          name="alt-arrow-right"
+          size={16}
+          className={cn("op-disclosure-chev shrink-0", open && "rotate-90")}
+          aria-hidden="true"
+        />
+        <span>{label}</span>
+      </button>
+      <MotionDrawer open={open}>
+        <div className="pt-3">{children}</div>
+      </MotionDrawer>
     </div>
   );
 }

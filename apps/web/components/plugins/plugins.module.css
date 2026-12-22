@@ -37,26 +37,6 @@
   color: var(--text-primary);
 }
 
-.textarea {
-  width: 100%;
-  padding: 8px 10px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  border-radius: var(--ui-button-radius);
-  color: var(--text-primary);
-  font-size: var(--fs-sm);
-  box-sizing: border-box;
-}
-.textarea:focus {
-  outline: none;
-  border-color: var(--accent-blue);
-}
-.textarea {
-  min-height: 200px;
-  font-family: var(--font-mono);
-  resize: vertical;
-}
-
 .checkRow {
   display: flex;
   gap: 8px;

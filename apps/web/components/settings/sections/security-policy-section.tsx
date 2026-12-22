@@ -6,10 +6,11 @@
  * and Project (`scope="project"`, persisted in <project>/.openprogram/settings.json).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { XIcon } from "lucide-react";
+import { ChevronRight, XIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Input } from "@/components/ui/input";
 import { ManageIconButton } from "@/components/ui/manage-page";
 import { SimpleSelect } from "@/components/ui/select";
@@ -214,6 +215,7 @@ function PermissionRulesPanelInner({
 
   // Security posture & audit log state (global scope)
   const [posture, setPosture] = useState<SecurityPosture | null>(null);
+  const [postureDetailsOpen, setPostureDetailsOpen] = useState(false);
   const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
 
@@ -479,11 +481,27 @@ function PermissionRulesPanelInner({
               "当前控制面鉴权、沙箱与静默防护状态（默认不中断弹窗）。",
             )}
           >
-            <details className="flex flex-col gap-1.5">
-              <summary className="cursor-pointer text-fs-xs text-text-muted">
-                {text("Show configuration details", "查看各项配置详情")}
-              </summary>
-              <div className="mt-1.5 flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-expanded={postureDetailsOpen}
+                className="self-start px-0 text-text-muted"
+                onClick={() => setPostureDetailsOpen((open) => !open)}
+              >
+                <ChevronRight
+                  data-icon="inline-start"
+                  aria-hidden="true"
+                  className={cn("op-disclosure-chev", postureDetailsOpen && "rotate-90")}
+                />
+                <MorphLabel
+                  text={postureDetailsOpen
+                    ? text("Hide configuration details", "收起配置详情")
+                    : text("Show configuration details", "查看各项配置详情")}
+                />
+              </Button>
+              <MotionDrawer open={postureDetailsOpen} innerClassName="mt-1.5 flex flex-col gap-1.5">
                 {posture.checks.map((item) => (
                   <div
                     key={item.id}
@@ -493,13 +511,13 @@ function PermissionRulesPanelInner({
                       <div className="text-fs-base font-medium">{text(item.label, item.label_zh)}</div>
                       <p className="text-fs-xs text-text-muted">{text(item.detail, item.detail_zh)}</p>
                     </div>
-                    <Badge variant={item.status === "pass" ? "success" : "secondary"}>
+                    <Badge variant={item.status === "pass" ? "success" : "secondary"} dot={item.status === "pass"}>
                       {item.status === "pass" ? text("Active", "已开启") : text("Optional", "未开启")}
                     </Badge>
                   </div>
                 ))}
-              </div>
-            </details>
+              </MotionDrawer>
+            </div>
           </SettingsRow>
         )}
 
@@ -588,8 +606,8 @@ function PermissionRulesPanelInner({
             stacked
             label={text("Inherited Global Rules", "继承的全局规则")}
             description={text(
-              "Also active alongside project rules (manage in Settings > General).",
-              "与当前项目规则合并生效（可在 设置 > 通用 中修改）。",
+              "Also active alongside project rules (manage in Settings > Permissions).",
+              "与当前项目规则合并生效（可在 设置 > 权限 中修改）。",
             )}
           >
             <div className="flex flex-wrap gap-1.5">

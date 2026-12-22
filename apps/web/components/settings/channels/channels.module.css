@@ -17,39 +17,6 @@
   font-family: var(--font-sans);
 }
 
-.detail {
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  padding: 24px 28px 32px;
-  max-width: 1000px;
-  width: 100%;
-  font-family: var(--font-sans);
-}
-
-.detailHeader {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.detailTitle {
-  font-size: var(--fs-title);
-  font-weight: 600;
-  color: var(--text-bright);
-  font-family: var(--font-sans);
-}
-
-.detailMeta {
-  font-size: var(--fs-sm);
-  color: var(--text-secondary);
-  line-height: 1.55;
-  max-width: 760px;
-  font-family: var(--font-sans);
-}
-
 .sectionTitle {
   font-size: var(--fs-chat);
   font-weight: 600;
@@ -112,9 +79,6 @@
   font-size: var(--fs-sm);
   font-family: var(--font-sans);
   background: var(--bg-tertiary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
 }
 .rowTable th {
   text-align: left;
@@ -146,61 +110,12 @@
   color: var(--text-bright);
 }
 
-/* ----- Status badges / dots ------------------------------------------
-   Soft tinted fills matching the pill aesthetic used elsewhere (skills
-   catalog buttons, status badge on the topbar). All tints derived from
-   the accent palette via color-mix so they track theme changes. */
-.badgeOk,
-.badgeWarn,
-.badgeMuted {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 10px;
-  border-radius: var(--radius-full);
-  font-size: var(--fs-2xs);
-  font-weight: 500;
-  line-height: 1.5;
-  font-family: var(--font-sans);
-}
-.badgeOk {
-  background: color-mix(in srgb, var(--accent-green) 18%, transparent);
-  color: var(--accent-green);
-}
-.badgeWarn {
-  background: color-mix(in srgb, var(--accent-yellow) 18%, transparent);
-  color: var(--accent-yellow);
-}
-.badgeMuted {
-  background: var(--bg-input);
-  color: var(--text-muted);
-  margin-left: 6px;
-}
-
-.statusDot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  margin-right: 8px;
-  vertical-align: 1px;
-}
 .statusHint {
   font-size: var(--fs-2xs);
   color: var(--text-secondary);
   line-height: 1.5;
-  margin-top: 2px;
+  margin-top: 4px;
   font-family: var(--font-sans);
-}
-.dotGreen {
-  background: var(--accent-green);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent-green) 50%, transparent);
-}
-.dotRed {
-  background: var(--accent-red);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent-red) 40%, transparent);
-}
-.dotGray {
-  background: var(--text-muted);
 }
 
 /* ----- Modal --------------------------------------------------------- */

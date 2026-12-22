@@ -41,10 +41,10 @@ function boot() {
       static OPEN = 1;
       static CLOSED = 3;
       readyState = 1;
-      listeners = new Set();
+      listeners = { message: new Set(), close: new Set() };
       constructor() { client.sockets.push(this); }
-      addEventListener(type, listener) { if (type === "message") this.listeners.add(listener); }
-      removeEventListener(type, listener) { if (type === "message") this.listeners.delete(listener); }
+      addEventListener(type, listener) { this.listeners[type]?.add(listener); }
+      removeEventListener(type, listener) { this.listeners[type]?.delete(listener); }
       send(raw) {
         if (raw === "ping") return;
         const message = JSON.parse(raw);
@@ -62,7 +62,11 @@ function boot() {
           client.sent.at(-1).answered = true;
         }
       }
-      close() { this.readyState = 3; this.onclose?.(); }
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+        for (const listener of [...this.listeners.close]) listener();
+      }
     }
     globalThis.WebSocket = ReplaySocket;
     window.WebSocket = ReplaySocket;
@@ -110,7 +114,7 @@ function deliver(socket, frame) {
   }
   const event = { data: JSON.stringify(frame) };
   socket.onmessage?.(event);
-  for (const listener of [...socket.listeners]) listener(event);
+  for (const listener of [...socket.listeners.message]) listener(event);
 }
 
 function deliverRead(socket, frames, requestId) {

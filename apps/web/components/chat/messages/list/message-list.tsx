@@ -21,12 +21,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { useRowWindow } from "./use-row-window";
 import { useHistoryWindow } from "./use-history-window";
 import { useChatAreaStick } from "./use-chat-area-stick";
-import { ArrowDown } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { JumpLatestButton } from "./jump-latest-button";
 
 import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib/session-store";
 
@@ -50,8 +48,6 @@ import { useBotView } from "@/lib/chat/transcript/use-bot-view";
 import { useBotViewTransition } from "./use-bot-view-transition";
 import { OperationStatusIndicator, PendingReplyIndicator, TranscriptSkeleton } from "./rows/list-states";
 import { operationStatusText } from "@/lib/chat/run/run-operation";
-
-const JUMP_LATEST_FADE_MS = 280;
 
 /** The view a chat pane draws: its conversation, else the New chat's own
  *  provisional key, which holds the sent first message until chat_ack. */
@@ -110,27 +106,11 @@ export const MessageList = memo(function MessageList({
     lastId,
     paintRows,
   );
+  const want = paintRows && showJump && ids.length > 0;
   const [railTarget, setRailTarget] = useState<string | null>(null);
   const [findTarget, setFindTarget] = useState<string | null>(null);
   const targets = useMemo(() => [pendingAnchor, railTarget, findTarget], [pendingAnchor, railTarget, findTarget]);
   const { liveRows, notifyMeasured } = useRowWindow({ viewKey, chatKey, ids, paintRows, targets });
-  const [jumpShown, setJumpShown] = useState(false);
-  const [jumpLeaving, setJumpLeaving] = useState(false);
-  useEffect(() => {
-    const want = paintRows && showJump && ids.length > 0;
-    if (want) {
-      setJumpLeaving(false);
-      setJumpShown(true);
-      return;
-    }
-    if (!jumpShown) return;
-    setJumpLeaving(true);
-    const t = window.setTimeout(() => {
-      setJumpShown(false);
-      setJumpLeaving(false);
-    }, JUMP_LATEST_FADE_MS);
-    return () => window.clearTimeout(t);
-  }, [showJump, ids.length, jumpShown, paintRows]);
 
   // Parent-return actions: once the reload has rows on screen, reveal the
   // original sub-agent timeline row. Collapsed strips unmount their children,
@@ -261,35 +241,13 @@ export const MessageList = memo(function MessageList({
       {paintRows && botView && heldRows[ids[ids.length - 1]]?.role === "assistant" ? <div className="bot-end-room" aria-hidden /> : null}
       {paintRows ? <SystemAccessWaits key={`sys-${sessionId}`} sessionId={sessionId} /> : null}
       {paintRows && sessionId && !operationText && !showPending ? <AppWaitingStatus key={`waiting-${sessionId}`} sessionId={sessionId} /> : null}
-      {paintRows && jumpShown && jumpHost
-        ? createPortal(
-            <div className={[
-              "jump-latest-anchor",
-              isRunning ? "is-live" : "",
-              jumpLeaving ? "is-leaving" : "",
-            ].filter(Boolean).join(" ")}>
-              <Button
-                type="button"
-                variant="elevated"
-                size="icon-lg"
-                className="jump-latest rounded-full text-primary"
-                aria-label={text("Jump to latest", "跳到最新")}
-                data-live={isRunning ? "" : undefined}
-                onClick={jumpToLatest}
-              >
-                <ArrowDown className="jump-latest-arrow" aria-hidden />
-                {isRunning ? (
-                  <span className="jump-latest-live" aria-hidden>
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                ) : null}
-              </Button>
-            </div>,
-            jumpHost,
-          )
-        : null}
+      {paintRows ? <div data-turn-stage="" aria-hidden="true" style={{ flex: "none", height: 0 }} /> : null}
+      <JumpLatestButton
+        visible={want}
+        isRunning={isRunning}
+        onJump={jumpToLatest}
+        portalTarget={jumpHost}
+      />
     </BotViewContext.Provider>
   );
 });

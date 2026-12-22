@@ -82,7 +82,7 @@
 <table class="stack">
 <thead><tr><th scope="col">入口</th><th scope="col">贴底</th><th scope="col">动作</th></tr></thead>
 <tbody>
-<tr><th scope="row">发送：输入框提交、欢迎页首条、真正调用 <code translate="no">sendChatMessage</code> 的队列出队、被接受的排队或转向、斜杠或内置命令提交</th><td>在最新窗口上立即为真。在旧窗口上保持假，跳转按钮保留，最新页加载后为真</td><td>瞬时定位，<a href="#send-latch">锁定</a>。定位时才隐藏跳转按钮，等待时不隐藏</td></tr>
+<tr><th scope="row">发送：输入框提交、欢迎页首条、真正调用 <code translate="no">sendChatMessage</code> 的队列出队、被接受的排队或转向、斜杠或内置命令提交、等待答复</th><td>在最新窗口上立即为真。在旧窗口上保持假，跳转按钮保留，最新页加载后为真</td><td>280 ms 缓动滚动（减少动态时瞬时），通过尾部 <code translate="no">[data-turn-stage]</code> 将刚发送的用户气泡停在距顶部 16 px 处并<a href="#send-latch">锁定</a>。到位时才隐藏跳转按钮，等待时不隐藏</td></tr>
 <tr><th scope="row">跳到最新（主会话：挂在 <code translate="no">#chatView</code> 上；并排会话：头部按钮，无挂载、无实时条）</th><td>确认最新已在屏幕上后为真</td><td>等最新页，再逐帧驱动 480 ms 缓动滚动，起点最多在最新处上方 1.5 屏；减少动态时瞬时。<a href="#jump-completion">完成判定</a></td></tr>
 <tr><th scope="row">滚轮、指针、滚动键、定位到某条消息</th><td>顶部上移就脱离。滚到底部重新贴底；停在底部之前，视图留在原处。没有纵向位移的滚轮事件不算</td><td>无。取消<a href="#lifecycle">待完成的工作</a></td></tr>
 <tr><th scope="row">增长：流式、工具、KaTeX、行测量和回收、上方插入一页更早的行、窗口变矮</th><td>绝不脱离。唯一例外是读者自己引起的增长：指针按住时，或点击、向上滚轮、向上键之后 600 ms 内，增长把最新处推到 240 px 以下才脱离（手动展开一个块）</td><td>贴底、在最新窗口、无跳转进行中时贴到最新；读者那次输入期间不贴</td></tr>
@@ -97,10 +97,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">提交</th><td>提交路径追加本地轮次，然后调用 <code translate="no">noteTakeLatest({sessionId, scrollerKey, turnSeed})</code>。key 来自捕获的会话和 <code translate="no">background</code>，不读实时的 <code translate="no">activeChatKey</code>；<code translate="no">send-queue.ts</code> 不感知它</td></tr>
+<tr><th scope="row">提交</th><td>提交路径追加本地轮次，然后调用 <code translate="no">noteTakeLatest({sessionId, scrollerKey, turnSeed, reason: "send"})</code>。key 来自捕获的会话和 <code translate="no">background</code>，不读实时的 <code translate="no">activeChatKey</code>；<code translate="no">send-queue.ts</code> 不感知它</td></tr>
 <tr><th scope="row">通知 hook</th><td><code translate="no">chatKey</code> 等于 <code translate="no">scrollerKey</code> 的 hook 看到比已应用代数更新的标记。即使没有行变化，发布也会通知它</td></tr>
-<tr><th scope="row">设有 <code translate="no">after</code> 或 <code translate="no">loading</code></th><td>保持脱离，保留跳转按钮，不动旧页，在布局 effect 之外等待已确认的最新窗口</td></tr>
-<tr><th scope="row">到达最新后</th><td>无视读者刚才的输入和当前几何，直接贴底，再 <code translate="no">snapToLatest</code></td></tr>
+<tr><th scope="row">设有 <code translate="no">after</code> 或非 <code translate="no">older</code> 的 <code translate="no">loading</code></th><td>保持脱离，保留跳转按钮，不动旧页，在布局 effect 之外等待已确认的最新窗口。<code translate="no">after</code> 为空时后台 <code translate="no">older</code> 预取不会阻塞发送滚动</td></tr>
+<tr><th scope="row">到达最新后</th><td>清除最近的指针/滚轮读者锁定与 <code translate="no">--composer-hold</code>，计算尾部 <code translate="no">[data-turn-stage]</code> 高度使刚发送的 <code translate="no">.message.user</code> 距顶部 16 px（同时 <code translate="no">latestScrollTop</code> 恰好落在该位置），直接贴底并 280 ms 缓动滚到位；随着助手回复流式增长，尾部舞台按 1:1 收缩直至回复占满视口后无缝交接给贴底跟随</td></tr>
 <tr><th scope="row">本操作的下一次列尺寸变化</th><td>再定位一次，兜住晚到的行高，除非其间视图已上移（定位到某条消息）。之后走普通增长规则</td></tr>
 <tr><th scope="row">欢迎页溢出锁解除（仅主会话）</th><td>重试一次</td></tr>
 <tr><th scope="row">ack 追加助手占位行</th><td>不会造成脱离</td></tr>

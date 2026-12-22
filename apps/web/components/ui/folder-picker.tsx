@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -18,6 +19,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import {
   requestNativeFolder,
   validateManualFolder,
@@ -35,13 +38,17 @@ export function useFolderPicker(): {
   manualOpen: boolean;
 } {
   const { text } = useTranslation();
+  const inputId = useId();
+  const errorId = `${inputId}-error`;
   const pending = useRef<PendingManualPath | null>(null);
+  const requestSeq = useRef(0);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualPath, setManualPath] = useState("");
   const [manualError, setManualError] = useState<string | null>(null);
   const [validating, setValidating] = useState(false);
 
   const finishManual = useCallback((path: string | null) => {
+    requestSeq.current += 1;
     const request = pending.current;
     pending.current = null;
     setManualOpen(false);
@@ -51,16 +58,19 @@ export function useFolderPicker(): {
   }, []);
 
   useEffect(() => () => {
+    requestSeq.current += 1;
     pending.current?.resolve(null);
     pending.current = null;
   }, []);
 
   const requestManual = useCallback((start: string) => {
+    requestSeq.current += 1;
     pending.current?.resolve(null);
     return new Promise<string | null>((resolve) => {
       pending.current = { resolve };
       setManualPath(start);
       setManualError(null);
+      setValidating(false);
       setManualOpen(true);
     });
   }, []);
@@ -74,16 +84,21 @@ export function useFolderPicker(): {
 
   async function submitManual(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (validating) return;
     const candidate = manualPath.trim();
     if (!candidate) {
       setManualError(text("Enter a folder path.", "请输入文件夹路径。"));
       return;
     }
+    const seq = ++requestSeq.current;
     setValidating(true);
     setManualError(null);
     try {
-      finishManual(await validateManualFolder(candidate));
+      const normalized = await validateManualFolder(candidate);
+      if (requestSeq.current !== seq) return;
+      finishManual(normalized);
     } catch (error) {
+      if (requestSeq.current !== seq) return;
       const detail = error instanceof Error ? error.message : String(error);
       setManualError(
         text(`This folder is not available: ${detail}`, `此文件夹不可用：${detail}`),
@@ -99,7 +114,16 @@ export function useFolderPicker(): {
         if (!open && !validating) finishManual(null);
       }}
     >
-      <DialogContent className="sm:max-w-[560px]">
+      <DialogContent
+        className="sm:max-w-[560px]"
+        showCloseButton={!validating}
+        onEscapeKeyDown={(event) => {
+          if (validating) event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => {
+          if (validating) event.preventDefault();
+        }}
+      >
         <form className="grid gap-4" onSubmit={submitManual}>
           <DialogHeader>
             <DialogTitle>{text("Open folder on server", "打开服务器上的文件夹")}</DialogTitle>
@@ -110,20 +134,31 @@ export function useFolderPicker(): {
               )}
             </DialogDescription>
           </DialogHeader>
-          <label className="grid gap-2 text-fs-base font-medium">
-            {text("Absolute folder path", "文件夹绝对路径")}
-            <input
+          <Field data-invalid={manualError ? true : undefined}>
+            <FieldLabel htmlFor={inputId}>
+              {text("Absolute folder path", "文件夹绝对路径")}
+            </FieldLabel>
+            <Input
+              id={inputId}
+              type="text"
               autoFocus
+              disabled={validating}
               value={manualPath}
-              onChange={(event) => setManualPath(event.target.value)}
+              onChange={(event) => {
+                setManualPath(event.target.value);
+                if (manualError) setManualError(null);
+              }}
               placeholder={text("/home/user/project", "/home/user/project")}
-              className="h-(--ui-button-h) w-full rounded-md border border-border bg-background px-3 font-mono text-fs-base text-foreground outline-none focus:border-[color:var(--accent-blue)]"
+              className="font-mono"
               aria-invalid={manualError ? true : undefined}
+              aria-describedby={manualError ? errorId : undefined}
             />
-          </label>
-          {manualError ? (
-            <p className="text-fs-base text-destructive" role="alert">{manualError}</p>
-          ) : null}
+            {manualError ? (
+              <FieldError id={errorId} className="whitespace-normal break-words [overflow-wrap:anywhere]">
+                {manualError}
+              </FieldError>
+            ) : null}
+          </Field>
           <DialogFooter>
             <Button type="button" variant="elevated" disabled={validating} onClick={() => finishManual(null)}>
               {text("Cancel", "取消")}

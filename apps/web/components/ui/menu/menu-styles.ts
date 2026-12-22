@@ -7,7 +7,7 @@
  * ── Design spec (shadcn radix-nova DropdownMenu geometry) ───────────
  *  Values are Nova's own, the style ui.shadcn.com's docs use, on the
  *  app's tiers (styles/design/): 14px rows text, a 28px row.
- *  Panel (MENU_PANEL): rounded-lg · p-1 · width hugs content,
+ *  Panel (MENU_PANEL): rounded-xl (12px = 8px row + 4px p-1) · p-1 · width hugs content,
  *    min-w-32 up to 320px · scrolls past 60vh. Material is Nova's own:
  *    solid bg-popover, ring-1 + shadow from the --popover-ring /
  *    --popover-shadow / --popover-shadow-hover tokens (the files card's
@@ -52,7 +52,10 @@ export const POPOVER_SURFACE =
 
 export const MENU_PANEL =
   // 只有内容本身需要固定宽度的菜单（git 的分支列表 + 搜索框）才自带 w-[…]。
-  "flex max-h-[60vh] min-w-32 max-w-[320px] flex-col overflow-y-auto rounded-lg p-1 " + POPOVER_SURFACE;
+  // Concentric with p-1 (4px) + rounded-md (8px) rows/inputs: 8 + 4 = 12px (rounded-xl).
+  // Clamp height to both 60vh and Radix's live available viewport height so tall
+  // menus and submenus opened near the bottom edge never overflow off-screen.
+  "flex max-h-[min(60vh,var(--radix-dropdown-menu-content-available-height,var(--radix-context-menu-content-available-height,var(--radix-popover-content-available-height,var(--radix-popper-available-height,60vh)))))] min-w-32 max-w-[320px] flex-col overflow-y-auto rounded-xl p-1 " + POPOVER_SURFACE;
 
 export const GROUP_LABEL =
   "flex items-center gap-1.5 px-1.5 py-1 text-fs-xs font-medium text-text-muted";

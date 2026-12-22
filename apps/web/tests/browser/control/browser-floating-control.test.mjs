@@ -46,7 +46,7 @@ await build({
 const { window } = parseHTML("<html><body></body></html>");
 globalThis.window = window;
 globalThis.document = window.document;
-Object.defineProperty(window, "location", { value: { pathname: "/chat" } });
+Object.defineProperty(window, "location", { value: { pathname: "/chat", hash: "" } });
 globalThis.Event = window.Event;
 globalThis.CustomEvent = window.CustomEvent;
 globalThis.PointerEvent = window.PointerEvent || window.MouseEvent;

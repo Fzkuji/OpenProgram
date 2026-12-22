@@ -152,8 +152,8 @@ def run_ui_section() -> int:
 def run_memory_section() -> int:
     """Memory backend for the ``memory`` tool. local | none."""
     from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
-    from openprogram.state.user.config import read_config_with_revision, update_config
-    cfg, revision = read_config_with_revision()
+    from openprogram.state.user.config import read_config, update_config
+    cfg = read_config()
     cur = (cfg.get("memory", {}) or {}).get("backend") or "local"
     choices = ["local", "none"]
     picked = _choose_one("Memory backend:", choices, cur)
@@ -162,7 +162,6 @@ def run_memory_section() -> int:
         return 1
     update_config(
         lambda current: current.setdefault("memory", {}).__setitem__("backend", picked),
-        expected_revision=revision,
     )
     print(f"Memory backend: {picked}")
     if picked == "none":
@@ -176,8 +175,8 @@ def run_profile_section() -> int:
     """Named profile (active config slot). Only persists the name; per-
     profile isolation lives in the ``--profile`` launch flag."""
     from openprogram.interfaces.cli.setup_sections.prompts import _text
-    from openprogram.state.user.config import read_config_with_revision, update_config
-    cfg, revision = read_config_with_revision()
+    from openprogram.state.user.config import read_config, update_config
+    cfg = read_config()
     cur = cfg.get("profile", "default") or "default"
     name = _text("Active profile name:", default=cur)
     if not name:
@@ -185,7 +184,6 @@ def run_profile_section() -> int:
         return 1
     update_config(
         lambda current: current.__setitem__("profile", name),
-        expected_revision=revision,
     )
     print(f"Active profile: {name}")
     print("[info] Per-profile config isolation is not wired yet — only "
@@ -297,8 +295,8 @@ def run_search_section() -> int:
 def run_tts_section() -> int:
     """Text-to-speech backend + credentials."""
     from openprogram.interfaces.cli.setup_sections.prompts import _choose_one, _password
-    from openprogram.state.user.config import read_config_with_revision, update_config
-    cfg, revision = read_config_with_revision()
+    from openprogram.state.user.config import read_config, update_config
+    cfg = read_config()
     tts = cfg.get("tts", {}) or {}
     cur_prov = tts.get("provider") or "none"
 
@@ -336,7 +334,7 @@ def run_tts_section() -> int:
     def update(current: dict) -> None:
         current["tts"] = entry
 
-    update_config(update, expected_revision=revision)
+    update_config(update)
     print(f"TTS: {picked}")
     if picked != "none":
         print("[info] Runtime hookup for spoken replies is not wired yet; "

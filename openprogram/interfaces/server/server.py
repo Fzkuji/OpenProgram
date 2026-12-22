@@ -226,6 +226,9 @@ from .server_runtime.broadcasts import (  # noqa: F401 -- server namespace, read
 )
 from .server_runtime.session_lifecycle import (  # noqa: F401 -- server namespace, read as server.<name>
     _cleanup_session_resources,
+    _deleting_sessions,
+    _session_deleted,
+    _remove_deleted_session_files,
     _stop_session_work,
     _get_or_create_session,
     _canonical_foreground_task,

@@ -79,7 +79,7 @@ const DialogContent = React.forwardRef<
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close data-slot="dialog-close" asChild>
-            <Button variant="ghost" className="absolute top-2 right-2" size="icon">
+            <Button variant="ghost" className="absolute top-1 right-1" size="icon">
               <XIcon />
               <span className="sr-only">{text("Close", "关闭")}</span>
             </Button>

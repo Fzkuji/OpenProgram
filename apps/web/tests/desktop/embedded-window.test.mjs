@@ -114,7 +114,7 @@ test("LiveWindowView uses globally unique holder IDs, tracks place:true self-res
             request_id: msg.request_id,
             action: msg.action,
             status: "ok",
-            window: { id: msg.window_id, open: true, mode: "stream", app: "Calculator", title: "Calculator", frame: currentFrame, input: true, follows: true },
+            window: { id: msg.window_id, pid: 42, open: true, mode: "stream", app: "Calculator", title: "Calculator", frame: currentFrame, input: true, follows: true },
           };
       queueMicrotask(() => {
         fakeSocket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "embedded_window", data: reply }) }));
@@ -187,6 +187,14 @@ test("LiveWindowView uses globally unique holder IDs, tracks place:true self-res
     const inputs = wsSent.filter((m) => m.action === "embedded_window_input" && m.window_id === 77).flatMap((m) => m.events);
     assert.ok(inputs.some((e) => e.type === "key" && e.code === "KeyA" && e.down === true));
     assert.ok(inputs.some((e) => e.type === "key" && e.code === "KeyA" && e.down === false), "blur synthesizes keyup for held keys");
+    const problems = [];
+    await act(async () => {
+      rootB.render(createElement(embedded.LiveWindowView, {
+        windowId: 78, app: "Calculator", pid: 41, place: false,
+        onProblem: problem => problems.push(problem.kind),
+      }));
+    });
+    assert.deepEqual(problems, ["replaced"], "the same app restarted with another PID");
     void changedTopicHandler;
   } finally {
     await act(async () => {

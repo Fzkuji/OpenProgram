@@ -28,8 +28,8 @@ export function TasksInbox({ header, items }: { header: TasksHeader; items: Pend
     <ManageRow
       key={`${item.session_id}:${item.report_id}`}
       icon={item.task_id
-        ? <CalendarDays size={20} aria-label={text("Scheduled task", "定时任务")} />
-        : <AgentAvatarById agentId={item.agent_id} size={20} />}
+        ? <CalendarDays size={16} aria-label={text("Scheduled task", "定时任务")} />
+        : <AgentAvatarById agentId={item.agent_id} size={16} />}
       name={item.title}
       meta={<span className={`${shared.badge} ${item.kind === "approval" ? shared.badgeYellow : ""}`}>{reportKindTag(item.kind, text)}</span>}
       description={[

@@ -36,6 +36,8 @@ export interface ListQuery {
   onlyIn: ((row: ConvSummary) => boolean) | null;
   /** The project a conversation is in, or null before one is known. */
   projectOf: (id: string) => string | null;
+  /** Projects whose whole card already stands in the Pinned section (pinned project or pinned machine). */
+  isPinnedProject?: (projectId: string) => boolean;
   isRunning: (id: string) => boolean;
   /** The day the date buckets count from (epoch seconds). */
   today: number;
@@ -69,7 +71,15 @@ export function listView(q: ListQuery): ViewSpec {
       if (q.show === "running" && (row.status === "needs_input" || !q.isRunning(row.id))) return null;
       if (q.show === "attention" && !needsAttention(row)) return null;
       if (q.show === "unread" && activityState(row as LegacyConv, q.isRunning(row.id)) !== "unread") return null;
-      if (byProject) return row.pinned ? PINNED_CHATS : q.projectOf(row.id) ?? "";
+      if (byProject) {
+        const pid = q.projectOf(row.id);
+        if (!row.pinned) return pid ?? "";
+        if (!pid) return PINNED_CHATS;
+        // Pinning a whole project (or its machine) is equivalent to pinning all
+        // of its sessions: keep individually pinned chats inside that project's
+        // card, and give partially pinned projects their own project card in Pinned.
+        return q.isPinnedProject?.(pid) ? pid : pinnedProjectKey(pid);
+      }
       if (q.groupBy === "state") {
         if (row.status === "needs_input") return "st_waiting";
         return q.isRunning(row.id) ? "st_working" : needsAttention(row) ? "st_failed" : "st_completed";
@@ -90,9 +100,14 @@ export function listView(q: ListQuery): ViewSpec {
   };
 }
 
-/** By project, the group of the chats pinned by themselves. They stand in the
- *  Pinned list and not in their project: a chat is in one place. */
+/** By project, fallback group for pinned chats with no known project yet. */
 export const PINNED_CHATS = "__pinned__";
+/** Prefix for a partially pinned project card inside the Pinned section. */
+export const PINNED_PROJECT_PREFIX = "__pinned__:";
+export const pinnedProjectKey = (projectId: string): string => `${PINNED_PROJECT_PREFIX}${projectId}`;
+export const isPinnedProjectKey = (key: string): boolean => key.startsWith(PINNED_PROJECT_PREFIX);
+export const projectIdFromGroupKey = (key: string): string =>
+  isPinnedProjectKey(key) ? key.slice(PINNED_PROJECT_PREFIX.length) : key;
 
 export interface ListSection {
   key: string;

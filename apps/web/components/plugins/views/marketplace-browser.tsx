@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import styles from "../plugins.module.css";
 import { usePluginsStore } from "@/lib/abilities/plugins-store";
 import { useTranslation } from "@/lib/i18n";
+import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/search-input";
 import { Button } from "@/components/ui/button";
 import { SimpleSelect } from "@/components/ui/select";
@@ -124,41 +125,46 @@ export function MarketplaceBrowser({ externalFilter }: { externalFilter?: string
 
   const shownBuiltin = useMemo(() => filterAndSort(builtin ?? []), [builtin, filterAndSort]);
   const shownItems = useMemo(() => filterAndSort(items), [items, filterAndSort]);
+  const hasCatalogItems = (builtin?.length ?? 0) > 0 || items.length > 0;
+  const sortControl = hasCatalogItems ? (
+    <SimpleSelect
+      className="shrink-0"
+      aria-label={text("Sort", "排序")}
+      value={sort}
+      onValueChange={setSort}
+      options={[
+        { value: "default" as SortKey, label: text("Sort: Default", "排序：默认") },
+        { value: "name" as SortKey, label: text("Name", "名称") },
+        { value: "official" as SortKey, label: text("Official first", "官方优先") },
+      ]}
+    />
+  ) : null;
 
   return (
     <div className="space-y-4">
-      {/* Search + sort */}
-      <div className="flex items-center gap-2">
-        {externalFilter === undefined && (
-        <SearchInput
-          className="flex-1"
-          value={filter}
-          onChange={setFilter}
-          placeholder={text("Search plugins...", "搜索插件...")}
-        />
-        )}
-        <SimpleSelect
-          className="shrink-0"
-          aria-label={text("Sort", "排序")}
-          value={sort}
-          onValueChange={setSort}
-          options={[
-            { value: "default" as SortKey, label: text("Sort: Default", "排序：默认") },
-            { value: "name" as SortKey, label: text("Name", "名称") },
-            { value: "official" as SortKey, label: text("Official first", "官方优先") },
-          ]}
-        />
-      </div>
+      {externalFilter === undefined && (
+        <div className="flex items-center gap-2">
+          <SearchInput
+            className="flex-1"
+            value={filter}
+            onChange={setFilter}
+            placeholder={text("Search plugins...", "搜索插件...")}
+          />
+        </div>
+      )}
 
       {/* Built-in catalog */}
       <section>
-        <h3 className="text-fs-xs font-semibold text-text-bright mb-1">
-          {text("Curated plugins", "精选插件")}
-          {builtin !== null && <span className="ml-2 text-fs-2xs font-normal text-text-secondary">
-            {text(`built-in catalog · ${builtin.length} total`, `内置目录 · 共 ${builtin.length} 个`)}
-          </span>}
-        </h3>
-        <p className="text-fs-2xs text-text-secondary mb-3">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-fs-sm font-semibold text-text-bright">
+            {text("Curated plugins", "精选插件")}
+            {builtin !== null && <span className="ml-2 text-fs-2xs font-normal text-text-secondary">
+              {text(`built-in catalog · ${builtin.length} total`, `内置目录 · 共 ${builtin.length} 个`)}
+            </span>}
+          </h3>
+          {sortControl}
+        </div>
+        <p className="mb-3 text-fs-2xs text-text-secondary">
           {text(
             "One-click installs maintained by OpenProgram. Source and package manager are bundled with each entry. No marketplace registration needed.",
             "由 OpenProgram 维护的一键安装项。每个条目都包含来源和包管理器信息，不需要注册 marketplace。",
@@ -175,7 +181,7 @@ export function MarketplaceBrowser({ externalFilter }: { externalFilter?: string
             />
           ))}
           {builtin !== null && shownBuiltin.length === 0 && (
-            <div className="col-span-full text-fs-2xs text-text-secondary py-2">
+            <div className="col-span-full rounded-lg border border-border bg-bg-secondary/40 px-4 py-3 text-fs-xs text-text-secondary">
               {filterValue.trim() ? text("No matches.", "没有匹配结果。") : text("No built-in plugins available.", "没有可用的内置插件。")}
             </div>
           )}
@@ -184,11 +190,11 @@ export function MarketplaceBrowser({ externalFilter }: { externalFilter?: string
 
       {/* Custom marketplaces */}
       <section>
-        <h3 className="text-fs-xs font-semibold text-text-bright mb-1">{text("External marketplaces", "外部 Marketplace")}</h3>
-        <p className="text-fs-2xs text-text-secondary mb-3">
+        <h3 className="mb-1 text-fs-sm font-semibold text-text-bright">{text("External marketplaces", "外部 Marketplace")}</h3>
+        <p className="mb-3 text-fs-2xs text-text-secondary">
           {text("Add any JSON index URL (claude-code marketplace schema compatible).", "添加任意 JSON 索引 URL（兼容 claude-code marketplace schema）。")}
         </p>
-        <div className="flex items-center gap-2 mb-3">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
           <SimpleSelect
             aria-label={text("Marketplace", "Marketplace")}
             placeholder={text("Select a marketplace", "选择 Marketplace")}
@@ -196,10 +202,11 @@ export function MarketplaceBrowser({ externalFilter }: { externalFilter?: string
             onValueChange={setSelectedId}
             options={marketplaces.map((m) => ({ value: m.id, label: m.name }))}
           />
-          <Button variant="elevated" size="xs" onClick={() => setAddOpen(true)}><PlusIcon size={16} aria-hidden />{text("Add", "添加")}</Button>
+          <Button variant="elevated" size="default" onClick={() => setAddOpen(true)}><PlusIcon size={16} aria-hidden />{text("Add", "添加")}</Button>
           {selectedId && (
             <Button
               variant="destructive"
+              size="default"
               onClick={async () => {
                 if (!(await confirmAction({
                   title: text("Remove this marketplace?", "移除这个 Marketplace？"),
@@ -258,8 +265,8 @@ function PluginCard({
       subtitle={slug && slug !== title ? slug : item.version ? `v${item.version}` : undefined}
       description={item.description}
       status={<>
-        {item.official && <span className={shared.badge}>{text("official", "官方")}</span>}
-        {installed && <span className={`${shared.badge} ${shared.badgeGreen}`}>{text("installed", "已安装")}</span>}
+        {item.official && <Badge variant="outline">{text("official", "官方")}</Badge>}
+        {installed && <Badge variant="success">{text("installed", "已安装")}</Badge>}
       </>}
       meta={<>
         {item.source && <span>{item.source.toUpperCase()}</span>}

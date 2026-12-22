@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { type SidebarMenuItem } from "@/components/sidebar/use-sidebar-menu";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
+import { usePreviewController, usePreviewDock } from "./preview-controller";
 import {
   browserTakeoverKind,
   controlResourceFromSession,
@@ -43,13 +43,11 @@ import { fittedImageRect, mapOperationPoint } from "@/lib/browser/control/browse
 import { cueCancelKey, prefersCueReducedMotion } from "@/lib/browser/control/browser-action-cue";
 import {
   followCurrentBranch,
-  getPreviewPreference,
   latestFollowTarget,
   listedBrowserResources,
   previewTabId,
   selectResourcePreview,
   useBrowserResourceStore,
-  viewedBranchFor,
   type SessionResource,
 } from "@/lib/chat/resources/session-resources";
 import { revealExistingWebTab } from "@/lib/browser/web-tab/web-page-management";
@@ -572,41 +570,14 @@ export function PipFrame({
 
 export function WebTabPip() {
   const { text } = useTranslation();
-  const tabId = useWebTabPip((s) => s.tabId);
-  const ownerTabId = useWebTabPip((s) => s.ownerTabId);
-  const ownerSessionId = useWebTabPip((s) => s.ownerSessionId);
-  const setRect = useWebTabPip((s) => s.setRect);
-  const docked = useWebTabPip((s) => s.docked);
-  const dockSlot = useWebTabPip((s) => s.dockSlot);
-  // The slot sits in the main chat view. A conversation shown in a split's
-  // peer pane leaves that view hidden, and the slot with it: a docked
-  // preview then stands at its free place in its pane and docks again once
-  // the slot is laid out, rather than shrinking to the hidden slot's empty box.
-  const [dockSlotShown, setDockSlotShown] = useState(false);
-  useLayoutEffect(() => {
-    if (!dockSlot) { setDockSlotShown(false); return; }
-    const check = () => {
-      const slot = dockSlot.getBoundingClientRect();
-      setDockSlotShown(slot.width > 0 || slot.height > 0);
-    };
-    check();
-    const ro = new ResizeObserver(check);
-    ro.observe(dockSlot);
-    return () => ro.disconnect();
-  }, [dockSlot]);
-  const tabs = useCenterTabs((s) => s.tabs);
-  const activeId = useCenterTabs((s) => s.activeId);
-  const groups = useCenterTabs((s) => s.groups);
-  const splitWebTabId = useCenterTabs((s) => s.splitWebTabId);
-  const tab = tabId
-    ? tabs.find((item) => item.id === tabId && item.kind === "web")
-    : undefined;
+  const { page, kind, expanded, activeId, paneSet } = usePreviewController();
+  const { tab, tabId, ownerTabId, ownerSessionId, branchId, pref } = page;
   const sessionId = ownerSessionId;
-  const branchId = sessionId ? viewedBranchFor(sessionId) : null;
-  const pref = sessionId ? getPreviewPreference(sessionId, branchId) : null;
+  const live = kind === "page";
+  const { dockSlot, dockedHere } = usePreviewDock(live, expanded, sessionId);
+  const setRect = useWebTabPip(s => s.setRect);
   const connected = useBrowserResourceStore(s => s.connected);
   useBrowserResourceStore(s => s.ingestClock);
-  useBrowserResourceStore(s => s.preferences);
   useBrowserControlStore(s => s.showActions);
   useBrowserControlStore(s => s.pending);
   useBrowserControlStore(s => s.resumeError);
@@ -614,16 +585,6 @@ export function WebTabPip() {
   useBrowserControlStore(s => s.running);
   const resource = tabId ? resourceForTab(tabId) : undefined;
   const control = resource ? controlResourceFromSession(resource) : null;
-  const center = { tabs, activeId, groups, splitWebTabId };
-  // Which panes are on the canvas, not their sizes: a divider drag changes
-  // the sizes every frame, and the ResizeObserver below follows those
-  // after layout instead of forcing one per frame here.
-  const paneSet = groups.map((group) => group.visibleIds.join(",")).join("|");
-  // The window overview shows each window as it is, without the floating
-  // preview over it; the preview comes back when the overview closes.
-  const overview = useCanvasOverview((s) => s.mode !== null);
-  const live = !overview && pipHostMode(tabId, ownerTabId, center) === "chat";
-  const expanded = !!pref?.expanded;
   const rootRef = useRef<HTMLDivElement>(null);
   const shotRef = useRef<HTMLImageElement>(null);
   const captureGenRef = useRef(0);
@@ -710,10 +671,15 @@ export function WebTabPip() {
     const el = rootRef.current;
     if (!motion) return;
     // With no chip naming this page on screen, the preview fades where it is.
+    const closing = useWebTabPip.getState().closing;
+    const finishFold = () => {
+      const current = useWebTabPip.getState();
+      if (current.motion === "folding" && current.closing === closing) closePagePreview();
+    };
     const target = foldTarget(tabId);
     const still = "translate(0px, 0px) scale(1)";
     if (!el || !live) {
-      if (motion === "folding") closePagePreview();
+      if (motion === "folding") finishFold();
       else useWebTabPip.setState({ motion: null });
       return;
     }
@@ -737,7 +703,6 @@ export function WebTabPip() {
       void running.finished.catch(() => {}).then(() => {
         if (cancelled) return;
         settle();
-        el.dispatchEvent(new CustomEvent<PipHoldDetail>("op:pip-release", { detail: { reason: "motion" } }));
         useWebTabPip.setState({ motion: null });
       });
     } else {
@@ -749,18 +714,19 @@ export function WebTabPip() {
         // moved; later ones started from the value the unfold left behind.
         running = animate(el, { transform: [still, target ? towardTarget(el, target) : still], opacity: [1, 0] }, PIP_FOLD);
         return running.finished.catch(() => {});
-      }).then(() => { if (!cancelled) closePagePreview(); });
+      }).then(() => { if (!cancelled) finishFold(); });
     }
     return () => {
       cancelled = true;
       running?.stop();
       settle();
+      // An interrupted fold can leave the very same native surface mounted.
+      el.dispatchEvent(new CustomEvent<PipHoldDetail>("op:pip-release", { detail: { reason: "motion" } }));
     };
   // `live` and the surface are read when the motion starts, not followed.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [motion]);
 
-  const dockedHere = live && docked && !expanded && !!dockSlot && dockSlotShown;
   const { dragRef, endActiveDragRef, onDragPointerDown, onDragPointerMove, onDragPointerUp, onDragPointerCancel } = usePipGestures({
     rootRef, presentedRef, live, expanded, dockedHere, subject: tabId ?? "", busy: !!motion,
     onGestureStart: () => captureLoopRef.current?.pause(),

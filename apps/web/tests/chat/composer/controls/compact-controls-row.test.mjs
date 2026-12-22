@@ -10,15 +10,17 @@ import { installDom, render, resizeObservers } from "../../../_support/dom.mjs";
 installLoader();
 const window = installDom();
 const { createElement: h, useRef } = await import("react");
-const { useCompactControlsRow } = await import("../../../../components/chat/composer/controls/use-compact-controls-row.ts");
+const { useCompactControlsRow, pickCompactTier, MAX_COMPACT_TIER } = await import("../../../../components/chat/composer/controls/use-compact-controls-row.ts");
 
-// Layout stubs: a cluster's width comes from its data-full / data-compact-w
-// attributes depending on whether its row is compact; data-position marks
-// out-of-flow children; the row's gap is 8px.
+// Layout stubs: a cluster's width comes from its tier-specific data-tN
+// attribute (falling back to data-compact-w at full compact or data-full
+// otherwise); data-position marks out-of-flow children; the row's gap is 8px.
 window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
   const row = this.parentElement;
+  const tier = row?.getAttribute("data-compact-tier");
   const compact = row?.getAttribute("data-compact") === "true";
-  const width = Number(this.getAttribute(compact ? "data-compact-w" : "data-full") ?? 0);
+  const tiered = tier ? this.getAttribute(`data-t${tier}`) : null;
+  const width = Number(tiered ?? this.getAttribute(compact ? "data-compact-w" : "data-full") ?? 0);
   return { left: 0, top: 0, right: width, bottom: 20, width, height: 20, x: 0, y: 0 };
 };
 // The row's available width comes from its data-available attribute.
@@ -170,5 +172,50 @@ describe("useCompactControlsRow", () => {
     await view.unmount();
     view = undefined;
     assert.equal(row.hasAttribute("data-compact"), false);
+    assert.equal(row.hasAttribute("data-compact-tier"), false);
+  });
+
+  test("pickCompactTier collapses progressively before falling back to full icon-only", () => {
+    // Needs at tiers 0..4: full=520, -Agent=460, -Effort=400, -Harness=340, -Permission=280
+    const needs = [520, 460, 400, 340, 280];
+    assert.equal(pickCompactTier(560, needs, 0), 0);
+    assert.equal(pickCompactTier(480, needs, 0), 1, "drops AgentConfig first");
+    assert.equal(pickCompactTier(410, needs, 1), 2, "drops Effort next");
+    assert.equal(pickCompactTier(350, needs, 2), 3, "drops Harness while keeping model and permission readable");
+    assert.equal(pickCompactTier(300, needs, 3), 4, "drops Permission while keeping model name readable");
+    assert.equal(pickCompactTier(240, needs, 4), MAX_COMPACT_TIER, "only collapses Model at the narrowest width");
+    // Hysteresis prevents flapping when expanding back up from tier 3.
+    assert.equal(pickCompactTier(405, needs, 3), 3, "needs 12px slack before restoring tier 2");
+    assert.equal(pickCompactTier(412, needs, 3), 2, "restores tier 2 once slack is met");
+  });
+
+  test("progressive collapse sets intermediate data-compact-tier without forcing full data-compact", async () => {
+    // Left cluster shrinks across tiers 1..4 as secondary badges collapse; right cluster stays 100px.
+    const progressive = {
+      "data-full": 420,
+      "data-t1": 370,
+      "data-t2": 320,
+      "data-t3": 270,
+      "data-t4": 210,
+      "data-compact-w": 150,
+    };
+    const { row, resize } = await mountRow([progressive, cluster(100, 100)], 600);
+    assert.equal(row.hasAttribute("data-compact-tier"), false);
+    assert.equal(row.hasAttribute("data-compact"), false);
+
+    // Fits tier 1 (370 + 100 + 8 = 478 <= 490): AgentConfig collapses, model + permission remain full.
+    await resize(490);
+    assert.equal(row.getAttribute("data-compact-tier"), "1");
+    assert.equal(row.hasAttribute("data-compact"), false);
+
+    // Fits tier 3 (270 + 100 + 8 = 378 <= 390): model + permission still readable.
+    await resize(390);
+    assert.equal(row.getAttribute("data-compact-tier"), "3");
+    assert.equal(row.hasAttribute("data-compact"), false);
+
+    // Narrower than tier 4 (210 + 100 + 8 = 318 > 290): falls back to full icon-only.
+    await resize(290);
+    assert.equal(row.getAttribute("data-compact-tier"), String(MAX_COMPACT_TIER));
+    assert.equal(row.getAttribute("data-compact"), "true");
   });
 });

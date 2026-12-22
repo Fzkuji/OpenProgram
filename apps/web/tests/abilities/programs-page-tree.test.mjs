@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -104,7 +105,7 @@ const click = async element => act(async () => element.dispatchEvent(new window.
 const rowsOf = host => [...(host.querySelector('file-tree-container')?.shadowRoot?.querySelectorAll('[role="treeitem"][data-item-path]') ?? [])];
 const rowOf = (host, path) => rowsOf(host).find(el => el.getAttribute('data-item-path').replace(/\/$/, '') === path) ?? null;
 
-test('Applications is a plain folder listing: directory names, alphabetical, folder icons', async () => {
+test('Applications is a localized folder listing with display names and folder icons', async () => {
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
   try {
@@ -112,12 +113,14 @@ test('Applications is a plain folder listing: directory names, alphabetical, fol
     await settle();
     const text = host.querySelector('[data-testid="programs-explorer"]').textContent + rowsOf(host).map(el => el.textContent).join(' ');
     assert.ok(!text.includes('Built in') && !text.includes('Installed'));
-    const order = rowsOf(host).map(el => el.getAttribute('data-item-path')).filter(path => path.startsWith('applications/') && path !== 'applications/');
-    assert.deepEqual(order, listing.map(entry => `${entry.path}/`));
-    // Every application row is a folder named by its directory, never dimmed.
+    const displayName = (entry) => entry.title || entry.name;
+    const displayPath = (entry) => `Applications/${displayName(entry)}`;
+    const order = rowsOf(host).map(el => el.getAttribute('data-item-path')).filter(path => path.startsWith('Applications/') && path !== 'Applications/');
+    assert.deepEqual(order, listing.map(entry => `${displayPath(entry)}/`));
+    // Every application row is a folder displaying its title (or directory name), never dimmed.
     for (const entry of listing) {
-      const row = rowOf(host, entry.path);
-      assert.equal(row.getAttribute('aria-label'), entry.name);
+      const row = rowOf(host, displayPath(entry));
+      assert.equal(row.getAttribute('aria-label'), displayName(entry));
       assert.equal(row.getAttribute('data-item-type'), 'folder', entry.path);
     }
     // No hover tips and no Size column on the tree.
@@ -125,35 +128,35 @@ test('Applications is a plain folder listing: directory names, alphabetical, fol
     assert.equal(rowsOf(host).filter(el => el.querySelector('[data-item-section="decoration"]')?.textContent).length, 0);
     assert.equal(host.querySelector('[role="columnheader"]'), null);
     // The default selection is the selected row.
-    assert.equal(rowOf(host, 'applications/auto_research').getAttribute('aria-selected'), 'true');
+    assert.equal(rowOf(host, 'Applications/Auto Research').getAttribute('aria-selected'), 'true');
 
     // Expanding a folder shows its real subfolders and files.
-    await click(rowOf(host, 'applications/auto_research'));
+    await click(rowOf(host, 'Applications/Auto Research'));
     await settle();
-    assert.equal(rowOf(host, 'applications/auto_research/app').getAttribute('data-item-type'), 'folder');
-    assert.equal(rowOf(host, 'applications/auto_research/stages').getAttribute('data-item-type'), 'file');
-    await click(rowOf(host, 'applications/auto_research/app'));
+    assert.equal(rowOf(host, 'Applications/Auto Research/app').getAttribute('data-item-type'), 'folder');
+    assert.equal(rowOf(host, 'Applications/Auto Research/stages').getAttribute('data-item-type'), 'file');
+    await click(rowOf(host, 'Applications/Auto Research/app'));
     await settle();
-    assert.ok(rowOf(host, 'applications/auto_research/app/backend'));
+    assert.ok(rowOf(host, 'Applications/Auto Research/app/backend'));
     // Pierre's own indent guides: one per level, always shown, in the theme's colour.
     const guides = path => rowOf(host, path).querySelectorAll('[data-item-section="spacing-item"]').length;
-    assert.equal(guides('applications/auto_research'), 1);
-    assert.equal(guides('applications/auto_research/app/backend'), 3);
+    assert.equal(guides('Applications/Auto Research'), 1);
+    assert.equal(guides('Applications/Auto Research/app/backend'), 3);
     const css = [...host.querySelector('file-tree-container').shadowRoot.querySelectorAll('style')].map(el => el.textContent).join('\n');
     assert.match(css, /--trees-indent-guide-bg-override: color-mix\(in srgb, var\(--text-muted\) 60%, transparent\)/);
     assert.match(css, /\[data-item-section="spacing-item"\] \{ opacity: 1; \}/);
 
-    await click(rowOf(host, 'applications/demo_harness'));
+    await click(rowOf(host, 'Applications/demo_harness'));
     await settle();
-    assert.ok(rowOf(host, 'applications/demo_harness/demo_agent'));
+    assert.ok(rowOf(host, 'Applications/demo_harness/demo_agent'));
     assert.match(host.querySelector('h2').textContent, /demo_harness/);
     // A callable shares its package's logic path, but the clicked row is the selected one.
-    await click(rowOf(host, 'applications/demo_harness/demo_agent'));
+    await click(rowOf(host, 'Applications/demo_harness/demo_agent'));
     await settle();
-    assert.equal(rowOf(host, 'applications/demo_harness/demo_agent').getAttribute('aria-selected'), 'true');
-    assert.equal(rowOf(host, 'applications/demo_harness').getAttribute('aria-selected'), 'false');
+    assert.equal(rowOf(host, 'Applications/demo_harness/demo_agent').getAttribute('aria-selected'), 'true');
+    assert.equal(rowOf(host, 'Applications/demo_harness').getAttribute('aria-selected'), 'false');
     // A file inside a package keeps its file header over its call logic.
-    await click(rowOf(host, 'applications/auto_research/stages'));
+    await click(rowOf(host, 'Applications/Auto Research/stages'));
     await settle();
     assert.match(host.querySelector('h2').textContent, /stages/);
     assert.ok(host.querySelector('[data-testid="programs-call-tree"]'));
@@ -161,7 +164,7 @@ test('Applications is a plain folder listing: directory names, alphabetical, fol
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
-test('an application detail shows its icon, title, description, entries and folded call logic', async () => {
+test('an application detail shows its icon, title, description, entries and MotionDrawer call logic', async () => {
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
   globalThis.applicationList = { loaded: true, builtin: [], applications: [
@@ -172,7 +175,7 @@ test('an application detail shows its icon, title, description, entries and fold
     await act(async () => root.render(createElement(ProgramsPage)));
     await settle();
     // The default selection: a package with a window and many entries.
-    await click(rowOf(host, 'applications/auto_research'));
+    await click(rowOf(host, 'Applications/Auto Research'));
     await settle();
     assert.equal(host.querySelector('h2').textContent, 'Auto Research');
     assert.match(host.textContent, /auto_research.*Installed application.*v1\.2\.0/);
@@ -185,14 +188,22 @@ test('an application detail shows its icon, title, description, entries and fold
     await click(showAll);
     assert.equal(entries.querySelectorAll('code').length, 8);
     const disclosure = host.querySelector('[data-testid="programs-call-logic"]');
-    assert.equal(disclosure.tagName, 'DETAILS');
-    assert.equal(disclosure.hasAttribute('open'), false);
-    assert.match(disclosure.querySelector('summary').textContent, /Call logic3 entries/);
+    assert.equal(disclosure.tagName, 'SECTION');
+    const trigger = disclosure.querySelector('button[aria-expanded]');
+    assert.ok(trigger);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    assert.match(trigger.textContent, /Call logic3 entries/);
+    assert.equal(disclosure.querySelector('[data-testid="programs-call-tree"]'), null, 'MotionDrawer keeps collapsed content unmounted');
+    await click(trigger);
+    await settle();
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
     assert.ok(disclosure.querySelector('[data-testid="programs-call-tree"]'));
+    // No redundant Call logic heading inside the collapsed toolbar (ABIL-17).
+    assert.equal(disclosure.querySelectorAll('strong').length, 2, 'only the trigger heading and root node name');
     // No more node/edge chips or the big "No Agent entry" box.
     assert.doesNotMatch(host.textContent, /reachable nodes|direct calls/);
 
-    await click(rowOf(host, 'applications/calculator'));
+    await click(rowOf(host, 'Applications/Calculator'));
     await settle();
     assert.equal(host.querySelector('h2').textContent, 'Calculator');
     assert.match(host.querySelector('[data-testid="programs-application-note"]').textContent, /The Agent cannot call this application; it only opens as a window\./);
@@ -210,9 +221,9 @@ test('an application detail shows its icon, title, description, entries and fold
     assert.deepEqual(globalThis.applicationCalls[0], ['/api/applications/example.calculator', 'PATCH', { enabled: false }]);
 
     // A tool lists its parameters instead of entries.
-    await click(rowOf(host, 'tools'));
+    await click(rowOf(host, 'Tools'));
     await settle();
-    await click(rowOf(host, 'tools/read'));
+    await click(rowOf(host, 'Tools/read'));
     await settle();
     assert.equal(host.querySelector('h2').textContent, 'read');
     assert.match(host.textContent, /Built-in tool/);
@@ -223,15 +234,22 @@ test('an application detail shows its icon, title, description, entries and fold
   } finally { await act(async () => root.unmount()); host.remove(); delete globalThis.applicationList; }
 });
 
-test('filtering shows the matches under their folders, as Files does', async () => {
+test('filtering shows localized matches under their folders and auto-selects a single match', async () => {
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(ProgramsPage, { embedded: true, query: 'calc' })));
     await settle();
-    assert.deepEqual(rowsOf(host).map(el => el.getAttribute('data-item-path')), ['applications/', 'applications/calculator/']);
+    assert.deepEqual(rowsOf(host).map(el => el.getAttribute('data-item-path')), ['Applications/', 'Applications/Calculator/']);
+    assert.equal(host.querySelector('h2')?.textContent, 'Calculator', 'single search match auto-selects detail');
     await act(async () => root.render(createElement(ProgramsPage, { embedded: true, query: 'zzz' })));
     await settle();
     assert.match(host.querySelector('[data-testid="programs-explorer"]').textContent, /No matches/);
   } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+test('collapsed desktop Programs rail uses higher specificity than SecondaryRail and hides catalog from focus', () => {
+  const css = readFileSync(new URL('../../components/programs/programs-page.module.css', import.meta.url), 'utf8');
+  assert.match(css, /\.workspace\[data-collapsible\]\[data-rail="collapsed"\]\s*\{[^}]*grid-template-columns:\s*0px\s+minmax\(0,\s*1fr\)/s);
+  assert.match(css, /\.workspace\[data-collapsible\]\[data-rail="collapsed"\]\s*>\s*\.catalog\s*\{[^}]*visibility:\s*hidden/s);
 });

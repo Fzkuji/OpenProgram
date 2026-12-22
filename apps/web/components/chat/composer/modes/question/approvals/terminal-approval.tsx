@@ -8,8 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { useTranslation } from "@/lib/i18n";
 
-import { OperationCode } from "./operation-code";
-import approvalStyles from "../../approval/approval-mode.module.css";
+import { ExecutionDetails, OperationCode } from "./operation-code";
 import questionStyles from "../question-mode.module.css";
 import styles from "./computer-use-approval.module.css";
 
@@ -60,10 +59,9 @@ export function TerminalApproval({ args }: { args: Args }) {
       </div>
       {action === "input" && data ? <OperationCode value={visibleInput(data)} language="text" /> : null}
       <div className={questionStyles.prompt}>{effect}</div>
-      <details className={approvalStyles.executionDetails}>
-        <summary><SolarIcon name="alt-arrow-right" size={16} aria-hidden="true" />{text("Execution details", "查看执行详情")}</summary>
+      <ExecutionDetails label={text("Execution details", "查看执行详情")}>
         <OperationCode value={JSON.stringify(args, null, 2)} language="json" />
-      </details>
+      </ExecutionDetails>
     </>
   );
 }

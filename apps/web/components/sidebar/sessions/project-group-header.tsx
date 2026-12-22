@@ -11,7 +11,7 @@ import { useTranslation } from "@/lib/i18n";
 import { keyFocus, sidebarNavIconClass, sidebarNavItemClass, sidebarProjectActionClass, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
 import type { ActivityState } from "./activity";
-import { StateDot } from "./state-dot";
+import { GROUP_FIGURES_CLASS, GroupFigures } from "./state-dot";
 
 /* ---- project group header (Group-by → Project mode) --------------
  * The EXACT nav-row recipe the Functions/Chats links use: `ui-list-item`
@@ -39,7 +39,7 @@ export function ProjectGroupHeader({
   dragProps,
   onMove,
   reorderHint,
-  icon, logoUrl, menuTrigger, menuOpen = false, count, state,
+  icon, logoUrl, menuTrigger, menuOpen = false, count, running = 0, attention = 0, state,
 }: {
   name: string;
   /** The folder it is in, when another project here has the same name. */
@@ -59,6 +59,9 @@ export function ProjectGroupHeader({
   menuTrigger: React.ReactNode;
   /** The project's chats, loaded or not. */
   count?: number;
+  /** Running and needs-you counts among the project's chats. */
+  running?: number;
+  attention?: number;
   /** The state that speaks for them, as a chat's own mark shows it. */
   state?: ActivityState;
   /** The project menu is open: the name fades early (list-row.css) and
@@ -69,6 +72,8 @@ export function ProjectGroupHeader({
   const stateWord: Record<ActivityState, string> = {
     needs_input: t("sidebar.needs_input"), working: t("sidebar.running"), failed: t("sidebar.failed"), unread: t("sidebar.unread"),
   };
+  const hasFallbackState = !attention && !running && (state === "failed" || state === "unread");
+  const showFigures = Boolean(attention || running || hasFallbackState || count);
   const remote = !!machineId && machineId !== LOCAL_ID;
   const machines = useMachines((s) => s.items);
   const machine = remote ? findMachine(machines, machineId) : null;
@@ -136,24 +141,21 @@ export function ProjectGroupHeader({
           <span className="truncate">{machine?.name ?? machineId}</span>
         </span>
       ) : null}
-      {state ? (
+      {showFigures ? (
+        // What goes on in the project and how many chats it has; they step aside for the buttons.
         <span
           data-flip-end=""
-          className="mr-[-4px] flex shrink-0 items-center gap-[6px] text-text-muted transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
+          className={GROUP_FIGURES_CLASS + " transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"}
           style={menuOpen ? { opacity: 0 } : undefined}
         >
-          <StateDot state={state} label={stateWord[state]} />
-        </span>
-      ) : null}
-      {count ? (
-        // How many chats the project has; it steps aside for the buttons.
-        <span
-          className="shrink-0 text-fs-xs leading-[16px] text-text-muted transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0"
-          style={menuOpen ? { opacity: 0 } : undefined}
-          data-project-count=""
-          data-flip-end=""
-        >
-          {count}
+          <GroupFigures
+            attention={attention}
+            running={running}
+            state={state}
+            stateLabel={state ? stateWord[state] : undefined}
+            attrPrefix="project"
+          />
+          {count ? <span data-project-count="">{count}</span> : null}
         </span>
       ) : null}
       {/* The buttons sit 4px inside the visible row edge, aligned with chat

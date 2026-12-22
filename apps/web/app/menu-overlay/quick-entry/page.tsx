@@ -9,7 +9,9 @@ import { useTranslation } from "@/lib/i18n";
 import { SendIcon } from "@/components/chat/composer/icons";
 import { SolarIcon } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Kbd } from "@/components/ui/kbd";
+import { cn } from "@/lib/utils";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
 import {
   CHECK_SLOT_PAD,
@@ -355,7 +357,11 @@ export default function QuickEntryOverlayPage() {
               className="text-text-secondary shrink-0"
             />
             <span className="truncate">{destinationSummary}</span>
-            <ChevronDown size={12} aria-hidden="true" className="text-text-muted ml-[2px] shrink-0" />
+            <ChevronDown
+              size={12}
+              aria-hidden="true"
+              className={cn("op-disclosure-chev ml-[2px] shrink-0 text-text-muted", menuOpen && "rotate-180")}
+            />
           </Button>
 
           <div className="flex shrink-0 items-center gap-[8px]">
@@ -364,6 +370,7 @@ export default function QuickEntryOverlayPage() {
               <span>{text("Send", "发送")}</span>
               <span>·</span>
               <Kbd>Esc</Kbd>
+              <span>{text("Close", "关闭")}</span>
             </span>
             <Button
               type="button"
@@ -380,9 +387,9 @@ export default function QuickEntryOverlayPage() {
         </div>
       </div>
 
-      {menuOpen && (
+      <MotionDrawer open={menuOpen} className="min-h-0 flex-1" innerClassName="flex h-full flex-col">
         <div
-          className="flex flex-1 flex-col overflow-y-auto border-t border-[var(--border)] p-1"
+          className="flex max-h-[204px] flex-1 flex-col overflow-y-auto border-t border-[var(--border)] p-1"
           role="listbox"
           aria-label={text("Send destination", "选择发送目标")}
         >
@@ -435,7 +442,7 @@ export default function QuickEntryOverlayPage() {
             </>
           )}
         </div>
-      )}
+      </MotionDrawer>
     </div>
   );
 }

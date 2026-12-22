@@ -10,7 +10,7 @@
  *  view shows its live picture fitted whole and, where the platform allows,
  *  forwards input scaled to the window. Several views may show one window. */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import {
@@ -36,6 +36,7 @@ function nextHolderId(place: boolean): string {
 
 export function LiveWindowView({
   windowId,
+  pid,
   app,
   place,
   active = true,
@@ -44,6 +45,7 @@ export function LiveWindowView({
   onProblem,
 }: {
   windowId: number;
+  pid?: number;
   app?: string;
   place: boolean;
   active?: boolean;
@@ -52,9 +54,7 @@ export function LiveWindowView({
   onProblem: (problem: LiveWindowProblem) => void;
 }) {
   const { text } = useTranslation();
-  const holderRef = useRef<string>("");
-  if (!holderRef.current) holderRef.current = nextHolderId(place);
-  const holder = holderRef.current;
+  const [holder] = useState(() => nextHolderId(place));
   const boxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const typingRef = useRef<HTMLTextAreaElement>(null);
@@ -64,8 +64,10 @@ export function LiveWindowView({
   const releaseShortcutsRef = useRef<(() => void) | null>(null);
   const titleRef = useRef(onTitle);
   const problemRef = useRef(onProblem);
-  titleRef.current = onTitle;
-  problemRef.current = onProblem;
+  useLayoutEffect(() => {
+    titleRef.current = onTitle;
+    problemRef.current = onProblem;
+  }, [onTitle, onProblem]);
   const [live, setLive] = useState(false);
   const [mode, setMode] = useState<EmbedMode | null>(null);
   const [input, setInput] = useState(false);
@@ -131,6 +133,8 @@ export function LiveWindowView({
     const queue = inputQueue(windowId);
     queueRef.current = queue;
 
+    const replaced = (state: { app?: string; pid?: number }) =>
+      !!(state.app && app && state.app !== app) || (pid != null && state.pid != null && state.pid !== pid);
     const capture = async () => {
       if (capturing) return;
       capturing = true;
@@ -196,7 +200,9 @@ export function LiveWindowView({
         const state = await layoutWindow(windowId, host, rect, visible, holder);
         lastSent = target;
         lastVisible = visible;
-        if (!state.open) problemRef.current({ kind: "closed" });
+        if (disposed) return;
+        if (replaced(state)) problemRef.current({ kind: "replaced" });
+        else if (!state.open) problemRef.current({ kind: "closed" });
         else if (state.frame) setFrame(state.frame);
       } catch {
         /* the next change lays it out again */
@@ -211,7 +217,8 @@ export function LiveWindowView({
       try {
         const next = await windowState(windowId);
         if (disposed) return;
-        if (!next.open) problemRef.current({ kind: "closed" });
+        if (replaced(next)) problemRef.current({ kind: "replaced" });
+        else if (!next.open) problemRef.current({ kind: "closed" });
         else {
           if (next.title) titleRef.current?.(next.title);
           if (next.frame) setFrame(next.frame);
@@ -231,9 +238,9 @@ export function LiveWindowView({
         const { rect, visible } = measure();
         const state = await attachWindow(windowId, host, rect, visible, { holder, place });
         if (disposed) { void detachWindow(windowId, holder).catch(() => {}); return; }
-        if (state.app && app && state.app !== app) {
+        if (!state.open || replaced(state)) {
           await detachWindow(windowId, holder).catch(() => {});
-          problemRef.current({ kind: "replaced" });
+          problemRef.current({ kind: state.open ? "replaced" : "closed" });
           return;
         }
         unregister = registerEmbedded(`${holder}:${windowId}`, () => detachWindow(windowId, holder));
@@ -308,7 +315,7 @@ export function LiveWindowView({
       unregister?.();
       void detachWindow(windowId, holder).catch(() => {});
     };
-  }, [app, holder, measure, place, releaseFocusState, text, windowId]);
+  }, [app, holder, measure, pid, place, releaseFocusState, text, windowId]);
 
   const zoom = hostRef.current?.zoom || 1;
   const fit = useMemo(() => (!place && frame ? fittedFrame(box, frame) : null), [box, frame, place]);

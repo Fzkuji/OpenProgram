@@ -283,7 +283,8 @@ test("an always-on conversation's next wake is the chart's first row, and opens 
   try {
     await mounted([], async (host, click) => {
       await settle();
-      assert.match(host.querySelector('[data-chart-column="0"]').textContent, /Next wakeAlways-on · hourly/);
+      // Without named topics, floor=1 hides column 0 so Next wake renders in the first visible column (1).
+      assert.match(host.querySelector('[data-chart-column="1"]').textContent, /Next wakeAlways-on · hourly/);
       await click("Next wake");
       assert.ok(host.querySelector("[data-timeline]"));
     });

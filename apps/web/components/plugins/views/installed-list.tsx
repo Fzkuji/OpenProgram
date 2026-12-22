@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { usePluginsStore, type PluginRow } from "@/lib/abilities/plugins-store";
 import { useTranslation } from "@/lib/i18n";
+import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { SearchInput } from "@/components/ui/search-input";
 import { ManageEmptyState, ManageRow, managePageStyles as shared } from "@/components/ui/manage-page";
@@ -16,10 +17,10 @@ import { confirmAction } from "@/components/ui/confirm-dialog";
 function TrustBadge({ level }: { level: string }) {
   const { text } = useTranslation();
   if (level === "verified")
-    return <span className={`${shared.badge} ${shared.badgeGreen}`}>{text("verified", "已验证")}</span>;
+    return <Badge variant="success" dot>{text("verified", "已验证")}</Badge>;
   if (level === "community")
-    return <span className={`${shared.badge} ${shared.badgeYellow}`}>{text("community", "社区")}</span>;
-  return <span className={`${shared.badge} ${shared.badgeRed}`}>{text("untrusted", "未信任")}</span>;
+    return <Badge variant="warning" dot>{text("community", "社区")}</Badge>;
+  return <Badge variant="destructive" dot>{text("untrusted", "未信任")}</Badge>;
 }
 
 export function InstalledList({ externalFilter }: { externalFilter?: string } = {}) {
@@ -95,10 +96,10 @@ export function InstalledList({ externalFilter }: { externalFilter?: string } = 
           onClick={() => setDetailDialog(p)}
           meta={
             <>
-              <span className={shared.rowCount}>v{p.version}</span>
+              <Badge variant="outline">v{p.version}</Badge>
               <TrustBadge level={p.trust} />
               {p.error && (
-                <span className={`${shared.badge} ${shared.badgeRed}`}>{text("error", "错误")}</span>
+                <Badge variant="destructive" dot>{text("error", "错误")}</Badge>
               )}
             </>
           }

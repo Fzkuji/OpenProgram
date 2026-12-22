@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from openprogram.models.listing import provider_status
@@ -12,6 +12,7 @@ from openprogram.models.usage import quota, quota_fetchers
 from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
 from openprogram.models.usage.quota import QuotaLimit
+from openprogram.runtime.permissions.authority import owner_authority
 
 ROWS = [{"id": "openrouter", "label": "OpenRouter", "enabled": True},
         {"id": "openai-codex", "label": "OpenAI Codex", "enabled": True}]
@@ -42,6 +43,13 @@ def client(tmp_path, monkeypatch):
                              model_id="gpt-6.1-sol", input_tokens=100, output_tokens=10, cache_read_tokens=900,
                              total_tokens=1010, cost_total=2.0, cost_source="model_catalog"))
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _as_owner(request: Request, call_next):
+        # the provider routes answer the host owner alone
+        request.scope.setdefault("state", {})["authority"] = owner_authority("owner/install/0123456789abcdef")
+        return await call_next(request)
+
     from openprogram.interfaces.server.routes.identity import providers as routes
     routes.register(app)
     c = TestClient(app)
@@ -187,3 +195,13 @@ def test_the_plan_a_reply_named_wins_over_the_sign_in(client, monkeypatch):
 def test_an_unknown_plan_is_null(client):
     by_id = {p["id"]: p for p in client.get("/api/providers/status").json()["providers"]}
     assert by_id["openai-codex"]["plan"] is None
+
+
+def test_the_provider_routes_refuse_a_caller_with_no_authority():
+    from openprogram.interfaces.server.routes.identity import providers as routes
+    app = FastAPI()
+    routes.register(app)
+    c = TestClient(app)
+    assert c.get("/api/providers/status").status_code == 401
+    assert c.post("/api/providers/status/refresh", json={}).status_code == 401
+    assert c.get("/api/models/enabled").status_code == 401

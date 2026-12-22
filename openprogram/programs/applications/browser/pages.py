@@ -1038,7 +1038,7 @@ def _entry_branch_name(info) -> str | None:
     return None
 
 
-def _named_branch_entries(session_store, session_id: str, nodes: Mapping[str, Any]):
+def _named_branch_entries(session_store, session_id: str):
     named = {}
     try:
         session = session_store.get_session(session_id) or {}
@@ -1049,13 +1049,6 @@ def _named_branch_entries(session_store, session_id: str, nodes: Mapping[str, An
         named.update(raw)
     if named:
         return named
-    for node_id in nodes:
-        try:
-            meta = session_store.get_branch_meta(session_id, node_id)
-        except Exception:
-            continue
-        if meta:
-            named[node_id] = meta
     try:
         for tip in session_store.list_branches(session_id):
             head = tip.get("head_msg_id")
@@ -1097,7 +1090,7 @@ class _BranchProjection:
 
     @cached_property
     def named(self):
-        return _named_branch_entries(self.session_store, self.session_id, self.nodes)
+        return _named_branch_entries(self.session_store, self.session_id)
 
     def origin(self, node_id):
         if node_id not in self.origins:

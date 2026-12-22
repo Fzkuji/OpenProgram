@@ -17,6 +17,8 @@ import type { SlashCommand } from "./slash-commands";
 import styles from "../composer.module.css";
 import { useTranslation } from "@/lib/i18n";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
+import { MENU_PANEL, itemCls } from "@/components/ui/menu/menu-styles";
+import { cn } from "@/lib/utils";
 
 /* Each built-in command has its own glyph; any other command takes its
    source's default, so a skill reads as a skill at a glance. */
@@ -94,7 +96,7 @@ export function SlashMenu({
     ? createPortal(
       <div
         role="listbox"
-        className={styles.slashMenu}
+        className={cn(MENU_PANEL, styles.slashMenu)}
         style={{ left: pos.left, bottom: pos.bottom }}
         onMouseDown={(e) => e.preventDefault()}
       >
@@ -110,7 +112,7 @@ export function SlashMenu({
                 ? (el) => el?.scrollIntoView({ block: "nearest" })
                 : undefined
             }
-            className={`${styles.slashMenuItem} ${i === activeIndex ? styles.slashMenuItemActive : ""}`}
+            className={cn(itemCls(i === activeIndex), styles.slashMenuItem, i === activeIndex && styles.slashMenuItemActive)}
             onMouseDown={(e) => {
               e.preventDefault();
               onPick(c);

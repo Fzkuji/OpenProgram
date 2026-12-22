@@ -186,6 +186,7 @@ def test_late_owner_loss_cannot_recover_a_new_attempt(tmp_path):
         execution.execution_id,
         attempt_id=attempt_a.attempt_id,
         generation=attempt_a.generation,
+        continuable=True,
     )
     attempt_b, running = attempts.lease(
         execution.execution_id,
@@ -201,6 +202,7 @@ def test_late_owner_loss_cannot_recover_a_new_attempt(tmp_path):
             execution.execution_id,
             attempt_id=attempt_a.attempt_id,
             generation=attempt_a.generation,
+            continuable=True,
         )
 
     after = store.get_execution(execution.execution_id)

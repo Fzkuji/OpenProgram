@@ -160,6 +160,7 @@ export function SessionActionsMenu({
   tip,
   compact = false,
   align = "end",
+  sessionId: forSessionId,
 }: {
   /** The trigger, passed to DropdownMenuTrigger asChild. */
   children: ReactNode;
@@ -171,9 +172,11 @@ export function SessionActionsMenu({
    *  setting rather than something done to this conversation. */
   compact?: boolean;
   align?: "start" | "center" | "end";
+  /** Target a specific session (e.g. a split PeerSessionPane) instead of the active tab. */
+  sessionId?: string | null;
 }) {
   const { t, text } = useTranslation();
-  const { sessionId, conv, saved, transcriptView, defaultView, actions, dialogs } = useSessionActions();
+  const { sessionId, conv, saved, transcriptView, defaultView, actions, dialogs } = useSessionActions(undefined, forSessionId);
   const [menuOpen, setMenuOpen] = useState(false);
 
   function onMenuKey(e: React.KeyboardEvent<HTMLDivElement>) {

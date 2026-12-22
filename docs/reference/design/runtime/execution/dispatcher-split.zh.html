@@ -15,10 +15,17 @@
 <tr><th scope="row">4</th><td><code translate="no">loop_runner.run_loop_blocking</code></td><td>Agent 循环，溢出时反应式压缩重试</td></tr>
 <tr><th scope="row">5</th><td><code translate="no">persistence.persist_assistant_message</code></td><td>助手消息</td></tr>
 <tr><th scope="row">6</th><td><code translate="no">finalize.finalize_turn</code></td><td>头指针和 token 记账、提交、回收</td></tr>
-<tr><th scope="row">7</th><td><code translate="no">_process_turn_once</code></td><td>最终结果事件和 <code translate="no">TurnResult</code></td></tr>
+<tr><th scope="row">7</th><td><code translate="no">completion.complete_turn</code></td><td>最终结果事件和 <code translate="no">TurnResult</code></td></tr>
 <tr><th scope="row">错误</th><td><code translate="no">error_path.handle_turn_error</code></td><td>把错误并入占位行或写错误节点；分类；返回错误 <code translate="no">TurnResult</code></td></tr>
 </tbody>
 </table>
+
+<p>点击停止后，输入框立即可编辑。队列等待服务端释放回合。若未收到结束事件且仍有消息等待，客户端会在短暂延迟后查询运行状态。查询本身不会重发消息。重新连接与原有超时机制继续处理无响应的情况。</p>
+<h2 id="completion">回合结束与后台工作</h2>
+<p>普通回合与恢复执行的回合共用结束流程。回复、分支头和文件快照处理完成后才释放会话。暂停的回合保留原有执行归属。停止钩子要求继续时，只发送一次本轮结果，并为后续回合保留执行权。</p>
+<p>停止后正常返回的部分回复仍会提交给记忆系统。异常中断时保存部分回复，不安排记忆写入。失败时先记录错误，再处理收件箱。</p>
+<p>回合完成后，记忆写入使用发起回合的上下文。队列最多保留 128 个待处理请求，最多同时处理四个会话。同一会话依次执行，每次处理后让其他等待中的会话先执行。</p>
+<p>队列满或进程退出后，空闲扫描可以补写。标题和话题的模型调用独立于记忆写入。项目快照保持同步，以免把后续修改归入前一回合。</p>
 
 <details>
 <summary>模块</summary>

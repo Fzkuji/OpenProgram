@@ -27,6 +27,7 @@ SLOW_ACTION_SECONDS = 2.0
 #: ``list_projects`` stays ordered: the web matches ``projects_list`` by
 #: type, so a listing begun before a ``create_project`` and answered after
 #: it would be taken as the reply to the re-list that follows the create.
+#: ``list_context_commits`` stays ordered too: its reply has no request id.
 #: ``load_session`` runs here too: the web matches ``session_loaded`` and
 #: ``session_history_page`` by request id, a turn's row frames for the
 #: conversation are parked until the read's frame is queued
@@ -54,6 +55,15 @@ CONCURRENT_ACTIONS = frozenset({
     # Cursor replay and session subscriptions never block ordered turns.
     "subscribe_sessions",
     "replay_frames",
+    "search_messages",
+    "search_session",
+    "get_session_glance",
+    "list_security_audit_events",
+    "get_security_posture",
+    "computer_use_apps",
+    "list_ssh_hosts",
+    "load_sub_agent_transcript",
+    "get_full_tool_output",
 })
 
 #: At most this many side reads in flight per connection. A client that
@@ -70,6 +80,10 @@ _PER_SESSION_LANES = frozenset({
     "turn_history_state",
     "review_scope",
     "review_file_diff",
+    "search_session",
+    "get_session_glance",
+    "load_sub_agent_transcript",
+    "get_full_tool_output",
     "set_sandbox",
     "set_permission",
 })
@@ -301,7 +315,8 @@ async def _websocket_handler(ws):
                     break
                 raise exc
             if data == "ping":
-                await ws.send_text(state.json.dumps({"type": "pong"}))
+                # Not awaited: the queue ahead of it must not hold the next frame.
+                ws.enqueue_text_threadsafe(state.json.dumps({"type": "pong"}))
             else:
                 try:
                     cmd = state.json.loads(data)
@@ -327,6 +342,8 @@ async def _websocket_handler(ws):
                     # The connection's protocol and focus are recorded before
                     # any side task runs, as they would be in order.
                     _note_history_protocol(ws, cmd)
+                    if action == "search_messages":
+                        _note_search(ws, cmd)
                     if action == "mark_session_read":
                         ws._focused_session_id = cmd.get("session_id") or None
                         new_focus = getattr(ws, "_focused_session_id", None)
@@ -546,6 +563,29 @@ def _note_history_protocol(ws, cmd: dict) -> None:
     """The web reads turns (history protocol 3); every other client gets plain rows."""
     if cmd.get("action") in ("list_sessions", "load_session") and cmd.get("history_version") == 3:
         ws._history_protocol = 3
+
+
+#: How many search fields of one connection are remembered for superseding.
+_MAX_SEARCH_SCOPES = 8
+
+
+def _note_search(ws, cmd: dict) -> None:
+    """Record a ``search_messages`` frame when it is received.
+
+    Searches of a connection run one after another. ``search_scope`` names the
+    search field a query was typed in; a newer query of the same field makes
+    the ones still waiting unnecessary. A frame without it is always run.
+    """
+    scope = cmd.get("search_scope")
+    if not isinstance(scope, str) or not scope:
+        return
+    latest = getattr(ws, "_latest_searches", None)
+    if latest is None:
+        latest = ws._latest_searches = {}
+    latest.pop(scope, None)
+    latest[scope] = cmd
+    if len(latest) > _MAX_SEARCH_SCOPES:
+        del latest[next(iter(latest))]
 
 
 def _valid_uuid_request_id(value: object) -> bool:

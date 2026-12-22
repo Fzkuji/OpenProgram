@@ -393,10 +393,20 @@ def stopped_by_a_restart(store, execution) -> bool:
     )
 
 
-def _has_open_intent(store, execution) -> bool:
+def _open_intents(store, execution) -> list:
     events = store.list_events(execution.execution_id)
     settled = {e.payload.get("request_sequence") for e in events if e.kind == _SETTLED}
-    return any(e.kind == _REQUEST and e.sequence not in settled for e in events)
+    return [e for e in events if e.kind == _REQUEST and e.sequence not in settled]
+
+
+def _has_open_intent(store, execution) -> bool:
+    return bool(_open_intents(store, execution))
+
+
+def new_turn_undecided(store, execution) -> bool:
+    """Whether a restart has still to decide if a new turn continues this interrupted one."""
+    return (execution.status is ExecutionStatus.INTERRUPTED
+            and any(e.payload.get("mode") == "new_turn" for e in _open_intents(store, execution)))
 
 
 def _end_stranded_runs(runner) -> None:

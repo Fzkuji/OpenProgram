@@ -30,27 +30,39 @@ installDom();
 globalThis.fetch = async (url) => ({
   ok: true,
   json: async () => (String(url) === "/api/commands"
-    ? { commands: [{ name: "goal", source: "builtin", source_label: "Built-in", description: "Goal",
-      argument_hint: "", user_invocable: true, hidden: false, type: "local" }] }
+    ? {
+        commands: [
+          { name: "goal", source: "builtin", source_label: "Built-in", description: "Goal",
+            argument_hint: "", user_invocable: true, hidden: false, type: "local" },
+          { name: "sandbox", source: "builtin", source_label: "Built-in", description: "Sandbox",
+            argument_hint: "", user_invocable: true, hidden: false, type: "local" },
+        ],
+      }
     : {}),
 });
 
 const { createElement, useRef } = await import("react");
-const { useSlashMenu } = await import("../../../../components/chat/composer/slash/use-slash-menu.ts");
+const { useSlashMenu, filterSlashCommands } = await import("../../../../components/chat/composer/slash/use-slash-menu.ts");
 
-async function mountMenu(boundSessionId = null) {
+async function mountMenu(boundSessionId = null, opts = {}) {
   const frames = [];
   const hook = {};
   function Probe() {
     const textareaRef = useRef(null);
     hook.current = useSlashMenu({
-      input: "", textareaRef, boundSessionId,
+      input: opts.input ?? "",
+      textareaRef,
+      boundSessionId,
+      outsideHarness: opts.outsideHarness ?? false,
       send: (frame) => { frames.push(frame); return true; },
     });
     return null;
   }
   const view = await render(createElement(Probe));
-  await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await view.act(async () => {
+    if (opts.focused) hook.current.setFocused(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
   return { hook, frames, view };
 }
 
@@ -83,4 +95,30 @@ test("/help writes the box itself, so the submit keeps that text and the menu op
   assert.equal(hook.current.runCommand("/help", submitter), "filled");
   assert.equal(hook.current.runCommand("/context", submitter), "ran", "a command that leaves the box alone still ran");
   await view.unmount();
+});
+
+test("filterSlashCommands omits /sandbox when using an external harness", () => {
+  const sample = [{ name: "/help" }, { name: "/sandbox" }, { name: "/compact" }];
+  assert.deepEqual(
+    filterSlashCommands(sample, { outsideHarness: false }).map((c) => c.name),
+    ["/help", "/sandbox", "/compact"],
+  );
+  assert.deepEqual(
+    filterSlashCommands(sample, { outsideHarness: true }).map((c) => c.name),
+    ["/help", "/compact"],
+  );
+});
+
+test("useSlashMenu hides and does not dispatch /sandbox on an external harness", async () => {
+  const submitter = { busy: false, sendChat: () => true, sendCommand: () => true };
+
+  const external = await mountMenu("B", { input: "/sand", focused: true, outsideHarness: true });
+  assert.equal(external.hook.current.matches.some((c) => c.name === "/sandbox"), false);
+  assert.equal(external.hook.current.runCommand("/sandbox", submitter), null);
+  await external.view.unmount();
+
+  const native = await mountMenu("B", { input: "/sand", focused: true, outsideHarness: false });
+  assert.equal(native.hook.current.matches.some((c) => c.name === "/sandbox"), true);
+  assert.equal(native.hook.current.runCommand("/sandbox", submitter), "ran");
+  await native.view.unmount();
 });

@@ -22,6 +22,7 @@
  */
 
 import { memo, useEffect, useRef, useState } from "react";
+import { LayoutGroup } from "framer-motion";
 import { BrowserResourceProjection } from "@/lib/browser/browser-resource-projection";
 import { usePathname } from "next/navigation";
 import { useSessionStore } from "@/lib/session-store";
@@ -29,11 +30,11 @@ import { useTranslation } from "@/lib/i18n";
 import { ContextCommitTimeline } from "./context-commit-timeline";
 import {
   sidebarNavIconClass,
-  sidebarNavItemActiveClass,
   sidebarNavItemClass,
   sidebarNavLabelClass,
   sidebarToggleClass,
 } from "../sidebar/nav-classes";
+import { ActivePill } from "@/components/ui/active-pill";
 import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
 // Animated nav icons (pqoqubbw/icons), shared with the left sidebar.
 import {
@@ -52,6 +53,7 @@ import { resourceSessionId } from "@/lib/chat/resources/session-resources";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { projectFolderHere, useMachines } from "@/lib/machines/store";
 import { activateOnKey } from "@/lib/utils";
+import { isMacPlatform } from "@/lib/shortcut-keys";
 import { useResizableRail } from "../layout/use-resizable-rail";
 import { profiled } from "@/lib/perf/profiled";
 import {
@@ -66,6 +68,13 @@ import {
 const VIEW_FILES = "files";
 const VIEW_RUNNING = "running";
 const VIEW_RESOURCES = "resources";
+
+// Mirrors the left sidebar's narrow-viewport overlay breakpoint (layout.css).
+const NARROW_QUERY = "(max-width: 900px)";
+
+function isNarrowViewport(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.(NARROW_QUERY).matches === true;
+}
 
 /** The view a stored or requested name stands for; two are former names. */
 function viewOf(stored: string): string {
@@ -98,6 +107,60 @@ export const RightSidebar = memo(function RightSidebar() {
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
   const [activityResetSignal, setActivityResetSignal] = useState(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const isMac = isMacPlatform();
+
+  // Auto-collapse when entering narrow viewport so the floating right drawer
+  // does not cover the conversation column.
+  useEffect(() => {
+    const mq = window.matchMedia?.(NARROW_QUERY);
+    if (!mq) return;
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setRightDockOpen(false);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [setRightDockOpen]);
+
+  // Dismiss floating right drawer on outside pointer press or Escape.
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!isNarrowViewport()) return;
+      const target = event.target as Node | null;
+      const el = document.getElementById("rightSidebar");
+      if (!el || !target || el.contains(target)) return;
+      if ((target as Element).closest?.("[data-radix-popper-content-wrapper], [role='menu'], [role='dialog']")) return;
+      setRightDockOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isNarrowViewport() || event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as Element | null;
+      if (target?.closest?.("[role='dialog'], [role='menu'], input, textarea, [contenteditable='true']")) return;
+      setRightDockOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, setRightDockOpen]);
+
+  // Keyboard toggle parity with left sidebar: Cmd+Alt+B (macOS) / Ctrl+Alt+B.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.shiftKey || !event.altKey) return;
+      const mod = isMac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
+      if (!mod || event.code !== "KeyB") return;
+      event.preventDefault();
+      setRightDockOpen(!openRef.current);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMac, setRightDockOpen]);
+
   const {
     style: railStyle,
     shellProps: railShellProps,
@@ -113,6 +176,7 @@ export const RightSidebar = memo(function RightSidebar() {
     direction: -1,
     storageKey: "openprogram.right-sidebar-width",
     maxWindowShare: 0.55,
+    onCollapse: () => setRightDockOpen(false),
   });
   // Animated nav icons (pqoqubbw/icons), driven from each row's / the
   // toggle button's hover.
@@ -247,6 +311,8 @@ export const RightSidebar = memo(function RightSidebar() {
           onMouseEnter={() => (open ? toggleIconRef : toggleOpenIconRef).current?.startAnimation?.()}
           onMouseLeave={() => (open ? toggleIconRef : toggleOpenIconRef).current?.stopAnimation?.()}
           aria-label={open ? text("Hide panel", "隐藏面板") : text("Show panel", "显示面板")}
+          data-tip={open ? text("Hide panel", "隐藏面板") : text("Show panel", "显示面板")}
+          data-tip-keys={isMac ? "⌥ ⌘ B" : "Ctrl Alt B"}
           type="button"
         >
           {/* Mirror of the LEFT toggle — same components flipped on X,
@@ -270,6 +336,7 @@ export const RightSidebar = memo(function RightSidebar() {
         </button>
       </div>
 
+      <LayoutGroup id="right-sidebar-nav">
       <div className="flex flex-col gap-px shrink-0 px-[8px] pt-[8px]">
         {/* Detail / Context 不进图标轨：图标轨是并列的顶层入口，而这两个
             是 DAG 节点的从属面板。选中 DAG 节点时它们自己弹出，彼此之间
@@ -277,8 +344,8 @@ export const RightSidebar = memo(function RightSidebar() {
         <div
           className={
             sidebarNavItemClass +
-            " right-nav-item rail-row" +
-            (view === VIEW_FILES ? " " + sidebarNavItemActiveClass : "")
+            " right-nav-item rail-row relative" +
+            (view === VIEW_FILES ? " right-nav-active text-nav-color-hover" : "")
           }
           data-view={VIEW_FILES}
           onClick={() => onNavClick(VIEW_FILES)}
@@ -290,6 +357,7 @@ export const RightSidebar = memo(function RightSidebar() {
           aria-label={text("Project files", "项目文件")}
           data-rail-tip={text("Files", "文件")}
         >
+          {view === VIEW_FILES ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
           <span className={sidebarNavIconClass}>
             <FolderOpenIcon ref={filesIconRef} size={20} />
           </span>
@@ -298,8 +366,8 @@ export const RightSidebar = memo(function RightSidebar() {
         <div
           className={
             sidebarNavItemClass +
-            " right-nav-item rail-row" +
-            (view === VIEW_RUNNING ? " " + sidebarNavItemActiveClass : "")
+            " right-nav-item rail-row relative" +
+            (view === VIEW_RUNNING ? " right-nav-active text-nav-color-hover" : "")
           }
           data-view={VIEW_RUNNING}
           onClick={() => onNavClick(VIEW_RUNNING)}
@@ -311,6 +379,7 @@ export const RightSidebar = memo(function RightSidebar() {
           aria-label={text("Agents and programs in this conversation", "当前会话的 Agent 和程序")}
           data-rail-tip={text("Activity", "运行记录")}
         >
+          {view === VIEW_RUNNING ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
           <span className={sidebarNavIconClass}>
             <ActivityIcon ref={runningIconRef} size={20} />
           </span>
@@ -320,7 +389,11 @@ export const RightSidebar = memo(function RightSidebar() {
         </div>
 
         <div role="button" tabIndex={0}
-          className={sidebarNavItemClass + " right-nav-item rail-row" + (view === VIEW_RESOURCES ? " " + sidebarNavItemActiveClass : "")}
+          className={
+            sidebarNavItemClass +
+            " right-nav-item rail-row relative" +
+            (view === VIEW_RESOURCES ? " right-nav-active text-nav-color-hover" : "")
+          }
           data-view={VIEW_RESOURCES}
           data-resource-drop-session={activitySessionId || undefined}
           onClick={() => onNavClick(VIEW_RESOURCES)}
@@ -329,11 +402,14 @@ export const RightSidebar = memo(function RightSidebar() {
           onMouseLeave={() => resourcesIconRef.current?.stopAnimation?.()}
           aria-label={text("Session resources", "会话资源")}
           aria-expanded={open && view === VIEW_RESOURCES}
-          aria-controls="sessionResourcesPanel">
+          aria-controls="sessionResourcesPanel"
+          data-rail-tip={text("Resources", "资源")}>
+          {view === VIEW_RESOURCES ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
           <span className={sidebarNavIconClass}><BoxIcon ref={resourcesIconRef} size={20} /></span>
           <span className={sidebarNavLabelClass}>{text("Resources", "资源")}</span>
         </div>
       </div>
+      </LayoutGroup>
 
       {/* Mounted in both states at the open width, against the card's
           right edge, which stays put; collapsed, faded out, and inert
@@ -364,7 +440,7 @@ export const RightSidebar = memo(function RightSidebar() {
           <RunningPanel key={activitySessionId || "no-session"} sessionId={activitySessionId} active={open && visible && view === VIEW_RUNNING} resetSignal={activityResetSignal} />
         </div>
         <div id="sessionResourcesPanel" className="right-view" data-view={VIEW_RESOURCES} data-resource-drop-session={open && view === VIEW_RESOURCES ? activitySessionId || undefined : undefined}>
-          {view === VIEW_RESOURCES && <SessionResourcesPanel sessionId={activitySessionId} active={open && visible} />}
+          <SessionResourcesPanel sessionId={activitySessionId} active={open && visible && view === VIEW_RESOURCES} />
         </div>
         {/* Detail view: ui.js showDetail() writes innerHTML into
             #detailBody and textContent into #detailTitle. The template

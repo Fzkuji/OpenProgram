@@ -19,7 +19,7 @@ const badgeVariants = cva(
         secondary:
           "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
         destructive:
-          "bg-destructive/10 text-destructive dark:bg-destructive/20 [a]:hover:bg-destructive/20",
+          "bg-destructive/10 text-destructive dark:bg-destructive/15 [a]:hover:bg-destructive/20",
         outline:
           "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
         ghost:
@@ -30,6 +30,7 @@ const badgeVariants = cva(
         warning:
           "bg-[color-mix(in_srgb,var(--warning-soft)_16%,transparent)] text-(--warning-soft)",
         accent: "bg-primary/15 text-primary",
+        muted: "bg-muted text-muted-foreground",
       },
     },
     defaultVariants: {
@@ -38,6 +39,15 @@ const badgeVariants = cva(
   }
 )
 
+export type BadgeVariant = NonNullable<VariantProps<typeof badgeVariants>["variant"]>
+
+export type BadgeProps = React.ComponentProps<"span"> &
+  VariantProps<typeof badgeVariants> & {
+    asChild?: boolean
+    /** A leading dot in the badge's colour: the badge is a status. */
+    dot?: boolean
+  }
+
 function Badge({
   className,
   variant = "default",
@@ -45,12 +55,7 @@ function Badge({
   dot = false,
   children,
   ...props
-}: React.ComponentProps<"span"> &
-  VariantProps<typeof badgeVariants> & {
-    asChild?: boolean
-    /** A leading dot in the badge's colour: the badge is a status. */
-    dot?: boolean
-  }) {
+}: BadgeProps) {
   const Comp = asChild ? Slot.Root : "span"
 
   return (

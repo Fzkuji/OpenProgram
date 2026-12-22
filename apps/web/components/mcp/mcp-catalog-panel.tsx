@@ -3,10 +3,12 @@
  */
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SimpleSelect } from "@/components/ui/select";
 import { useTranslation } from "@/lib/i18n";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { Button } from "@/components/ui/button";
@@ -27,12 +29,15 @@ export interface CatalogServer {
 }
 
 interface CatalogData {
-  name: string;
+  catalog_name?: string;
+  name?: string;
   description?: string;
   servers: CatalogServer[];
   skipped: number;
   sourceUrl: string;
 }
+
+type SortKey = "default" | "name";
 
 export function CatalogPanel({
   existingNames, query = "", onInstalled,
@@ -47,6 +52,7 @@ export function CatalogPanel({
   const [installing, setInstalling] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CatalogData | null>(null);
+  const [sort, setSort] = useState<SortKey>("default");
   const catalogAbort = useRef<AbortController | null>(null);
   // Curated suggestions surfaced above the URL input — one-click to
   // pull in a known catalog or install a single quick-install entry.
@@ -55,13 +61,29 @@ export function CatalogPanel({
   >([]);
   const [quickInstall, setQuickInstall] = useState<CatalogServer[]>([]);
   const needle = query.trim().toLowerCase();
-  const matches = (server: CatalogServer) => {
-    if (!needle) return true;
-    return [server.name, server.description, server.type, ...(server.tags || [])]
-      .some((value) => (value || "").toLowerCase().includes(needle));
-  };
-  const shownQuickInstall = quickInstall.filter(matches);
-  const shownCatalogServers = (catalog?.servers || []).filter(matches);
+  const sortList = (list: CatalogServer[]) => (
+    sort === "name" ? [...list].sort((a, b) => a.name.localeCompare(b.name)) : list
+  );
+  const shownQuickInstall = useMemo(() => {
+    const filtered = !needle
+      ? quickInstall
+      : quickInstall.filter((server) =>
+          [server.name, server.description, server.type, ...(server.tags || [])]
+            .some((value) => (value || "").toLowerCase().includes(needle)));
+    return sortList(filtered);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickInstall, needle, sort]);
+  const shownCatalogServers = useMemo(() => {
+    const list = catalog?.servers || [];
+    const filtered = !needle
+      ? list
+      : list.filter((server) =>
+          [server.name, server.description, server.type, ...(server.tags || [])]
+            .some((value) => (value || "").toLowerCase().includes(needle)));
+    return sortList(filtered);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalog, needle, sort]);
+  const catalogTitle = catalog ? (catalog.catalog_name || catalog.name || catalog.sourceUrl) : "";
 
   useEffect(() => {
     const ac = new AbortController();
@@ -137,35 +159,126 @@ export function CatalogPanel({
     }
   }
 
+  const sortControl = (
+    <SimpleSelect
+      className="w-fit shrink-0"
+      aria-label={text("Sort", "排序")}
+      value={sort}
+      onValueChange={setSort}
+      options={[
+        { value: "default" as SortKey, label: text("Sort: Default", "排序：默认") },
+        { value: "name" as SortKey, label: text("Name", "名称") },
+      ]}
+    />
+  );
+
   return (
     <div className="flex w-full flex-col gap-4">
       <div>
-        <h2 className="text-fs-base font-semibold text-text-bright">
+        <h2 className="text-fs-sm font-semibold text-text-bright">
           {text("Discover MCP servers", "发现 MCP 服务器")}
         </h2>
         <p className="mt-1 text-fs-2xs text-text-secondary">
           {text("Install a curated server or load a compatible catalog URL.", "安装精选服务器，或载入兼容的目录 URL。")}
         </p>
       </div>
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-4">
           {suggested.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <Label>{text("Suggested catalogs", "推荐目录")}</Label>
+            <section className="flex flex-col gap-1.5">
+              <h3 className="text-fs-sm font-semibold text-text-bright">{text("Suggested catalogs", "推荐目录")}</h3>
               <div className="flex flex-wrap gap-1.5">
                 {suggested.map((s) => (
-                  <Button key={s.url} variant="elevated" onClick={() => { void fetchCatalog(s.url); }}
+                  <Button
+                    key={s.url}
+                    variant="elevated"
+                    aria-pressed={catalog?.sourceUrl === s.url}
+                    onClick={() => { void fetchCatalog(s.url); }}
                     disabled={catalogLoading || installing !== null}
                   >
                     {s.label}
                   </Button>
                 ))}
               </div>
+            </section>
+          )}
+
+          {err && (
+            <div className="rounded-md border border-accent-red p-2 text-fs-2xs text-accent-red">
+              {err}
             </div>
           )}
 
-          {shownQuickInstall.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <Label>{text("Quick install", "快速安装")}</Label>
+          {catalog && (
+            <section className="flex flex-col gap-2" data-testid="mcp-loaded-catalog">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <h3 className="break-words text-fs-sm font-semibold text-text-bright [overflow-wrap:anywhere]">
+                    {text(
+                      `${catalogTitle} - ${catalog.servers.length} installable`,
+                      `${catalogTitle} - ${catalog.servers.length} 个可安装`,
+                    )}
+                    {catalog.skipped > 0 && text(
+                      `, ${catalog.skipped} skipped (invalid)`,
+                      `，跳过 ${catalog.skipped} 个无效项`,
+                    )}
+                  </h3>
+                  {catalog.description && (
+                    <p className="mt-0.5 text-fs-2xs text-text-secondary">{catalog.description}</p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {catalog.servers.length > 1 && sortControl}
+                  <Button
+                    variant="elevated"
+                    size="default"
+                    onClick={() => setCatalog(null)}
+                    disabled={catalogLoading || installing !== null}
+                  >
+                    {text("Clear", "收起")}
+                  </Button>
+                </div>
+              </div>
+              <div className={shared.catalogGrid}>
+                {shownCatalogServers.map((s) => {
+                  const installed = existingNames.has(s.name);
+                  return (
+                    <ManageCatalogCard
+                      key={s.name}
+                      title={s.name}
+                      subtitle={`${s.type}${s.auth?.kind && s.auth.kind !== "none" ? ` · ${s.auth.kind}` : ""}`}
+                      description={s.description}
+                      status={installed ? <Badge variant="success">{text("installed", "已安装")}</Badge> : undefined}
+                      meta={<span className="truncate">{s.type === "local" ? (s.command || []).join(" ") : s.url}</span>}
+                      actions={<Button
+                        variant={installed ? "elevated" : "default"}
+                        size="xs"
+                        onClick={() => void install(s, catalog.sourceUrl)}
+                        disabled={installed || catalogLoading || installing !== null}
+                      >
+                        {installed
+                          ? text("Installed", "已安装")
+                          : installing === s.name
+                            ? text("Installing...", "安装中...")
+                            : text("Install", "安装")}
+                      </Button>}
+                    />
+                  );
+                })}
+                {shownCatalogServers.length === 0 && (
+                  <div className="col-span-full py-7 text-center text-fs-2xs text-text-secondary">
+                    {text("No matching servers.", "没有匹配的服务器。")}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {!catalog && shownQuickInstall.length > 0 && (
+            <section className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-fs-sm font-semibold text-text-bright">{text("Quick install", "快速安装")}</h3>
+                {quickInstall.length > 1 && sortControl}
+              </div>
               <div className={shared.catalogGrid}>
                 {shownQuickInstall.map((s) => {
                   const installed = existingNames.has(s.name);
@@ -175,7 +288,7 @@ export function CatalogPanel({
                       title={s.name}
                       subtitle={`${s.type}${s.auth?.kind && s.auth.kind !== "none" ? ` · ${s.auth.kind}` : ""}`}
                       description={s.description}
-                      status={installed ? <span className={`${shared.badge} ${shared.badgeGreen}`}>{text("installed", "已安装")}</span> : undefined}
+                      status={installed ? <Badge variant="success">{text("installed", "已安装")}</Badge> : undefined}
                       meta={(s.tags || []).slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}
                       actions={<Button
                         variant={installed ? "elevated" : "default"}
@@ -189,12 +302,12 @@ export function CatalogPanel({
                   );
                 })}
               </div>
-            </div>
+            </section>
           )}
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="cat-url">{text("Custom catalog URL", "自定义目录 URL")}</Label>
-            <div className="flex min-w-0 gap-2">
+          <section className="flex flex-col gap-1.5">
+            <Label htmlFor="cat-url" className="text-fs-sm font-semibold text-text-bright">{text("Custom catalog URL", "自定义目录 URL")}</Label>
+            <div className="flex max-w-[560px] min-w-0 gap-2">
               <Input
                 id="cat-url"
                 value={url}
@@ -214,61 +327,7 @@ export function CatalogPanel({
               <code>servers</code>
               {text(" array; each entry matches the local mcp_servers.json schema.", " 数组的 JSON 对象；每一项都匹配本地 mcp_servers.json schema。")}
             </div>
-          </div>
-
-          {err && (
-            <div className="rounded-md border p-2 text-fs-2xs"
-                 style={{ borderColor: "var(--accent-red)", color: "var(--accent-red)" }}>
-              {err}
-            </div>
-          )}
-
-          {catalog && (
-            <div className="flex flex-col gap-2">
-              <div className="text-fs-2xs text-text-muted">
-                {text(
-                  `${catalog.name} - ${catalog.servers.length} installable`,
-                  `${catalog.name} - ${catalog.servers.length} 个可安装`,
-                )}
-                {catalog.skipped > 0 && text(
-                  `, ${catalog.skipped} skipped (invalid)`,
-                  `，跳过 ${catalog.skipped} 个无效项`,
-                )}
-              </div>
-              <div className={shared.catalogGrid}>
-                {shownCatalogServers.map((s) => {
-                  const installed = existingNames.has(s.name);
-                  return (
-                    <ManageCatalogCard
-                      key={s.name}
-                      title={s.name}
-                      subtitle={`${s.type}${s.auth?.kind && s.auth.kind !== "none" ? ` · ${s.auth.kind}` : ""}`}
-                      description={s.description}
-                      status={installed ? <span className={`${shared.badge} ${shared.badgeGreen}`}>{text("installed", "已安装")}</span> : undefined}
-                      meta={<span className="truncate">{s.type === "local" ? (s.command || []).join(" ") : s.url}</span>}
-                      actions={<Button
-                        variant={installed ? "elevated" : "default"}
-                        size="xs"
-                        onClick={() => void install(s, catalog.sourceUrl)}
-                        disabled={installed || catalogLoading || installing !== null}
-                      >
-                        {installed
-                          ? text("Installed", "已安装")
-                          : installing === s.name
-                            ? text("Installing...", "安装中...")
-                            : text("Install", "安装")}
-                      </Button>}
-                    />
-                  );
-                })}
-                {shownCatalogServers.length === 0 && (
-                  <div className="py-7 text-center text-fs-2xs text-text-secondary">
-                    {text("No matching servers.", "没有匹配的服务器。")}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+          </section>
       </div>
     </div>
   );

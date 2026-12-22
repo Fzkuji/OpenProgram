@@ -12,9 +12,9 @@
  * rows of chips (controls-cluster.tsx).
  */
 
-import { createContext, memo, useContext, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState } from "react";
 import type { SmartSelect } from "framework7/types";
-import { ChevronDown, Paperclip } from "lucide-react";
+import { ChevronDown, Paperclip, ShieldAlert } from "lucide-react";
 import {
   Block,
   BlockTitle,
@@ -65,6 +65,9 @@ type Props = Pick<ControlsClusterProps,
   /** False while a saved chat is still being read: its settings are not
    *  known yet, so the chips show nothing rather than a new chat's. */
   settled: boolean;
+  /** Reports whether Full access (bypass) mode is active so the outer
+   *  `[data-phone-layout]` wrapper can reserve trailing space via attribute. */
+  onDangerChange?: (danger: boolean) => void;
 };
 
 export const PhoneComposerBar = memo(function PhoneComposerBar(props: Props) {
@@ -72,6 +75,11 @@ export const PhoneComposerBar = memo(function PhoneComposerBar(props: Props) {
   const [open, setOpen] = useState(false);
   const model = useChatModel(props.chatAgent.provider, props.chatAgent.model, open);
   const permission = usePermissionMode();
+  const danger = permission.mode === "bypass";
+  useEffect(() => {
+    props.onDangerChange?.(danger);
+    return () => { props.onDangerChange?.(false); };
+  }, [danger, props.onDangerChange]);
   const permissionLabel = permission.options.find((o) => o.value === permission.mode)?.label ?? permission.mode;
   const showEffort = !!props.chatModel && !props.noEnabledModels && props.thinkingOptions.length > 0;
   const modelText = [
@@ -91,6 +99,7 @@ export const PhoneComposerBar = memo(function PhoneComposerBar(props: Props) {
         round
         small
         className="phone-composer-settings"
+        data-danger={danger ? "" : undefined}
         disabled={!!props.chatAgent.locked}
         aria-label={text(`Settings: ${summary}`, `设置：${summary}`)}
         onClick={() => setOpen(true)}
@@ -99,8 +108,16 @@ export const PhoneComposerBar = memo(function PhoneComposerBar(props: Props) {
         <span className="phone-composer-settings-text">{modelText}</span>
         {/* The permission as its shield alone: the popup names it. Full
             access shows in red, as a warning. */}
-        <span className="phone-composer-permission" data-mode={permission.mode} data-not-f7>
-          <SolarIcon name="shield-check" size={16} aria-hidden="true" />
+        <span
+          className={`phone-composer-permission${permission.mode === "bypass" ? " phone-composer-danger" : ""}`}
+          data-mode={permission.mode}
+          data-not-f7
+        >
+          {permission.mode === "bypass" ? (
+            <ShieldAlert size={16} aria-hidden="true" />
+          ) : (
+            <SolarIcon name="shield-check" size={16} aria-hidden="true" />
+          )}
         </span>
         <ChevronDown size={14} aria-hidden="true" />
       </Button>

@@ -45,6 +45,9 @@
 }
 .phone-app-engine { display: none; }
 .phone-app-fill { flex: 1; }
+.phone-app-fill-loading {
+  padding: calc(var(--f7-navbar-height) + var(--f7-safe-area-top) + 16px) var(--phone-gutter) 16px;
+}
 
 /* The app's own areas inside a page with no page content of
    Framework7's: under the bar, which they scroll under. */
@@ -100,8 +103,8 @@
 /* The actions under the card: the icon over its name. */
 /* Framework7's large button sets its own height and type size after this
    sheet loads: the app's root comes first to outrank it. */
-.phone-app .button.phone-details-tile { flex-direction: column; gap: 2px; height: 58px; font-size: 12px; }
-.phone-app .phone-details-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-app .button.phone-details-tile { flex-direction: column; gap: 4px; height: 58px; padding: 8px 4px; font-size: 12px; line-height: 1.25; }
+.phone-app .phone-details-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
 
 /* The computer: a laptop with its connection as a dot (green when
    connected), which opens the computers' popover. */
@@ -470,6 +473,16 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
     color-mix(in srgb, var(--phone-edge-color) 0%, transparent) 100%);
 }
 
+.ios .phone-app .navbar-inner:not(:has(.right)) .title {
+  position: absolute;
+  left: 50% !important;
+  right: auto !important;
+  transform: translateX(-50%);
+  max-width: calc(100% - 176px);
+  margin: 0;
+  text-align: center;
+}
+
 /* A chat's name sits on the same glass as the bar's buttons, as Telegram's
    chat header: Back, the name's capsule and Details make one row. */
 .ios .phone-app .phone-conversation .navbar .title {
@@ -730,6 +743,9 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   -webkit-backdrop-filter: var(--phone-glass-filter);
   backdrop-filter: var(--phone-glass-filter);
 }
+.phone-app .phone-conversation [data-phone-layout][data-phone-danger] [data-composer-text-row] {
+  padding-right: 68px !important;
+}
 .phone-app .phone-conversation [data-phone-layout] [data-composer-text] { font-size: 17px; }
 .phone-app .phone-conversation .phone-composer-bar { display: contents; }
 .phone-app .phone-conversation .phone-composer-plus,
@@ -773,7 +789,12 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   justify-content: center;
   background: none !important;
 }
-.phone-app .phone-conversation .phone-composer-settings > :not(.phone-composer-mark) { display: none; }
+.phone-app .phone-conversation .phone-composer-settings[data-danger] {
+  width: auto;
+  gap: 4px;
+  padding-inline: 4px !important;
+}
+.phone-app .phone-conversation .phone-composer-settings > :not(.phone-composer-mark):not(.phone-composer-danger):not(.phone-composer-permission[data-mode="bypass"]) { display: none; }
 .phone-app .phone-conversation .phone-composer-settings .phone-composer-mark img { width: 20px; height: 20px; }
 
 /* --- Telegram's Settings ------------------------------------------------ */

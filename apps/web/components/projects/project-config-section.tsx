@@ -56,12 +56,12 @@ export function ProjectConfigSection({ projectId }: { projectId: string }) {
       // 无 "Not set"——没设就是全局/产品默认档（产品默认 Auto）。
       fallback: defaultMode || "auto",
       opts: [
-        { v: "auto", label: "Auto" },
-        { v: "bypass", label: "Bypass permissions" },
-        { v: "ask", label: "Manual" },
-        { v: "plan", label: "Plan" },
+        { v: "auto", label: text("Auto", "自动") },
+        { v: "bypass", label: text("Bypass permissions", "跳过权限确认") },
+        { v: "ask", label: text("Manual", "手动确认") },
+        { v: "plan", label: text("Plan", "仅规划") },
         ...(cfg.permission_mode === "acceptEdits"
-          ? [{ v: "acceptEdits", label: "Accept edits" }]
+          ? [{ v: "acceptEdits", label: text("Accept edits", "自动接受编辑") }]
           : []),
       ],
     },
@@ -70,13 +70,13 @@ export function ProjectConfigSection({ projectId }: { projectId: string }) {
       label: text("Default thinking", "默认思考力度"),
       fallback: "high",   // 默认 high；运行时若当前模型不支持会自动降级到它支持的档
       opts: [
-        { v: "off", label: "off" },
-        { v: "minimal", label: "minimal" },
-        { v: "low", label: "low" },
-        { v: "medium", label: "medium" },
-        { v: "high", label: "high" },
-        { v: "xhigh", label: "xhigh" },
-        { v: "max", label: "max" },
+        { v: "off", label: text("Off", "关闭") },
+        { v: "minimal", label: text("Minimal", "极低") },
+        { v: "low", label: text("Low", "低") },
+        { v: "medium", label: text("Medium", "中") },
+        { v: "high", label: text("High", "高") },
+        { v: "xhigh", label: text("Extra high", "极高") },
+        { v: "max", label: text("Max", "最大") },
       ],
     },
   ];

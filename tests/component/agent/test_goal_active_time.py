@@ -32,7 +32,7 @@ def test_owner_loss_keeps_observed_work_and_excludes_offline_time(runtime, monke
     goal["usage"]["active_elapsed_s"] = 7.0
     goals.save_goal("goal-chat", goal)
     clock[0] += 3600
-    control.recover_owner_loss(admission.execution_id)
+    control.recover_owner_loss(admission.execution_id, continuable=True)
     chat.after_terminal(store, store.get_execution(admission.execution_id))
     recovered = goals.load_goal("goal-chat")
     assert recovered["usage"]["active_elapsed_s"] == pytest.approx(7)

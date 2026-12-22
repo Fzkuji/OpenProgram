@@ -74,9 +74,13 @@ export function ConfirmDialog({
           <AlertDialogTitle>{title}</AlertDialogTitle>
           {description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
         </AlertDialogHeader>
+        {/* Desktop (sm:flex-row): [Alternate] (sm:mr-auto) --- [Cancel] [Confirm].
+            Mobile (flex-col-reverse): Confirm (top), Alternate (middle),
+            Cancel (bottom via AlertDialogCancel's order-first sm:order-none). */}
         <AlertDialogFooter>
           {alternateLabel && onAlternate ? (
             <AlertDialogAction
+              data-confirm-action="alternate"
               variant="elevated"
               className="sm:mr-auto"
               onClick={() => {
@@ -89,6 +93,7 @@ export function ConfirmDialog({
           ) : null}
           <AlertDialogCancel>{cancelLabel ?? text("Cancel", "取消")}</AlertDialogCancel>
           <AlertDialogAction
+            data-confirm-action="confirm"
             variant={destructive ? "destructive" : "default"}
             onClick={() => {
               confirmed.current = true

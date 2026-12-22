@@ -24,9 +24,18 @@
  */
 
 import { Fragment, useMemo, useRef, useState } from "react";
-import * as DM from "@radix-ui/react-dropdown-menu";
 import { ChevronRight } from "lucide-react";
 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { CHECK_SLOT_PAD, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
@@ -48,14 +57,9 @@ import { MenuCheck } from "@/components/ui/menu/menu-check";
 
 // Panel chrome = the canonical MENU_PANEL (the exact same frame as the
 // topbar dropdowns and the Recents ⋮ context menu — one shared style so
-// every menu in the app reads identically), plus this menu's open/close
-// animation. The popover layer keeps it above the sidebar.
-const surface =
-  MENU_PANEL +
-  " z-(--z-popover) text-text-primary" +
-  " data-[state=open]:animate-in data-[state=closed]:animate-out" +
-  " data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" +
-  " data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95";
+// every menu in the app reads identically). Portal/layer/motion come from
+// the shared `@/components/ui/dropdown-menu` wrapper.
+const surface = MENU_PANEL + " text-text-primary";
 
 // A cascading row (SubTrigger / flyout Item) on the shared `itemCls`
 // (32px tall · 13px) so these match the context-menu + topbar rows.
@@ -102,8 +106,8 @@ export function RecentsFilter({
     view.show !== DEFAULT_RECENTS_VIEW.show;
 
   return (
-    <DM.Root open={open} onOpenChange={setOpen}>
-      <DM.Trigger asChild>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
         <button
           type="button"
           aria-label={t("sidebar.filter")}
@@ -122,131 +126,129 @@ export function RecentsFilter({
               : " text-text-muted")
           }
         >
-          <GalleryVerticalEndIcon ref={iconRef} size={18} aria-hidden="true" />
+          <GalleryVerticalEndIcon ref={iconRef} size={16} aria-hidden="true" />
         </button>
-      </DM.Trigger>
+      </DropdownMenuTrigger>
 
-      <DM.Portal>
-        <DM.Content
-          align="end"
-          sideOffset={6}
-          className={surface + " min-w-[176px]"}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Row<RecentsShow>
-            label={text("Show", "显示")}
-            value={view.show}
-            options={[
-              ["all", t("sidebar.filter_all")],
-              ["running", t("sidebar.running")],
-              ["attention", text("Needs you", "需要处理")],
-              ["unread", t("sidebar.unread")],
-            ]}
-            onPick={(show) => setRecentsView({ show })}
-          />
-          {view.groupBy !== "project" && <Row<RecentsStatus>
-            label={t("sidebar.status")}
-            value={view.status}
-            options={[
-              ["active", t("sidebar.status_active")],
-              ["archived", t("sidebar.status_archived")],
-              ["all", t("sidebar.status_all")],
-            ]}
-            counts={{ archived: archivedCount }}
-            onPick={(status) => setRecentsView({ status })}
-          />}
-          <Row<string>
-            label={t("sidebar.project")}
-            value={view.project}
-            options={projectOptions}
-            onPick={(project) => setRecentsView({ project })}
-          />
-          <Row<RecentsSource>
-            label={text("Source", "来源")}
-            value={view.source}
-            options={[
-              ["all", t("sidebar.filter_all")],
-              ["openprogram", "OpenProgram"],
-              ["external", text("External agents", "外部 Agent")],
-              ["channel", text("Channels", "消息渠道")],
-            ]}
-            onPick={(source) => setRecentsView({ source })}
-          />
-          <Row<RecentsActivity>
-            label={t("sidebar.last_activity")}
-            value={view.lastActivity}
-            options={[
-              ["all", t("sidebar.activity_all")],
-              ["1d", t("sidebar.activity_1d")],
-              ["7d", t("sidebar.activity_7d")],
-              ["30d", t("sidebar.activity_30d")],
-            ]}
-            onPick={(lastActivity) => setRecentsView({ lastActivity })}
-          />
+      <DropdownMenuContent
+        align="end"
+        sideOffset={6}
+        className={surface + " min-w-[176px]"}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Row<RecentsShow>
+          label={text("Show", "显示")}
+          value={view.show}
+          options={[
+            ["all", t("sidebar.filter_all")],
+            ["running", t("sidebar.running")],
+            ["attention", text("Needs you", "需要处理")],
+            ["unread", t("sidebar.unread")],
+          ]}
+          onPick={(show) => setRecentsView({ show })}
+        />
+        {view.groupBy !== "project" && <Row<RecentsStatus>
+          label={t("sidebar.status")}
+          value={view.status}
+          options={[
+            ["active", t("sidebar.status_active")],
+            ["archived", t("sidebar.status_archived")],
+            ["all", t("sidebar.status_all")],
+          ]}
+          counts={{ archived: archivedCount }}
+          onPick={(status) => setRecentsView({ status })}
+        />}
+        <Row<string>
+          label={t("sidebar.project")}
+          value={view.project}
+          options={projectOptions}
+          onPick={(project) => setRecentsView({ project })}
+        />
+        <Row<RecentsSource>
+          label={text("Source", "来源")}
+          value={view.source}
+          options={[
+            ["all", t("sidebar.filter_all")],
+            ["openprogram", "OpenProgram"],
+            ["external", text("External agents", "外部 Agent")],
+            ["channel", text("Channels", "消息渠道")],
+          ]}
+          onPick={(source) => setRecentsView({ source })}
+        />
+        <Row<RecentsActivity>
+          label={t("sidebar.last_activity")}
+          value={view.lastActivity}
+          options={[
+            ["all", t("sidebar.activity_all")],
+            ["1d", t("sidebar.activity_1d")],
+            ["7d", t("sidebar.activity_7d")],
+            ["30d", t("sidebar.activity_30d")],
+          ]}
+          onPick={(lastActivity) => setRecentsView({ lastActivity })}
+        />
 
-          <DM.Separator className={MENU_SEPARATOR} />
+        <DropdownMenuSeparator className={MENU_SEPARATOR} />
 
-          <Row<RecentsGroupBy>
-            label={t("sidebar.group_by")}
-            value={view.groupBy}
-            options={[
-              ["none", t("sidebar.group_date")],
-              ["project", t("sidebar.group_project")],
-              ["state", t("sidebar.group_state")],
-              ["flat", t("sidebar.group_none")],
-            ]}
-            // "None" (flat) sits last, set off by a divider — like Claude.
-            separateLast
-            onPick={(groupBy) => setRecentsView({ groupBy })}
-          />
-          <Row<RecentsSort>
-            label={text("Chat order", "聊天排序")}
-            value={view.sort}
-            options={[
-              ["title", t("sidebar.sort_title")],
-              ["created", t("sidebar.sort_created")],
-              ["recency", t("sidebar.sort_recency")],
-            ]}
-            onPick={(sort) => setRecentsView({ sort, sortDirection: sort === "title" ? "asc" : view.sortDirection })}
-          />
-          <Row<"asc" | "desc">
-            label={text("Chat direction", "聊天排序方向")}
-            value={view.sortDirection}
-            options={[["desc", text("Newest first / Z–A", "新到旧 / Z–A")], ["asc", text("Oldest first / A–Z", "旧到新 / A–Z")]]}
-            onPick={(sortDirection) => setRecentsView({ sortDirection })}
-          />
-          {view.groupBy === "project" ? <Row
-            label={text("Project order", "项目排序")}
-            value={view.projectSort}
-            options={[["recency", text("Recent activity first", "最近活动优先")], ["oldest", text("Oldest activity first", "最早活动优先")], ["name", text("Name", "名称")], ["manual", text("Manual", "手动")]]}
-            onPick={(projectSort) => setRecentsView({ projectSort })}
-          /> : null}
-          {view.groupBy === "project" && (onCollapseAllProjects || onExpandRecentProjects) ? (
-            <>
-              <DM.Separator className={MENU_SEPARATOR} />
-              {onExpandRecentProjects ? (
-                <DM.Item onSelect={onExpandRecentProjects} className={rowCls}>
-                  <span className="flex-1 text-left">{text("Expand recent projects", "仅展开近期活跃项目")}</span>
-                </DM.Item>
-              ) : null}
-              {onCollapseAllProjects ? (
-                <DM.Item onSelect={onCollapseAllProjects} className={rowCls}>
-                  <span className="flex-1 text-left">{text("Collapse all projects", "折叠全部项目")}</span>
-                </DM.Item>
-              ) : null}
-            </>
-          ) : null}
-          {onArchiveOldChats ? (
-            <>
-              <DM.Separator className={MENU_SEPARATOR} />
-              <DM.Item onSelect={onArchiveOldChats} className={rowCls}>
-                <span className="flex-1 text-left">{text("Archive old chats…", "归档旧会话…")}</span>
-              </DM.Item>
-            </>
-          ) : null}
-        </DM.Content>
-      </DM.Portal>
-    </DM.Root>
+        <Row<RecentsGroupBy>
+          label={t("sidebar.group_by")}
+          value={view.groupBy}
+          options={[
+            ["none", t("sidebar.group_date")],
+            ["project", t("sidebar.group_project")],
+            ["state", t("sidebar.group_state")],
+            ["flat", t("sidebar.group_none")],
+          ]}
+          // "None" (flat) sits last, set off by a divider — like Claude.
+          separateLast
+          onPick={(groupBy) => setRecentsView({ groupBy })}
+        />
+        <Row<RecentsSort>
+          label={text("Chat order", "聊天排序")}
+          value={view.sort}
+          options={[
+            ["title", t("sidebar.sort_title")],
+            ["created", t("sidebar.sort_created")],
+            ["recency", t("sidebar.sort_recency")],
+          ]}
+          onPick={(sort) => setRecentsView({ sort, sortDirection: sort === "title" ? "asc" : view.sortDirection })}
+        />
+        <Row<"asc" | "desc">
+          label={text("Chat direction", "聊天排序方向")}
+          value={view.sortDirection}
+          options={[["desc", text("Newest first / Z–A", "新到旧 / Z–A")], ["asc", text("Oldest first / A–Z", "旧到新 / A–Z")]]}
+          onPick={(sortDirection) => setRecentsView({ sortDirection })}
+        />
+        {view.groupBy === "project" ? <Row
+          label={text("Project order", "项目排序")}
+          value={view.projectSort}
+          options={[["recency", text("Recent activity first", "最近活动优先")], ["oldest", text("Oldest activity first", "最早活动优先")], ["name", text("Name", "名称")], ["manual", text("Manual", "手动")]]}
+          onPick={(projectSort) => setRecentsView({ projectSort })}
+        /> : null}
+        {view.groupBy === "project" && (onCollapseAllProjects || onExpandRecentProjects) ? (
+          <>
+            <DropdownMenuSeparator className={MENU_SEPARATOR} />
+            {onExpandRecentProjects ? (
+              <DropdownMenuItem onSelect={onExpandRecentProjects} className={rowCls}>
+                <span className="flex-1 text-left">{text("Expand recent projects", "仅展开近期活跃项目")}</span>
+              </DropdownMenuItem>
+            ) : null}
+            {onCollapseAllProjects ? (
+              <DropdownMenuItem onSelect={onCollapseAllProjects} className={rowCls}>
+                <span className="flex-1 text-left">{text("Collapse all projects", "折叠全部项目")}</span>
+              </DropdownMenuItem>
+            ) : null}
+          </>
+        ) : null}
+        {onArchiveOldChats ? (
+          <>
+            <DropdownMenuSeparator className={MENU_SEPARATOR} />
+            <DropdownMenuItem onSelect={onArchiveOldChats} className={rowCls}>
+              <span className="flex-1 text-left">{text("Archive old chats…", "归档旧会话…")}</span>
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -274,40 +276,38 @@ function Row<T extends string>({
 }) {
   const current = options.find(([v]) => v === value)?.[1] ?? "";
   return (
-    <DM.Sub>
-      <DM.SubTrigger className={rowCls}>
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className={rowCls}>
         <span className="flex-1 text-left">{label}</span>
         <span className="text-text-muted">{current}</span>
         <ChevronRight size={14} className="shrink-0 text-text-muted" />
-      </DM.SubTrigger>
-      <DM.Portal>
-        <DM.SubContent className={surface + " min-w-[160px]"} sideOffset={8} alignOffset={-4}>
-          {options.map(([val, optLabel], i) => {
-            const selected = val === value;
-            const divider = separateLast && i === options.length - 1;
-            return (
-              <Fragment key={val}>
-                {divider ? (
-                  <DM.Separator className={MENU_SEPARATOR} />
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className={surface + " min-w-[160px]"} sideOffset={8} alignOffset={-4}>
+        {options.map(([val, optLabel], i) => {
+          const selected = val === value;
+          const divider = separateLast && i === options.length - 1;
+          return (
+            <Fragment key={val}>
+              {divider ? (
+                <DropdownMenuSeparator className={MENU_SEPARATOR} />
+              ) : null}
+              <DropdownMenuItem onSelect={() => onPick(val)} className={rowCls}>
+                <span className="flex-1 text-left">{optLabel}</span>
+                {counts?.[val] ? (
+                  <span className="shrink-0 text-text-muted">
+                    {counts[val]}
+                  </span>
                 ) : null}
-                <DM.Item onSelect={() => onPick(val)} className={rowCls}>
-                  <span className="flex-1 text-left">{optLabel}</span>
-                  {counts?.[val] ? (
-                    <span className="shrink-0 text-text-muted">
-                      {counts[val]}
-                    </span>
-                  ) : null}
-                  {selected ? (
-                    <MenuCheck />
-                  ) : (
-                    <span className={CHECK_SLOT_PAD} />
-                  )}
-                </DM.Item>
-              </Fragment>
-            );
-          })}
-        </DM.SubContent>
-      </DM.Portal>
-    </DM.Sub>
+                {selected ? (
+                  <MenuCheck />
+                ) : (
+                  <span className={CHECK_SLOT_PAD} />
+                )}
+              </DropdownMenuItem>
+            </Fragment>
+          );
+        })}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }

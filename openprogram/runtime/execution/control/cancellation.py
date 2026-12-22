@@ -110,6 +110,7 @@ class CancellationOperations:
                 execution_id,
                 attempt_id=attempt_id,
                 generation=generation,
+                continuable=False,
             )
         except Exception:
             _log.exception("cancel escalation failed for %s", execution_id)

@@ -112,7 +112,7 @@ def _reply(db: SessionDB) -> dict:
 
 @pytest.mark.parametrize("cut_by", ["the user", "the worker closing"])
 def test_the_memory_writer_a_cut_turn_calls_runs_to_its_end(db, tools, monkeypatch, cut_by):
-    """It runs inside the turn, after the reply was stored, so the turn's own ending still follows."""
+    """A returned partial reply is offered after commit, independent of its stop signal."""
     stop, wrote, finished, frames = threading.Event(), [], [], []
     finish = turns.finalize_turn
     monkeypatch.setattr(turns, "finalize_turn", lambda *a, **k: (finished.append(1), finish(*a, **k))[1])
@@ -146,6 +146,7 @@ def test_the_memory_writer_a_cut_turn_calls_runs_to_its_end(db, tools, monkeypat
     bound = set_current_session_id("c1")
     try:
         result = _turn(monkeypatch, half_a_story, cancel_event=stop, on_event=frames.append)
+        turns._memory_jobs.join()
     finally:
         reset_current_session_id(bound)
         run_control.unregister_cancel_event("c1", stop)

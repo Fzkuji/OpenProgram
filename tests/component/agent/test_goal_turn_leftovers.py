@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -54,13 +55,18 @@ def test_a_stopped_turn_is_presented_and_released_whatever_its_settlement_does(m
     from openprogram.runtime.execution.control.safe_points import SafePointsOperations
     from openprogram.runtime.execution.model import ExecutionStatus
 
-    execution = SimpleNamespace(execution_id="exec-stopped", status=ExecutionStatus.CANCELLED)
+    execution = SimpleNamespace(execution_id="exec-stopped", session_id="s1", parent_execution_id=None,
+                                status=ExecutionStatus.CANCELLED, status_version=5, reason_code="cancelled")
     attempt = SimpleNamespace(execution_id="exec-stopped", attempt_id="attempt-1")
     observed, forgotten = [], []
     service = SimpleNamespace(
         attempts=SimpleNamespace(get=lambda _id: attempt,
                                  finish=lambda *a, **kw: (attempt, execution)),
-        executions=SimpleNamespace(get_command=lambda _id: None),
+        executions=SimpleNamespace(
+            get_command=lambda _id: None, get_execution=lambda _id: execution,
+            get_execution_input=lambda _id: None, get_agent_turn_input=lambda _id: None,
+            ending_owed=lambda _id: 5, path=Path("runs"),
+            tables=SimpleNamespace(log=SimpleNamespace(session_gone=lambda _id: False))),
         effects=SimpleNamespace(list_unresolved=lambda _id: []),
         registry=SimpleNamespace(unbind=lambda *a, **kw: None),
         _forget_cancel_delivery=forgotten.append,

@@ -8,6 +8,35 @@ import local from "./usage.module.css";
 /** One day of the chart: its time and one value per stacked series. */
 export type StackPoint = { ts: number; values: number[] };
 
+export type YAxisTick = { y: number; val: number; label: string };
+
+/** Build y-axis ticks for the chart. When all values (and any reference line)
+ *  are zero, return a single baseline tick at 0 instead of subdividing a tiny
+ *  epsilon (which previously produced three duplicate "<$0.01" labels). */
+export function computeYAxisTicks(
+  maxData: number,
+  line: number | null,
+  innerH: number,
+  padTop: number,
+  format: (value: number) => string,
+): { scaleMax: number; hasActivity: boolean; yTicks: YAxisTick[] } {
+  const peak = Math.max(maxData, line != null && line > 0 ? line : 0);
+  if (!Number.isFinite(peak) || peak <= 0) {
+    return {
+      scaleMax: 1,
+      hasActivity: false,
+      yTicks: [{ y: padTop + innerH, val: 0, label: format(0) }],
+    };
+  }
+  const yTickCount = 4;
+  const yTicks = Array.from({ length: yTickCount }, (_, i) => {
+    const val = (peak / (yTickCount - 1)) * i;
+    const y = padTop + innerH - (val / peak) * innerH;
+    return { y, val, label: format(val) };
+  });
+  return { scaleMax: peak, hasActivity: true, yTicks };
+}
+
 const PAD = { t: 14, r: 16, b: 26, l: 52 };
 
 // Made once: `toLocaleDateString` with options builds a formatter per call,
@@ -59,8 +88,8 @@ export function StackedBarChart({
 
   const nDays = points.length;
 
-  const { stacks, ticks, yTicks, lineY } = useMemo(() => {
-    if (nDays === 0 || w === 0) return { stacks: [], ticks: [], yTicks: [], lineY: null };
+  const { stacks, ticks, yTicks, lineY, hasActivity } = useMemo(() => {
+    if (nDays === 0 || w === 0) return { stacks: [], ticks: [], yTicks: [], lineY: null, hasActivity: false };
 
     const innerW = Math.max(w - PAD.l - PAD.r, 1);
     const innerH = H - PAD.t - PAD.b;
@@ -69,13 +98,20 @@ export function StackedBarChart({
     const barW = Math.max(slot - gap, 1);
 
     const dayTotals = points.map((p) => p.values.reduce((s, v) => s + v, 0));
-    const mx = Math.max(...dayTotals, line ?? 0, 1e-9);
+    const maxData = dayTotals.reduce((m, v) => (v > m ? v : m), 0);
+    const { scaleMax: mx, hasActivity: active, yTicks: yTickList } = computeYAxisTicks(
+      maxData,
+      line,
+      innerH,
+      PAD.t,
+      format,
+    );
 
     const stackList = points.map((p, d) => {
       const x = PAD.l + d * slot + gap / 2;
       let accH = 0;
       const segments = p.values.map((val, ci) => {
-        const h = (val / mx) * innerH;
+        const h = active ? (val / mx) * innerH : 0;
         const seg = { color: colors[ci % colors.length], x, y: PAD.t + innerH - accH - h, w: barW, h: Math.max(h, val > 0 ? 1.5 : 0), val };
         accH += h;
         return seg;
@@ -89,15 +125,8 @@ export function StackedBarChart({
       return { x: PAD.l + idx * slot + slot / 2, label: fmtDate(stackList[idx]?.ts ?? 0) };
     });
 
-    const yTickCount = 4;
-    const yTickList = Array.from({ length: yTickCount }, (_, i) => {
-      const val = (mx / (yTickCount - 1)) * i;
-      const y = PAD.t + innerH - (val / mx) * innerH;
-      return { y, val, label: format(val) };
-    });
-
-    const ly = line != null && line > 0 ? PAD.t + innerH - (line / mx) * innerH : null;
-    return { stacks: stackList, ticks: tickList, yTicks: yTickList, lineY: ly };
+    const ly = active && line != null && line > 0 ? PAD.t + innerH - (line / mx) * innerH : null;
+    return { stacks: stackList, ticks: tickList, yTicks: yTickList, lineY: ly, hasActivity: active };
   }, [points, colors, format, line, w, nDays, H]);
 
   if (nDays === 0) {
@@ -115,10 +144,10 @@ export function StackedBarChart({
         <svg width={w} height={H}>
           {yTicks.map((yt, i) => (
             <g key={`y-${i}`}>
-              {i > 0 && (
-                <line x1={PAD.l} x2={w - PAD.r} y1={yt.y} y2={yt.y} stroke="var(--border)" strokeDasharray="3,3" strokeWidth="1" />
+              {(i > 0 || !hasActivity) && (
+                <line x1={PAD.l} x2={w - PAD.r} y1={yt.y} y2={yt.y} stroke="var(--border)" strokeDasharray={i > 0 ? "3,3" : undefined} strokeWidth="1" />
               )}
-              <text x={PAD.l - 8} y={yt.y + 4} textAnchor="end" fontSize="10" fill="var(--text-secondary)">{yt.label}</text>
+              <text x={PAD.l - 8} y={yt.y + 4} textAnchor="end" fontSize="var(--fs-2xs)" fill="var(--text-secondary)">{yt.label}</text>
             </g>
           ))}
           {stacks.map((st) =>
@@ -148,7 +177,7 @@ export function StackedBarChart({
             <line x1={PAD.l} x2={w - PAD.r} y1={lineY} y2={lineY} stroke="var(--warning-soft)" strokeDasharray="3,3" strokeWidth="1.5" data-line="pace" />
           )}
           {ticks.map((t, i) => (
-            <text key={i} x={t.x} y={H - 6} textAnchor={i === 0 ? "start" : i === ticks.length - 1 ? "end" : "middle"} fontSize="11" fill="var(--text-secondary)">
+            <text key={i} x={t.x} y={H - 6} textAnchor={i === 0 ? "start" : i === ticks.length - 1 ? "end" : "middle"} fontSize="var(--fs-2xs)" fill="var(--text-secondary)">
               {t.label}
             </text>
           ))}

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
@@ -116,7 +117,7 @@ export function ImportSettings() {
         "把 Claude Code 和 Codex 的对话导入 OpenProgram。再次导入只会补充新增的回合。",
       )}
     >
-      {!rows ? null : (
+      {!rows ? <DelayedLoading delayMs={180} rows={4} /> : (
         AGENTS.map(({ id, label }) => {
           const list = rows.filter((c) => c.agent === id);
           const todo = list.filter(pending).map((c) => c.path);

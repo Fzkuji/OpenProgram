@@ -219,8 +219,8 @@ export function RoutingOverview({
     // A server time `ts` on this window's clock, in milliseconds.
     const local = (ts: number) => (ts - data.now + (data.read_at ?? data.now)) * 1000;
     const times = new Set<number>();
-    for (const s of data.sessions) for (const lane of s.lanes) if (!lane.live) times.add(local(lane.updated_at));
-    for (const e of data.events) times.add(local(e.ts));
+    for (const s of data.sessions) for (const lane of s.lanes) if (!lane.live && lane.updated_at > 0) times.add(local(lane.updated_at));
+    for (const e of data.events) if (e.ts > 0) times.add(local(e.ts));
     return [...times];
   }, [data]);
   const clock = useNow(AGO_CADENCE, agoAnchors) / 1000;
@@ -394,7 +394,7 @@ export function RoutingOverview({
                     <span className={styles.entry}>{text("No session", "不属于会话")}</span>
                   </div>
                 ) : (
-                  <Button variant="ghost" size="sm" className="w-full min-w-0 justify-start" onClick={() => openSession(s.id)}>
+                  <Button variant="ghost" size="sm" className="w-full min-w-0 justify-start text-left" onClick={() => openSession(s.id)}>
                     <span className={styles.sessionTitle}>{s.title || text("Untitled session", "未命名会话")}</span>
                     {entryLabel(s, text) && <span className={styles.entry}>{entryLabel(s, text)}</span>}
                   </Button>
@@ -440,7 +440,7 @@ export function RoutingOverview({
           <div className={styles.models}>
             {groups.map((g) => (
               <section key={g.provider} className={styles.group}>
-                <Button variant="ghost" size="sm" className="w-full min-w-0 justify-start" onClick={() => g.provider && onSelectProvider(g.provider)}>
+                <Button variant="ghost" size="sm" className="w-full min-w-0 justify-start text-left" onClick={() => g.provider && onSelectProvider(g.provider)}>
                   <ProviderIcon id={g.provider} size={16} />
                   <span className={styles.groupName}>{labels.get(g.provider) || g.provider || text("Unknown", "未知")}</span>
                   <AccountChip accounts={data?.accounts[g.provider] ?? []} />
@@ -458,7 +458,7 @@ export function RoutingOverview({
                       <span className={styles.modelName}>{m.model || text("Unknown model", "未知模型")}</span>
                       <span className={styles.modelState}>
                         {failure
-                          ? `${reasonLabel(failure.reason, text)} · ${ago(shownNow, failure.ts, text)}`
+                          ? [reasonLabel(failure.reason, text), ago(shownNow, failure.ts, text)].filter(Boolean).join(" · ")
                           : m.live
                             ? text(`${m.live} answering`, `${m.live} 个在回答`)
                             : text(`${m.lanes} in use`, `${m.lanes} 处在用`)}
@@ -545,9 +545,10 @@ function reasonLabel(reason: string, text: Text): string {
 }
 
 /** When `ago` of a time next reads differently. */
-const AGO_CADENCE = whenChanges(elapsed => ago(elapsed / 1000, 0, en => en));
+const AGO_CADENCE = whenChanges(elapsed => ago(1 + elapsed / 1000, 1, en => en));
 
-function ago(now: number, ts: number, text: Text): string {
+export function ago(now: number, ts: number, text: Text): string {
+  if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(now)) return "";
   const s = Math.max(0, Math.round(now - ts));
   if (s < 60) return text("just now", "刚刚");
   const m = Math.round(s / 60);

@@ -13,6 +13,7 @@ import { SimpleSelect } from "@/components/ui/select";
 import { MarketplaceBrowser } from "./views/marketplace-browser";
 import { PluginErrors } from "./views/plugin-errors";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 export function PluginsPage({
   embedded,
@@ -105,7 +106,7 @@ export function PluginsPage({
 }
 
 function ManualInstallDialog({ onClose }: { onClose: () => void }) {
-  const { text } = useTranslation();
+  const { t, text } = useTranslation();
   const install = usePluginsStore((s) => s.install);
   const [source, setSource] = useState("pip");
   const [spec, setSpec] = useState("");
@@ -134,52 +135,68 @@ function ManualInstallDialog({ onClose }: { onClose: () => void }) {
       <DialogContent className={styles.dialog} aria-describedby={undefined}>
         <DialogHeader><DialogTitle>{text("Manual plugin install", "手动安装插件")}</DialogTitle></DialogHeader>
         <div className={styles.dialogBody}>
-          <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-            <SimpleSelect
-              aria-label={text("Source", "来源")}
-              value={source}
-              onValueChange={setSource}
-              options={[
-                { value: "pip", label: "pip" },
-                { value: "npm", label: "npm" },
-                { value: "git", label: "git" },
-                { value: "path", label: text("path (local directory)", "path（本地目录）") },
-              ]}
-            />
-            <Input
-              placeholder={
-                source === "path"
-                  ? "/absolute/path/to/plugin"
-                  : source === "git"
-                  ? "https://github.com/user/repo.git"
-                  : "package-name"
-              }
-              value={spec}
-              onChange={(e) => setSpec(e.target.value)}
-            />
+          <div className="flex flex-col gap-3">
+            <div className="flex items-end gap-2 max-[640px]:flex-col max-[640px]:items-stretch">
+              <div className="flex shrink-0 flex-col gap-1.5">
+                <Label htmlFor="plugin-install-source">{text("Source", "来源")}</Label>
+                <SimpleSelect
+                  id="plugin-install-source"
+                  label={text("Source", "来源")}
+                  className="w-[130px] shrink-0 max-[640px]:w-full"
+                  value={source}
+                  onValueChange={setSource}
+                  options={[
+                    { value: "pip", label: "pip" },
+                    { value: "npm", label: "npm" },
+                    { value: "git", label: "git" },
+                    { value: "path", label: text("path (local)", "path（本地）") },
+                  ]}
+                />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <Label htmlFor="plugin-install-spec">
+                  {source === "path"
+                    ? text("Local path", "本地路径")
+                    : source === "git"
+                      ? text("Repository URL", "仓库 URL")
+                      : text("Package", "包名")}
+                </Label>
+                <Input
+                  id="plugin-install-spec"
+                  placeholder={
+                    source === "path"
+                      ? "/absolute/path/to/plugin"
+                      : source === "git"
+                        ? "https://github.com/user/repo.git"
+                        : "package-name"
+                  }
+                  value={spec}
+                  onChange={(e) => setSpec(e.target.value)}
+                />
+              </div>
+            </div>
+            {source === "git" && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="plugin-install-ref">{text("Ref (optional)", "Ref（可选）")}</Label>
+                <Input
+                  id="plugin-install-ref"
+                  placeholder={text("branch, tag, or commit sha", "分支、标签或 commit sha")}
+                  value={ref}
+                  onChange={(e) => setRef(e.target.value)}
+                />
+              </div>
+            )}
+            {log && (
+              <pre className="max-h-[240px] overflow-auto rounded-md border border-border bg-bg-secondary p-2.5 font-mono text-fs-xs">
+                {log}
+              </pre>
+            )}
           </div>
-          {source === "git" && (
-            <Input
-              placeholder={text("ref (optional, branch/tag/sha)", "ref（可选，branch/tag/sha）")}
-              value={ref}
-              onChange={(e) => setRef(e.target.value)}
-            />
-          )}
-          {log && (
-            <pre style={{
-              marginTop: 12,
-              padding: 10,
-              background: "var(--bg-secondary)",
-              border: "1px solid var(--border)",
-              borderRadius: "var(--radius-sm)",
-              fontSize: "var(--fs-xs)",
-              maxHeight: 240,
-              overflow: "auto",
-            }}>{log}</pre>
-          )}
         </div>
         <DialogFooter>
-          <Button variant="elevated" onClick={onClose} disabled={busy}>{text("Close", "关闭")}</Button>
+          <Button variant="elevated" onClick={onClose} disabled={busy}>
+            {log ? text("Close", "关闭") : t("sidebar.cancel")}
+          </Button>
           <Button onClick={submit} disabled={busy || !spec.trim()}>
             {busy ? text("Installing...", "安装中...") : text("Install", "安装")}
           </Button>

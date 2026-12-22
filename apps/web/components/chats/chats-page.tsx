@@ -15,20 +15,51 @@
  * (dropped `archived` / `updated_at`, so the status filter was dead and
  * recency was computed off creation time).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import styles from "./chats-page.module.css";
 import { SearchInput } from "@/components/ui/search-input";
 import { RailCount, RailGroupLabel, RailItem, SecondaryRail } from "@/components/ui/secondary-rail";
-import { CheckSquare, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Square } from "lucide-react";
-import { ManageEmptyState, ManageIconButton } from "@/components/ui/manage-page";
+import {
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ChevronUp,
+  MoreHorizontal,
+  Pin,
+  SlidersHorizontal,
+  Square,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { ManageEmptyState } from "@/components/ui/manage-page";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { HoverTip } from "@/components/ui/tooltip";
+import { copyText } from "@/lib/clipboard";
+import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
+import { showToast } from "@/lib/format-utils/toast";
+import { runtimeState } from "@/lib/runtime-bridge/state";
 import { cn } from "@/lib/utils";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { Card, CardContent } from "@/components/ui/card";
 import { useTranslation, type Locale } from "@/lib/i18n";
+import { usePhoneViewport } from "@/lib/layout/phone";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { AGO, LOCAL_DAY, useNow } from "@/lib/clock/use-now";
@@ -126,6 +157,7 @@ export function ChatsPage({
   // WebSocket. Adds / renames / deletes / archive flags land here the
   // moment the runtime-bridge processes `sessions_list`.
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
+  const runningTasks = useSessionStore((s) => s.runningTasks ?? EMPTY_RUNNING);
   const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
   const loadingMoreSessions = useSessionStore((s) => s.loadingMoreSessions);
   const wsOpen = useSessionStore((s) => s.wsStatus === "open");
@@ -143,9 +175,30 @@ export function ChatsPage({
     nextOffset: number | null;
   }>({ query: "", results: [], hasMore: false, nextOffset: null });
   const [loadingMoreHits, setLoadingMoreHits] = useState(false);
+  const phone = usePhoneViewport();
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [narrowContainer, setNarrowContainer] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [organize, setOrganize] = useState(false);
+  const compactFilters = phone || narrowContainer;
+
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = (width: number) => {
+      if (width > 0) setNarrowContainer(width <= 520);
+    };
+    sync(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth;
+      sync(width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [pendingDeleteChat, setPendingDeleteChat] = useState<ConvSummary | null>(null);
   const [moveProjectId, setMoveProjectId] = useState("");
   const requestedArchiveRef = useRef(false);
 
@@ -161,6 +214,8 @@ export function ChatsPage({
     }
   }, [wsOpen, archivedLoaded, loadingMoreSessions]);
 
+  // Names this field, so its newer query replaces one still waiting on the server.
+  const searchScope = useId();
   // Debounced server-side full-text search across titles, message content, and archived chats.
   useEffect(() => {
     const q = query.trim();
@@ -171,6 +226,7 @@ export function ChatsPage({
         "search_messages",
         {
           query: q,
+          search_scope: searchScope,
           project_id: projectId,
           include_titles: true,
           include_archived: true,
@@ -198,7 +254,7 @@ export function ChatsPage({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, projectId]);
+  }, [query, projectId, searchScope]);
 
   const activeSearchQuery = query.trim();
   const searchingServer = activeSearchQuery.length >= 2 && serverSearch.query !== activeSearchQuery;
@@ -319,13 +375,27 @@ export function ChatsPage({
     arr = [...arr].sort((a, b) => {
       // "recent" / "oldest" follow last activity, like the sidebar's
       // recency sort — a conversation you replied in today is recent
-      // even if it was created months ago.
-      if (sort === "recent") return activityTs(b) - activityTs(a);
+      // even if it was created months ago. Pinned chats surface first
+      // under recent sort so they match the sidebar mental model.
+      if (sort === "recent") {
+        const pinDelta = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        if (pinDelta) return pinDelta;
+        return activityTs(b) - activityTs(a);
+      }
       if (sort === "oldest") return activityTs(a) - activityTs(b);
       return labelFor(a, untitled).localeCompare(labelFor(b, untitled));
     });
     return arr;
   }, [conversations, include, query, statusFilter, sourceFilter, sort, untitled, serverHits, serverHitMap]);
+
+  const scopedTotal = useMemo(() => {
+    if (!include) return conversations.length;
+    let total = 0;
+    for (const c of conversations) {
+      if (include(c)) total += 1;
+    }
+    return total;
+  }, [conversations, include]);
 
   // The agents chats here come from; the Source select shows only when
   // there is more than OpenProgram.
@@ -445,6 +515,39 @@ export function ChatsPage({
     setConfirmBulkDelete(false);
   }
 
+  function patchRowFlags(conv: ConvSummary, fields: { pinned?: boolean; archived?: boolean }) {
+    const heavy = runtimeState.conversations[conv.id];
+    if (heavy) Object.assign(heavy, fields);
+    const storeState = useSessionStore.getState();
+    const prev = storeState.conversations?.[conv.id] ?? conv;
+    storeState.upsertConversation?.({ ...prev, ...fields, id: conv.id });
+    wsFire("update_session_flags", { session_id: conv.id, ...fields });
+  }
+
+  async function moveSingleChat(conv: ConvSummary, targetProjectId: string) {
+    if (!targetProjectId) return;
+    await wsRequest("move_session_to_project", { session_id: conv.id, project_id: targetProjectId }, "session_moved");
+    window.dispatchEvent(new Event("project-changed"));
+  }
+
+  function copyChatLink(conv: ConvSummary) {
+    const url = `${window.location.origin}/s/${encodeURIComponent(conv.id)}`;
+    void copyText(url).then((ok) => {
+      showToast(ok ? t("sidebar.link_copied") : `${t("sidebar.link_copy_failed")} ${url}`);
+    });
+  }
+
+  function confirmDeleteSingleChat() {
+    if (!pendingDeleteChat) return;
+    wsFire("batch_delete_sessions", { session_ids: [pendingDeleteChat.id] });
+    setPendingDeleteChat(null);
+  }
+
+  const moveTargets = useMemo(
+    () => (projects ?? []).filter((p) => p.id !== projectId),
+    [projects, projectId],
+  );
+
   const navGroups: Array<{
     label: string;
     items: Array<{ id: FilterId; name: string }>;
@@ -469,42 +572,107 @@ export function ChatsPage({
     past7: text("Last 7 days", "最近 7 天"),
   };
 
-  const selects = (
+  const sortOptions = useMemo(() => [
+    { value: "recent" as SortKey, label: text("Sort: Recent", "排序：最近") },
+    { value: "oldest" as SortKey, label: text("Sort: Oldest", "排序：最早") },
+    { value: "title" as SortKey, label: text("Sort: Title", "排序：标题") },
+  ], [text]);
+
+  const statusOptions = useMemo(() => [
+    // Same `archived` flag as the sidebar's Recents → Status filter;
+    // prefixed like the sort select so the trigger says what it filters.
+    { value: "all" as StatusFilter, label: text(`Status: ${t("sidebar.status_all")}`, `状态：${t("sidebar.status_all")}`) },
+    { value: "active" as StatusFilter, label: text(`Status: ${t("sidebar.status_active")}`, `状态：${t("sidebar.status_active")}`) },
+    { value: "archived" as StatusFilter, label: text(`Status: ${t("sidebar.status_archived")}`, `状态：${t("sidebar.status_archived")}`) },
+  ], [text, t]);
+
+  const sourceOptions = useMemo(() => [
+    { value: "all", label: text("Source: All", "来源：全部") },
+    { value: OPENPROGRAM_HARNESS, label: text("Source: OpenProgram", "来源：OpenProgram") },
+    ...sources.map((id) => ({ value: id, label: text(`Source: ${agentName(id) ?? id}`, `来源：${agentName(id) ?? id}`) })),
+  ], [sources, text]);
+
+  const activeFilterCount =
+    (sort !== "recent" ? 1 : 0)
+    + (statusFilter !== "all" ? 1 : 0)
+    + (sourceFilter !== "all" ? 1 : 0);
+
+  const showToolbarControls = scopedTotal > 0 || searching || statusFilter !== "all" || sourceFilter !== "all";
+
+  const selects = showToolbarControls ? (
     <>
-      <SimpleSelect
-        aria-label={text("Sort", "排序")}
-        value={sort}
-        onValueChange={setSort}
-        options={[
-          { value: "recent", label: text("Sort: Recent", "排序：最近") },
-          { value: "oldest", label: text("Sort: Oldest", "排序：最早") },
-          { value: "title", label: text("Sort: Title", "排序：标题") },
-        ]}
-      />
-      <SimpleSelect
-        aria-label={text("Status", "状态")}
-        value={statusFilter}
-        onValueChange={setStatusFilter}
-        options={[
-          // Same `archived` flag as the sidebar's Recents → Status filter;
-          // prefixed like the sort select so the trigger says what it filters.
-          { value: "all", label: text(`Status: ${t("sidebar.status_all")}`, `状态：${t("sidebar.status_all")}`) },
-          { value: "active", label: text(`Status: ${t("sidebar.status_active")}`, `状态：${t("sidebar.status_active")}`) },
-          { value: "archived", label: text(`Status: ${t("sidebar.status_archived")}`, `状态：${t("sidebar.status_archived")}`) },
-        ]}
-      />
-      {sources.length ? (
-        <SimpleSelect
-          aria-label={text("Source", "来源")}
-          value={sourceFilter}
-          onValueChange={setSourceFilter}
-          options={[
-            { value: "all", label: text("Source: All", "来源：全部") },
-            { value: OPENPROGRAM_HARNESS, label: text("Source: OpenProgram", "来源：OpenProgram") },
-            ...sources.map((id) => ({ value: id, label: text(`Source: ${agentName(id) ?? id}`, `来源：${agentName(id) ?? id}`) })),
-          ]}
-        />
-      ) : null}
+      {compactFilters ? (
+        <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+          <PopoverTrigger asChild>
+            <Button type="button" variant="elevated" size="sm" aria-label={text("Filter chats", "筛选会话")}>
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              {text("Filters", "筛选")}
+              {activeFilterCount > 0 ? <span className="text-text-muted">({activeFilterCount})</span> : null}
+            </Button>
+          </PopoverTrigger>
+          {filtersOpen ? (
+            <PopoverContent align="end" className="w-64">
+              <div className="flex flex-col gap-2">
+                <SimpleSelect
+                  size="sm"
+                  className="w-full"
+                  aria-label={text("Sort", "排序")}
+                  value={sort}
+                  onValueChange={setSort}
+                  options={sortOptions}
+                />
+                <SimpleSelect
+                  size="sm"
+                  className="w-full"
+                  aria-label={text("Status", "状态")}
+                  value={statusFilter}
+                  onValueChange={setStatusFilter}
+                  options={statusOptions}
+                />
+                {sources.length ? (
+                  <SimpleSelect
+                    size="sm"
+                    className="w-full"
+                    aria-label={text("Source", "来源")}
+                    value={sourceFilter}
+                    onValueChange={setSourceFilter}
+                    options={sourceOptions}
+                  />
+                ) : null}
+              </div>
+            </PopoverContent>
+          ) : null}
+        </Popover>
+      ) : (
+        <>
+          <SimpleSelect
+            size="sm"
+            className="w-fit"
+            aria-label={text("Sort", "排序")}
+            value={sort}
+            onValueChange={setSort}
+            options={sortOptions}
+          />
+          <SimpleSelect
+            size="sm"
+            className="w-fit"
+            aria-label={text("Status", "状态")}
+            value={statusFilter}
+            onValueChange={setStatusFilter}
+            options={statusOptions}
+          />
+          {sources.length ? (
+            <SimpleSelect
+              size="sm"
+              className="w-fit"
+              aria-label={text("Source", "来源")}
+              value={sourceFilter}
+              onValueChange={setSourceFilter}
+              options={sourceOptions}
+            />
+          ) : null}
+        </>
+      )}
       <Button
         type="button"
         variant={organize ? "default" : "elevated"}
@@ -517,7 +685,7 @@ export function ChatsPage({
         {organize ? text("Done", "完成") : text("Organize", "批量整理")}
       </Button>
     </>
-  );
+  ) : null;
 
   const view = (
       <div className="h-full flex flex-col overflow-visible" style={embedded ? { flex: 1, minHeight: 0, height: "auto" } : undefined}>
@@ -562,7 +730,7 @@ export function ChatsPage({
           </SecondaryRail>
           )}
 
-          <div className={`${styles.content} min-w-0 overflow-y-auto flex flex-col gap-[24px] p-[20px_24px_32px]`}>
+          <div ref={contentRef} className={`${styles.content} min-w-0 overflow-y-auto flex flex-col gap-[24px] p-[20px_24px_32px]`}>
             {embedded && (
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="mr-auto flex min-w-0 items-baseline gap-2 text-fs-md font-medium text-text-primary">
@@ -573,19 +741,25 @@ export function ChatsPage({
                   </span>
                 </h3>
                 {visibleGroups.length > 1 && !searching && (
-                  <ManageIconButton
-                    label={anyGroupClosed ? text("Expand all groups", "展开全部分组") : text("Collapse all groups", "折叠全部分组")}
-                    onClick={() => setGroupsOpen(visibleGroups.map(([b]) => b), anyGroupClosed)}
-                  >
-                    {anyGroupClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
-                  </ManageIconButton>
+                  <HoverTip label={anyGroupClosed ? text("Expand all groups", "展开全部分组") : text("Collapse all groups", "折叠全部分组")}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="text-text-secondary"
+                      aria-label={anyGroupClosed ? text("Expand all groups", "展开全部分组") : text("Collapse all groups", "折叠全部分组")}
+                      onClick={() => setGroupsOpen(visibleGroups.map(([b]) => b), anyGroupClosed)}
+                    >
+                      {anyGroupClosed ? <ChevronsUpDown size={14} aria-hidden="true" /> : <ChevronsDownUp size={14} aria-hidden="true" />}
+                    </Button>
+                  </HoverTip>
                 )}
                 {selects}
               </div>
             )}
             {organize ? (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-secondary px-3 py-2 text-fs-xs">
-                <span className="font-medium text-text-primary mr-auto">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg-secondary p-2 text-fs-xs">
+                <span className="font-medium text-text-primary mr-auto pl-1">
                   {text(`${selectedIds.size} selected`, `已选 ${selectedIds.size} 个`)}
                 </span>
                 <Button
@@ -616,6 +790,8 @@ export function ChatsPage({
                 </Button>
                 {projects && projects.length > 1 ? (
                   <SimpleSelect
+                    size="sm"
+                    className="w-fit"
                     aria-label={text("Move to project", "移到项目")}
                     value={moveProjectId}
                     onValueChange={(pid) => {
@@ -624,7 +800,7 @@ export function ChatsPage({
                     }}
                     options={[
                       { value: "", label: text("Move to project…", "移到项目…") },
-                      ...projects.filter((p) => p.id !== projectId).map((p) => ({ value: p.id, label: p.name })),
+                      ...moveTargets.map((p) => ({ value: p.id, label: p.name })),
                     ]}
                   />
                 ) : null}
@@ -689,13 +865,20 @@ export function ChatsPage({
                             <ChatRow
                               key={c.id}
                               conv={c}
+                              running={Boolean(runningTasks[c.id])}
                               locale={locale}
                               untitled={untitled}
                               matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
                               highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
                               selectable={organize}
                               selected={selectedIds.has(c.id)}
+                              moveTargets={moveTargets}
                               onClick={() => openChat(c)}
+                              onTogglePin={() => patchRowFlags(c, { pinned: !c.pinned })}
+                              onToggleArchive={() => patchRowFlags(c, { archived: !c.archived })}
+                              onMoveToProject={(pid) => { void moveSingleChat(c, pid); }}
+                              onCopyLink={() => copyChatLink(c)}
+                              onDelete={() => setPendingDeleteChat(c)}
                             />
                           ))}
                           {rows.length > GROUP_PREVIEW + 2 && (
@@ -730,13 +913,20 @@ export function ChatsPage({
                   <ChatRow
                     key={c.id}
                     conv={c}
+                    running={Boolean(runningTasks[c.id])}
                     locale={locale}
                     untitled={untitled}
                     matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
                     highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
                     selectable={organize}
                     selected={selectedIds.has(c.id)}
+                    moveTargets={moveTargets}
                     onClick={() => openChat(c)}
+                    onTogglePin={() => patchRowFlags(c, { pinned: !c.pinned })}
+                    onToggleArchive={() => patchRowFlags(c, { archived: !c.archived })}
+                    onMoveToProject={(pid) => { void moveSingleChat(c, pid); }}
+                    onCopyLink={() => copyChatLink(c)}
+                    onDelete={() => setPendingDeleteChat(c)}
                   />
                 ))}
               </ChatCard>
@@ -773,6 +963,19 @@ export function ChatsPage({
             destructive
             onCancel={() => setConfirmBulkDelete(false)}
             onConfirm={runBulkDelete}
+          />
+        ) : null}
+        {pendingDeleteChat ? (
+          <ConfirmDialog
+            title={t("sidebar.delete_chat")}
+            description={text(
+              `Delete "${decodeHtmlEntities(labelFor(pendingDeleteChat, untitled))}" permanently? This cannot be undone.`,
+              `确定要永久删除“${decodeHtmlEntities(labelFor(pendingDeleteChat, untitled))}”吗？此操作无法撤销。`,
+            )}
+            confirmLabel={t("sidebar.delete")}
+            destructive
+            onCancel={() => setPendingDeleteChat(null)}
+            onConfirm={confirmDeleteSingleChat}
           />
         ) : null}
       </div>
@@ -813,77 +1016,196 @@ function HighlightText({ text: raw, query }: { text: string; query?: string }) {
   return <>{parts}</>;
 }
 
+const EMPTY_RUNNING: Record<string, unknown> = {};
+
 function ChatRow({
   conv,
+  running,
   locale,
   untitled,
   matchSnippet,
   highlightQuery,
   selectable,
   selected,
+  moveTargets,
   onClick,
+  onTogglePin,
+  onToggleArchive,
+  onMoveToProject,
+  onCopyLink,
+  onDelete,
 }: {
   conv: ConvSummary;
+  running?: boolean;
   locale: Locale;
   untitled: string;
   matchSnippet?: string;
   highlightQuery?: string;
   selectable?: boolean;
   selected?: boolean;
+  moveTargets: readonly { id: string; name: string }[];
   onClick: () => void;
+  onTogglePin: () => void;
+  onToggleArchive: () => void;
+  onMoveToProject: (projectId: string) => void;
+  onCopyLink: () => void;
+  onDelete: () => void;
 }) {
+  const { t, text } = useTranslation();
+  const [menuOpen, setMenuOpen] = useState(false);
   // Same label the sidebar renders: placeholder titles resolved to the
-  // preview, "[attached: …]" markers stripped. A channel chat shows its
-  // app's logo in the icon slot instead of the chat bubble.
-  const title = labelFor(conv, untitled);
+  // preview, "[attached: …]" markers stripped, HTML entities decoded.
+  const title = decodeHtmlEntities(labelFor(conv, untitled));
   // The second line is the matched search snippet (if any) or the latest
-  // question asked. An untitled chat already shows its preview as its name.
+  // question asked, cleaned of Markdown syntax and HTML entities.
   const latest = displayTitle(conv) && conv.preview ? parseAttachments(String(conv.preview)) : null;
-  const asked = matchSnippet || (latest ? latest.text.trim() || latest.attachments[0]?.filename || "" : "");
+  const rawAsked = matchSnippet || (latest ? latest.text.trim() || latest.attachments[0]?.filename || "" : "");
+  const asked = stripPreviewMarkdown(rawAsked);
+  const menuRowClass = cn(itemCls(false), MENU_ITEM_STATES);
+  const dangerRowClass = cn(
+    itemCls(false, true),
+    MENU_ITEM_STATES,
+    "data-[highlighted]:bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)] data-[highlighted]:text-accent-red",
+  );
   // A real <button> to open; the time is last activity, the same timestamp
   // the list sorts and buckets by, so a row can't contradict its section.
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/60 focus-visible:bg-muted/60"
-    >
-      {selectable ? (
-        <span className="flex shrink-0 text-text-secondary" aria-hidden="true">
-          {selected ? <CheckSquare size={16} /> : <Square size={16} />}
-        </span>
-      ) : (
-        <span className="flex shrink-0 text-text-muted" aria-hidden="true">
-          {conv.channel ? <ChannelLogo channel={conv.channel} size={16} /> : <MessageCircleIcon size={16} />}
-        </span>
+    <div
+      className={cn(
+        "group/row relative flex w-full min-w-0 items-center transition-colors hover:bg-muted/60 focus-within:bg-muted/60",
+        conv.archived && "opacity-80",
       )}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-fs-base font-medium text-text-primary">
-          {conv.channel ? <span className="sr-only">{channelBrand(conv.channel)}: </span> : null}
-          <HighlightText text={title} query={highlightQuery} />
+      onContextMenu={!selectable ? (event) => {
+        event.preventDefault();
+        setMenuOpen(true);
+      } : undefined}
+    >
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left outline-none"
+      >
+        {selectable ? (
+          <span className="flex shrink-0 text-text-secondary" aria-hidden="true">
+            {selected ? <CheckSquare size={16} /> : <Square size={16} />}
+          </span>
+        ) : (
+          <span className="flex shrink-0 text-text-muted" aria-hidden="true">
+            {conv.channel ? <ChannelLogo channel={conv.channel} size={16} /> : <MessageCircleIcon size={16} />}
+          </span>
+        )}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {running ? (
+              <span
+                className="size-1.5 shrink-0 rounded-full bg-[var(--status-working)]"
+                aria-label={text("Running", "运行中")}
+              />
+            ) : null}
+            <span
+              className={cn(
+                "min-w-0 truncate text-fs-base font-medium",
+                conv.archived ? "text-text-secondary" : "text-text-primary",
+              )}
+            >
+              {conv.channel ? <span className="sr-only">{channelBrand(conv.channel)}: </span> : null}
+              <HighlightText text={title} query={highlightQuery} />
+            </span>
+            {conv.pinned ? (
+              <Badge variant="accent" className="h-[18px] px-1.5 text-fs-2xs">
+                <Pin size={12} aria-hidden="true" />
+                {text("Pinned", "已置顶")}
+              </Badge>
+            ) : null}
+            {conv.archived ? (
+              <Badge variant="muted" className="h-[18px] px-1.5 text-fs-2xs">
+                {text("Archived", "已归档")}
+              </Badge>
+            ) : null}
+          </span>
+          {asked ? (
+            <span className="truncate text-fs-base text-text-muted">
+              <HighlightText text={asked} query={highlightQuery} />
+            </span>
+          ) : null}
         </span>
-        {asked ? (
-          <span className="truncate text-fs-base text-text-muted">
-            <HighlightText text={asked} query={highlightQuery} />
+        {conv.harness ? (
+          // The agent it runs in, by its own logo, as the sidebar marks it.
+          <span className="flex shrink-0" aria-label={agentName(conv.harness) ?? conv.harness}>
+            <AgentMark harness={conv.harness} size={14} fit="contain" />
           </span>
         ) : null}
-      </span>
-      {conv.harness ? (
-        // The agent it runs in, by its own logo, as the sidebar marks it.
-        <span className="flex shrink-0" aria-label={agentName(conv.harness) ?? conv.harness}>
-          <AgentMark harness={conv.harness} size={14} fit="contain" />
-        </span>
+        <ActivityTime ts={activityTs(conv)} locale={locale} />
+      </button>
+      {!selectable ? (
+        <div className="relative flex shrink-0 items-center pr-2">
+          <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={text("Chat actions", "会话操作")}
+                className="text-text-muted opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 max-[760px]:opacity-100"
+              >
+                <MoreHorizontal size={14} aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            {menuOpen ? (
+              <DropdownMenuContent
+                align="end"
+                side="bottom"
+                className={cn(MENU_PANEL, "min-w-[190px] text-text-primary")}
+              >
+                <DropdownMenuItem className={menuRowClass} onSelect={onTogglePin}>
+                  <MenuRow glyph="pin" label={conv.pinned ? t("sidebar.unpin") : t("sidebar.pin")} />
+                </DropdownMenuItem>
+                <DropdownMenuItem className={menuRowClass} onSelect={onToggleArchive}>
+                  <MenuRow
+                    glyph={conv.archived ? "archive-up" : "archive"}
+                    label={conv.archived ? t("sidebar.unarchive") : t("sidebar.archive")}
+                  />
+                </DropdownMenuItem>
+                {moveTargets.length > 0 ? (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger className={menuRowClass}>
+                      <MenuRow glyph="folder-with-files" label={t("sidebar.move_to_project")} submenu />
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}>
+                      {moveTargets.map((target) => (
+                        <DropdownMenuItem
+                          key={target.id}
+                          className={menuRowClass}
+                          onSelect={() => onMoveToProject(target.id)}
+                        >
+                          <MenuRow glyph="folder" iconClassName="text-[var(--folder-color)]" label={target.name} />
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                ) : null}
+                <DropdownMenuItem className={menuRowClass} onSelect={onCopyLink}>
+                  <MenuRow glyph="link" label={t("sidebar.copy_link")} />
+                </DropdownMenuItem>
+                <DropdownMenuSeparator className={MENU_SEPARATOR} />
+                <DropdownMenuItem className={dangerRowClass} onSelect={onDelete}>
+                  <MenuRow glyph="trash-bin-trash" label={t("sidebar.delete")} danger />
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            ) : null}
+          </DropdownMenu>
+        </div>
       ) : null}
-      <ActivityTime ts={activityTs(conv)} locale={locale} />
-    </button>
+    </div>
   );
 }
 
 /** One recency group's chats on a Card, rows divided by hairlines, as on
- *  the Settings page (SettingsSection). */
+ *  the Settings page (SettingsSection). Border stays inside the box so
+ *  MotionDrawer's overflow: hidden never clips any edge. */
 function ChatCard({ id, children }: { id?: string; children: React.ReactNode }) {
   return (
-    <Card id={id} className="gap-0 py-0">
+    <Card id={id} className="gap-0 border border-border py-0 ring-0">
       <CardContent className="divide-y divide-border px-0">{children}</CardContent>
     </Card>
   );

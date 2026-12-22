@@ -174,7 +174,7 @@ def test_abandoned_job_with_no_model_answer_requeues_same_authorized_resource_ad
                                              owner_id="abandoned-worker")
     active, _ = control.attempts.activate(leased.attempt_id, generation=leased.generation,
                                         expected_execution_version=reserved.status_version)
-    recovered = control.recover_owner_loss(job_id, only_if_abandoned=True)
+    recovered = control.recover_owner_loss(job_id, only_if_abandoned=True, continuable=True)
     assert recovered.execution.status.value == "paused"
     reconcile(runner)
     assert store.get_job_agent_input(job_id) == original

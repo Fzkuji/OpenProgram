@@ -101,7 +101,7 @@ test("a toggle moves the mask at once and the covered height after the slide", a
 test("the mask and the rows move on the compositor, on one spring; the transcript's text stays", () => {
   const css = read("components/chat/composer/composer.module.css");
   assert.match(css, /inset: 12px 0 0;\n  transform: translateY\(var\(--composer-tuck-shift, 0px\)\);/);
-  assert.match(css, /top: -16px;\n  transform: translateY\(var\(--composer-tuck-shift, 0px\)\);/);
+  assert.match(css, /top: -36px;\n  transform: translateY\(var\(--composer-tuck-shift, 0px\)\);/);
   assert.match(css, /\[data-composer-sliding\]::before,[\s\S]*?transition: transform var\(--composer-tuck-duration\) var\(--composer-tuck-easing\);/);
   assert.match(css, /\.tuckRow \{\n  transition: transform var\(--composer-tuck-duration\) var\(--composer-tuck-easing\),/);
   assert.match(read("app/styles/design/composer.css"), /--composer-tuck-easing: linear\(/);
@@ -110,7 +110,7 @@ test("the mask and the rows move on the compositor, on one spring; the transcrip
   assert.match(read("components/chat/pane/peer-session-pane.tsx"), /visibleComposerHeight\(target\)/);
   assert.match(read("components/chat/composer/index.tsx"), /useTuckBackdrop\(inputAreaRef, tuck\.store, tuck\.enabled\)/);
   const stick = read("components/chat/messages/list/use-chat-area-stick.ts");
-  assert.match(stick, /if \(column && reserveOnly && !sendWaiting && !jumpingRef\.current && area\.clientHeight > 0\) keepPlace\(\);/);
+  assert.match(stick, /if \(column && reserveOnly && !sendWaiting && !jumpingRef\.current && !turnStageActiveRef\.current && area\.clientHeight > 0\) keepPlace\(\);/);
   assert.doesNotMatch(stick, /\.animate\(/);
   assert.match(read("app/styles/chat/pane/transcript.css"), /max\(calc\(var\(--main-composer-height, 0px\) \+ 24px\), var\(--composer-hold, 0px\)\)/);
 });

@@ -4,6 +4,7 @@
  * In-DOM tab context menu (browser mode). The desktop shell renders the
  * same actions through its top-layer overlay instead — see `useTabMenu`.
  */
+import { useLayoutEffect, useRef, useState } from "react";
 import { findCenterTabGroup, type CenterTabGroup } from "@/lib/tabs/center-tab-groups";
 import type { CenterTab } from "@/lib/tabs/center-tabs-store";
 import { useTranslation } from "@/lib/i18n";
@@ -43,12 +44,51 @@ export function TabContextMenu({
   moveMenuTabToNewWindow,
 }: TabContextMenuProps) {
   const { text } = useTranslation();
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: tabMenu.left, top: tabMenu.top });
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) {
+      setPos({ left: tabMenu.left, top: tabMenu.top });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    setPos({
+      left: Math.min(Math.max(8, tabMenu.left), maxLeft),
+      top: Math.min(Math.max(8, tabMenu.top), maxTop),
+    });
+  }, [tabMenu.left, tabMenu.top, tabMenu.tabId]);
+
+  function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
+    if (items.length === 0) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (current + 1 + items.length) % items.length
+            : (current - 1 + items.length) % items.length;
+    items[next]?.focus();
+  }
+
   return (
     <div
+      ref={menuRef}
       className={cn(MENU_PANEL, styles.tabMenu)}
       role="menu"
       aria-label={text("Tab actions", "标签操作")}
-      style={{ left: tabMenu.left, top: tabMenu.top }}
+      style={{ left: pos.left, top: pos.top }}
+      onKeyDown={onMenuKeyDown}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <button

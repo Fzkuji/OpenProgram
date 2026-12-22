@@ -10,6 +10,11 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** Line count for document footers: empty content has 0 lines, not 1. */
+export function countTextLines(content: string): number {
+  return content ? content.split("\n").length : 0;
+}
+
 /** Relative timestamp: "just now" / "5m ago" / "3h ago" / "2d ago" /
  *  locale-formatted date for anything older than a week. */
 export function formatDate(mtime: number, locale: "en" | "zh" = "en"): string {

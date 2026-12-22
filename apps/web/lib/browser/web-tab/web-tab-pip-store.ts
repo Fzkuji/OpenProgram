@@ -92,6 +92,7 @@ export const useWebTabPip = create<{
   dockSlot: HTMLElement | null;
   /** Folding into the composer's web page chip before it closes, or
    *  unfolding out of it as it opens (web-tab-pip-motion.ts). */
+  closing: { branchId: string | null; targetId: string | null } | null;
   motion: "folding" | "unfolding" | null;
   show: (tabId: string, ownerTabId: string) => void;
   hide: () => void;
@@ -112,11 +113,14 @@ export const useWebTabPip = create<{
   docked: true,
   dockHover: false,
   dockSlot: null,
+  closing: null,
   motion: null,
   show: (tabId, ownerTabId) => {
     registerPipPair(tabId, ownerTabId);
     const ownerSessionId = pairedSessionByTabId.get(tabId) ?? null;
     set(state => ({
+      ...(state.tabId !== tabId || state.ownerTabId !== ownerTabId || state.ownerSessionId !== ownerSessionId
+        ? { motion: null, closing: null } : {}),
       tabId,
       ownerTabId,
       ownerSessionId,
@@ -126,12 +130,15 @@ export const useWebTabPip = create<{
     }));
   },
   hide: () => set((s) => ({
+    closing: null,
+    motion: null,
     tabId: null,
     ownerTabId: null,
     backgroundTabId: s.tabId ?? s.backgroundTabId,
     backgroundOwnerTabId: s.ownerTabId ?? s.backgroundOwnerTabId,
   })),
   end: () => set({
+    closing: null,
     ownerSessionId: null,
     previews: {},
     tabId: null,

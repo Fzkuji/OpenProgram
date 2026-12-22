@@ -332,7 +332,10 @@ async def _send_session_loaded(ws, _s, cmd: dict, conv: dict, session_id, transc
     )
     if trace is not None:
         trace.add_stage("payload_ms", time.monotonic() - t0)
+    t_encode = time.monotonic()
     payload = json.dumps({"type": "session_loaded", "data": data}, ensure_ascii=False, default=str)
+    if trace is not None:
+        trace.add_stage("encode_ms", time.monotonic() - t_encode)
     t_send = time.monotonic()
     await ws.send_text(payload)
     if trace is not None:
@@ -625,13 +628,21 @@ async def _coalesced_context_refresh(_s, session_id, head) -> None:
     ))
 
 
-async def _read_transcript_page(db, view, cmd: dict):
+def _page_direction(cmd: dict) -> str | None:
+    if "history_before" in cmd:
+        return "before"
+    if "history_after" in cmd:
+        return "after"
+    return None
+
+
+async def _read_transcript_page(db, view, cmd: dict, *, fast_continuation: bool):
     """The turns a page request names: ``(turns, window)``."""
     from openprogram.interfaces.server.transcript import reader
     if "history_turn" in cmd:
         return await _session_io(reader.one_turn, db, view, cmd["history_turn"])
     return await _session_io(
-        reader.page, db, view,
+        reader.page, db, view, fast_continuation=fast_continuation,
         before=cmd.get("history_before"), after=cmd.get("history_after"), around=cmd.get("history_around"),
     )
 
@@ -681,8 +692,16 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
             trace.add_stage("view_ms", time.monotonic() - t_view)
         publisher.read_view(session_id, view)
         t_read = time.monotonic()
+        # Retain a single cursor hint per socket, never a page or its text.
+        # Consume it once. Only a quick, contiguous scroll earns a larger page.
+        previous = getattr(ws, "_history_page_hint", None)
+        if previous is not None:
+            ws._history_page_hint = None
+        direction = _page_direction(cmd)
         if is_history_page:
-            turns, window = await _read_transcript_page(db, view, cmd)
+            fast = bool(direction and previous and previous[0] > time.monotonic()
+                        and previous[1:] == (session_id, view.revision, direction, cmd["history_" + direction]))
+            turns, window = await _read_transcript_page(db, view, cmd, fast_continuation=fast)
         else:
             turns, window = await _session_io(reader.first_read, db, view)
         if trace is not None:
@@ -694,10 +713,13 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
     except Exception as exc:
         raise _read_failed(session_id, exc) from exc
     if is_history_page:
+        t_encode = time.monotonic()
         payload = json.dumps({"type": "session_history_page", "data": {
             "id": session_id, "turns": turns, "window": window,
             "request_id": cmd.get("request_id"), "action": "load_session",
         }}, ensure_ascii=False, default=str)
+        if trace is not None:
+            trace.add_stage("encode_ms", time.monotonic() - t_encode)
         t_send = time.monotonic()
         await ws.send_text(payload)
         if trace is not None:
@@ -705,6 +727,10 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
             trace.payload_bytes = len(payload.encode("utf-8"))
             trace.turns = len(turns)
             trace.rows = sum(len(t.get("rows") or ()) for t in turns if isinstance(t, dict))
+        finished = time.monotonic()
+        if (direction and window.get(direction) and trace is not None
+                and (finished - trace.started) * 1000 < _SLOW_LOAD_MS):
+            ws._history_page_hint = (finished + 2.0, session_id, window["revision"], direction, window[direction])
         end_parking()
         return
     # The publisher can advance the shared view after the page's lock is

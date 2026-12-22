@@ -29,13 +29,16 @@ import {
   forwardRef,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { LayoutGroup } from "framer-motion";
 
 import { PanelLeftCloseIcon, PanelLeftOpenIcon } from "@/components/animated-icons";
+import { ActivePill } from "@/components/ui/active-pill";
 import { GROUP_LABEL } from "@/components/ui/menu/menu-styles";
 import { sidebarToggleClass } from "@/components/sidebar/nav-classes";
 import { Badge } from "@/components/ui/badge";
@@ -223,6 +226,8 @@ const CollapsedContext = createContext(false);
 /** The rail a row belongs to, so a row chosen on a phone's list page can
  *  show its content page. */
 const RailKeyContext = createContext<string | undefined>(undefined);
+/** Stable per-rail key for scoping Framer Motion's shared-element <ActivePill>. */
+const RailPillKeyContext = createContext<string>("default");
 
 export const SecondaryRail = forwardRef<HTMLElement, {
   railKey?: string;
@@ -236,21 +241,27 @@ export const SecondaryRail = forwardRef<HTMLElement, {
   [data: `data-${string}`]: string | undefined;
 }>(function SecondaryRail({ railKey, label, id, as = "nav", className, children, ...rest }, ref) {
   const [open] = useRailOpen(railKey);
+  const autoId = useId();
+  const pillKey = railKey ?? id ?? autoId;
   const Tag = as;
   return (
     <CollapsedContext.Provider value={!open}>
       <RailKeyContext.Provider value={railKey}>
-      <Tag
-        ref={ref}
-        id={id}
-        aria-label={label}
-        className={cn(styles.rail, className)}
-        data-collapsed={open ? undefined : ""}
-        data-collapsible={railKey ? "" : undefined}
-        {...rest}
-      >
-        {children}
-      </Tag>
+        <RailPillKeyContext.Provider value={pillKey}>
+          <LayoutGroup id={`secondary-rail-${pillKey}`}>
+            <Tag
+              ref={ref}
+              id={id}
+              aria-label={label}
+              className={cn(styles.rail, className)}
+              data-collapsed={open ? undefined : ""}
+              data-collapsible={railKey ? "" : undefined}
+              {...rest}
+            >
+              {children}
+            </Tag>
+          </LayoutGroup>
+        </RailPillKeyContext.Provider>
       </RailKeyContext.Provider>
     </CollapsedContext.Provider>
   );
@@ -349,6 +360,8 @@ export function RailItem({
 }: RailItemProps) {
   const collapsed = useContext(CollapsedContext);
   const railKey = useContext(RailKeyContext);
+  const pillKey = useContext(RailPillKeyContext);
+  const phoneRoute = useContext(PhoneRouteContext);
   // On a phone's list page, choosing a row turns to its content page.
   const choose = () => {
     if (!railKey || !isPhoneViewport()) return;
@@ -366,20 +379,28 @@ export function RailItem({
     quiet && styles.quiet,
     description !== undefined && styles.tall,
     depth > 0 && styles.nested,
+    icon === undefined && styles.noIcon,
     className,
   );
   const style = depth > 0 ? ({ paddingLeft: 8 + depth * DEPTH_INDENT } as CSSProperties) : undefined;
   const body = (
     <>
+      {active && !phoneRoute ? (
+        <ActivePill layoutId={`secondary-rail-${pillKey}`} className="bg-bg-hover" />
+      ) : null}
       {icon !== undefined && <span className={styles.icon} aria-hidden>{icon}</span>}
-      <span className={`${styles.text} flex-1 min-w-0 flex flex-col`}>
-        <span className={styles.label}>
-          <span className={styles.labelText}>{label}</span>
-          {badge}
+      <span className={cn(styles.content, "flex min-w-0 flex-1 items-center overflow-hidden")}>
+        <span className={cn(styles.contentInner, "flex min-w-0 flex-1 items-center gap-2")}>
+          <span className={`${styles.text} flex-1 min-w-0 flex flex-col`}>
+            <span className={styles.label}>
+              <span className={styles.labelText}>{label}</span>
+              {badge}
+            </span>
+            {description !== undefined && <span className={styles.description}>{description}</span>}
+          </span>
+          {trailing !== undefined && <span className={`${styles.trailing} inline-flex items-center gap-[4px] ml-[auto] shrink-0`}>{trailing}</span>}
         </span>
-        {description !== undefined && <span className={styles.description}>{description}</span>}
       </span>
-      {trailing !== undefined && <span className={`${styles.trailing} inline-flex items-center gap-[4px] ml-[auto] shrink-0`}>{trailing}</span>}
     </>
   );
   const accessibleName = rest["aria-label"] ?? (typeof label === "string" ? label : name);

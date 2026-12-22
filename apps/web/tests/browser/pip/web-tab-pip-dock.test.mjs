@@ -16,6 +16,11 @@ await build({
   absWorkingDir: webPath,
   stdin: { contents: `
     export { default as ContextMenuPage } from "./app/menu-overlay/context-menu/page";
+    export { hidePagePreview, closePagePreview } from "./lib/browser/browser-resource-projection";
+    export { setViewedBranch } from "./lib/chat/resources/session-resources";
+    export { AppPreviewPip } from "./components/center-tabs/pip/app-preview-pip";
+    export { PipDockSlot } from "./components/center-tabs/pip/pip-dock-slot";
+    export { ingestNativeWindow, resetNativeWindowStore } from "./lib/browser/control/native-window-store";
     export { WebTabPip } from "./components/center-tabs/pip/web-tab-pip";
     export { WebTabPipSurface } from "./components/center-tabs/pip/web-tab-pip-surface";
     export { WebTabPane } from "./components/center-tabs/browser/web-tab-pane";
@@ -52,6 +57,22 @@ await build({
   packages: "external", platform: "node", tsconfig: join(webPath, "tsconfig.json"),
   loader: { ".css": "empty" },
   plugins: [{ name: "dock-services", setup(b) {
+    // Production memoizes render expressions. Run the actual compiler so
+    // unsubscribed store reads cannot pass only in the test build.
+    b.onLoad({ filter: /(?:app-preview-pip|pip-dock-slot|preview-controller)\.tsx?$/ }, async ({ path }) => {
+      const { transformAsync } = await import("@babel/core");
+      const result = await transformAsync(readFileSync(path, "utf8"), {
+        filename: path, configFile: false, babelrc: false,
+        parserOpts: { plugins: ["typescript", "jsx"] },
+        plugins: ["babel-plugin-react-compiler"],
+      });
+      return { contents: result.code, loader: "tsx" };
+    });
+    b.onResolve({ filter: /(?:terminal-resources|application-tab-pane)$/ }, a =>
+      a.importer.endsWith("app-preview-pip.tsx") ? { path: "app-stubs", namespace: "test-services" } : undefined);
+    b.onLoad({ filter: /^app-stubs$/, namespace: "test-services" }, () => ({
+      contents: "export function TerminalMirror(){} export function ApplicationTabPane(){} const state = {rows:{}}; export const useTerminalResources = f => f(state);",
+    }));
     // The preview's page surface, counted each time it renders inside the
     // frame (globalThis.surfaceRenders).
     b.onResolve({ filter: /^\.\/web-tab-pip-surface$/ }, a => a.importer.endsWith("web-tab-pip.tsx")
@@ -170,7 +191,7 @@ Object.defineProperty(window.HTMLElement.prototype, "offsetParent", {
 const resizeObservers = [];
 window.ResizeObserver = class {
   constructor(cb) { this.cb = cb; resizeObservers.push(this); }
-  observe() { this.active = true; }
+  observe(target) { this.target = target; this.active = true; }
   disconnect() { this.active = false; }
   unobserve() { this.active = false; }
 };
@@ -182,7 +203,7 @@ window.MutationObserver = class {
 globalThis.ResizeObserver = window.ResizeObserver;
 globalThis.MutationObserver = window.MutationObserver;
 function flushObservers() {
-  for (const observer of resizeObservers) if (observer.active) observer.cb?.();
+  for (const observer of resizeObservers) if (observer.active) observer.cb?.([{ target: observer.target, get contentRect() { return observer.target.getBoundingClientRect(); } }]);
 }
 const rafQueue = new Map();
 let rafSeq = 0;
@@ -283,6 +304,7 @@ HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const {
+  hidePagePreview, closePagePreview, setViewedBranch, AppPreviewPip, PipDockSlot, ingestNativeWindow, resetNativeWindowStore,
   ContextMenuPage, WebTabPip, WebTabPane, WebTabPipSurface, useCenterTabs, useWebTabPip,
   ingestBrowserResource, resetBrowserResources, getPreviewPreference, selectResourcePreview,
   togglePreviewExpanded, hideResourcePreview, setSnapshot,
@@ -310,7 +332,7 @@ test("expand after a stored float rect keeps the collapsed rect", () => {
   assert.equal(PIP_MIN_WIDTH, 240);
 });
 
-function Shell() {
+function Shell({ appPreview }) {
   const activeId = useCenterTabs((s) => s.activeId);
   const tabs = useCenterTabs((s) => s.tabs);
   const page = tabs.find((tab) => tab.kind === "web");
@@ -321,6 +343,8 @@ function Shell() {
       ? createElement(WebTabPane, { tabId: page.id, url: page.url })
       : null,
     createElement(WebTabPip),
+    appPreview && createElement(AppPreviewPip),
+    appPreview && createElement(PipDockSlot, { sessionId: "a" }),
   );
 }
 
@@ -388,7 +412,7 @@ function dispatchPointer(target, type, { pointerId = 1, clientX = 0, clientY = 0
   target.dispatchEvent(event);
 }
 
-async function withShell(run, { capture } = {}) {
+async function withShell(run, { capture, appPreview = false } = {}) {
   resetBrowserResources();
   resetBrowserControl();
   globalThis.controlPosts = [];
@@ -435,7 +459,7 @@ async function withShell(run, { capture } = {}) {
   document.body.append(host);
   const root = createRoot(host);
   try {
-    await act(async () => root.render(createElement(Shell)));
+    await act(async () => root.render(createElement(Shell, { appPreview })));
     await act(async () => { flushObservers(); });
     await run({ host, page, session });
   } finally {
@@ -1405,7 +1429,7 @@ test("a held picture is drawn as the page is, with no bar of the preview's backg
   assert.doesNotMatch(rule, /object-fit|border-radius/);
   const surface = readFileSync(join(webPath, "components/center-tabs/pip/web-tab-pip-surface.tsx"), "utf8");
   assert.match(surface, /data-pip-live="native"/);
-  assert.match(surface.match(/<div ref=\{bodyRef\} className="([^"]*)" data-pip-live="native"/)[1], /\boverflow-hidden\b.*\brounded-t-lg\b/);
+  assert.match(surface.match(/<div ref=\{bodyRef\} className="([^"]*)"(?: data-native-page="")? data-pip-live="native"/)[1], /\boverflow-hidden\b.*\brounded-t-lg\b/);
   // Held, the frame takes the deeper of its two shadows, as raised controls
   // do under the pointer; nothing else about it changes.
   const dragging = css.match(/\.webPipDragging \{([^}]*)\}/)[1];
@@ -2093,5 +2117,102 @@ test("docked preview settles with zero idle rAF loop and updates on column scrol
     column.remove();
     globalThis.livePipTest = false;
     window.HTMLImageElement.prototype.decode = decode;
+  }
+});
+
+for (const action of ["close", "dock"]) {
+  test("desktop preview without a web page can " + action, async () => {
+    try {
+      await withShell(async ({ host, session }) => {
+        await act(async () => {
+          useWebTabPip.getState().end();
+          useCenterTabs.setState({ tabs: [session] });
+          ingestNativeWindow({ session_id: "a", window_id: 7, pid: 1, app_name: "Notes", sequence: 1 });
+          selectResourcePreview("a", null, "native:7");
+        });
+        const preview = () => host.querySelector('[data-pip-kind="native-window"]');
+        assert.ok(preview());
+        if (action === "dock") {
+          await act(async () => useWebTabPip.setState({ docked: true }));
+          assert.ok(host.querySelector("[data-pip-dock]"));
+        }
+        await act(async () => clickButton(preview().querySelector('[aria-label="Close preview"]')));
+        assert.equal(!!preview(), false);
+        assert.equal(!!host.querySelector("[data-pip-dock]"), false);
+      }, { appPreview: true });
+    } finally {
+      resetNativeWindowStore();
+      useWebTabPip.setState({ docked: false });
+    }
+  });
+}
+
+test("a focused desktop preview takes the dock from a split peer until closed", async () => {
+  try {
+    await withShell(async ({ host, page, session }) => {
+      const other = { id: "s:b", kind: "session", sessionId: "b", title: "Chat B" };
+      await act(async () => {
+        useCenterTabs.setState({
+          tabs: [session, page, other],
+          groups: [{ id: "g1", memberIds: [session.id, other.id], visibleIds: [session.id, other.id], focusedId: other.id }],
+          activeId: other.id,
+        });
+        ingestNativeWindow({ session_id: "b", window_id: 9, pid: 2, app_name: "Notes", sequence: 1 });
+        selectResourcePreview("b", null, "native:9");
+      });
+      const desktop = host.querySelector('[data-pip-kind="native-window"]');
+      assert.ok(desktop);
+      assert.equal(host.querySelectorAll("[data-pip]").length, 1);
+      await act(async () => clickButton(desktop.querySelector('[aria-label="Close preview"]')));
+      assert.ok(host.querySelector('[data-pip-owner-tab-id="s:a"]'));
+      assert.equal(useWebTabPip.getState().tabId, page.id);
+    }, { appPreview: true });
+  } finally {
+    resetNativeWindowStore();
+  }
+});
+
+test("branch hide releases the page frame and dock even before projection catches up", async () => {
+  try {
+    await withShell(async ({ host }) => {
+      await act(async () => useWebTabPip.setState({ docked: true }));
+      assert.ok(host.querySelector("[data-pip-dock]"));
+      await act(async () => hideResourcePreview("a", null));
+      assert.equal(!!host.querySelector("[data-pip]"), false);
+      assert.equal(!!host.querySelector("[data-pip-dock]"), false);
+    }, { appPreview: true });
+  } finally {
+    useWebTabPip.setState({ docked: false });
+  }
+});
+
+test("a late fold cannot hide the replacement branch", async () => {
+  globalThis.pipAnimations = [];
+  globalThis.livePipTest = true;
+  const decode = window.HTMLImageElement.prototype.decode;
+  window.HTMLImageElement.prototype.decode = async () => {};
+  try {
+    await withShell(async ({ host, page }) => {
+      await act(async () => { flushObservers(); flushRaf(); await relayout(); });
+      const before = host.querySelector("[data-pip]");
+      const released = [];
+      before.addEventListener("op:pip-release", event => released.push(event.detail.reason));
+      await act(async () => hidePagePreview());
+      assert.equal(useWebTabPip.getState().motion, "folding");
+      await act(async () => setViewedBranch("a", "other"));
+      const held = boundsCalls.length;
+      await act(async () => { closePagePreview(); });
+      await act(async () => { flushObservers(); flushRaf(); await relayout(); });
+      assert.equal(getPreviewPreference("a", "other").hidden, false);
+      assert.equal(host.querySelector("[data-pip]") === before, true);
+      assert.equal(useWebTabPip.getState().tabId, page.id);
+      assert.deepEqual(released, ["motion"]);
+      assert.ok(boundsCalls.length > held, "the surviving native page is live again");
+      assert.equal(useWebTabPip.getState().motion, null);
+    }, { capture: async () => "data:image/png;base64,FRAME" });
+  } finally {
+    globalThis.livePipTest = false;
+    window.HTMLImageElement.prototype.decode = decode;
+    globalThis.pipAnimations = undefined;
   }
 });

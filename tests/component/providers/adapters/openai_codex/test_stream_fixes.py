@@ -651,13 +651,18 @@ def test_gemini_cli_error_fails_stream_instead_of_clean_end(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("governed", "expected"), [(False, 4), (True, 1)])
-def test_bedrock_config_uses_total_attempt_semantics(monkeypatch, governed, expected):
+@pytest.mark.parametrize(("retries", "governed", "expected"), [
+    # by default the SDK sends once: failover and re-send own the retries
+    (None, False, 1), (None, True, 1), ("3", False, 4), ("3", True, 1),
+])
+def test_bedrock_config_uses_total_attempt_semantics(monkeypatch, retries, governed, expected):
     monkeypatch.setattr(
         "openprogram.runtime.jobs.runner.current_job_resource_context",
         lambda: ("task", object()) if governed else None,
     )
     monkeypatch.delenv("OPENPROGRAM_BEDROCK_MAX_RETRIES", raising=False)
+    if retries is not None:
+        monkeypatch.setenv("OPENPROGRAM_BEDROCK_MAX_RETRIES", retries)
     mod = importlib.import_module(
         "openprogram.models.providers.adapters.amazon_bedrock.amazon_bedrock",
     )

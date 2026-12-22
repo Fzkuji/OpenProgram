@@ -226,8 +226,8 @@ export interface ChatMsg {
   reportKind?: string;
   reportSource?: string;
   reportTitle?: string;
-  /** Event-divider rows (compaction / snip). Other system rows omit this. */
-  kind?: "compaction" | "snip" | "event";
+  /** Event-divider rows (compaction / snip / a part the log lost). Other system rows omit this. */
+  kind?: "compaction" | "snip" | "event" | "unreadable";
   /** ``card`` = fold summary at the covered segment; ``event`` = execution marker. */
   slot?: "card" | "event";
   /** Covered-message count on reconstructed compaction rows. */

@@ -68,6 +68,30 @@
 </table>
 <p class="note">Rejected: tox, nox, arbitrary global coverage thresholds. Web source checks in <code translate="no">apps/web/scripts/check-*.mjs</code> stay only when source structure itself is contractual.</p>
 
+<h2 id="gate">Gate before dev</h2>
+<p><code translate="no">python -m scripts.testing.gate</code> runs the affected tests for exactly one change and records the pass. Tests cannot run inside a hook: Git holds the shared index locked while <code translate="no">pre-commit</code> runs. The hook therefore only looks the record up.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Command</th><th scope="col">Does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">gate -- &lt;paths&gt;</code></th><td>Tests HEAD plus these paths as they are on disk, then prints the commit command. Takes what <code translate="no">git commit -- &lt;paths&gt;</code> takes: in a named folder, only files Git knows; a new file is named itself</td></tr>
+<tr><th scope="row"><code translate="no">gate --merge &lt;branch&gt;</code></th><td>Builds the merge commit, tests it and fast-forwards <code translate="no">dev</code> to it. Stops, naming the files, on a conflict, on uncommitted changes in the branch's worktree, or when the main checkout has uncommitted changes to a file the merge changes. Unrelated changes stay as they are. If <code translate="no">dev</code> moved, the merge is rebuilt, at most three times</td></tr>
+<tr><th scope="row"><code translate="no">gate --unrecorded &lt;rev&gt;</code></th><td>Lists commits since a revision without a record. <code translate="no">post-merge</code> and <code translate="no">refresh-dev-instance.sh</code> run it; it never blocks</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Test tree</th><td>One detached worktree for each repository, <code translate="no">~/.cache/openprogram-gate/&lt;hash&gt;/tree</code>. It holds only the change; <code translate="no">node_modules</code> stays until the lockfile or the main checkout's installed packages change</td></tr>
+<tr><th scope="row">One at a time</th><td>A lock for the whole machine; waiting runs print their position. The lock ends with its process, and the next gate ends tests a killed one left running. Priority 10, four workers</td></tr>
+<tr><th scope="row">Failure</th><td>What failed runs once more, without parallel workers; what fails again runs on the parent. A test that fails there too is reported and does not block. A pass on the second run is recorded as such</td></tr>
+<tr><th scope="row">Record</th><td><code translate="no">&lt;git-common-dir&gt;/openprogram-gate/passed.jsonl</code>, keyed by the modes, blobs and paths the change goes from and to. A commit to other files keeps it valid; a change to the same file does not</td></tr>
+<tr><th scope="row"><code translate="no">pre-commit</code></th><td>On <code translate="no">dev</code> in the main checkout: without a record it prints the gate command and lets the commit through. <code translate="no">git config openprogram-gate.refuse true</code> makes it refuse</td></tr>
+<tr><th scope="row">No record needed</th><td>Changes only under <code translate="no">docs/</code>, <code translate="no">drafts/</code>, <code translate="no">plans/</code> or <code translate="no">website/</code>; docs keep their own check</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_SKIP_GATE='&lt;reason&gt;'</code></th><td>Lets one commit through and writes the reason to <code translate="no">skipped.jsonl</code> beside the record</td></tr>
+</tbody>
+</table>
+<p class="note">Expect 1.5 minutes or more, and several for a widely imported module. Collect small commits on a branch and enter once. Not judged: <code translate="no">apps/desktop</code>, <code translate="no">apps/cli</code> and <code translate="no">apps/mobile</code>, which <code translate="no">affected_tests</code> has no rule for, and whether two changes that passed separately pass together.</p>
+
 <h2 id="full-run">Full run</h2>
 <p>Routine changes run <code translate="no">scripts/testing/affected_tests.py</code> only, without the tests marked <code translate="no">slow</code> (a real bundle, a cross-compile, many seconds of real processes) unless their own file changed; <code translate="no">--slow</code> adds them. The full suite, slow tests included, is the jobs below, in the <code translate="no">CI</code> workflow, started by hand before a release.</p>
 <table class="stack fixed">
@@ -100,4 +124,4 @@
 </details>
 
 <h2>Implementation status</h2>
-<p>Implemented: level-first directories, unit guards, coverage floor, jobs above.</p>
+<p>Implemented: level-first directories, unit guards, coverage floor, the gate, which reports by default, jobs above.</p>

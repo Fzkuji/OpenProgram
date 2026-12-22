@@ -12,9 +12,10 @@ export async function run(testContext) {
   (testContext.values = new StoredValues());
 
   globalThis.window = {
+    fetch: globalThis.fetch,
     addEventListener: () => {},
     dispatchEvent: () => {},
-    location: { pathname: "/chat" },
+    location: { pathname: "/chat", hash: "" },
   };
 
   globalThis.localStorage = {

@@ -33,9 +33,9 @@ def _header(name: str, value: str) -> bytes:
     return struct.pack("!B", len(n)) + n + b"\x07" + struct.pack("!H", len(v)) + v
 
 
-def _event(kind: str, payload: dict) -> bytes:
-    headers = (_header(":event-type", kind) + _header(":content-type", "application/json")
-               + _header(":message-type", "event"))
+def _event(kind: str, payload: dict, message_type: str = "event") -> bytes:
+    headers = (_header(f":{message_type}-type", kind) + _header(":content-type", "application/json")
+               + _header(":message-type", message_type))
     body = json.dumps(payload).encode()
     prelude = struct.pack("!II", 12 + len(headers) + len(body) + 4, len(headers))
     prelude += struct.pack("!I", binascii.crc32(prelude) & 0xFFFFFFFF)
@@ -48,11 +48,13 @@ def _chunk(data: bytes) -> bytes:
 
 
 class _Endpoint:
-    """Answer each request with ``events``; then end the reply, or stall when ``stall``."""
+    """Answer each request with ``refusal``, else ``events``; then end the reply, or stall when ``stall``."""
 
-    def __init__(self, events: list[bytes], stall: bool) -> None:
+    def __init__(self, events: list[bytes], stall: bool, refusal: bytes = b"") -> None:
         self.events = events
         self.stall = stall
+        self.refusal = refusal
+        self.requests = 0
         self.released = threading.Event()
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -81,6 +83,10 @@ class _Endpoint:
                           if line.lower().startswith(b"content-length"))
             while len(body) < length:
                 body += conn.recv(65536)
+            self.requests += 1
+            if self.refusal:
+                conn.sendall(self.refusal)
+                return
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.amazon.eventstream\r\n"
                          b"Transfer-Encoding: chunked\r\n\r\n")
             for event in self.events:
@@ -105,8 +111,8 @@ class _Endpoint:
 def endpoint(monkeypatch):
     made: list[_Endpoint] = []
 
-    def make(events, stall=False):
-        server = _Endpoint(events, stall)
+    def make(events, stall=False, refusal=b""):
+        server = _Endpoint(events, stall, refusal)
         made.append(server)
         monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", server.url)
         return server
@@ -198,3 +204,39 @@ def test_its_request_is_timed_on_the_try(endpoint):
     for part in ("connect", "send", "wait", "head"):
         assert getattr(told[0], part) is not None, part
     assert told[0].started > 0
+
+
+@pytest.mark.parametrize(("status", "name", "expected"), [
+    (429, "ThrottlingException", ("rate_limit", True, 7.0)),
+    (503, "ServiceUnavailableException", ("provider", True, 7.0)),
+    (400, "ValidationException", ("invalid", False, 7.0)),
+])
+def test_a_refusal_carries_its_status_to_the_retry_layers(endpoint, status, name, expected):
+    from openprogram.models.providers.failures.errors import taxonomy_fields
+
+    body = b'{"message": "no"}'
+    server = endpoint([], refusal=(
+        f"HTTP/1.1 {status} Refused\r\nx-amzn-ErrorType: {name}\r\nRetry-After: 7\r\n"
+        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+        "Connection: close\r\n\r\n").encode() + body)
+    _, error, _ = asyncio.run(_read(30))
+    assert error is not None and taxonomy_fields(error[1]) == expected
+    assert server.requests == 1
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("throttlingException", ("rate_limit", True)),
+    ("internalServerException", ("provider", True)),
+    ("serviceUnavailableException", ("provider", True)),
+    ("validationException", ("invalid", False)),
+    # no status: the message decides
+    ("modelStreamErrorException", ("unknown", False)),
+])
+def test_an_exception_in_an_open_stream_is_classified_by_its_type(endpoint, name, expected):
+    from openprogram.models.providers.failures.errors import taxonomy_fields
+
+    endpoint([_event("messageStart", {"role": "assistant"}),
+              _event(name, {"message": "Try your request again."}, "exception")])
+    events, error, _ = asyncio.run(_read(30))
+    assert [event.type for _, event in events] == ["start"]
+    assert error is not None and taxonomy_fields(error[1])[:2] == expected

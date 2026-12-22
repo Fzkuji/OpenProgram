@@ -35,7 +35,7 @@
   --accent-orange-hover: #2ea38f;
   --tabrow-tint: 0%; /* plain tab strip; vivid themes tint it with the accent */
   --accent-green: #5fd39a;
-  --accent-red: #ff6b8a;
+  --accent-red: #ff8aa0;
   --accent-yellow: #ffc861;
   --accent-purple: #b990ff;
   --accent-cyan: #63dcff;
@@ -43,7 +43,7 @@
   --primary-foreground: #0d1a1a;
   --success-soft: #6cd3a2;
   --warning-soft: #f0c46b;
-  --danger-soft: #ff8298;
+  --danger-soft: #ff8fa4;
   --stream-tool: var(--accent-cyan);
   --stream-info: var(--accent-yellow);
 

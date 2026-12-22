@@ -123,7 +123,7 @@ def test_protocol3_first_screen_precedes_deferred_branch_mirror_and_emits_stage_
         assert trace['cold'] is True
         assert 0 <= trace['snapshot_sent_ms'] <= trace['ms']
         assert 'stages' in trace
-        for stage in ('hydrate_ms', 'selection_ms', 'view_ms', 'read_ms', 'payload_ms', 'send_ms'):
+        for stage in ('hydrate_ms', 'selection_ms', 'view_ms', 'read_ms', 'payload_ms', 'encode_ms', 'send_ms'):
             assert stage in trace['stages']
         assert trace['bytes'] > 0 and trace['rows'] > 0
         # Deferred mirror populated conv["messages"] after first screen without blocking it.

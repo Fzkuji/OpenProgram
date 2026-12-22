@@ -79,14 +79,14 @@ export function FeaturesSettings() {
           {rows.map((row) => (
             <SettingsRow key={row.id} label={text(row.label, row.label_zh)} description={featureDescription(row, text)}>
               {row.state === "installed" ? <>
-                <Badge variant="success">{installedLabel(row, text)}</Badge>
+                <Badge variant="success" dot>{installedLabel(row, text)}</Badge>
                 <Button variant="elevated" type="button" disabled={waiting === row.id} onClick={() => void uninstall(row)}>
                   {text("Uninstall", "卸载")}
                 </Button>
               </> : row.unavailable ? (
                 <Badge variant="secondary">{text("Not available", "不可用")}</Badge>
               ) : row.covered && row.state === "not_installed" ? (
-                <Badge variant="success">{text(row.detail, row.detail_zh)}</Badge>
+                <Badge variant="success" dot>{text(row.detail, row.detail_zh)}</Badge>
               ) : <>
                 {row.detail && row.state === "not_installed" ? (
                   <Badge variant="secondary">{text(row.detail, row.detail_zh)}</Badge>

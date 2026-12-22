@@ -70,6 +70,17 @@ interface CommandInvokeReply { ok?: boolean; kind?: string; rendered?: unknown }
 
 type Submitter = Pick<SlashContext, "busy" | "sendChat" | "sendCommand">;
 
+/** Commands available in the current execution engine: an external harness
+ *  (Codex, Claude Code, …) runs tools in its own sandbox, so OpenProgram's
+ *  `/sandbox` toggle does not apply. */
+export function filterSlashCommands(
+  commands: readonly SlashCommand[],
+  options: { outsideHarness?: boolean },
+): SlashCommand[] {
+  if (!options.outsideHarness) return [...commands];
+  return commands.filter((c) => c.name !== "/sandbox");
+}
+
 interface UseSlashMenuArgs {
   input: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -78,6 +89,8 @@ interface UseSlashMenuArgs {
   openContextPanel?: () => void;
   /** Split-view pane: target this session instead of the focused one. */
   boundSessionId?: string | null;
+  /** True when the conversation runs in an external harness (Codex, Claude Code, …). */
+  outsideHarness?: boolean;
 }
 
 export interface SlashMenuHook {
@@ -103,7 +116,7 @@ export interface SlashMenuHook {
   runCommand: (text: string, submitter: Submitter) => SlashOutcome;
 }
 
-export function useSlashMenu({ input, textareaRef, send, openContextPanel, boundSessionId }: UseSlashMenuArgs): SlashMenuHook {
+export function useSlashMenu({ input, textareaRef, send, openContextPanel, boundSessionId, outsideHarness = false }: UseSlashMenuArgs): SlashMenuHook {
   const focusedSessionId = useSessionStore((s) => s.currentSessionId);
   // A split-view pane targets its own session; unbound follows focus.
   const currentSessionId = boundSessionId ?? focusedSessionId;
@@ -274,13 +287,16 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   }, [pluginCommands]);
 
   const allCommands = useMemo<SlashCommand[]>(
-    () => [
-      ...SLASH_COMMANDS,
-      ...unifiedSlashCommands,
-      ...pluginSlashCommands,
-      ...skillCommands,
-    ],
-    [unifiedSlashCommands, pluginSlashCommands, skillCommands],
+    () => filterSlashCommands(
+      [
+        ...SLASH_COMMANDS,
+        ...unifiedSlashCommands,
+        ...pluginSlashCommands,
+        ...skillCommands,
+      ],
+      { outsideHarness },
+    ),
+    [unifiedSlashCommands, pluginSlashCommands, skillCommands, outsideHarness],
   );
 
   const matches = useMemo<SlashCommand[]>(() => {

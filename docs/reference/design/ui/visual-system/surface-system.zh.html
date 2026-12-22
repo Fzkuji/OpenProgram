@@ -45,7 +45,7 @@
 <tr><th scope="row">侧栏为何是白色</th><td>与输入框、用户气泡同一材质；这些元素在中间卡片上才有对比</td></tr>
 <tr><th scope="row">分屏</th><td><code translate="no">.center-col[data-split]</code>：中间卡片消失，每格是同材质的卡片，距侧栏和窗口边 7px，格间 8px。空格自己画卡片。</td></tr>
 <tr><th scope="row">收起的侧栏</th><td><code translate="no">--rail-collapsed-w</code> 62px；<code translate="no">components/layout/use-resizable-rail.ts</code> 用同一数值</td></tr>
-<tr><th scope="row">焦点</th><td>鼠标点击按钮无焦点环；键盘焦点只有轻微亮度变化。顶部标签栏的 <code translate="no">role="tab"</code> 用各主题的 <code translate="no">--focus-ring</code>。</td></tr>
+<tr><th scope="row">焦点</th><td>鼠标点击按钮和表单控件不画焦点环（<code translate="no">:focus:not(:focus-visible)</code>）；键盘导航（<code translate="no">:focus-visible</code>）绘制 1.5px <code translate="no">--focus-ring</code>。顶部标签栏的 <code translate="no">role="tab"</code> 用各主题的 <code translate="no">--focus-ring</code>。</td></tr>
 </tbody>
 </table>
 </details>
@@ -112,7 +112,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">触发器</th><td>一块面：<code translate="no">rounded-lg</code>、<code translate="no">bg-input</code>、<code translate="no">shadow-raised</code>（悬停和展开时加深），无边框，<code translate="no">--ui-button-h</code> 或 <code translate="no">-sm</code>。默认 <code translate="no">w-full max-w-48</code>；调用处只加宽度；出错是红色环。</td></tr>
+<tr><th scope="row">触发器</th><td>一块面：<code translate="no">rounded-md</code>、<code translate="no">bg-input</code>、<code translate="no">shadow-raised</code>（悬停和展开时加深），无边框，<code translate="no">--ui-button-h</code> 或 <code translate="no">-sm</code>。未传宽度类时默认 <code translate="no">w-full max-w-48</code>；调用处传入 <code translate="no">w-*</code> 会直接解除宽度上限；出错是红色环。</td></tr>
 <tr><th scope="row">弹层</th><td>菜单框架内实色 <code translate="no">bg-popover</code>，<code translate="no">item-aligned</code>，<code translate="no">z-[130]</code> 高于对话框。淡色标题写明选什么（<code translate="no">label</code>，否则 <code translate="no">aria-label</code>），每组一个。选中行一个普通勾。</td></tr>
 <tr><th scope="row">空值</th><td>Radix 保留 <code translate="no">""</code>：取该值的选项在 <code translate="no">SimpleSelect</code> 内用哨兵值；否则 <code translate="no">""</code> 显示占位</td></tr>
 <tr><th scope="row">其他菜单</th><td>DropdownMenu、弹层选择器、侧栏底部、标签和函数上下文菜单都用 <code translate="no">components/ui/menu/menu-styles.ts</code> 的 <code translate="no">MENU_PANEL</code>、<code translate="no">itemCls</code>、<code translate="no">GROUP_LABEL</code>、<code translate="no">MENU_SEPARATOR</code>。CSS 模块只留定位。</td></tr>
@@ -138,7 +138,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">Nova，按文档比例</th></tr></thead>
 <tbody>
-<tr><th scope="row">面板</th><td><code translate="no">rounded-lg</code> <code translate="no">p-1</code> <code translate="no">min-w-32</code>，实色 <code translate="no">bg-popover</code></td></tr>
+<tr><th scope="row">面板</th><td><code translate="no">rounded-xl</code> <code translate="no">p-1</code> <code translate="no">min-w-32</code>，实色 <code translate="no">bg-popover</code>（12px 外圆角 = 8px 行圆角 + 4px 内边距）</td></tr>
 <tr><th scope="row">行</th><td><code translate="no">min-h-7</code>（28px）、<code translate="no">rounded-md</code>、<code translate="no">px-1.5 py-1</code>、<code translate="no">text-fs-base</code>、<code translate="no">gap-1.5</code>、<code translate="no">size-4</code> 图标不偏移</td></tr>
 <tr><th scope="row">悬停</th><td><code translate="no">bg-accent</code>（9% 墨色）、<code translate="no">text-bright</code></td></tr>
 <tr><th scope="row">分组标题</th><td><code translate="no">px-1.5 py-1</code> <code translate="no">text-fs-xs</code> <code translate="no">font-medium</code>，淡色</td></tr>
@@ -162,7 +162,7 @@
 <tr><th scope="row">内容</th><td><code translate="no">rounded-xl</code> <code translate="no">bg-popover</code> <code translate="no">ring-1 ring-foreground/10</code> <code translate="no">p-4</code> <code translate="no">gap-4</code> <code translate="no">max-w-sm</code> <code translate="no">z-[120]</code></td></tr>
 <tr><th scope="row">标题、描述</th><td><code translate="no">text-fs-md font-medium</code>；<code translate="no">text-fs-base</code> 淡色</td></tr>
 <tr><th scope="row">底部</th><td><code translate="no">-mx-4 -mb-4</code> <code translate="no">border-t</code> <code translate="no">bg-muted/50</code> <code translate="no">p-4</code>，右对齐，Cancel 在前，只放 Button：Cancel 或 Close 用 <code translate="no">elevated</code>，主操作用 <code translate="no">default</code></td></tr>
-<tr><th scope="row">关闭</th><td><code translate="no">ghost</code> <code translate="no">icon-sm</code>，<code translate="no">top-2 right-2</code>（仅 Dialog）</td></tr>
+<tr><th scope="row">关闭</th><td><code translate="no">ghost</code> <code translate="no">icon</code>，<code translate="no">top-1 right-1</code>（仅 Dialog；8px 圆角 + 4px 内缩 = 12px）</td></tr>
 <tr><th scope="row">动效</th><td>100ms 淡入和 <code translate="no">zoom-in-95</code>，不滑动</td></tr>
 <tr><th scope="row">确认</th><td><code translate="no">ConfirmDialog</code>，或经 <code translate="no">app/providers.tsx</code> 的 <code translate="no">&lt;ConfirmDialogHost /&gt;</code> 调用 <code translate="no">await confirmAction({...})</code>。删除或降低保护时用 <code translate="no">destructive</code>。Esc、点外部和 Cancel 都是取消。</td></tr>
 <tr><th scope="row">三个答案</th><td><code translate="no">await chooseAction({..., alternateLabel})</code> 在左侧加第三个按钮，和 macOS 把<strong>不保存</strong>与取消、保存分开放一样。</td></tr>

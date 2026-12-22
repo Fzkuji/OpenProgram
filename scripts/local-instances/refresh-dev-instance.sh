@@ -71,6 +71,15 @@ elif test -x "$docs_python" && test -n "$last_revision" && test "$last_revision"
 else
   stamp "docs check skipped: no venv or no earlier deploy to compare with"
 fi
+# Commits since the last deploy without a recorded test run
+# (scripts/testing/gate.py): those made in a worktree pass no hook. Reported only.
+if check_off gate; then
+  :
+elif test -x "$docs_python" && test -n "$last_revision" \
+  && git -C "$repo_root" cat-file -e "$last_revision^{commit}" 2>/dev/null; then
+  (cd "$repo_root" && "$docs_python" -B -m scripts.testing.gate --unrecorded "$last_revision") \
+    || stamp "the list of commits without a recorded test run could not be made; continuing"
+fi
 export OPENPROGRAM_DOCS_FORMAT=quarantine
 
 stamp "building Web assets and wheel from ${revision:0:10}"

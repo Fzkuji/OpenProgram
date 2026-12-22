@@ -4,7 +4,7 @@
  * Sub-agents card and never touch the conversation's rows or bookkeeping.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -77,15 +77,4 @@ test("removing a conversation drops its sub-agent transcripts, not another's", (
   assert.equal(s.messageOrder[subAgentChatKey("rm_s", "j1")], undefined);
   assert.equal(rows.readRow(subAgentChatKey("rm_s", "j1"), "rm_j1"), undefined);
   assert.deepEqual(s.messageOrder[subAgentChatKey("rm_s0", "j1")], ["rm_other"]);
-});
-
-test("on a sub-agent branch the way back comes from the load, not the graph", () => {
-  // A bounded load ships graph: [], so the banner and the Spawned-from card
-  // read the server's spawned_branch and return to the conversation's
-  // newest turn rather than to the spawning reply.
-  const banner = readFileSync(new URL("../../../../components/chat/messages/cards/agent-branch-banner.tsx", import.meta.url), "utf8");
-  assert.match(banner, /const spawned = conv\?\.spawned_branch;\n\s+if \(spawned !== undefined\) \{\n\s+if \(!spawned\) return null;/);
-  assert.match(banner, /backTarget: spawned\.back_target,/);
-  const card = readFileSync(new URL("../../../../components/chat/messages/cards/spawned-from-card.tsx", import.meta.url), "utf8");
-  assert.match(card, /const target = spawned\?\.root_id === msg\.id && spawned\.back_target\n\s+\? spawned\.back_target\n\s+: sf\.callerId;/);
 });

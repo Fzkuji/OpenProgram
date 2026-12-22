@@ -192,27 +192,28 @@ def read_security_audit_events(
 
     entries: list[dict] = []
     for path in candidates:
+        found: list[dict] = []
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
+                # Line by line: a session's log can be tens of megabytes.
+                for line in handle:
+                    if '"security.' not in line and '"sandbox.violation"' not in line:
+                        continue
+                    try:
+                        raw = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(raw, dict):
+                        continue
+                    cleaned = _sanitized_audit_record(raw)
+                    if cleaned is None:
+                        continue
+                    if session_id and cleaned.get("session_id") != session_id:
+                        continue
+                    found.append(cleaned)
         except OSError:
             continue
-        for line in lines:
-            line = line.strip()
-            if not line or '"security.' not in line and '"sandbox.violation"' not in line:
-                continue
-            try:
-                raw = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(raw, dict):
-                continue
-            cleaned = _sanitized_audit_record(raw)
-            if cleaned is None:
-                continue
-            if session_id and cleaned.get("session_id") != session_id:
-                continue
-            entries.append(cleaned)
+        entries.extend(found)
 
     entries.sort(key=lambda item: float(item.get("ts") or 0.0), reverse=True)
     return entries[:cap]

@@ -59,20 +59,21 @@ async def delete_session_now(session_id: str) -> None:
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
 
-    # A running turn, its approval prompts and its queued messages go with
-    # the session; otherwise the turn keeps writing into a deleted repo and
-    # its questions stay open in other tabs. Cancelling waits on the
-    # execution owner, so it runs off the event loop.
-    await run_for_conversation(session_id, 
-        _s._stop_session_work, session_id, reason="the target session was deleted",
-    )
-    with _s._sessions_lock:
-        conv = _s._sessions.pop(session_id, None)
-    if conv:
-        if conv.get("runtime") and hasattr(conv["runtime"], "close"):
-            conv["runtime"].close()
-        _s._cleanup_session_resources(session_id, conv)
-    await run_for_conversation(session_id, default_db().delete_session, session_id)
+    with _s._deleting_sessions(session_id):
+        # A running turn, its approval prompts and its queued messages go with
+        # the session; otherwise the turn keeps writing into a deleted repo and
+        # its questions stay open in other tabs. Cancelling waits on the
+        # execution owner, so it runs off the event loop.
+        await run_for_conversation(session_id, 
+            _s._stop_session_work, session_id, reason="the target session was deleted",
+        )
+        with _s._sessions_lock:
+            conv = _s._sessions.pop(session_id, None)
+        if conv:
+            if conv.get("runtime") and hasattr(conv["runtime"], "close"):
+                conv["runtime"].close()
+            _s._cleanup_session_resources(session_id, conv)
+        await run_for_conversation(session_id, default_db().delete_session, session_id)
     try:
         from openprogram.runtime.agent_registry import session_aliases as _sa
         _sa.detach_session(session_id)
@@ -351,45 +352,46 @@ async def handle_clear_sessions(ws, cmd: dict):
 
     with _s._sessions_lock:
         ids.update(_s._sessions)
-    # 先停掉每个会话里还在跑的 turn、待答的审批和排队消息，再删仓库；
-    # 否则 turn 会继续写已删除的会话。取消要等执行方确认，放到线程里。
-    def _stop_all() -> None:
-        for cid in ids:
-            _s._stop_session_work(cid, reason="the target session was deleted")
-
-    await asyncio.to_thread(_stop_all)
-
-    # 内存里活着的会话：先关 runtime，再纳入待删集合（覆盖磁盘没枚举到的）。
-    with _s._sessions_lock:
-        for sid, conv in _s._sessions.items():
-            ids.add(sid)
-            if conv.get("runtime") and hasattr(conv["runtime"], "close"):
-                try:
-                    conv["runtime"].close()
-                except Exception:
-                    # Sessions are deleted below regardless; a failed close
-                    # only leaks the runtime.
-                    _log.debug(
-                        "closing runtime of session %s failed", sid, exc_info=True)
-        _s._sessions.clear()
-
     deleted: list[str] = []
-    for cid in ids:
-        _s._follow_up_queues.pop(cid, None)
-        with _s._running_tasks_lock:
-            _s._running_tasks.pop(cid, None)
-        try:
-            # Deleted under the conversation's lock: in its lane.
-            await run_for_conversation(cid, db.delete_session, cid)
+    with _s._deleting_sessions(*ids):
+        # 先停掉每个会话里还在跑的 turn、待答的审批和排队消息，再删仓库；
+        # 否则 turn 会继续写已删除的会话。取消要等执行方确认，放到线程里。
+        def _stop_all() -> None:
+            for cid in ids:
+                _s._stop_session_work(cid, reason="the target session was deleted")
+
+        await asyncio.to_thread(_stop_all)
+
+        # 内存里活着的会话：先关 runtime，再纳入待删集合（覆盖磁盘没枚举到的）。
+        with _s._sessions_lock:
+            for sid, conv in _s._sessions.items():
+                ids.add(sid)
+                if conv.get("runtime") and hasattr(conv["runtime"], "close"):
+                    try:
+                        conv["runtime"].close()
+                    except Exception:
+                        # Sessions are deleted below regardless; a failed close
+                        # only leaks the runtime.
+                        _log.debug(
+                            "closing runtime of session %s failed", sid, exc_info=True)
+            _s._sessions.clear()
+
+        for cid in ids:
+            _s._follow_up_queues.pop(cid, None)
+            with _s._running_tasks_lock:
+                _s._running_tasks.pop(cid, None)
             try:
-                from openprogram.runtime.agent_registry import session_aliases as _sa
-                _sa.detach_session(cid)
-            except Exception:
-                _log.warning("channel aliases not cleared for cleared session %s", cid, exc_info=True)
-            _close_browser_tabs(cid)
-            deleted.append(cid)
-        except Exception as e:
-            _s._log(f"[clear_sessions] delete {cid}: {e}")
+                # Deleted under the conversation's lock: in its lane.
+                await run_for_conversation(cid, db.delete_session, cid)
+                try:
+                    from openprogram.runtime.agent_registry import session_aliases as _sa
+                    _sa.detach_session(cid)
+                except Exception:
+                    _log.warning("channel aliases not cleared for cleared session %s", cid, exc_info=True)
+                _close_browser_tabs(cid)
+                deleted.append(cid)
+            except Exception as e:
+                _s._log(f"[clear_sessions] delete {cid}: {e}")
     _remove_conversation_instances(*deleted)
 
     # 删完回发一次真实列表（应为空），让发起方立刻看到清空结果，不靠刷新。

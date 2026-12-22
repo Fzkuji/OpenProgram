@@ -118,7 +118,8 @@ test('a .canvas file opens as a workbench in the file viewer and its source stay
   assert.equal(format.textEditable, true);
   const viewer = readFileSync(new URL('components/files/file-viewer.tsx', root), 'utf8');
   assert.match(viewer, /case "workbench":[\s\S]*<WorkbenchPreview source=\{activeText\}/);
-  // The board itself must not reach into OpenProgram: hosts pass in what it shows.
+  // The board itself must not reach into OpenProgram domain modules (only its
+  // own workbench helpers and the shared UI primitives are allowed).
   const board = readFileSync(new URL('components/workbench/workbench.tsx', root), 'utf8');
-  assert.doesNotMatch(board, /from "@\/(components|lib\/(?!workbench\/))/);
+  assert.doesNotMatch(board, /from "@\/(components\/(?!ui\/)|lib\/(?!workbench\/))/);
 });

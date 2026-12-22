@@ -13,6 +13,7 @@ from openprogram.models.auth import (
     AuthEventType,
     AuthNeedsReauthError,
     AuthReadOnlyError,
+    AuthRefreshError,
     AuthStore,
     Credential,
     CredentialData,
@@ -130,7 +131,7 @@ def test_a_dead_refresh_token_marks_it_needs_login(tmp_path: Path):
         raise RuntimeError("OAuth refresh failed 400: invalid_grant, Refresh token not found or invalid")
 
     register_provider_config(ProviderAuthConfig(provider_id=P, refresh=refresh))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(AuthNeedsReauthError):
         m.prepare(cred)
     stored = store.get(P).credentials[0]
     assert stored.status == "needs_login" and stored.last_error
@@ -144,7 +145,7 @@ def test_a_transport_failure_leaves_it_as_it_was(tmp_path: Path):
         raise RuntimeError("OAuth refresh failed 503: connection timeout")
 
     register_provider_config(ProviderAuthConfig(provider_id=P, refresh=refresh))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(AuthRefreshError):
         m.prepare(cred)
     assert store.get(P).credentials[0].status == "ready"
 

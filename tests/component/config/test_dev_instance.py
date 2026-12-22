@@ -59,9 +59,9 @@ def test_deploy_takes_a_named_commit_and_refuses_an_unknown_one(world):
 
 
 def test_each_deploy_check_can_be_switched_and_stays_so(world):
-    assert instances.deploy_checks() == {"performance": True, "docs": True, "uncommitted": True}
+    assert instances.deploy_checks() == {"performance": True, "docs": True, "gate": True, "uncommitted": True}
     assert instances.set_deploy_check("performance", False)["performance"] is False
-    assert instances.deploy_checks() == {"performance": False, "docs": True, "uncommitted": True}
+    assert instances.deploy_checks() == {"performance": False, "docs": True, "gate": True, "uncommitted": True}
     assert not any(instances.set_deploy_check("all", False).values())
     assert all(instances.set_deploy_check("all", True).values())
     with pytest.raises(instances.InstanceError, match="unknown check"):

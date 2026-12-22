@@ -18,6 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, MoreHorizontal, Smartphone } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import {
@@ -28,7 +29,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { SolarIcon } from "@/components/solar-icons";
 import { MenuRow, type MenuGlyph } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { cn } from "@/lib/utils";
@@ -47,19 +47,22 @@ import {
   useMachines,
   type MachineInfo,
 } from "@/lib/machines/store";
-import { SettingsHeading, SettingsPage } from "./settings-ui";
-import styles from "./settings-page.module.css";
-import { AccessSection, useWays } from "./devices/access-section";
+import { SettingsPage, SettingsSection } from "./settings-ui";
+import { AccessSection, host as extractHost, useWays } from "./devices/access-section";
 import { AddDeviceDialog } from "./devices/add-device-dialog";
 import { machineRequest, readPairedDevices, TEST_WAIT_MS, type PairedDevice, type Text } from "./devices/device-requests";
 import { ManualDeviceDialog } from "./devices/manual-device-dialog";
 import { openPermissionsSettings } from "@/lib/access/open-permissions-settings";
 import { permissionsReady, switchable } from "./devices/this-computer-dialog";
 
-function summary(machine: MachineInfo, kinds: ReturnType<typeof useMachines.getState>["kinds"], locale: string, text: Text): string {
+export function summary(machine: MachineInfo, kinds: ReturnType<typeof useMachines.getState>["kinds"], locale: string, text: Text): string {
   if (machine.id === LOCAL_ID) return text("Runs your conversations", "运行你的对话");
   if (isRemoteOpenProgram(machine)) {
-    return text("Another OpenProgram · its projects are in your sidebar", "另一台 OpenProgram · 它的项目在侧边栏里");
+    const rawWhere = machine.connection?.where?.trim() || "";
+    const endpoint = rawWhere ? extractHost(rawWhere) : machine.id.slice(0, 8);
+    return endpoint
+      ? text(`Another OpenProgram · ${endpoint} · its projects are in your sidebar`, `另一台 OpenProgram · ${endpoint} · 它的项目在侧边栏里`)
+      : text("Another OpenProgram · its projects are in your sidebar", "另一台 OpenProgram · 它的项目在侧边栏里");
   }
   return machine.connection ? connectionSummary(machine.connection, kinds, locale) : "";
 }
@@ -194,114 +197,129 @@ export function MachinesSettings() {
         "OpenProgram 操作的电脑，以及能打开这台电脑的手机和电脑。",
       )}
     >
-      <section className="flex flex-col gap-4">
-        <SettingsHeading
-          title={text("Devices", "设备列表")}
-          action={<Button onClick={() => setAdding(true)}>{text("Add device", "添加设备")}</Button>}
-        />
-        <div className={`${styles.card} min-w-0`}>
-          {!loaded ? <div className={styles.row} aria-hidden="true" /> : null}
-          {loaded ? items.map((machine) => {
-            const local = machine.id === LOCAL_ID;
-            const off = machine.enabled === false;
-            const found = machine.discovered === true;
-            const st = status[machine.id];
-            const state = stateText(machine, text);
+      <SettingsSection
+        title={text("Connected devices", "已连接设备")}
+        action={<Button onClick={() => setAdding(true)}>{text("Add device", "添加设备")}</Button>}
+      >
+        {loaded ? items.map((machine) => {
+          const local = machine.id === LOCAL_ID;
+          const off = machine.enabled === false;
+          const found = machine.discovered === true;
+          const st = status[machine.id];
+          const state = stateText(machine, text);
+          const machineBody = (
+            <>
+              <MachineIcon machine={machine} size={20} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+                <span className="truncate text-fs-base font-medium text-text-primary">
+                  {local ? text("This computer", "这台电脑") : machine.name}
+                </span>
+                <span className="truncate text-fs-sm text-text-muted">
+                  {summary(machine, kinds, locale, text)}
+                </span>
+                {st ? (
+                  <span className={cn("text-fs-xs [overflow-wrap:anywhere]", st.ok ? "text-accent-green" : "text-danger-soft")}>
+                    {st.msg}
+                  </span>
+                ) : null}
+              </span>
+            </>
+          );
+          if (local) {
             return (
-              <div
-                key={machine.id}
-                className={`${styles.row} ${local ? "cursor-pointer" : ""}`}
-                data-machine={machine.id}
-                onClick={local ? () => openPermissionsSettings({ capabilities: [], returnTo: "/settings/machines", source: "devices" }) : undefined}
-              >
-                <MachineIcon machine={machine} size={20} />
-                <div className={`${styles.label} min-w-0 flex-1`}>
-                  <div>{local ? text("This computer", "这台电脑") : machine.name}</div>
-                  <div className={`${styles.rowHelp} truncate`}>{summary(machine, kinds, locale, text)}</div>
-                  {st ? <div className={`${st.ok ? styles.rowStatusOk : styles.rowStatusError} [overflow-wrap:anywhere]`}>{st.msg}</div> : null}
-                </div>
-                <div className="ml-auto flex shrink-0 items-center gap-2">
-                  {local ? (
-                    <>
+              <div key={machine.id} className="py-1" data-machine={machine.id}>
+                <div className="flex -mx-2">
+                  <button
+                    type="button"
+                    className="flex flex-1 min-w-0 items-center gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => openPermissionsSettings({ capabilities: [], returnTo: "/settings/machines", source: "devices" })}
+                  >
+                    {machineBody}
+                    <span className="ml-auto flex shrink-0 items-center gap-2">
                       {ready === null ? null : ready ? (
-                        <span className="inline-flex items-center gap-1 text-fs-sm text-accent-green">
-                          <SolarIcon name="check-circle" size={14} aria-hidden="true" />
-                          {text("Permissions ready", "权限已就绪")}
-                        </span>
+                        <Badge variant="success" dot>{text("Permissions ready", "权限已就绪")}</Badge>
                       ) : (
-                        <span className="text-fs-sm text-text-muted">
+                        <Badge variant="warning" dot>
                           {text(`${missing} permission${missing === 1 ? "" : "s"} to turn on`, `${missing} 项权限未打开`)}
-                        </span>
+                        </Badge>
                       )}
                       <ChevronRight className="size-4 text-text-muted" aria-hidden="true" />
-                    </>
-                  ) : (
-                    <>
-                      {state ? <span className="text-fs-sm text-text-muted">{state}</span> : null}
-                      {found ? null : (
-                        <RowMenu label={text("More", "更多")}>
-                          {!isRemoteOpenProgram(machine) && !hasUnknownConnection(machine) ? (
-                            <Item glyph="pen" label={text("Edit", "编辑")} onSelect={() => setManual(machine)} />
-                          ) : null}
-                          <Item glyph="refresh" label={text("Test", "测试")} onSelect={() => void test(machine)} />
-                          <Item
-                            glyph={off ? "play" : "close-circle"}
-                            label={off ? text("Switch on", "打开") : text("Switch off", "关闭")}
-                            onSelect={() => void setEnabled(machine, off)}
-                          />
-                          <DropdownMenuSeparator className={MENU_SEPARATOR} />
-                          <Item glyph="trash-bin-trash" danger label={text("Remove", "删除")} onSelect={() => void remove(machine)} />
-                        </RowMenu>
-                      )}
-                    </>
-                  )}
+                    </span>
+                  </button>
                 </div>
               </div>
             );
-          }) : null}
-          {phones?.devices.map((device) => (
-            <div key={device.id} className={styles.row} data-paired-device={device.id}>
-              <Smartphone className="size-5 shrink-0 text-text-muted" aria-hidden="true" />
-              <div className={`${styles.label} min-w-0 flex-1`}>
-                {renaming?.id === device.id ? (
-                  <Input
-                    autoFocus
-                    value={renaming.label}
-                    maxLength={64}
-                    aria-label={text("Name", "名称")}
-                    onChange={(event) => setRenaming({ id: device.id, label: event.target.value })}
-                    onBlur={() => void rename()}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void rename();
-                      if (event.key === "Escape") setRenaming(null);
-                    }}
-                  />
-                ) : (
-                  <div>
-                    {device.label}
-                    {device.id === phones.current ? (
-                      <span className={styles.rowHelp}>{"  ·  "}{text("This device", "当前设备")}</span>
-                    ) : null}
-                  </div>
-                )}
-                <div className={styles.rowHelp}>
-                  {text(
-                    `Opens this computer · used ${formatRelativeTime(device.last_used_at, lang)}`,
-                    `打开这台电脑 · ${formatRelativeTime(device.last_used_at, lang)}使用过`,
-                  )}
-                </div>
-              </div>
+          }
+          return (
+            <div key={machine.id} className="flex min-w-0 items-center gap-3 py-4" data-machine={machine.id}>
+              {machineBody}
               <div className="ml-auto flex shrink-0 items-center gap-2">
-                <RowMenu label={text("More", "更多")}>
-                  <Item glyph="pen" label={text("Rename", "改名")} onSelect={() => setRenaming({ id: device.id, label: device.label })} />
-                  <DropdownMenuSeparator className={MENU_SEPARATOR} />
-                  <Item glyph="trash-bin-trash" danger label={text("Revoke", "吊销")} onSelect={() => void revoke(device)} />
-                </RowMenu>
+                {state ? (
+                  <Badge variant={machine.status?.state === "connected" && !off ? "success" : machine.status?.state === "error" ? "destructive" : "secondary"} dot>
+                    {state}
+                  </Badge>
+                ) : null}
+                {found ? null : (
+                  <RowMenu label={text("More", "更多")}>
+                    {!isRemoteOpenProgram(machine) && !hasUnknownConnection(machine) ? (
+                      <Item glyph="pen" label={text("Edit", "编辑")} onSelect={() => setManual(machine)} />
+                    ) : null}
+                    <Item glyph="refresh" label={text("Test", "测试")} onSelect={() => void test(machine)} />
+                    <Item
+                      glyph={off ? "play" : "close-circle"}
+                      label={off ? text("Switch on", "打开") : text("Switch off", "关闭")}
+                      onSelect={() => void setEnabled(machine, off)}
+                    />
+                    <DropdownMenuSeparator className={MENU_SEPARATOR} />
+                    <Item glyph="trash-bin-trash" danger label={text("Remove", "删除")} onSelect={() => void remove(machine)} />
+                  </RowMenu>
+                )}
               </div>
             </div>
-          ))}
-        </div>
-      </section>
+          );
+        }) : null}
+        {phones?.devices.map((device) => (
+          <div key={device.id} className="flex min-w-0 items-center gap-3 py-4" data-paired-device={device.id}>
+            <Smartphone className="size-5 shrink-0 text-text-muted" aria-hidden="true" />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              {renaming?.id === device.id ? (
+                <Input
+                  autoFocus
+                  value={renaming.label}
+                  maxLength={64}
+                  aria-label={text("Name", "名称")}
+                  onChange={(event) => setRenaming({ id: device.id, label: event.target.value })}
+                  onBlur={() => void rename()}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void rename();
+                    if (event.key === "Escape") setRenaming(null);
+                  }}
+                />
+              ) : (
+                <div className="flex min-w-0 items-center gap-2 text-fs-base font-medium text-text-primary">
+                  <span className="truncate">{device.label}</span>
+                  {device.id === phones.current ? (
+                    <Badge variant="secondary">{text("This device", "当前设备")}</Badge>
+                  ) : null}
+                </div>
+              )}
+              <div className="truncate text-fs-sm text-text-muted">
+                {text(
+                  `Opens this computer · used ${formatRelativeTime(device.last_used_at, lang)}`,
+                  `打开这台电脑 · ${formatRelativeTime(device.last_used_at, lang)}使用过`,
+                )}
+              </div>
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <RowMenu label={text("More", "更多")}>
+                <Item glyph="pen" label={text("Rename", "改名")} onSelect={() => setRenaming({ id: device.id, label: device.label })} />
+                <DropdownMenuSeparator className={MENU_SEPARATOR} />
+                <Item glyph="trash-bin-trash" danger label={text("Revoke", "吊销")} onSelect={() => void revoke(device)} />
+              </RowMenu>
+            </div>
+          </div>
+        ))}
+      </SettingsSection>
 
       <AccessSection ways={ways} change={changeWays} />
 

@@ -119,7 +119,7 @@
 <tr><th scope="row">执行回退</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">等第一个结束（最多一分钟，与存储的锁预算相同），再占槽位；存储返回第一个记下的结果（<a href="../session/storage-consistency.zh.html">存储一致性</a>），文件和 head 只变一次，两个调用方拿到同一个结果，包括 <code translate="no">head_changed</code></td></tr>
 <tr><th scope="row">撤销、重新应用</th><td><code translate="no">idempotency_key</code> 加该轮</td></tr>
 <tr><th scope="row">回退之后的 head</th><td><code translate="no">idempotency_key</code></td><td>执行回退的那个请求在释放槽位前把新 head 同步到服务端并重新测量上下文。重复的请求只有在存储的 head 仍是这次回退留下的那个时才再同步一次，所以之后又往前走的对话不会被拉回去</td></tr>
-<tr><th scope="row">聊天发送、函数运行</th><td><code translate="no">client_request_id</code></td><td>回答 <code translate="no">request_admitted</code>，带正在运行的轮次的 id，不带 <code translate="no">retry_query</code>：一次发送只准入一个执行，而 <code translate="no">run_active</code> 会让客户端把它当新的一轮排队</td></tr>
+<tr><th scope="row">聊天发送、函数运行</th><td><code translate="no">client_request_id</code></td><td>回答 <code translate="no">request_admitted</code>，带它已准入的执行，轮次结束后也一样（<a href="../../ui/turn-lifecycle/send-queue-reliability.zh.html#repeated-send">重复发送</a>），不带 <code translate="no">retry_query</code>：一次发送只准入一个执行，而 <code translate="no">run_active</code> 会让客户端把它当新的一轮排队</td></tr>
 <tr><th scope="row">键不同或没有键</th><td>任意</td><td>拒绝，<code translate="no">run_active</code>。槽位比存储先检查，所以这一层也要认得重复</td></tr>
 </tbody>
 </table>
@@ -372,14 +372,43 @@
 <tr><th scope="row">日志记录过某一轮的结束状态，后面的行又写成未结束</th><td>启动时恢复记录的结束状态</td></tr>
 <tr><th scope="row">暂停或停止抢在启动方前面</th><td>启动一轮的每一步都是比较并交换（租约、激活），或是驱动可能拒绝的交接。无论哪一步输了，都由同一个检查重新读取执行，给它看到的控制意图让路。其他情况是启动方自己的失败。</td></tr>
 <tr><th scope="row">启动方输了时看到的情况</th><td>已暂停、没有检查点也没有尝试：什么也不写，之后的 Continue 再启动这一轮。取消中或已取消、没有尝试：由停止自己结束排队中的这一轮。取消中、尝试是启动方自己的且没有驱动收到过：这个尝试报告自己丢失，执行以已取消结束，取消命令生效，尝试以 <code translate="no">cancelled_during_activation</code> 结束。</td></tr>
+<tr><th scope="row">驱动没有启动</th><td>这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，重启不会再接手。Worker 正在停止时按 owner 丢失处理，留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>
+<tr><th scope="row">报告 owner 丢失</th><td>由调用方说明重启后能否继续这一轮（<code translate="no">continuable</code>）：owner 随它的进程结束时可以；Worker 继续运行时不可以，例如被取消的一轮，或到达时限被结束的定时运行。不能继续的一轮就此结束。</td></tr>
 <tr><th scope="row">开始前已停止的一轮</th><td>激活不返回结果。每个调用方都把这一轮报告为开始前已停止：子 Agent、合并、定时签到、渠道回复、MCP 调用和函数调用。</td></tr>
 <tr><th scope="row">它的回复</th><td>聊天的一轮在开始时才打开回复，所以由停止来写：在消息后面写一条空的、已停止的回复。页面实时和刷新后都显示已停止的回复，和刚开始就停止时一样。消息要到开始时才写的一轮没有可关闭的内容。</td></tr>
-<tr><th scope="row">其他没有回复行的情况</th><td>函数调用的行在准入后才写，可能稍后到达；已经开始却没留下回复的一轮是丢失了它。停止时记一条错误，事件效果重试五次，之后记下放弃。</td></tr>
+<tr><th scope="row">其他没有回复行的情况</th><td>函数调用的行在准入后才写，可能稍后到达；已经开始却没留下回复的一轮是丢失了它。这个结束仍记为待应用，反复应用直到该行出现（<a href="#owed-endings">见下</a>）。下一个 Worker 不等没有进程能再写的行。</td></tr>
 <tr><th scope="row">每次 owner 写入（工具结果、安全点、等待、调整投递、结束）</th><td>在事务内验证尝试未结束、代次为当前、执行仍指向它。未通过的 owner 停止。</td></tr>
 </tbody>
 </table>
 
 <p>失败的尝试把可读的错误文字留在尝试记录上，其中形似凭据的内容会被抹掉，最多 4000 字符。它不进快照和事件内容，只有 Activity 的单次运行事件读取它。因持有者丢失而关闭的尝试没有这段文字，旧记录读出来也是空。</p>
+
+<h2 id="owed-endings">执行的结束如何写到对话</h2>
+
+<p>结束执行的那次提交，同时把它的状态版本写进该执行的 <code translate="no">ending_owed</code> 列。<code translate="no">settle_ending</code> 把结束应用到对话，然后清空这一列。进程在两者之间退出时，这一列仍有值，会话保持“有未完成运行”的标记，下一个 Worker 启动时应用这个结束。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">部分（按顺序）</th><th scope="col">做什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">活动轮次的关闭函数</th><td>登记过的一轮自己写回复、状态和最后一帧。没有登记或执行失败时，由后面两部分完成。</td></tr>
+<tr><th scope="row">回复行</th><td>未结束的行取执行的状态：完成、<code translate="no">error</code>、已取消或已中断；需要对账时为 <code translate="no">paused</code>。失败或取消的聊天轮次，如果消息已保存却没有回复，就补写一条，带上尝试的错误文字。完成或中断的一轮从不补写。选中的分支只会从消息前移到它的回复。</td></tr>
+<tr><th scope="row">对话状态</th><td>失败且未读；停止后为空闲；其他情况下没有别的轮次在运行就是完成。错误帧只发一次，由写下失败行的那次调用发送，启动时不发。</td></tr>
+<tr><th scope="row">引擎</th><td>Goal 记账，以及关闭没有轮次能报告的定时运行。正在停止的 Worker 保留这个待应用的结束，由下一个 Worker 决定 Goal 是否继续。重启可能用新的一轮来继续的中断轮次，要等这个决定作出：Goal 保持活动，并随新的一轮继续。</td></tr>
+<tr><th scope="row">清空</th><td>按版本比较并交换。不写事件，也不改变版本。</td></tr>
+</tbody>
+</table>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">由谁应用</th><td>结束尝试的线程在返回前应用；其他结束由事件线程应用；上一个进程留下的由启动过程应用；其他进程退出时留下的由 Worker 应用。每个执行同时只有一个线程处理：事件线程推迟该执行的最后一个事件，之后再发送 <code translate="no">execution.updated</code>。</td></tr>
+<tr><th scope="row">某一部分失败</th><td>其他部分照常执行，结束仍记为待应用。事件线程 1 秒后重试，之后每次间隔加倍，最长 5 分钟，不会放弃。</td></tr>
+<tr><th scope="row">重复应用</th><td>每一部分都先检查已有内容，所以再应用一次不会改变任何东西</td></tr>
+<tr><th scope="row">启动时已超过 7 天</th><td>记日志并清空，不再应用</td></tr>
+<tr><th scope="row">已删除的对话</th><td>不向它写任何内容；引擎仍释放占用的资源</td></tr>
+<tr><th scope="row">早期版本写的行</th><td>没有这一列，表示没有待应用的结束。早期版本读新日志时忽略这一列；没有待应用的结束时，日志行不写这一列。</td></tr>
+</tbody>
+</table>
 
 <h2 id="engine-hooks">控制面如何到达引擎</h2>
 

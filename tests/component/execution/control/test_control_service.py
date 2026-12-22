@@ -416,6 +416,7 @@ def test_cancel_delivery_dedupe_is_cleared_after_terminal_and_recovery(
     ) is None
     assert owner.recover_owner_loss(
         execution.execution_id,
+        continuable=True,
     ).execution.status is ExecutionStatus.CANCELLED
     assert owner._delivered_cancel_commands == set()
     assert owner._cancel_delivery_by_execution == {}
@@ -478,6 +479,7 @@ def test_cancel_delivery_dedupe_is_cleared_after_terminal_and_recovery(
         second.execution_id,
         attempt_id=second_attempt.attempt_id,
         generation=second_attempt.generation,
+        continuable=True,
     )
     assert recovered.execution.status is ExecutionStatus.CANCELLED
     assert owner._delivered_cancel_commands == set()
@@ -519,7 +521,7 @@ def test_queued_pause_apply_is_atomic_and_recovery_converges(tmp_path, monkeypat
     )
     assert not duplicate and command.status is CommandStatus.APPLYING
     assert paused.status is ExecutionStatus.PAUSED
-    recovered = service.recover_owner_loss(queued.execution_id)
+    recovered = service.recover_owner_loss(queued.execution_id, continuable=True)
     assert recovered.execution.status is ExecutionStatus.PAUSED
     assert recovered.command is not None
     assert recovered.command.status is CommandStatus.APPLIED
@@ -803,7 +805,7 @@ def test_owner_loss_interrupts_running_attempt_and_is_idempotent(tmp_path) -> No
     executions, attempts, execution, attempt = _execution(tmp_path, active=True)
     service = RuntimeControlService(executions, attempts, DriverRegistry())
 
-    recovered = service.recover_owner_loss(execution.execution_id)
+    recovered = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert recovered.execution.status is ExecutionStatus.INTERRUPTED
     assert recovered.execution.current_attempt_id is None
@@ -812,16 +814,25 @@ def test_owner_loss_interrupts_running_attempt_and_is_idempotent(tmp_path) -> No
     assert recovered.attempt.outcome == "owner_lost"
     assert recovered.command is None
 
-    repeated = service.recover_owner_loss(execution.execution_id)
+    repeated = service.recover_owner_loss(execution.execution_id, continuable=True)
     assert repeated.execution == recovered.execution
     assert attempts.get(attempt.attempt_id) == recovered.attempt
+
+
+def test_owner_loss_has_to_say_whether_a_restart_may_continue(tmp_path) -> None:
+    executions, attempts, execution, _attempt = _execution(tmp_path, active=True)
+    service = RuntimeControlService(executions, attempts, DriverRegistry())
+
+    with pytest.raises(TypeError, match="continuable"):
+        service.recover_owner_loss(execution.execution_id)
+    assert executions.get_execution(execution.execution_id) == execution
 
 
 def test_owner_loss_fences_the_recovered_attempt_owner(tmp_path) -> None:
     executions, attempts, execution, attempt = _execution(tmp_path, active=True)
     service = RuntimeControlService(executions, attempts, DriverRegistry())
 
-    recovered = service.recover_owner_loss(execution.execution_id)
+    recovered = service.recover_owner_loss(execution.execution_id, continuable=True)
     assert recovered.attempt is not None
     assert recovered.attempt.fenced
 
@@ -870,7 +881,7 @@ def test_owner_loss_pausing_with_checkpoint_applies_pause(tmp_path) -> None:
         )
     )
 
-    recovered = service.recover_owner_loss(execution.execution_id)
+    recovered = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert pausing.execution.status is ExecutionStatus.PAUSING
     assert recovered.execution.status is ExecutionStatus.PAUSED
@@ -919,7 +930,7 @@ def test_owner_loss_pausing_with_checkpoint_and_unresolved_effect_requires_recon
         )
     )
 
-    recovered = service.recover_owner_loss(execution.execution_id)
+    recovered = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert pausing.execution.status is ExecutionStatus.PAUSING
     assert recovered.execution.status is ExecutionStatus.RECONCILIATION_REQUIRED
@@ -939,7 +950,7 @@ def test_owner_loss_pausing_without_checkpoint_rejects_pause(tmp_path) -> None:
         )
     )
 
-    recovered = service.recover_owner_loss(execution.execution_id)
+    recovered = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert recovered.execution.status is ExecutionStatus.INTERRUPTED
     assert recovered.command is not None
@@ -970,7 +981,7 @@ def test_owner_loss_pausing_without_checkpoint_rejects_pause(tmp_path) -> None:
         )
     )
 
-    reconciling = service.recover_owner_loss(execution.execution_id)
+    reconciling = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert reconciling.execution.status is ExecutionStatus.RECONCILIATION_REQUIRED
     assert reconciling.command is not None
@@ -990,7 +1001,7 @@ def test_owner_loss_cancelling_finishes_and_preserves_unknown_effects(tmp_path) 
         )
     )
 
-    cancelled = service.recover_owner_loss(execution.execution_id)
+    cancelled = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert cancelled.execution.status is ExecutionStatus.CANCELLED
     assert cancelled.command is not None
@@ -1021,7 +1032,7 @@ def test_owner_loss_cancelling_finishes_and_preserves_unknown_effects(tmp_path) 
         )
     )
 
-    reconciling = service.recover_owner_loss(execution.execution_id)
+    reconciling = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert reconciling.execution.status is ExecutionStatus.CANCELLED
     assert reconciling.command is not None
@@ -1029,7 +1040,7 @@ def test_owner_loss_cancelling_finishes_and_preserves_unknown_effects(tmp_path) 
     assert effects.get(effect.effect_id).status is EffectStatus.DISPATCHED
     assert effects.list_unresolved(execution.execution_id)
 
-    repeated = service.recover_owner_loss(execution.execution_id)
+    repeated = service.recover_owner_loss(execution.execution_id, continuable=True)
     assert repeated.execution == reconciling.execution
 
 
@@ -1037,7 +1048,7 @@ def test_owner_loss_leaves_non_owner_states_unchanged(tmp_path) -> None:
     executions, attempts, queued, _ = _execution(tmp_path, active=False)
     service = RuntimeControlService(executions, attempts, DriverRegistry())
 
-    recovered = service.recover_owner_loss(queued.execution_id)
+    recovered = service.recover_owner_loss(queued.execution_id, continuable=True)
 
     assert recovered.execution == queued
     assert recovered.attempt is None
@@ -1051,7 +1062,7 @@ def test_owner_loss_leaves_non_owner_states_unchanged(tmp_path) -> None:
             actor={"surface": "test"},
         )
     )
-    repeated = service.recover_owner_loss(queued.execution_id)
+    repeated = service.recover_owner_loss(queued.execution_id, continuable=True)
 
     assert repeated.execution == paused.execution
     assert repeated.attempt is None
@@ -1086,7 +1097,7 @@ def test_replacement_binds_while_recovery_is_before_registry_unbind(
 
     def recover() -> None:
         try:
-            service.recover_owner_loss(execution.execution_id)
+            service.recover_owner_loss(execution.execution_id, continuable=True)
         except BaseException as exc:  # pragma: no cover - failure is asserted below
             errors.append(exc)
 
@@ -1151,7 +1162,7 @@ def test_owner_loss_recovers_leased_idle_execution(tmp_path, idle_status) -> Non
     )
     service = RuntimeControlService(executions, attempts, DriverRegistry())
 
-    recovered = service.recover_owner_loss(execution.execution_id)
+    recovered = service.recover_owner_loss(execution.execution_id, continuable=True)
 
     assert recovered.execution.status is idle_status
     assert recovered.execution.current_attempt_id is None

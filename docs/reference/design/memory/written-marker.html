@@ -54,7 +54,7 @@
 <tr><th scope="row">Filter</th><td><code translate="no">writing._records</code>: user and assistant text from citable speakers; tool rows and runtime-scheduled turns never enter, so they are stepped over for free. A row with no stable id raises.</td></tr>
 <tr><th scope="row">Walk</th><td><code translate="no">online.unwritten_turns</code>: the trailing run with no mark, oldest first</td></tr>
 <tr><th scope="row">Batch</th><td><code translate="no">_first_batch</code>: leading turns that reach the threshold, so a day-long backlog takes several passes</td></tr>
-<tr><th scope="row">Per turn</th><td><code translate="no">_memory_write</code> in <code translate="no">conversation/turn_runtime</code>: the branch ending at the head</td></tr>
+<tr><th scope="row">Per turn</th><td>background <code translate="no">_memory_write</code> in <code translate="no">conversation/turn_runtime</code>: the branch ending at the head</td></tr>
 <tr><th scope="row">Session boundary</th><td><code translate="no">session_watcher</code> (30 minutes idle, looked at when that deadline comes, at most 5 minutes apart) forces <code translate="no">write</code>: the head's branch first, however short, then each other live, unarchived tip from <code translate="no">list_branches</code> once its unwritten text reaches the threshold</td></tr>
 </tbody>
 </table>

@@ -24,7 +24,6 @@
 }
 @media (max-width: 760px) {
   .view { height: 100%; }
-  .pageHeader { padding: 16px 16px 12px; }
   .pageBody { padding: 16px 16px max(24px, env(safe-area-inset-bottom)); gap: 22px; }
 }
 
@@ -40,16 +39,6 @@
   flex: 1;
   min-height: 0;
   font-family: var(--font-sans);
-}
-.pageHeader {
-  padding: 20px 28px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border-bottom: 1px solid var(--border);
-  /* Fixed header at the top of the content column; pageBody (below)
-     gets the remaining vertical room and owns the scroll. */
-  flex-shrink: 0;
 }
 .pageTitle {
   font-size: var(--fs-title);
@@ -67,7 +56,7 @@
   margin: 0;
 }
 .pageBody {
-  /* Single-column variant (Channels / General): own the vertical
+  /* Single-column variant (Agents editor): own the vertical
      overflow, leave the page-header anchored above. */
   flex: 1;
   min-height: 0;
@@ -77,17 +66,6 @@
   gap: 40px;
   padding: 24px 28px 32px;
 }
-.sectionTitle {
-  font-size: var(--fs-md);
-  font-weight: 600;
-  color: var(--text-bright);
-  margin: 0;
-  /* Lives at the top of providersSidebar (3rd column) which has 8px
-     outer padding. With 8 (sidebar) + 8 (title) = 16 above text,
-     same as .detail's padding-top 16, the AI Providers heading and the
-     4th-level header ("Claude (Max plan)") sit on the same line. */
-  padding: 8px;
-}
 
 /* A group of rows, laid out as the Claude app's settings: no box around
    it, a line only between rows, so the first and last rows sit as far from
@@ -95,14 +73,6 @@
    line up with the section title over them. */
 .card + .card {
   margin-top: 40px;
-}
-/* Section title used inside `.pageBody` — sits 8px above its card so
-   the heading reads as the card's label. */
-.pageBody .sectionTitle {
-  padding: 0 0 16px;
-  font-size: var(--fs-md);
-  font-weight: 500;
-  color: var(--text-primary);
 }
 
 .row {
@@ -122,41 +92,12 @@
 .row + .row {
   border-top: 1px solid var(--border);
 }
-/* Top-align variant for rows whose value column is tall (e.g. the
-   avatar picker with its tile grid + variant grid). Centering
-   the short left-hand label against that tall block leaves the label
-   floating in the middle; this pins it to the top so it reads as the
-   heading of the block beside it. A little top padding on the label
-   nudges it onto the same baseline as the first row of tiles. */
-.rowTop {
-  align-items: flex-start;
-}
-.rowTop .label {
-  padding-top: 6px;
-}
 
 .label {
   flex: 0 1 auto;
   font-size: var(--fs-base);
   color: var(--text-primary);
 }
-/* Chrome column — theme cards, dropdowns, profile editors, helpers.
-   Shrink-wraps and hugs the right edge. `.value` stays reserved for
-   codes (paths, model ids). */
-.control {
-  flex: 0 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  margin-left: auto;
-  min-width: 0;
-  max-width: min(520px, calc(100% - 6rem));
-  text-align: right;
-  font-size: var(--fs-base);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-}
-.authSectionHead .sectionTitle { margin-bottom: 0; }
 .authMono {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -169,7 +110,6 @@
   font-size: var(--fs-sm);
   color: var(--text-primary);
 }
-.authFieldWide { grid-column: 1 / -1; }
 /* Help and save status under a settings row label. */
 .rowHelp {
   margin-top: 2px;
@@ -177,7 +117,6 @@
   line-height: 1.45;
   color: var(--text-muted);
 }
-.rowStatus,
 .rowStatusOk,
 .rowStatusError {
   margin-top: 3px;
@@ -203,6 +142,12 @@
   width: 112px;
   cursor: pointer;
 }
+/* Outer ring carrier without data-theme so the selected outline always reads
+   the page's active --accent-orange instead of the previewed tile's accent. */
+.themeSwatchFrame {
+  display: block;
+  border-radius: var(--radius-md);
+}
 /* The preview carries data-theme, so var() inside resolves to that
    theme's values — the preview is the real palette. A thin top band
    stands in for the tab strip, coloured like base/desktop-chrome.css --tabrow-bg. */
@@ -221,7 +166,29 @@
   justify-content: center;
   gap: 4px;
 }
-.themeTile:has([data-state="checked"]) .themeSwatch,
+.themeSwatch[data-split="true"] {
+  padding-top: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.themeSwatchHalf {
+  flex: 1 1 50%;
+  height: 100%;
+  padding-top: 10px;
+  box-sizing: border-box;
+  background: linear-gradient(
+    color-mix(in oklab, var(--bg-secondary), var(--tabrow-color) var(--tabrow-tint)) 0 10px,
+    var(--bg-primary) 10px
+  );
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.themeSwatchHalf + .themeSwatchHalf {
+  border-left: 1px solid var(--border-light);
+}
+.themeTile:has([data-state="checked"]) .themeSwatchFrame,
 .swatch[aria-pressed="true"],
 .swatchCustom[data-active] {
   outline: 2px solid var(--accent-orange);

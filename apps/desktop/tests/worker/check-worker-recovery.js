@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { HUNG_WORKER_MS } = require("../../main/worker/startup-probe");
 const {
   UNRESPONSIVE_AFTER_MS,
   createRecoveryState,
@@ -118,6 +119,54 @@ assert.equal(
   finishRecoveryProbe(failedRestartState, failedRestartCoordinator, false, false, 63_000), "spawn",
   "verified recovery resets the allowance for a later outage",
 );
+
+// A worker whose process is alive is starting or busy and may be running
+// turns: it is replaced once, after HUNG_WORKER_MS without an answer.
+{
+  const MINUTE = 60_000;
+  /** Probe every 250 ms from `from` to `to`; returns `time:action` entries. */
+  const watch = (outage, from, to, pidAt, windowCount = 1) => {
+    while (outage.windows.length < windowCount) {
+      const added = createRecoveryState();
+      startRecoveryCycle(added);
+      outage.windows.push(added);
+    }
+    const actions = [];
+    for (let now = from; now <= to; now += 250) {
+      for (const win of outage.windows) {
+        assert.equal(beginRecoveryProbe(win, now), true);
+        const action = finishRecoveryProbe(win, outage.coordinator, false, false, now, 250, false, pidAt(now));
+        if (!action) continue;
+        actions.push(`${now}:${action}`);
+        // Another worker holds the lock, so the second `worker start` fails.
+        if (action === "spawn") recordWorkerCommandExit(outage.coordinator, "start", 1);
+      }
+    }
+    return actions;
+  };
+  const outageOf = () => ({ windows: [], coordinator: createRecoveryCoordinator() });
+
+  for (const windowCount of [1, 3]) {
+    const outage = outageOf();
+    assert.deepEqual(watch(outage, 0, MINUTE, () => 4242, windowCount), ["0:spawn"], "alive and silent for 60 s");
+    assert.deepEqual(watch(outage, MINUTE + 250, 5 * MINUTE, () => 4242, windowCount), [], "alive and silent for 5 min");
+    assert.deepEqual(watch(outage, 5 * MINUTE + 250, 9 * MINUTE, () => 4242, windowCount), [], "alive and silent for 9 min");
+    assert.deepEqual(watch(outage, 9 * MINUTE + 250, 25 * MINUTE, () => 4242, windowCount), [`${HUNG_WORKER_MS}:restart`],
+      `exactly one restart after 10 min with ${windowCount} window(s)`);
+  }
+
+  assert.deepEqual(watch(outageOf(), 0, 30_000, () => null), ["0:spawn", "11750:restart"],
+    "with no live process the restart comes after UNRESPONSIVE_AFTER_MS, as before");
+  assert.deepEqual(watch(outageOf(), 0, 5 * MINUTE, (now) => (now < 2 * MINUTE ? 4242 : null)), ["0:spawn", "120000:restart"],
+    "a worker that dies while silent is replaced at once");
+  assert.deepEqual(watch(outageOf(), 0, 16 * MINUTE, (now) => (now < 6 * MINUTE ? 4242 : 4343)), ["0:spawn", "960000:restart"],
+    "another process gets its own ten minutes");
+
+  // The computer sleeps, or no window waits for an hour: that is no silence.
+  const slept = outageOf();
+  assert.deepEqual(watch(slept, 0, 5 * MINUTE, () => 4242), ["0:spawn"]);
+  assert.deepEqual(watch(slept, 65 * MINUTE, 74 * MINUTE, () => 4242), [], "an hour without probes does not count");
+}
 
 // While an installer holds the App install lock the backend is down on
 // purpose: the App neither starts nor restarts a worker, and the outage
@@ -265,6 +314,9 @@ async function checkMainAuthCacheAndRecovery() {
     probeLocalHealth: async () => healthState,
     appInstallInProgress: () => false,
     watchManagedRecovery: () => {},
+    stateDirForEnv: () => "",
+    liveWorkerPid: () => null,
+    SILENT_NOTICE_MS: 20_000,
     showWaitPage: () => {},
     isErrorPageUrl: (url) => String(url || "").startsWith("data:text/html"),
     beginRecoveryProbe,
@@ -481,7 +533,163 @@ async function checkMainAuthCacheAndRecovery() {
   assert.deepEqual(forgotten, ["address", "build"]);
 }
 
-checkMainAuthCacheAndRecovery().then(() => {
+// Production main.js with a silent worker: the wait page's restart button, the
+// recovery page, and a stale lock file at launch.
+async function checkSilentWorker() {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const startupProbe = require("../../main/worker/startup-probe");
+  const recoveryState = require("../../main/worker/worker-recovery-state");
+  const themeChrome = require("../../main/windows/theme-chrome");
+  const mainSource = fs.readFileSync(require.resolve("../../main.js"), "utf8");
+  const start = mainSource.indexOf("let managedRestarts = 0;");
+  const end = mainSource.indexOf("// ------------------------------------------------------------- window state");
+  assert.ok(start !== -1 && end > start);
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  const open = (stateDir) => {
+    const app = { now: 0, alive: new Set(), stops: 0, children: [], recoveryPages: 0, stopping: null };
+    const chrome = themeChrome.chromeForTheme("beige-light");
+    app.ctx = vm.createContext({
+      ...startupProbe,
+      ...recoveryState,
+      liveWorkerPid: (dir) => startupProbe.liveWorkerPid(dir, (pid) => app.alive.has(pid)),
+      hasServedWorkerPid: (dir) => startupProbe.hasServedWorkerPid(dir, (pid) => app.alive.has(pid)),
+      probeLocalHealth: async () => ({ healthy: false, listening: false, health: null }),
+      recoveryCoordinator: recoveryState.createRecoveryCoordinator(),
+      Date: { now: () => app.now },
+      console: { log: () => {}, error: () => {} },
+      process: { platform: "darwin", env: { OPENPROGRAM_STATE_DIR: stateDir } },
+      app: { isPackaged: false },
+      fs: { openSync: () => 0, closeSync: () => {} },
+      webPort: { movedWebPort: () => null, workerPortEnv: () => ({}), portIsFixed: () => false },
+      WEB_PORT_CHOICE: {},
+      WEB_PORT_FILES: {},
+      HEALTH_URL: "",
+      RECOVERY_INTERVAL_MS: 250,
+      INSTANCE: {},
+      themeChrome,
+      errorPageUrl: (phase = "waiting") => themeChrome.buildErrorPageUrl(chrome, "", phase, {}),
+      isErrorPageUrl: themeChrome.isErrorPageUrl,
+      showWaitPage: (item, phase) => { item.url = themeChrome.buildErrorPageUrl(chrome, "", phase, {}); },
+      appInstallInProgress: () => false,
+      windows: new Map(),
+      macosAppBundlePath: () => null,
+      shellContext: {
+        resolveWorker: () => ({ command: "worker", args: [], env: {}, logFile: "" }),
+        stopWorker: () => { app.stops += 1; return new Promise((resolve, reject) => { app.stopping = resolve; app.stopFailed = reject; }); },
+        recoveryDue: (ms) => ms >= 120_000,
+        openRecovery: () => { app.recoveryPages += 1; },
+      },
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), { unref() {} });
+        app.children.push(child);
+        return child;
+      },
+    });
+    vm.runInContext(mainSource.slice(start, end), app.ctx);
+    app.win = { recovery: createRecoveryState(), url: "" };
+    const mainFrame = { get url() { return app.win.url; } };
+    app.sender = { mainFrame, getURL: () => app.win.url };
+    app.win.win = { isDestroyed: () => false, webContents: app.sender };
+    app.ctx.windows.set("main", app.win);
+    app.phase = () => themeChrome.waitPagePhase(app.win.url);
+    app.press = () => app.ctx.restartSilentWorker({ sender: app.sender, senderFrame: mainFrame });
+    app.watchUntil = async (to) => {
+      for (; app.now <= to; app.now += 1_000) await app.ctx.runWindowRecoveryProbe(app.win);
+    };
+    startRecoveryCycle(app.win.recovery);
+    app.win.url = app.ctx.errorPageUrl();
+    return app;
+  };
+
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "op-silent-"));
+  try {
+    fs.writeFileSync(path.join(stateDir, "worker.lock"), "4242\n");
+
+    // After a crash the PID in worker.lock can belong to another program. The
+    // first start does not wait for it.
+    const launched = open(stateDir);
+    launched.alive.add(4242);
+    await launched.ctx.resolveStartUrl();
+    assert.equal(launched.children.length, 1, "a stale PID in worker.lock does not delay the first start");
+
+    // A booting worker that has only its lock: one refused second start, then
+    // the App waits and, after 20 s, offers the restart.
+    const waiting = open(stateDir);
+    waiting.alive.add(4242);
+    await waiting.watchUntil(1_000);
+    assert.equal(waiting.children.length, 1);
+    waiting.children[0].emit("exit", 1);
+    await waiting.watchUntil(19_000);
+    assert.equal(waiting.phase(), "waiting");
+    assert.equal(waiting.press(), false, "only the page with the button may ask");
+    await waiting.watchUntil(9 * 60_000);
+    assert.equal(waiting.phase(), "silent");
+    assert.equal(waiting.stops, 0, "a live worker is left alone for nine minutes");
+    assert.equal(
+      waiting.ctx.restartSilentWorker({ sender: waiting.sender, senderFrame: { url: waiting.win.url } }), false,
+      "a subframe may not ask",
+    );
+    assert.equal(
+      waiting.ctx.restartSilentWorker({ sender: {}, senderFrame: { url: waiting.win.url } }), false,
+      "a page outside the App windows may not ask",
+    );
+    await waiting.watchUntil(HUNG_WORKER_MS + 5_000);
+    assert.equal(waiting.stops, 1, "a hung worker is replaced after ten minutes");
+    assert.equal(waiting.recoveryPages, 0, "replacing it comes before the recovery page");
+    assert.equal(waiting.phase(), "waiting");
+
+    // The button replaces the worker this App started; that worker's exit
+    // does not count against the new one.
+    const pressed = open(stateDir);
+    pressed.alive.add(4242);
+    await pressed.watchUntil(30_000);
+    assert.equal(pressed.phase(), "silent", "a worker this App started gets the button too");
+    assert.equal(pressed.press(), true);
+    assert.equal(pressed.stops, 1);
+    assert.equal(pressed.phase(), "waiting");
+    assert.equal(pressed.press(), false, "a second press while it is being replaced does nothing");
+    pressed.alive.clear();
+    pressed.children[0].emit("exit", null);
+    pressed.stopping();
+    await settle();
+    assert.equal(pressed.children.length, 2);
+    await pressed.watchUntil(60_000);
+    assert.equal(pressed.stops, 1, "the replacement gets its time to start");
+    assert.equal(pressed.children.length, 2);
+    // A worker this App started that never answers is left to the recovery page.
+    pressed.alive.add(4242);
+    await pressed.watchUntil(65_000 + HUNG_WORKER_MS);
+    assert.deepEqual([pressed.stops, pressed.recoveryPages], [1, 1]);
+
+    // The hung worker outlives the stop and ends only later. Nothing replaced
+    // it, so its exit starts the recovery of a dead worker.
+    const outlived = open(stateDir);
+    outlived.alive.add(4242);
+    await outlived.watchUntil(1_000);
+    outlived.children[0].emit("exit", 1);
+    await outlived.watchUntil(2_000);
+    // The App's own earlier worker holds the lock and is still running.
+    outlived.ctx.spawnWorker("start");
+    await outlived.watchUntil(HUNG_WORKER_MS + 5_000);
+    assert.equal(outlived.stops, 1);
+    outlived.stopFailed(new Error("still running"));
+    await settle();
+    assert.equal(outlived.children.length, 2, "no worker starts beside one that did not stop");
+    outlived.alive.clear();
+    outlived.children[1].emit("exit", null);
+    await outlived.watchUntil(HUNG_WORKER_MS + 70_000);
+    assert.equal(outlived.stops, 2, "a worker that ended after a failed stop is replaced");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+}
+
+checkMainAuthCacheAndRecovery().then(checkSilentWorker).then(() => {
   console.log("worker recovery checks passed");
 }).catch((err) => {
   console.error(err);

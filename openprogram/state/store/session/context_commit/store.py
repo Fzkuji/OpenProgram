@@ -106,11 +106,10 @@ def load_commit(store: "SessionStore", commit_id: str, *, session_id: Optional[s
 
 
 def _load_commit_in_session(store: "SessionStore", session_id: str, commit_id: str) -> Optional[ContextCommit]:
-    pair = store._open(session_id)
-    if not pair:
+    session_log = store._stored_log_once_moved(session_id)
+    if session_log is None:
         return None
-    session_log, _idx = pair
-    p = _commit_dir(session_log) / f"{commit_id}.json"
+    p = session_log.path / "context" / "commits" / f"{commit_id}.json"
     if not p.exists():
         return None
     payload = _read_commit_payload(p)
@@ -129,10 +128,9 @@ def load_latest_commit(store: "SessionStore", session_id: str) -> Optional[Conte
     ``load_commit_for_head`` to get the right parent commit for a
     specific branch head.
     """
-    pair = store._open(session_id)
-    if not pair:
+    session_log = store._stored_log_once_moved(session_id)
+    if session_log is None:
         return None
-    session_log, _idx = pair
     payload = session_log.read_context_file("commit.json")
     if not payload:
         return None
@@ -204,10 +202,9 @@ def list_commits(store: "SessionStore", session_id: str, *, limit: int = 50) -> 
     Sort key: ``created_at`` from the context commit payload itself (more
     reliable than file mtime when repos get copied around).
     """
-    pair = store._open(session_id)
-    if not pair:
+    session_log = store._stored_log_once_moved(session_id)
+    if session_log is None:
         return []
-    session_log, _idx = pair
     sdir = session_log.path / "context" / "commits"
     if not sdir.exists():
         return []

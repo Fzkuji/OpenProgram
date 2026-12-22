@@ -1,5 +1,14 @@
 import type { FileTreeIcons } from "@pierre/trees";
 import { SOLAR_BODIES } from "@/components/solar-icons/bodies";
+import {
+  computeFileColumnLayout,
+  fileColumnGrid,
+  fileColumnsWidth,
+  fileColumnWidths,
+  nameAndSizeGrid,
+} from "./file-column-layout";
+
+export { computeFileColumnLayout, fileColumnGrid, fileColumnsWidth, fileColumnWidths, nameAndSizeGrid };
 
 export const pierreTreeIcons: FileTreeIcons = {
   set: "complete", colored: true,
@@ -10,14 +19,6 @@ export const pierreTreeIcons: FileTreeIcons = {
   // expanded state swaps in Solar folder-open.
   spriteSheet: `<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true"><symbol id="openprogram-folder" viewBox="0 0 24 24"><g style="display:var(--op-folder-closed,inline)">${SOLAR_BODIES.folder}</g><g style="display:var(--op-folder-open,none)">${SOLAR_BODIES["folder-open"]}</g></symbol></svg>`,
 };
-// Like Finder's list, rows sit 6px in from both panel edges (their hover and
-// selection fills too) and keep 6px inside, so the first icon and the last
-// column's text are both 12px from the edge.
-export const fileColumnWidths = { size: 100, modified: 200, kind: 140, padding: 6, inset: 6 };
-export const fileColumnGrid = "var(--op-files-name-width, 220px) 100px 200px 140px";
-// Below 720px only Name and Size fit, so the row ends after Size (Codex's
-// tree likewise keeps every row inside the panel; nothing scrolls sideways).
-export const fileColumnsWidth = "calc(var(--op-files-name-width, 220px) + var(--op-files-meta-width, 448px))";
 
 export const pierreTreeCSS = `
 :host { --trees-font-family-override: var(--right-panel-font-family, var(--font-sans)); --trees-font-size-override: var(--right-panel-text-size, var(--fs-sm)); --trees-bg-override: var(--files-tree-bg, var(--bg-secondary)); --trees-padding-inline-override: 8px; --trees-fg-override: var(--text-secondary); --trees-indent-guide-bg-override: color-mix(in srgb, var(--text-muted) 60%, transparent); font-family: inherit; }
@@ -42,7 +43,7 @@ export const pierreTreeCSS = `
 [data-item-section="decoration"] > span > span:not(:first-child) { display: var(--op-files-more-columns, block); }
 [data-item-section="decoration"] > span > span { min-width: 0; box-sizing: border-box; padding: 0 10px 0 12px; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 /* Size ends flush with the row when it is the last column. */
-[data-item-section="decoration"] > span > span:first-child { text-align: right; padding-right: var(--op-files-size-end, 10px); }
+[data-item-section="decoration"] > span > span:first-child { text-align: right; padding-left: var(--op-files-size-start, 12px); padding-right: var(--op-files-size-end, 10px); }
 [data-item-section="decoration"] { flex: none; font-size: var(--right-panel-meta-size, var(--fs-2xs)); line-height: var(--right-panel-line-height, normal); color: var(--text-secondary); white-space: nowrap; }
 [data-item-section="decoration"] span[style*="--op-size-scanning"] { animation: folder-size-pulse 1.8s ease-in-out infinite; }
 @keyframes folder-size-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }

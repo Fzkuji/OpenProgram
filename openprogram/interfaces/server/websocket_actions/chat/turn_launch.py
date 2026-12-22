@@ -176,7 +176,6 @@ def _canonical_runner(_s, turn: _AdmittedTurn):
                         session_id, msg_id, turn.conv, turn_result,
                     )
                 except Exception:
-                    import logging
                     logging.getLogger(_TURN_LOGGER).exception(
                         "failed to record context stats for %s", session_id,
                     )
@@ -209,8 +208,10 @@ def _canonical_runner(_s, turn: _AdmittedTurn):
                     _log.warning("failed chat start not recorded for session %s", session_id, exc_info=True)
                     break
             else:
-                if _held:
-                    _log.warning("chat turn for session %s neither started nor was recorded as failed", session_id)
+                # Expected when the activation recorded its own failure; with
+                # the lock held to the end, nothing may have been written.
+                _log.log(logging.WARNING if _held else logging.INFO,
+                         "failed chat start of session %s was not recorded here", session_id)
         finally:
             turn.release_surface_bindings(turn.surface_context)
             try:

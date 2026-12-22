@@ -5,7 +5,8 @@ import { useSessionStore } from "@/lib/session-store";
 import { activityTs, ConversationView, type ViewContent, type ViewSpec } from "@/lib/session-store/conversation-views";
 import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
 import { LOCAL_DAY, useNow } from "@/lib/clock/use-now";
-import type { RecentsView } from "@/lib/prefs/recents-view";
+import { LOCAL_ID } from "@/lib/machines/store";
+import { pinnedProjectIds, type RecentsView } from "@/lib/prefs/recents-view";
 import { inProject, projectOwners, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { listView } from "./sections";
 
@@ -53,11 +54,24 @@ export function useConversationList(view: RecentsView, projects: readonly Projec
   const defaultId = projects.find((project) => project.is_default)?.id ?? null;
   const projectOf = useCallback((id: string) => owners.get(id) ?? defaultId, [owners, defaultId]);
 
-  const { groupBy, status, source, lastActivity, show, sort, sortDirection, project } = view;
+  const { groupBy, status, source, lastActivity, show, sort, sortDirection, project, pinnedProjects, defaultUnpinned, pinnedMachines } = view;
+  const wholePinned = useMemo(() => {
+    const ids = new Set(pinnedProjectIds(view, defaultId ?? undefined));
+    if (pinnedMachines.length) {
+      const machines = new Set(pinnedMachines);
+      for (const each of projects) {
+        if (machines.has(each.machine_id ?? LOCAL_ID)) ids.add(each.id);
+      }
+    }
+    return ids;
+    // Only pin preferences affect whole-pinned membership.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedProjects, defaultUnpinned, pinnedMachines, defaultId, projects]);
   const shown = useMemo(() => new LiveView(listView({
-    groupBy, status, source, lastActivity, show, sort, sortDirection, projectOf, isRunning, today,
+    groupBy, status, source, lastActivity, show, sort, sortDirection, projectOf,
+    isPinnedProject: (id) => wholePinned.has(id), isRunning, today,
     onlyIn: project && project !== "all" ? inProject(projects, owners, project) : null,
-  })), [groupBy, status, source, lastActivity, show, sort, sortDirection, project, projects, owners, projectOf, today]);
+  })), [groupBy, status, source, lastActivity, show, sort, sortDirection, project, projects, owners, projectOf, wholePinned, today]);
   const list = useLive(shown);
 
   // A project's place follows every chat it has, also archived and filtered ones.

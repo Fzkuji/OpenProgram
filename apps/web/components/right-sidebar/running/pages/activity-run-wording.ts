@@ -1,5 +1,6 @@
 /** One dictionary for the Activity pages: the same run gets the same word
  *  and the same colour everywhere. Pure, so the node tests can load it. */
+import { decodeHTMLStrict } from "entities";
 import type { ActivityAttemptEvent, ActivityRun, ActivityRunEvent } from "../../../../lib/net/execution/activity-runs-client";
 import type { ActivityTone, Translate } from "./activity-page-types";
 import { browserTitle, presentTool } from "../../../chat/messages/execution/tool-presentation.ts";
@@ -70,10 +71,16 @@ export function dayName(seconds: number, text: Translate, nowSeconds = Date.now(
   return day.toLocaleDateString([], { month: "short", day: "numeric", ...(day.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
 }
 
+/** Decode properly terminated HTML entities (e.g. `&#x20;`) without touching bare `&`. */
+export function decodeEntityText(value: string): string {
+  if (!value || !value.includes("&")) return value;
+  return decodeHTMLStrict(value);
+}
+
 /** A stored reply in the reader's words: its tag becomes the status, and an
  *  empty one says so. */
 export function cleanRunTitle(value: string | null | undefined, text: Translate): string {
-  const cleaned = String(value ?? "").trim()
+  const cleaned = decodeEntityText(String(value ?? "")).trim()
     .replace(/^\[nothing new\]$/i, text("Nothing new", "无新内容"))
     .replace(/^\[(could not check|error)\]\s*/i, "")
     .replace(/\*\*/g, "");
@@ -82,7 +89,7 @@ export function cleanRunTitle(value: string | null | undefined, text: Translate)
 
 /** The first line that says something: a line that only opens a code block
  *  does not, nor one of rules and marks, such as a pasted email's ______ above its headers. */
-export const firstLine = (value: string) => (value.split("\n").find(line => /[\p{L}\p{N}]/u.test(line) && !/^\s*(```|~~~)[\w+-]*\s*$/.test(line)) ?? "").replace(/\(\[[^\]]*\]\([^)]*\)\)/g, "").trim();
+export const firstLine = (value: string) => (decodeEntityText(value).split("\n").find(line => /[\p{L}\p{N}]/u.test(line) && !/^\s*(```|~~~)[\w+-]*\s*$/.test(line)) ?? "").replace(/\(\[[^\]]*\]\([^)]*\)\)/g, "").trim();
 
 /** A run's title: the first line of its reply, else what was asked. A report
  *  with no saved text has only what `reportName` knows it by. */

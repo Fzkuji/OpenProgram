@@ -118,8 +118,10 @@ export function recoverOwnerAuth(options?: RecoverOwnerAuthOptions): Promise<boo
     return awaitWithSignal(task, options?.signal);
   }
 
-  inFlightRecovery = task.finally(() => {
-    if (inFlightRecovery === task) inFlightRecovery = null;
+  // The next 401 after this one settles starts a recovery of its own.
+  const shared = task.finally(() => {
+    if (inFlightRecovery === shared) inFlightRecovery = null;
   });
-  return awaitWithSignal(inFlightRecovery, options?.signal);
+  inFlightRecovery = shared;
+  return awaitWithSignal(shared, options?.signal);
 }

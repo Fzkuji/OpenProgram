@@ -62,6 +62,7 @@ class ToolLoop:
 
     calls: tuple[ToolCall, ...]
     rounds: int
+    recording: bool = False
 
     def called(self) -> str:
         names = []
@@ -73,6 +74,12 @@ class ToolLoop:
         return "; ".join(names)
 
     def notice(self) -> str:
+        if self.recording:
+            return (
+                f"Stopped after {self.rounds} repeated recording cycles on one application. "
+                "The last recording has ended. Check the intended source and duration "
+                "with the user before recording again."
+            )
         return (
             f"Stopped: the agent made the same tool call {self.rounds} times in a row "
             f"and got the same result every time ({self.called()}). The model is "
@@ -95,6 +102,11 @@ class ToolLoopGuard:
         eff_warn = max(3, self._repeats // 2) if warn_after is None else int(warn_after)
         self._warn_after = max(2, min(max(2, self._repeats - 1), eff_warn))
         self._error_streak_warn = max(2, int(error_streak_warn))
+        self._operations: deque[tuple[tuple[str, str], ...]] = deque(maxlen=12)
+        self._cycle_warned = False
+        self._recording: str | None = None
+        self._last_source: str | None = None
+        self._clips = 0
         self._history: deque[str] = deque(maxlen=max(24, self._repeats * 3))
         self._pending_warning: str | None = None
         self._repeat_warned_digest: str | None = None
@@ -103,6 +115,13 @@ class ToolLoopGuard:
         self._error_streak_warned: bool = False
 
     def reset(self) -> None:
+        self._recording = self._last_source = None
+        self._clips = 0
+        self._reset_repetition()
+
+    def _reset_repetition(self) -> None:
+        self._operations.clear()
+        self._cycle_warned = False
         self._history.clear()
         self._pending_warning = None
         self._repeat_warned_digest = None
@@ -116,17 +135,71 @@ class ToolLoopGuard:
         self._pending_warning = None
         return warn
 
+    def _observe_operations(self, calls: list[ToolCall]) -> None:
+        """A repeated sequence with changing inputs is evidence for a check,
+        not proof of a loop. Never interrupt a productive batch on shape alone.
+        """
+        self._operations.append(tuple(sorted(
+            (call.name, str(call.arguments.get("action", ""))[:64]
+             if isinstance(call.arguments, dict) else "")
+            for call in calls
+        )))
+        if len(self._operations) < 12:
+            return
+        recent = list(self._operations)
+        cycling = len(set(recent)) > 1 and any(
+            recent[period:] == recent[:-period] for period in (2, 3, 4)
+        )
+        if not cycling:
+            self._cycle_warned = False
+        elif not self._cycle_warned and self._pending_warning is None:
+            self._cycle_warned = True
+            self._pending_warning = (
+                "The same sequence of operations has repeated for 12 rounds. Check progress "
+                "against the user's goal. Continue a productive batch, but if only timestamps, "
+                "temporary paths or poll responses change, stop and report the blocker. "
+                "Use a bounded background task only for monitoring the user has requested."
+            )
+
+    def _observe_recording(self, calls: list[ToolCall], results: list[ToolResultMessage]) -> ToolLoop | None:
+        """Track the lifetime of a capture, not its volatile paths or transcript."""
+        for call in calls:
+            if call.name != "computer_use" or not isinstance(call.arguments, dict):
+                continue
+            action, source = _window_step(call.arguments)
+            if action not in ("start_audio_recording", "stop_audio_recording"):
+                continue
+            if not any(r.tool_call_id == call.id and not r.is_error for r in results):
+                continue
+            if action == "start_audio_recording":
+                self._recording = source
+            elif self._recording is not None:
+                app, self._recording = self._recording, None
+                self._clips = self._clips + 1 if app == self._last_source else 1
+                self._last_source = app
+                if self._clips == 2:
+                    self._pending_warning = (
+                        "Two recordings of the same app have finished. Report what you learned. "
+                        "Do not keep polling with audio clips or move recording into a background job. "
+                        "Ask the user for the source and duration if more capture is needed."
+                    )
+        if self._recording is None and self._clips >= 4:
+            return ToolLoop(calls=(), rounds=self._clips, recording=True)
+        return None
+
     def observe(
         self, message: AssistantMessage, results: list[ToolResultMessage]
     ) -> ToolLoop | None:
         """Record one finished round; trip on period-1/2/3 repetition and emit mid-streak nudges."""
         self._pending_warning = None
         calls = [block for block in message.content if isinstance(block, ToolCall)]
+        if stopped := self._observe_recording(calls, results):
+            return stopped
         if not calls or not results:
-            self.reset()
+            self._reset_repetition()
             return None
         if all(_is_wait(call) for call in calls) and not any(r.is_error for r in results):
-            self.reset()
+            self._reset_repetition()
             return None
         digest = _round_digest(calls, results)
         self._history.append(digest)
@@ -199,7 +272,22 @@ class ToolLoopGuard:
             self._error_streak_tools = ()
             self._error_streak_count = 0
             self._error_streak_warned = False
+        self._observe_operations(calls)
         return None
+
+
+def _window_step(args: dict) -> tuple[str, str]:
+    """Window capture accepts a single action, including a one-step array."""
+    steps = args.get("actions")
+    if steps and not (isinstance(steps, list) and len(steps) == 1 and isinstance(steps[0], dict)):
+        return "", ""
+    step = steps[0] if steps else args
+    for block in (args, args.get("args"), step.get("args"), step):
+        if isinstance(block, dict):
+            app = " ".join(str(block.get("app") or "").split()).lower()
+            if app:
+                return str(step.get("action") or "").strip(), app
+    return str(step.get("action") or "").strip(), ""
 
 
 def _round_digest(calls: list[ToolCall], results: list[ToolResultMessage]) -> str:

@@ -46,6 +46,7 @@ DEPLOY_CHECKS_FILE = "deploy-checks"
 DEPLOY_CHECKS = {
     "performance": "Interaction scenarios and the bundle budget; a failure stops the deploy",
     "docs": "Docs problems since the last deploy; reported, never stops the deploy",
+    "gate": "Commits since the last deploy without a recorded test run; reported, never stops the deploy",
     "uncommitted": "Refuses a checkout with uncommitted changes when the script is run in it",
 }
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")

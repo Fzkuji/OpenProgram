@@ -6,10 +6,12 @@
  * tool_ref rows point at real tree children — no duplicated tool results.
  */
 import { memo, useMemo, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { useExecutionStreamStore } from "@/lib/execution-stream/store";
 import type { StreamAttempt, StreamBlock } from "@/lib/execution-stream/types";
 import { useTranslation } from "@/lib/i18n";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { cn } from "@/lib/utils";
 import { useSessionStore, type DetailNode } from "@/lib/session-store";
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
 import { ThinkingTranslateBar, useThinkingTranslation } from "./thinking-translate";
@@ -521,17 +523,27 @@ function AttemptFold({
     false,
   );
   return (
-    <details
-      open={open}
-      className="llm-nc-old"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        {tr("Earlier attempt", "更早尝试")} #{attempt.attempt_index + 1}
-        {attempt.reason ? ` · ${attempt.reason}` : ""} · {attempt.status}
-      </summary>
-      <AttemptBody attempt={attempt} treeRoot={treeRoot} nodeKey={nodeKey} depth={depth} />
-    </details>
+    <div className="llm-nc-old">
+      <button
+        type="button"
+        className="llm-nc-old-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <ChevronRight
+          size={12}
+          className={cn("op-disclosure-chev shrink-0", open && "rotate-90")}
+          aria-hidden="true"
+        />
+        <span>
+          {tr("Earlier attempt", "更早尝试")} #{attempt.attempt_index + 1}
+          {attempt.reason ? ` · ${attempt.reason}` : ""} · {attempt.status}
+        </span>
+      </button>
+      <MotionDrawer open={open}>
+        <AttemptBody attempt={attempt} treeRoot={treeRoot} nodeKey={nodeKey} depth={depth} />
+      </MotionDrawer>
+    </div>
   );
 }
 

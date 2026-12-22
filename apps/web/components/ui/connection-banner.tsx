@@ -5,10 +5,13 @@ import { createPortal } from "react-dom";
 import { RefreshCw } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
+import { Button } from "./button";
 import { toastCentreX } from "./toast-anchor";
 import styles from "./connection-banner.module.css";
 
 const OFFLINE_GRACE_MS = 2500;
+const BANNER_TOAST_GAP_PX = 8;
+const CONNECTION_BANNER_OFFSET_VAR = "--connection-banner-offset";
 
 function visibleCenterColumn(doc: Document): HTMLElement | null {
   if (doc.documentElement.hasAttribute("data-canvas-fullscreen")) return null;
@@ -57,18 +60,34 @@ export function ConnectionBanner({ graceMs = OFFLINE_GRACE_MS }: { graceMs?: num
   }, [graceMs]);
 
   useEffect(() => {
-    if (!offline) return;
+    if (!offline) {
+      document.documentElement.style.removeProperty(CONNECTION_BANNER_OFFSET_VAR);
+      return;
+    }
     const host = hostRef.current;
     if (!host) return;
     const anchor = visibleCenterColumn(document);
+    const syncOffset = () => {
+      const height = Math.ceil(host.getBoundingClientRect().height || host.offsetHeight || 0);
+      if (height > 0) {
+        document.documentElement.style.setProperty(
+          CONNECTION_BANNER_OFFSET_VAR,
+          `${height + BANNER_TOAST_GAP_PX}px`,
+        );
+      } else {
+        document.documentElement.style.removeProperty(CONNECTION_BANNER_OFFSET_VAR);
+      }
+    };
     const place = () => {
       const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-      if (!viewportWidth) return;
-      const currentAnchor = anchor?.isConnected ? anchor : visibleCenterColumn(document);
-      const box = currentAnchor?.isConnected ? currentAnchor.getBoundingClientRect() : null;
-      const bubbleWidth = host.offsetWidth || host.getBoundingClientRect().width;
-      const x = toastCentreX(box, viewportWidth, bubbleWidth);
-      host.style.left = `${x}px`;
+      if (viewportWidth) {
+        const currentAnchor = anchor?.isConnected ? anchor : visibleCenterColumn(document);
+        const box = currentAnchor?.isConnected ? currentAnchor.getBoundingClientRect() : null;
+        const bubbleWidth = host.offsetWidth || host.getBoundingClientRect().width;
+        const x = toastCentreX(box, viewportWidth, bubbleWidth);
+        host.style.left = `${x}px`;
+      }
+      syncOffset();
     };
     place();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;
@@ -81,6 +100,7 @@ export function ConnectionBanner({ graceMs = OFFLINE_GRACE_MS }: { graceMs?: num
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", place);
+      document.documentElement.style.removeProperty(CONNECTION_BANNER_OFFSET_VAR);
     };
   }, [offline]);
 
@@ -101,14 +121,15 @@ export function ConnectionBanner({ graceMs = OFFLINE_GRACE_MS }: { graceMs?: num
             "与后端服务断开连接，正在重连…",
           )}
         </span>
-        <button
+        <Button
           type="button"
+          variant="elevated"
+          size="xs"
           onClick={() => window.dispatchEvent(new CustomEvent("op:ws-reconnect-now"))}
-          className={styles.retry}
         >
           <RefreshCw size={12} aria-hidden="true" />
           <span>{text("Retry", "立即重连")}</span>
-        </button>
+        </Button>
       </div>
     </div>,
     document.body,

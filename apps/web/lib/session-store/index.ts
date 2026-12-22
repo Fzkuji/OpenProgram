@@ -459,6 +459,13 @@ export interface DetailNode {
 
 const RIGHT_LS_OPEN = "rightSidebarOpen";
 const RIGHT_LS_VIEW = "rightSidebarView";
+// Mirrors left sidebar's narrow breakpoint (styles/base/layout.css): at or
+// below 900px both rails float as overlays, so the right dock starts closed
+// and narrow-viewport toggles do not overwrite the desktop preference.
+const NARROW_QUERY = "(max-width: 900px)";
+function isNarrowViewport(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.(NARROW_QUERY).matches === true;
+}
 // "bookmarks" moved to a center tab, "history" (the session DAG) moved
 // to a center perspective, and "worktrees" was removed outright, so
 // none of them is a sidebar view any more. A stale persisted value
@@ -470,8 +477,9 @@ function readRightDock(): { open: boolean; view: string } {
   let open = false;
   try {
     const o = localStorage.getItem(RIGHT_LS_OPEN);
-    // A phone starts on the conversation, never under the full-screen sheet.
-    if (o === "1") open = !isPhoneViewport();
+    // A phone or narrow floating-rail viewport starts closed so the dock
+    // never obscures the conversation on entry.
+    if (o === "1") open = !isPhoneViewport() && !isNarrowViewport();
     else if (o === "0") open = false;
   } catch {
     /* ignore */
@@ -494,9 +502,9 @@ function readRightDock(): { open: boolean; view: string } {
 function persistRightDock(state: { open: boolean; view: string }) {
   if (typeof window === "undefined") return;
   try {
-    // On a phone the panel is a full-screen sheet opened for a moment;
-    // a wider window keeps the stored choice.
-    if (!isPhoneViewport()) localStorage.setItem(RIGHT_LS_OPEN, state.open ? "1" : "0");
+    // On a phone or narrow floating-rail viewport the panel opens
+    // transiently as a drawer; a wider window keeps the stored choice.
+    if (!isPhoneViewport() && !isNarrowViewport()) localStorage.setItem(RIGHT_LS_OPEN, state.open ? "1" : "0");
     if (VALID_VIEWS.has(state.view)) {
       localStorage.setItem(RIGHT_LS_VIEW, state.view);
     }

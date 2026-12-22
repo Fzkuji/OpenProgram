@@ -41,7 +41,7 @@ const SecretInput = React.forwardRef<
         type="button"
         variant="ghost"
         size="icon-xs"
-        className="absolute top-1/2 right-[3px] -translate-y-1/2 text-text-muted"
+        className="absolute top-1/2 right-[3px] -translate-y-1/2 rounded-xs text-text-muted"
         aria-label={shown ? text("Hide", "隐藏") : text("Show", "显示")}
         aria-pressed={shown}
         onClick={() => setShown((value) => !value)}

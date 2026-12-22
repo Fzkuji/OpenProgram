@@ -13,6 +13,8 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { SimpleSelect } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { renderInlineCode } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
 import { setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
@@ -88,6 +90,7 @@ export function SchemaSettings({
       {rows.map((r) => (
         <SettingsRow
           key={r.key}
+          stacked={isJsonField(r)}
           label={text(r.label, r.label_zh || r.label)}
           description={<Description row={r} status={status[r.key]} />}
         >
@@ -98,14 +101,26 @@ export function SchemaSettings({
   );
 }
 
+function isJsonField(row: SettingRow): boolean {
+  return row.widget === "json" || (row.widget !== "status" && row.widget !== "toggle" && row.widget !== "enum" && typeof row.value === "object" && row.value !== null);
+}
+
+/** Normalize legacy page name references from backend schema help prose. */
+function normalizeSchemaHelp(source: string): string {
+  return source
+    .replaceAll("Third-Party Harnesses", "Third-Party Clients")
+    .replaceAll("第三方 Harness", "第三方客户端");
+}
+
 /** A setting's help, then its save result or when a change takes effect. */
 function Description({ row, status }: { row: SettingRow; status?: string }) {
   const { text } = useTranslation();
   const note = status || (row.apply === "next_start" ? text("Takes effect on next start", "下次启动后生效") : "");
   const tone = status?.startsWith("✗") ? "text-danger-soft" : status ? "text-accent-green" : "";
+  const help = normalizeSchemaHelp(text(row.help ?? "", row.help_zh || row.help || ""));
   return (
     <>
-      {text(row.help ?? "", row.help_zh || row.help || "")}
+      {renderInlineCode(help)}
       {note ? <span className={cn("mt-1 block", tone)}>{note}</span> : null}
     </>
   );
@@ -116,7 +131,7 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
   if (row.widget === "status") {
     const ok = !!row.value;
     return ok ? (
-      <Badge variant="default">{text("Configured", "已配置")}</Badge>
+      <Badge variant="success" dot>{text("Configured", "已配置")}</Badge>
     ) : (
       <span className="text-fs-xs text-text-muted">{text("Not configured", "未配置")}</span>
     );
@@ -146,14 +161,30 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
       />
     );
   }
+  if (isJsonField(row)) {
+    const initial = row.value === null || row.value === undefined
+      ? "null"
+      : typeof row.value === "object"
+        ? JSON.stringify(row.value, null, 2)
+        : String(row.value);
+    return (
+      <Textarea
+        aria-label={text(row.label, row.label_zh || row.label)}
+        spellCheck={false}
+        data-kind="json"
+        defaultValue={initial}
+        className="min-h-20 font-mono"
+        onBlur={(e) => {
+          if (e.target.value !== initial) onSave(row.key, e.target.value);
+        }}
+      />
+    );
+  }
   // Plain text input — a port number is typed, not nudged one at a time,
   // so no <input type="number"> spinner arrows; numbers get the numeric
-  // keyboard. Text and JSON values (bind address, allowed origins) get a
-  // wider, left-aligned field. The backend validates and reports inline.
+  // keyboard. Text values (bind address) stay left-aligned monospace.
   const isNumber = row.widget === "number";
-  const initial = typeof row.value === "object" && row.value !== null
-    ? JSON.stringify(row.value)
-    : String(row.value ?? "");
+  const initial = String(row.value ?? "");
   return (
     <Input
       type="text"

@@ -11,7 +11,7 @@ import { activateOnKey } from "@/lib/utils";
 import { keyFocus, sidebarNavIconClass, sidebarNavItemClass, sidebarProjectActionClass, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
 import { useSidebarMenu } from "../use-sidebar-menu";
-import { StateDot } from "./state-dot";
+import { GROUP_FIGURES_CLASS, GroupFigures } from "./state-dot";
 
 export interface GroupHeadingProps {
   /** The computer the group is of, for what looks for it in the page. */
@@ -44,12 +44,6 @@ export interface GroupHeadingProps {
 export function GroupHeading({ machineId, icon, iconFlip, name, count, running, attention, away, collapsed, onToggle, menuItems }: GroupHeadingProps) {
   const { text } = useTranslation();
   const menu = useSidebarMenu();
-  const figure = (key: "running" | "attention", value: number, tip: string) => value ? (
-    // The name comes first: too narrow for both, the line over the list has the figures.
-    <span className="flex shrink-0 items-center gap-[4px] @max-[239px]:hidden" data-tip={tip} {...{ [`data-machine-${key}`]: value }}>
-      <StateDot state={key === "running" ? "working" : "needs_input"} size={7} />{value}
-    </span>
-  ) : null;
   const row = (
     <div
       role="button"
@@ -91,11 +85,8 @@ export function GroupHeading({ machineId, icon, iconFlip, name, count, running, 
           }}
         />
       </span>
-      <span data-flip-end="" className="flex shrink-0 items-center gap-[8px] text-fs-xs leading-[16px] tabular-nums text-text-muted">
-        {away ?? <>
-          {figure("attention", attention, text(`${attention} need you`, `${attention} 个需要处理`))}
-          {figure("running", running, text(`${running} running`, `${running} 个运行中`))}
-        </>}
+      <span data-flip-end="" className={GROUP_FIGURES_CLASS}>
+        {away ?? <GroupFigures attention={attention} running={running} attrPrefix="machine" />}
         <span className="relative">
           <span data-group-count="" className={menuItems
             ? "transition-opacity duration-150 group-hover:opacity-0 group-data-[key-focus]:opacity-0 group-data-[menu-open]:opacity-0" : undefined}>{count}</span>
@@ -135,5 +126,5 @@ export function GroupHeading({ machineId, icon, iconFlip, name, count, running, 
 /** The heading of what is pinned: chats, projects and whole computers. */
 export function PinnedHeading(props: Pick<GroupHeadingProps, "count" | "running" | "attention" | "collapsed" | "onToggle">) {
   const { text } = useTranslation();
-  return <GroupHeading {...props} name={text("Pinned", "置顶")} icon={<SolarIcon name="pin" size={18} motionPreset="none" aria-hidden="true" />} />;
+  return <GroupHeading {...props} name={text("Pinned", "置顶")} icon={<SolarIcon name="pin" size={20} motionPreset="none" aria-hidden="true" />} />;
 }

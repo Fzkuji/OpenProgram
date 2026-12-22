@@ -25,7 +25,7 @@ must use these, never a third name):
                          _RETITLE_AT_TURNS we've reached). Implementation
                          detail of _maybe_auto_title, not an entry lock.
 
-Leaf module: depends only on the stdlib, ``types`` (TurnRequest /
+Leaf module: depends only on the stdlib, ``side_work``, ``types`` (TurnRequest /
 EventCallback / _noop), and ``_model_tools`` (profile + model resolution,
 the same source ``__init__`` uses). The package ``__init__`` re-exports
 these so existing callers — ``from openprogram.runtime.conversation.turn_runtime import
@@ -42,6 +42,7 @@ import re
 import threading
 from typing import Optional
 
+from openprogram.runtime.conversation import side_work
 from openprogram.runtime.conversation.turn_runtime.types import EventCallback, _noop
 from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.conversation.model_tools import (
@@ -421,12 +422,11 @@ def _maybe_auto_title(db, session_id: str, session: dict,
         except Exception:
             expected_title = session.get("title", "")
 
-    from openprogram.runtime.conversation import side_work
-
     if not side_work.allowed():
         # A process that is about to exit starts no model request here.
         return
 
+    @side_work.ends_with_worker
     def _bg():
         try:
             msgs = db.get_branch(session_id) or []
@@ -458,6 +458,7 @@ def _maybe_auto_title(db, session_id: str, session: dict,
     t.start()
 
 
+@side_work.ends_with_worker
 def fn_form_llm_title(db, session_id: str, stage1_title: str) -> None:
     """Stage-2 of the doc's two-stage naming for a fn-form session.
 
@@ -589,12 +590,11 @@ def maybe_auto_name_branch(db, session_id: str, head_id: str) -> None:
 
     gen_count = int(meta.get("name_gen_count", 0))
 
-    from openprogram.runtime.conversation import side_work
-
     if not side_work.allowed():
         # A process that is about to exit starts no model request here.
         return
 
+    @side_work.ends_with_worker
     def _bg():
         try:
             chain = db.get_branch(session_id, head_id) or []

@@ -3,7 +3,7 @@
  * payloads in each state the design names, the add-provider catalogue, a
  * provider's credential list, a fetch that answers by "METHOD /path", and
  * inline versions of the Nova parts linkedom cannot run (Switch, Tabs,
- * Dialog, RadioGroup, ToggleGroup, Collapsible, menus) and of dnd-kit.
+ * Dialog, RadioGroup, ToggleGroup, menus) and of dnd-kit.
  * No key here is real; every request is answered in-process.
  */
 
@@ -53,13 +53,6 @@ export const UI_STUBS = {
     "const G = createContext(null);",
     "export const ToggleGroup = ({ value, onValueChange, children, ...rest }) => h(G.Provider, { value: { value, onValueChange } }, h('div', { role: 'group', 'aria-label': rest['aria-label'] }, children));",
     "export const ToggleGroupItem = ({ value, children }) => { const g = useContext(G); return h('button', { type: 'button', 'data-value': value, 'aria-pressed': String(g.value === value), onClick: () => g.onValueChange(value) }, children); };",
-  ].join("\n"),
-  "/components/ui/collapsible.tsx": [
-    "import { createElement as h, createContext, useContext, useState, cloneElement } from 'react';",
-    "const C = createContext(null);",
-    "export const Collapsible = ({ children }) => { const [open, setOpen] = useState(false); return h(C.Provider, { value: { open, setOpen } }, h('div', null, children)); };",
-    "export const CollapsibleTrigger = ({ children }) => { const c = useContext(C); return cloneElement(children, { 'aria-expanded': String(c.open), onClick: () => c.setOpen(!c.open) }); };",
-    "export const CollapsibleContent = ({ children }) => { const c = useContext(C); return c.open ? h('div', null, children) : null; };",
   ].join("\n"),
   "/@dnd-kit/core/": [
     "const node = { setNodeRef() {}, listeners: {}, attributes: {}, transform: null, isDragging: false, isOver: false };",

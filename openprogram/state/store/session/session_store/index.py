@@ -7,6 +7,9 @@ from .preview import message_preview
 # A journal row in any other stage means the session may be mid-move.
 _MIGRATION_SETTLED = frozenset({"done", "deleted"})
 
+# Without a session log, any of these is still data worth keeping in place.
+_SESSION_DATA = ("agents", "events.jsonl")
+
 # The sessions the startup cleanup found with a valid session log, so it judges
 # each session once: a log is never removed from a session that has one.
 _CLEANUP_RECORD = "startup-cleanup.json"
@@ -17,6 +20,10 @@ _CLEANUP_VERSION = 2
 def origin_of(imported_from: shared.Any) -> shared.Optional[str]:
     """The outside agent an ``imported_from`` record names, if any."""
     return (imported_from.get("agent") or None) if isinstance(imported_from, dict) else None
+
+
+def _holds_session_data(sdir: shared.Path) -> bool:
+    return any(shared.os.path.lexists(sdir / name) for name in _SESSION_DATA)
 
 
 class IndexOperations:
@@ -397,6 +404,9 @@ class IndexOperations:
                     if sid not in present:
                         dropped.append(sid)
                     continue
+                if _holds_session_data(sdir):
+                    shared._log.warning("session %s has no session log at %s; retained", sid, sdir)
+                    continue
                 if self._quarantine_shell(sid, sdir, now):
                     dropped.append(sid)
             except Exception:
@@ -456,7 +466,7 @@ class IndexOperations:
                 session_id, blocking=False,
                 root=self.root_path if self._explicit_root else None,
             ):
-                if shared.SessionLog(sdir).exists():
+                if shared.SessionLog(sdir).exists() or _holds_session_data(sdir):
                     return False
                 dest.mkdir(parents=True)
                 try:

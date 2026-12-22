@@ -761,7 +761,7 @@
   width: var(--ui-button-h-sm);
   height: var(--ui-button-h-sm);
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-md);
   background: transparent;
   color: inherit;
   cursor: pointer;

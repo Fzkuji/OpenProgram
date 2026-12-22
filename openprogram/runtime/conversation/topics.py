@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from openprogram.models.providers.structured_output import JsonSchemaOutput
+from openprogram.runtime.conversation import side_work
 from openprogram.runtime.execution.projections.activity_runs import Ask, asks_on_branch
 from openprogram.host._platform.filesystem import replace_file
 
@@ -229,6 +230,7 @@ def _runs_changed(session_id: str) -> None:
     changes.signal(RUNS_TOPIC, session_id)
 
 
+@side_work.ends_with_worker
 def _sort_session(session_id: str) -> None:
     from openprogram.runtime.context.session_database import default_db
 
@@ -264,8 +266,6 @@ def sort_after_turn(session_id: str) -> None:
 
     Not while side work is held (``side_work``): the next pass picks the
     message up."""
-    from openprogram.runtime.conversation import side_work
-
     if not side_work.allowed():
         return
     with _lock:

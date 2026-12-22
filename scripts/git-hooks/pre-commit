@@ -33,6 +33,22 @@ if test -x "$python" && test -f scripts/checks/staged_checks.py; then
   esac
 fi
 
+# A commit on dev in the main checkout is expected to have a passing test run
+# for exactly this change (scripts/testing/gate.py). Tests cannot run here:
+# Git holds the shared index locked while this hook runs. A missing record is
+# reported; it refuses the commit only with `git config openprogram-gate.refuse
+# true`. Only exit 3 blocks, so a gate that fails to run does not.
+if test "$(git symbolic-ref -q HEAD)" = "refs/heads/dev" \
+  && test "$(git rev-parse --path-format=absolute --git-dir)" = "$common_dir" \
+  && test -x "$python" && test -f scripts/testing/gate.py; then
+  "$python" -B -m scripts.testing.gate --check-staged
+  case "$?" in
+    0) ;;
+    3) exit 1 ;;
+    *) echo "gate failed to run; not blocking this commit" >&2 ;;
+  esac
+fi
+
 # Staged docs must pass the docs check. It reads the index, so another
 # session's unsaved page cannot stop this commit. The baseline and the policy
 # are gated with them: both decide what the check lets through. Only a real

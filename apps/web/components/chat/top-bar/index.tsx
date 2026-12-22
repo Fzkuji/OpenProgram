@@ -235,6 +235,7 @@ export function AgentBadge({
           <button
             type="button"
             id={id}
+            data-control="model"
             className={cn(buttonVariants({ variant: "elevated", size: "sm" })) + " runtime-badge agent-badge" + (locked ? " locked" : "")}
           >
             {mark ? (

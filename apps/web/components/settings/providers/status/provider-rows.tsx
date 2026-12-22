@@ -80,12 +80,12 @@ export function ProviderRows({
             {plan ? <Badge variant="outline" data-plan={p.plan ?? undefined}>{plan}</Badge> : <span>{cost}</span>}
           </HoverTip>
         </td>
-        <td><Sparkline values={sparkValues(p.spend.series, spend.byCost)} dim={dim} width={56} /></td>
+        <td className={styles.colTrend}><Sparkline values={sparkValues(p.spend.series, spend.byCost)} dim={dim} width={56} /></td>
         <td className={cx(styles.right, styles.num, styles.fade, styles.wide)}>{fmtCount(p.spend.total_tokens)}</td>
         <td className={cx(styles.right, styles.num, styles.fade, styles.wide)}>
           {p.spend.cache_share != null ? `${Math.round(p.spend.cache_share * 100)}%` : "—"}
         </td>
-        <td>{p.default_model ? <HoverTip label={p.default_model}><Badge variant="secondary" className="max-w-full font-mono"><span className="min-w-0 truncate">{p.default_model}</span></Badge></HoverTip> : null}</td>
+        <td className={styles.colDefault}>{p.default_model ? <HoverTip label={p.default_model}><Badge variant="secondary" className="max-w-full font-mono"><span className="min-w-0 truncate">{p.default_model}</span></Badge></HoverTip> : null}</td>
       </tr>
     );
   };
@@ -115,7 +115,7 @@ export function ProviderRows({
               </td>
               <td>{chipTone(bestHealth(group.ways.map((p) => p.health)).state) === "ok" ? null : <HealthChip health={bestHealth(group.ways.map((p) => p.health))} />}</td>
               {/* One empty cell per column, so the narrow pane hides the same ones. */}
-              <td /><td /><td /><td className={styles.wide} /><td className={styles.wide} /><td />
+              <td /><td /><td className={styles.colTrend} /><td className={styles.wide} /><td className={styles.wide} /><td className={styles.colDefault} />
             </tr>,
             ...group.ways.map((p) => row(p, true)),
           ])}

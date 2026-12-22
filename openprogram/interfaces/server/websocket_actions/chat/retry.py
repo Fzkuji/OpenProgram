@@ -71,13 +71,14 @@ async def handle_retry_function(ws, cmd: dict):
     if not session_id or not func_name:
         return
 
-    def _fail(message: str) -> None:
+    def _fail(message: str, **fields: str) -> None:
         _s._broadcast_chat_response(session_id, uuid.uuid4().hex, {
             "type": "error",
             "content": f"Retry failed: {message}",
             "function": func_name,
             "display": "runtime",
             "retry_request_id": cmd.get("retry_request_id"),
+            **fields,
         })
 
     # Every store read and the run's admission take the conversation's
@@ -167,15 +168,18 @@ async def handle_retry_function(ws, cmd: dict):
         options["origin_window_id"] = origin_window_id
     if surface_ref:
         options["surface_ref"] = surface_ref
+    from .turn_repeat import one_attempt_at_a_time
     from .turn_request import client_request_id_of
     request_id = client_request_id_of(cmd)
     if request_id:
         options["client_request_id"] = request_id
-    result = await asyncio.to_thread(
-        run_agent_method_call, func_name, kwargs, session_id, **options,
-    )
+    async with one_attempt_at_a_time(session_id, request_id):
+        result = await asyncio.to_thread(
+            run_agent_method_call, func_name, kwargs, session_id, **options,
+        )
     if "error" in result:
-        _fail(result["error"])
+        _fail(result["error"], **{key: result[key] for key in ("code", "execution_id")
+                                  if request_id and result.get(key)})
         return
     from .turn import _join_and_read
     ack_session = result.get("session_id", session_id)

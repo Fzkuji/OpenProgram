@@ -5,9 +5,11 @@ import styles from "../plugins.module.css";
 import { usePluginsStore } from "@/lib/abilities/plugins-store";
 import { useTranslation } from "@/lib/i18n";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SimpleSelect } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 
 interface Props {
@@ -185,8 +187,8 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
         </div>
         <div className={styles.dialogBody}>
           {(!hasSchema || rawMode) ? (
-            <textarea
-              className={styles.textarea}
+            <Textarea
+              className="min-h-[200px] font-mono text-fs-sm"
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
               spellCheck={false}
@@ -194,14 +196,14 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
           ) : (
             <div className="space-y-3">
               {Object.entries(schema).map(([k, f]) => (
-                <div key={k}>
-                  <label className="block text-fs-xs font-semibold text-text-bright mb-1">
-                    {f.title || k}
+                <div key={k} className="flex flex-col gap-1.5">
+                  <label className="flex items-center text-fs-xs font-semibold text-text-bright">
+                    <span>{f.title || k}</span>
                     {f.required && <span className="ml-1 text-accent-red">*</span>}
-                    {f.sensitive && <span className="ml-2 text-fs-2xs uppercase tracking-wide text-amber-400">{text("sensitive", "敏感")}</span>}
+                    {f.sensitive && <Badge variant="warning" className="ml-2 uppercase">{text("sensitive", "敏感")}</Badge>}
                   </label>
                   {f.description && (
-                    <div className="text-fs-2xs text-text-secondary mb-1">{f.description}</div>
+                    <div className="text-fs-2xs text-text-secondary">{f.description}</div>
                   )}
                   {f.type === "boolean" ? (
                     <label className="flex items-center gap-2 text-fs-base">
@@ -215,7 +217,7 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
                     <SimpleSelect label={f.title || k}
                       value={String(values[k] ?? "")}
                       onValueChange={(v) => update(k, v)}
-                      className="w-full"
+                      className="w-full max-w-none"
                       options={f.enum.map((opt) => ({ value: String(opt), label: String(opt) }))}
                     />
                   ) : (
@@ -230,7 +232,7 @@ export function PluginOptionsDialog({ name, onClose }: Props) {
               ))}
             </div>
           )}
-          {err && <div style={{ color: "var(--error-form)", fontSize: "var(--fs-xs)", marginTop: 10 }}>{err}</div>}
+          {err && <div className="mt-2.5 text-fs-xs text-(--error-form)">{err}</div>}
         </div>
         <DialogFooter>
           <Button variant="elevated" onClick={onClose} disabled={busy}>{t("sidebar.cancel")}</Button>

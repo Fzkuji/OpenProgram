@@ -135,6 +135,7 @@
 
 <p class="note">A tool's own atomic operation finishes first. A cancelled or errored Job cannot be resumed as the same work; retry is a new spawn.</p>
 
+<p>If a cancellation request fails when a runtime or idle deadline expires, the monitor retries with a delay. The original reason stays attached to the same attempt. A replacement attempt never inherits the retry. Other jobs keep their deadlines.</p>
 <h2 id="attach">Session and attach card</h2>
 
 <ul>

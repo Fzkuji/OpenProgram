@@ -184,12 +184,14 @@ function persistPreferences(preferences: Record<string, PreviewPreference>): voi
   }
 }
 
-function writePref(sessionId: string, branchId: string | null, patch: Partial<PreviewPreference>): PreviewPreference {
+function writePref(sessionId: string, branchId: string | null, patch: Partial<PreviewPreference>,
+  transition: Partial<Pick<BrowserResourceState, "latestFollow" | "followEpoch" | "seenOperations">> = {},
+): PreviewPreference {
   const key = prefKey(sessionId, branchId);
   const current = useBrowserResourceStore.getState();
   const next = { ...defaultPref(), ...current.preferences[key], ...patch };
   const preferences = { ...current.preferences, [key]: next };
-  useBrowserResourceStore.setState({ preferences });
+  useBrowserResourceStore.setState({ ...transition, preferences });
   persistPreferences(preferences);
   return next;
 }
@@ -457,17 +459,22 @@ function rememberFollow(row: SessionResource, previous: SessionResource | undefi
   if (previous?.lastOperation?.id === row.lastOperation.id) return;
   const sessionId = row.conversationSessionId || row.scopeSessionId || row.sessionId;
   if (!sessionId) return;
-  const key = prefKey(sessionId, row.branchId || null);
+  advanceFollow(sessionId, row.branchId || null, row.id, row.lastOperation.id);
+}
+
+/** Publish the follow cursor and preference together. A pin keeps its
+ * selection while the cursor tracks where to resume following. */
+function advanceFollow(sessionId: string, branchId: string | null, target: string, operation?: string) {
+  const key = prefKey(sessionId, branchId);
   const state = useBrowserResourceStore.getState();
-  if (state.seenOperations[row.id] === row.lastOperation.id) return;
-  const pref = { ...defaultPref(), ...state.preferences[key] };
-  const patch: Partial<BrowserResourceState> = {
-    seenOperations: { ...state.seenOperations, [row.id]: row.lastOperation.id },
-    latestFollow: { ...state.latestFollow, [key]: row.id },
+  if (operation && state.seenOperations[target] === operation) return;
+  const transition = {
+    ...(operation ? { seenOperations: { ...state.seenOperations, [target]: operation } } : {}),
+    latestFollow: { ...state.latestFollow, [key]: target },
     followEpoch: state.followEpoch + 1,
   };
-  useBrowserResourceStore.setState(patch);
-  if (pref.mode === "follow") writePref(sessionId, row.branchId || null, { targetId: row.id });
+  if (state.preferences[key]?.mode === "manual") useBrowserResourceStore.setState(transition);
+  else writePref(sessionId, branchId, { targetId: target }, transition);
 }
 
 export function ingestBrowserResource(
@@ -863,6 +870,16 @@ export function applyResourceSnapshot(
   return Object.values(useBrowserResourceStore.getState().rows).filter(row => inCurrentScope(row, scopeSessionId));
 }
 
+/** Read the branch and its actual snapshot as render inputs. An imperative
+ * getState() in render can otherwise stay cached across a close or pin. */
+export function usePreviewSelection(sessionId: string | null) {
+  const branchId = useBrowserResourceStore(s => sessionId ? s.viewedBranch[sessionId] ?? null : null);
+  const key = sessionId ? prefKey(sessionId, branchId) : null;
+  const pref = useBrowserResourceStore(s => key ? s.preferences[key] : undefined);
+  const latest = useBrowserResourceStore(s => key ? s.latestFollow[key] : undefined);
+  return { branchId, pref, target: selectedAppTarget(pref, latest) };
+}
+
 export function getPreviewPreference(sessionId: string, branchId: string | null): PreviewPreference {
   return { ...defaultPref(), ...useBrowserResourceStore.getState().preferences[prefKey(sessionId, branchId)] };
 }
@@ -879,14 +896,10 @@ export function selectResourcePreview(sessionId: string, branchId: string | null
 
 /** Show a Page now without pinning: the next Agent operation moves on. */
 export function previewResource(sessionId: string, branchId: string | null, resourceId: string): PreviewPreference {
-  const pref = getPreviewPreference(sessionId, branchId);
-  if (pref.mode === "follow") {
-    const key = prefKey(sessionId, branchId);
-    useBrowserResourceStore.setState(state => ({
-      latestFollow: { ...state.latestFollow, [key]: resourceId },
-    }));
-  }
-  return writePref(sessionId, branchId, { targetId: resourceId, hidden: false });
+  const key = prefKey(sessionId, branchId);
+  const state = useBrowserResourceStore.getState();
+  return writePref(sessionId, branchId, { targetId: resourceId, hidden: false },
+    state.preferences[key]?.mode === "manual" ? {} : { latestFollow: { ...state.latestFollow, [key]: resourceId } });
 }
 
 export function followCurrentBranch(sessionId: string, branchId: string | null): PreviewPreference {
@@ -900,15 +913,7 @@ export function followCurrentBranch(sessionId: string, branchId: string | null):
 /** The Agent operated a native app window, a terminal or an application: the preview
  *  follows it, the way it follows Pages, unless a pin holds it elsewhere. */
 export function followAppTarget(sessionId: string, target: string): void {
-  const branchId = viewedBranchFor(sessionId);
-  const key = prefKey(sessionId, branchId);
-  const state = useBrowserResourceStore.getState();
-  const pref = { ...defaultPref(), ...state.preferences[key] };
-  useBrowserResourceStore.setState({
-    latestFollow: { ...state.latestFollow, [key]: target },
-    followEpoch: state.followEpoch + 1,
-  });
-  if (pref.mode === "follow") writePref(sessionId, branchId, { targetId: target });
+  advanceFollow(sessionId, viewedBranchFor(sessionId), target);
 }
 
 export function followNativeWindow(sessionId: string, windowId: number): void {
@@ -917,12 +922,17 @@ export function followNativeWindow(sessionId: string, windowId: number): void {
 
 /** The app window, terminal or application the preview shows for this branch, if any. */
 export function appPreviewTarget(sessionId: string, branchId: string | null): string | null {
-  const pref = getPreviewPreference(sessionId, branchId);
-  if (pref.hidden) return null;
-  const target = pref.mode === "follow"
-    ? latestFollowTarget(sessionId, branchId) ?? pref.targetId
-    : pref.targetId;
-  return isAppTarget(target) ? target : null;
+  return selectedAppTarget(getPreviewPreference(sessionId, branchId), latestFollowTarget(sessionId, branchId));
+}
+
+function selectedTarget(pref?: PreviewPreference, latest?: string | null): string | null {
+  if (pref?.hidden) return null;
+  return pref?.mode === "manual" ? pref.targetId : latest ?? pref?.targetId ?? null;
+}
+
+function selectedAppTarget(pref?: PreviewPreference, latest?: string | null): string | null {
+  const target = selectedTarget(pref, latest);
+  return target && isAppTarget(target) ? target : null;
 }
 
 /** The native window the preview shows for this branch, if it shows one. */
@@ -994,10 +1004,7 @@ export function followPreviewBinding(
   tabs: readonly { id: string; kind: string; sessionId?: string }[],
 ): { tabId: string; ownerTabId: string } | null {
   const pref = getPreviewPreference(sessionId, branchId);
-  if (pref.hidden) return null;
-  const targetId = pref.mode === "follow"
-    ? latestFollowTarget(sessionId, branchId) ?? pref.targetId
-    : pref.targetId;
+  const targetId = selectedTarget(pref, latestFollowTarget(sessionId, branchId));
   if (!targetId) return null;
   const row = useBrowserResourceStore.getState().rows[targetId];
   // A Page the server has no record for (a site-opened popup, say) is listed

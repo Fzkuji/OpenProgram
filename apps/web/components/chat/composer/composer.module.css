@@ -20,6 +20,13 @@
     padding: 8px 12px;
     --composer-column-gutter: 0px;
   }
+  .inputArea::before {
+    inset: 8px 0 0;
+  }
+  .inputArea::after {
+    top: -32px;
+    height: 40px;
+  }
 }
 /* 层级（从上到下）：输入框各组件 ≈ 弹出菜单 > 聊天遮罩 > 聊天内容。
    inputArea 本身不建层叠上下文（z-index: auto），遮罩（::before/::after，
@@ -50,12 +57,8 @@
 .inputArea[data-tuck-rim] .inputWrapper[data-tuckable] {
   cursor: pointer;
 }
-/* The band's outer half: a transparent ring RIM_OUT past the box on
-   every side (placed on the box's rectangle by use-tucked-controls.ts),
-   painted under the box because it comes earlier in the stack. */
-.tuckBand {
-  position: absolute;
-}
+/* The band's outer half uses Tailwind `absolute` in JSX (placed on the box's
+   rectangle by use-tucked-controls.ts), painted under the box. */
 /* The area's children by name, not `> *`: a `:has()` rule whose subject is
    `*` makes Chrome restyle whole subtrees on every DOM change anywhere on
    the page (about 20 ms with a long chat). `:where()` keeps the weight of
@@ -108,9 +111,9 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: -16px;
+  top: -36px;
   transform: translateY(var(--composer-tuck-shift, 0px));
-  height: 28px;
+  height: 48px;
   background: linear-gradient(to bottom, transparent, var(--bg-primary));
   pointer-events: none;
   z-index: 4;
@@ -261,13 +264,15 @@
 .inputOptions::-webkit-scrollbar { display: none; }
 .inputOptions > * { flex-shrink: 0; }
 
-/* Permission control — an sm control-row Button (buttonVariants) that shows
-   only its label. */
-/* Text-only: drop the shield glyph (no chevron — plain text). 隐藏的
-   必须是图标的整个 wrapper——只藏 svg 会留下一个 gap 的幽灵边距，把文本
-   推离 768px 列左缘（Claude 实测文本缩进 = 6px padding）。 */
-.inputOptions :global(.permission-badge .badge-glyph) {
+/* Permission control — an sm control-row Button (buttonVariants).
+   Neutral modes show text only (dropping the shield glyph avoids a ghost gap);
+   Full access / Bypass (`data-danger="true"`) keeps its warning shield visible
+   on both desktop and compact states so unrestricted execution stays unmistakable. */
+.inputOptions :global(.permission-badge:not([data-danger="true"]) .badge-glyph) {
   display: none;
+}
+.inputOptions :global(.permission-badge[data-danger="true"]) {
+  color: var(--accent-red);
 }
 
 /* Agent-model cluster — right side of the bottom row: sm control-row Buttons
@@ -528,30 +533,6 @@
   padding-right: 8px;
   opacity: 1;
 }
-.toolChip[data-tooltip]::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  /* These chips sit at the very bottom of the viewport, so a tooltip
-     below them gets clipped off-screen — show it ABOVE instead. */
-  bottom: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  /* Same badge as every HoverTip (Nova's tooltip, components/ui/tooltip.tsx). */
-  background: var(--surface-tooltip);
-  color: var(--text-on-tooltip);
-  border: none;
-  padding: 6px 12px;
-  border-radius: var(--radius-md);
-  font-size: var(--fs-xs);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease 0.1s;
-  z-index: 50;
-}
-.toolChip[data-tooltip]:hover::after {
-  opacity: 1;
-}
 
 /* ===== Detached controls row (chat mode) ===========================
    Claude Code's three-band composer: env pills / small input box /
@@ -692,15 +673,19 @@
 .controlsRow :global(.effort-pill-shell:not([data-expanded])) {
   display: none;
 }
-/* Narrow composer control labels collapse to their existing role icons
-   when the controls do not fit: controls/use-compact-controls-row.ts
-   measures the row's real need (it depends on the tool toggles and the
-   model names, so no fixed width is right) and sets data-compact. The
-   labels use the visually-hidden pattern instead of display:none so
-   each popover trigger keeps its accessible name. */
-.controlsRow[data-compact="true"] :global(.permission-badge .badge-details),
-.controlsRow[data-compact="true"] :global(.agent-badge .badge-details),
-.controlsRow[data-compact="true"] .effortValue {
+/* Progressive collapse for narrow composer widths (controls/use-compact-controls-row.ts):
+   Tier 1: AgentConfigBadge ("Default") → icon-only
+   Tier 2: + ThinkingEffort → icon-only (coloured flame)
+   Tier 3: + HarnessBadge → icon-only (distinct harness icon)
+   Tier 4: + PermissionBadge → icon-only (shield / danger shield)
+   Tier 5 (`data-compact="true"`): + Model badge → icon-only.
+   Hidden labels use the visually-hidden pattern so every popover trigger
+   keeps its accessible name. */
+.controlsRow:is([data-compact-tier="1"], [data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="agent"] .badge-details),
+.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortValue,
+.controlsRow:is([data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="harness"] .badge-details),
+.controlsRow:is([data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global(.permission-badge .badge-details),
+.controlsRow:is([data-compact-tier="5"], [data-compact="true"]) :global(.agent-badge .badge-details) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -712,9 +697,11 @@
   border: 0;
 }
 
-.controlsRow[data-compact="true"] :global(.permission-badge),
-.controlsRow[data-compact="true"] :global(.agent-badge),
-.controlsRow[data-compact="true"] .effortText {
+.controlsRow:is([data-compact-tier="1"], [data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="agent"]),
+.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortText,
+.controlsRow:is([data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global([data-control="harness"]),
+.controlsRow:is([data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global(.permission-badge),
+.controlsRow:is([data-compact-tier="5"], [data-compact="true"]) :global(.agent-badge) {
   /* Square icon chips at whatever height the Button size gives. */
   width: auto;
   min-width: 0;
@@ -723,16 +710,16 @@
   justify-content: center;
 }
 
-.controlsRow[data-compact="true"] :global(.permission-badge .badge-glyph) {
+.controlsRow:is([data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) :global(.permission-badge .badge-glyph) {
   display: inline-flex !important;
 }
 
-.controlsRow[data-compact="true"] .effortText {
+.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortText {
   width: auto;
 }
 
 /* The lone effort glyph shows the level's colour while the label hides. */
-.controlsRow[data-compact="true"] .effortIcon {
+.controlsRow:is([data-compact-tier="2"], [data-compact-tier="3"], [data-compact-tier="4"], [data-compact-tier="5"], [data-compact="true"]) .effortIcon {
   color: var(--effort-color);
 }
 
@@ -767,53 +754,20 @@
 .composerStack {
   position: relative;
 }
-/* Zero-size marker above the box: slash-menu.tsx finds the composer's
-   input from here and portals the menu to the page. */
-.slashClip {
-  position: absolute;
-  left: 0;
-  bottom: 100%;
-  width: 0;
-  height: 0;
-}
-/* The slash menu is the @ menu's popover (attach/mention/file-menu.tsx):
-   the glass recipe (app/styles/themes/fallback.css --glass-*), the shared
-   menu frame and 24px rows (ui/menu/menu-styles.ts), opened upward from
-   the field at the "/". */
+/* Slash menu — shares the solid MENU_PANEL surface and row density with
+   the composer's sibling popovers (+, Permission, Harness, Model) so
+   underlying transcript copy never bleeds through. Placement/width only. */
 .slashMenu {
   position: fixed;
-  z-index: 9999;
+  z-index: var(--z-popover);
   min-width: 260px;
-  max-width: 480px;
+  max-width: min(480px, calc(100vw - 16px));
   max-height: 320px;
-  overflow-y: auto;
-  padding: 4px;
-  background: var(--glass-surface);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
-  border: 0.5px solid var(--glass-ring);
-  border-radius: var(--glass-radius);
-  box-shadow: var(--glass-shadow);
-  font-size: var(--fs-xs);
-  line-height: 19px;
 }
 .slashMenuItem {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 24px;
-  padding: 2.5px 8px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
   user-select: none;
-  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
-}
-.slashMenuItem:hover,
-.slashMenuItemActive {
-  background: var(--bg-hover);
-  color: var(--text-bright);
 }
 .slashMenuIcon {
   display: inline-flex;
@@ -824,10 +778,11 @@
 }
 .slashMenuItem:hover .slashMenuIcon,
 .slashMenuItemActive .slashMenuIcon {
-  color: var(--text-primary);
+  color: var(--text-bright);
 }
 .slashMenuArgs {
   flex-shrink: 0;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 .slashMenuDesc {
@@ -835,6 +790,7 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   font-family: var(--font-sans);
 }

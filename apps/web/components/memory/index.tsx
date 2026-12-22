@@ -22,14 +22,19 @@
  */
 import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
-import { Settings2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { HoverTip } from "@/components/ui/tooltip";
 
 import { renderMarkdown } from "./markdown/markdown";
 import { buildTopicTree, formatDate, formatSize, groupTimelineDays } from "./markdown/format";
+import { parseTopicLinkHref, resolveTopicLink } from "./markdown/topic-links";
 import { ClockIcon, TypeBadge } from "./icons";
 import { useTranslation } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import {
   ActivityIcon,
   ClockIcon as TimelineIcon,
@@ -42,7 +47,6 @@ import {
   EmptyState,
   FolderGlyph,
   Placeholder,
-  TabButton,
   TopicTreeFolder,
 } from "./parts";
 import type {
@@ -53,7 +57,7 @@ import type {
 } from "./data/types";
 import styles from "./memory-page.module.css";
 import { RailAction, RailCount, RailGroupLabel, RailItem, RailSearch, SecondaryRail } from "@/components/ui/secondary-rail";
-import { ManageEmptyState } from "@/components/ui/manage-page";
+import { ManageEmptyState, ManageSubnav, type ManageTab } from "@/components/ui/manage-page";
 import { MemorySourcePreview } from "./source-preview";
 import { MemoryDocument } from "./document";
 import { MemoryProjectContext, memoryUrl } from "./data/api";
@@ -76,6 +80,19 @@ function topicFolders(pages: TopicPage[]): Set<string> {
 
 function quiet(what: string) {
   return (cause: unknown) => { if (!isAbort(cause)) console.warn(`[memory] ${what} read failed`, cause); };
+}
+
+function countSubstringMatches(haystack: string, needle: string): number {
+  const q = needle.trim().toLowerCase();
+  if (!q || !haystack) return 0;
+  const low = haystack.toLowerCase();
+  let count = 0;
+  let pos = low.indexOf(q);
+  while (pos >= 0) {
+    count += 1;
+    pos = low.indexOf(q, pos + q.length);
+  }
+  return count;
 }
 
 export function MemoryPage({
@@ -103,6 +120,7 @@ export function MemoryPage({
   const [topicPages, setTopicPages] = useState<TopicPage[]>(() => lastKept<TopicPage[]>(api("/api/memory/topics")) ?? []);
   const [topicsLoading, setTopicsLoading] = useState(() => lastKept(api("/api/memory/topics")) === undefined);
   const [selectedTopic, setSelectedTopic] = useState<TopicPage | null>(null);
+  const [scrollToBlockId, setScrollToBlockId] = useState<string | null>(null);
   // Bumped when a topic save or delete lands, so the banner re-reads which
   // files are still held aside after the person fixes one in the editor.
   const [statusRevision, setStatusRevision] = useState(0);
@@ -110,6 +128,7 @@ export function MemoryPage({
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => topicFolders(topicPages));
   const [search, setSearch] = useState("");
   const searchValue = query !== undefined ? query : search;
+  const trimmedSearch = searchValue.trim();
 
   // Timeline state
   const [timelineDays, setTimelineDays] = useState<TimelineDay[]>(() => lastKept<TimelineDay[]>(api("/api/memory/timeline")) ?? []);
@@ -170,12 +189,21 @@ export function MemoryPage({
     return readKept(url, () => readCore(url)).then(setCore).catch(quiet("core"));
   }, [api]);
 
-  const openTopic = useCallback((page: TopicPage) => {
+  const openTopic = useCallback((page: TopicPage, blockId: string | null = null) => {
     setSelectedTopic(page);
+    setScrollToBlockId(blockId);
   }, []);
+
+  const openTopicByPath = useCallback((topicPath: string, blockId: string | null = null) => {
+    const page = resolveTopicLink(topicPath, topicPages);
+    setTab("topics");
+    openTopic(page, blockId);
+  }, [topicPages, openTopic]);
+
   // A topic deleted elsewhere closes, and the list is read again without it.
   const closeGoneTopic = useCallback(() => {
     setSelectedTopic(null);
+    setScrollToBlockId(null);
     fetchTopics();
   }, [fetchTopics]);
   const showInjectedCore = useCallback(() => setCoreView("injected"), []);
@@ -206,12 +234,10 @@ export function MemoryPage({
       : await fetch(api(`/api/memory/topics/${selectedTopic.path}`), { method: "DELETE" });
     if (r.ok) {
       setSelectedTopic(null);
+      setScrollToBlockId(null);
       fetchTopics();
       refreshStatus();
     } else {
-      // A refused delete says why (a block another topic still links to,
-      // for one), so show the reason instead of swallowing it — same as
-      // the PUT path above.
       const detail = await r.json().catch(() => ({})) as { error?: unknown };
       showToast(errorDetailText(detail.error, text("Delete failed", "删除失败")), { tone: "error" });
     }
@@ -240,26 +266,123 @@ export function MemoryPage({
   }
 
   const filteredTopics = useMemo(() => {
-    if (!searchValue.trim()) return topicPages;
-    const q = searchValue.toLowerCase();
+    if (!trimmedSearch) return topicPages;
+    const q = trimmedSearch.toLowerCase();
     return topicPages.filter(
       (p) => p.path.toLowerCase().includes(q) || (p.title || "").toLowerCase().includes(q) || (p.type || "").toLowerCase().includes(q)
     );
-  }, [topicPages, searchValue]);
+  }, [topicPages, trimmedSearch]);
 
   const topicTree = useMemo(() => buildTopicTree(filteredTopics), [filteredTopics]);
-  const timelineGroups = useMemo(() => groupTimelineDays(timelineDays, locale), [timelineDays, locale]);
+  const allTimelineGroups = useMemo(() => groupTimelineDays(timelineDays, locale), [timelineDays, locale]);
 
-  // Wikilink click handler: delegate from the preview container
-  function handlePreviewClick(e: React.MouseEvent) {
-    const el = (e.target as HTMLElement).closest("a.wikilink") as HTMLAnchorElement | null;
-    if (!el) return;
+  const timelineGroups = useMemo(() => {
+    if (!trimmedSearch) return allTimelineGroups;
+    const q = trimmedSearch.toLowerCase();
+    return allTimelineGroups.flatMap((year) => {
+      const yearMatches = year.year.toLowerCase().includes(q);
+      if (yearMatches) return [year];
+      const entries = year.entries.filter(
+        (entry) => entry.date.toLowerCase().includes(q) || entry.label.toLowerCase().includes(q),
+      );
+      const months = year.months.flatMap((month) => {
+        if (month.key.toLowerCase().includes(q) || month.label.toLowerCase().includes(q)) return [month];
+        const mEntries = month.entries.filter(
+          (entry) => entry.date.toLowerCase().includes(q) || entry.label.toLowerCase().includes(q),
+        );
+        const days = month.days.filter(
+          (day) =>
+            day.date.toLowerCase().includes(q)
+            || day.dayLabel.toLowerCase().includes(q)
+            || day.weekday.toLowerCase().includes(q),
+        );
+        if (!mEntries.length && !days.length) return [];
+        return [{ ...month, entries: mEntries, days }];
+      });
+      const entryCount = entries.length + months.reduce((acc, m) => acc + m.entries.length + m.days.length, 0);
+      if (!entryCount) return [];
+      return [{ ...year, entries, months, entryCount }];
+    });
+  }, [allTimelineGroups, trimmedSearch]);
+
+  const filteredRecentEvents = useMemo(() => {
+    if (!trimmedSearch) return recentEvents;
+    const q = trimmedSearch.toLowerCase();
+    return recentEvents.filter((event) =>
+      event.content.toLowerCase().includes(q)
+      || (event.topic_path || "").toLowerCase().includes(q)
+      || (event.when || "").toLowerCase().includes(q),
+    );
+  }, [recentEvents, trimmedSearch]);
+
+  const coreMatchCount = useMemo(
+    () => (trimmedSearch ? countSubstringMatches(coreInjected, trimmedSearch) : 0),
+    [coreInjected, trimmedSearch],
+  );
+
+  // Wikilink and relative `topics/<relpath>.md` link click handler
+  const handlePreviewClick = useCallback((e: React.MouseEvent) => {
+    const targetEl = e.target as HTMLElement;
+    const wiki = targetEl.closest("a.wikilink") as HTMLAnchorElement | null;
+    if (wiki) {
+      e.preventDefault();
+      const target = wiki.getAttribute("data-target");
+      if (!target) return;
+      const page = resolveWikilink(target);
+      if (page) openTopic(page);
+      return;
+    }
+    const anchor = targetEl.closest("a[href]") as HTMLAnchorElement | null;
+    if (!anchor) return;
+    const parsed = parseTopicLinkHref(anchor.getAttribute("href"));
+    if (!parsed) return;
     e.preventDefault();
-    const target = el.getAttribute("data-target");
-    if (!target) return;
-    const page = resolveWikilink(target);
-    if (page) openTopic(page);
-  }
+    e.stopPropagation();
+    openTopicByPath(parsed.topicPath, parsed.blockId);
+  }, [resolveWikilink, openTopic, openTopicByPath]);
+
+  const sectionTabs: ManageTab[] = useMemo(() => [
+    { id: "topics", label: text("Topics", "主题"), icon: FileTextIcon },
+    { id: "timeline", label: text("Timeline", "时间线"), icon: TimelineIcon },
+    { id: "recent", label: text("Recent", "最近"), icon: ActivityIcon },
+    { id: "core", label: text("Core", "核心"), icon: SparklesIcon },
+  ], [text]);
+
+  const hasTree = tab === "topics" || tab === "timeline";
+  const mobileDetailOpen =
+    !hasTree
+    || (tab === "topics" && (selectedTopic !== null || (!topicsLoading && topicPages.length === 0 && !trimmedSearch)))
+    || (tab === "timeline" && (selectedDate !== null || (!timelineLoading && timelineDays.length === 0 && !trimmedSearch)));
+
+  const topicBackButton = (
+    <HoverTip label={text("Back to topics", "返回主题列表")}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className={cn(styles.mobileBackBtn, "hidden shrink-0")}
+        aria-label={text("Back to topics", "返回主题列表")}
+        onClick={() => { setSelectedTopic(null); setScrollToBlockId(null); }}
+      >
+        <ChevronLeft size={16} aria-hidden="true" />
+      </Button>
+    </HoverTip>
+  );
+
+  const timelineBackButton = (
+    <HoverTip label={text("Back to timeline", "返回时间线")}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className={cn(styles.mobileBackBtn, "hidden shrink-0")}
+        aria-label={text("Back to timeline", "返回时间线")}
+        onClick={() => setSelectedDate(null)}
+      >
+        <ChevronLeft size={16} aria-hidden="true" />
+      </Button>
+    </HoverTip>
+  );
 
   const view = (
     <div className={styles.view} style={embedded ? { flex: 1, minHeight: 0, height: "auto" } : undefined}>
@@ -276,65 +399,68 @@ export function MemoryPage({
       )}
       <WriterHealthBanner statusUrl={api("/api/memory/status")} revision={statusRevision} />
 
-      {/* Body — single grid: tabBar (row 1 col 1) + tree (row 2 col 1) +
-          editor/placeholder (col 2 spans both rows so it starts right at
-          the topbar, ignoring the tab bar's height). */}
-      <div className="flex-1 min-h-0 overflow-hidden">
-        <div className={`${styles.layout} grid grid-cols-[calc(var(--sidebar-width)_-_1px)_1fr] grid-rows-[auto_minmax(0,_1fr)] h-full min-h-0`}>
-          <SecondaryRail className={styles.tabBar} label={text("Memory sections", "记忆分区")}>
-            <TabButton active={tab === "topics"} onClick={() => setTab("topics")} icon={<FileTextIcon size={16} />}>{text("Topics", "主题")}</TabButton>
-            <TabButton active={tab === "timeline"} onClick={() => setTab("timeline")} icon={<TimelineIcon size={16} />}>{text("Timeline", "时间线")}</TabButton>
-            <TabButton active={tab === "recent"} onClick={() => setTab("recent")} icon={<ActivityIcon size={16} />}>{text("Recent", "最近")}</TabButton>
-            <TabButton active={tab === "core"} onClick={() => setTab("core")} icon={<SparklesIcon size={16} />}>{text("Core", "核心")}</TabButton>
-          </SecondaryRail>
+      <ManageSubnav
+        tabs={sectionTabs}
+        activeTab={tab}
+        onTabChange={(id) => setTab(id as Tab)}
+        ariaLabel={text("Memory sections", "记忆分区")}
+        panelId="memory-tabpanel"
+      />
 
+      <div
+        id="memory-tabpanel"
+        role="tabpanel"
+        className={styles.workspace}
+        data-has-tree={hasTree ? "true" : "false"}
+        data-mobile-view={mobileDetailOpen ? "detail" : "list"}
+      >
+        <div className={cn(styles.layout, "grid h-full min-h-0")}>
           {/* ── Topics ── */}
           {tab === "topics" && (
             <>
-              <SecondaryRail as="aside" className={styles.tree} label={text("Topics", "主题")}>
-              {query === undefined ? (
-                <RailSearch
-                  placeholder={text("Search topics...", "搜索主题...")}
-                  value={search}
-                  onChange={setSearch}
-                  action={refreshTopics}
-                />
-              ) : (
-                // The hub header owns search; label the row so the
-                // refresh button does not float on its own.
-                <RailGroupLabel action={refreshTopics}>
-                  {text("Topics", "主题")}
-                  {!topicsLoading && <RailCount>{filteredTopics.length}</RailCount>}
-                </RailGroupLabel>
-              )}
-              {topicsLoading ? null : filteredTopics.length === 0 ? (
-                // Only the search miss lives in the rail; the plain empty
-                // state is the right pane's emptyPanel — showing both said
-                // "no topics" twice side by side.
-                searchValue ? (
-                  <EmptyState
-                    icon="doc"
-                    text={text("No matches", "没有匹配结果")}
-                    sub={text("Try a different query", "换一个查询试试")}
+              <SecondaryRail as="aside" className={cn(styles.tree, "min-w-0 min-h-0")} label={text("Topics", "主题")}>
+                {query === undefined ? (
+                  <RailSearch
+                    placeholder={text("Search topics...", "搜索主题...")}
+                    value={search}
+                    onChange={setSearch}
+                    action={refreshTopics}
                   />
-                ) : null
-              ) : (
-                <TopicTreeFolder
-                  folder={topicTree}
-                  depth={0}
-                  expanded={expandedFolders}
-                  onToggle={toggleFolder}
-                  selected={selectedTopic}
-                  onSelect={openTopic}
-                  forceOpen={!!searchValue}
-                />
-              )}
-            </SecondaryRail>
+                ) : (
+                  <RailGroupLabel action={refreshTopics}>
+                    {text("Topics", "主题")}
+                    {!topicsLoading && <RailCount>{filteredTopics.length}</RailCount>}
+                  </RailGroupLabel>
+                )}
+                {topicsLoading ? (
+                  <DelayedLoading loading rows={6} compact className="px-2 py-1" />
+                ) : filteredTopics.length === 0 ? (
+                  trimmedSearch ? (
+                    <EmptyState
+                      icon="doc"
+                      text={text("No matches", "没有匹配结果")}
+                      sub={text("Try a different query", "换一个查询试试")}
+                    />
+                  ) : null
+                ) : (
+                  <TopicTreeFolder
+                    folder={topicTree}
+                    depth={0}
+                    expanded={expandedFolders}
+                    onToggle={toggleFolder}
+                    selected={selectedTopic}
+                    onSelect={(page) => openTopic(page)}
+                    forceOpen={!!trimmedSearch}
+                  />
+                )}
+              </SecondaryRail>
               <div className={styles.rightPane}>
                 {selectedTopic ? (
                   <MemoryDocument
                     title={selectedTopic.title || selectedTopic.path}
                     badge={selectedTopic.type ? <TypeBadge type={selectedTopic.type} /> : null}
+                    leading={topicBackButton}
+                    scrollToBlockId={scrollToBlockId}
                     meta={[
                       selectedTopic.path,
                       formatSize(selectedTopic.size),
@@ -349,20 +475,22 @@ export function MemoryPage({
                     onGone={closeGoneTopic}
                     onPreviewClick={handlePreviewClick}
                   />
-                ) : !topicsLoading && topicPages.length === 0 && !searchValue ? (
-                  <div className={styles.emptyPanel}>
-                    <FileTextIcon size={24} />
-                    <h2>{text("No topics yet", "还没有主题")}</h2>
-                    <p>{text(
+                ) : !topicsLoading && topicPages.length === 0 && !trimmedSearch ? (
+                  <ManageEmptyState
+                    icon={<FileTextIcon size={20} />}
+                    title={text("No topics yet", "还没有主题")}
+                    description={text(
                       "Durable memory created from conversations and the background writer will appear here. Core rules are managed separately.",
                       "由对话和后台写入器生成的持久记忆会显示在这里；核心规则单独管理。",
-                    )}</p>
-                    <Button asChild variant="elevated" className="mt-[7px]">
-                      <Link href="/settings/memory">
-                        {text("Open Memory settings", "打开记忆设置")}
-                      </Link>
-                    </Button>
-                  </div>
+                    )}
+                    action={(
+                      <Button asChild variant="elevated">
+                        <Link href="/settings/memory">
+                          {text("Open Memory settings", "打开记忆设置")}
+                        </Link>
+                      </Button>
+                    )}
+                  />
                 ) : (
                   <Placeholder icon="doc" text={text("Select a topic to view or edit", "选择一个主题进行查看或编辑")} />
                 )}
@@ -373,51 +501,48 @@ export function MemoryPage({
           {/* ── Timeline ── */}
           {tab === "timeline" && (
             <>
-              <SecondaryRail as="aside" className={styles.tree} label={text("Timeline", "时间线")}>
-              {timelineLoading ? null : timelineGroups.length === 0 ? (
-                <EmptyState
-                  icon="clock"
-                  text={text("No timeline yet", "还没有时间线")}
-                  sub={text("Rebuilt from topics after every write", "每次写入后从主题重建")}
-                />
-              ) : timelineGroups.map((year, yearIndex) => {
-                const yearOpen = isTimelineOpen(year.year, yearIndex === 0);
-                return (
-                  <Fragment key={year.year}>
-                    <RailItem
-                      icon={<FolderGlyph open={yearOpen} />}
-                      label={year.year}
-                      trailing={<RailCount>{year.entryCount}</RailCount>}
-                      aria-expanded={yearOpen}
-                      onClick={() => toggleTimeline(year.year, yearIndex === 0)}
-                    />
-                    {yearOpen && year.entries.map((entry) => (
+              <SecondaryRail as="aside" className={cn(styles.tree, "min-w-0 min-h-0")} label={text("Timeline", "时间线")}>
+                {query === undefined && (
+                  <RailSearch
+                    placeholder={text("Search timeline...", "搜索时间线...")}
+                    value={search}
+                    onChange={setSearch}
+                  />
+                )}
+                {timelineLoading ? (
+                  <DelayedLoading loading rows={6} compact className="px-2 py-1" />
+                ) : timelineGroups.length === 0 ? (
+                  <EmptyState
+                    icon="clock"
+                    text={trimmedSearch ? text("No matches", "没有匹配结果") : text("No timeline yet", "还没有时间线")}
+                    sub={trimmedSearch ? text("Try a different query", "换一个查询试试") : text("Rebuilt from topics after every write", "每次写入后从主题重建")}
+                  />
+                ) : timelineGroups.map((year, yearIndex) => {
+                  const yearOpen = Boolean(trimmedSearch) || isTimelineOpen(year.year, yearIndex === 0);
+                  return (
+                    <Fragment key={year.year}>
                       <RailItem
-                        key={entry.date}
-                        depth={1}
-                        icon={<DocGlyph />}
-                        label={entry.label}
-                        trailing={<RailCount>{formatSize(entry.size)}</RailCount>}
-                        active={selectedDate === entry.date}
-                        onClick={() => openTimelineDay(entry.date)}
+                        icon={<FolderGlyph open={yearOpen} />}
+                        label={year.year}
+                        trailing={(
+                          <>
+                            <RailCount>{year.entryCount}</RailCount>
+                            <ChevronRight
+                              size={12}
+                              aria-hidden="true"
+                              className={cn("text-text-muted op-disclosure-chev", yearOpen && "rotate-90")}
+                            />
+                          </>
+                        )}
+                        aria-expanded={yearOpen}
+                        onClick={() => toggleTimeline(year.year, yearIndex === 0)}
                       />
-                    ))}
-                    {yearOpen && year.months.map((month, monthIndex) => {
-                      const monthOpen = isTimelineOpen(month.key, yearIndex === 0 && monthIndex === 0);
-                      return (
-                        <Fragment key={month.key}>
-                          <RailItem
-                            depth={1}
-                            icon={<FolderGlyph open={monthOpen} />}
-                            label={month.label}
-                            trailing={<RailCount>{month.entries.length + month.days.length}</RailCount>}
-                            aria-expanded={monthOpen}
-                            onClick={() => toggleTimeline(month.key, yearIndex === 0 && monthIndex === 0)}
-                          />
-                          {monthOpen && month.entries.map((entry) => (
+                      <MotionDrawer open={yearOpen}>
+                        <div className="flex flex-col gap-px">
+                          {year.entries.map((entry) => (
                             <RailItem
                               key={entry.date}
-                              depth={2}
+                              depth={1}
                               icon={<DocGlyph />}
                               label={entry.label}
                               trailing={<RailCount>{formatSize(entry.size)}</RailCount>}
@@ -425,38 +550,77 @@ export function MemoryPage({
                               onClick={() => openTimelineDay(entry.date)}
                             />
                           ))}
-                          {monthOpen && month.days.map((day) => (
-                            <RailItem
-                              key={day.date}
-                              depth={2}
-                              icon={<DocGlyph />}
-                              label={<>{day.dayLabel} <span className={styles.timelineWeekday}>{day.weekday}</span></>}
-                              name={`${day.dayLabel} ${day.weekday}`}
-                              trailing={<RailCount>{formatSize(day.size)}</RailCount>}
-                              active={selectedDate === day.date}
-                              onClick={() => openTimelineDay(day.date)}
-                            />
-                          ))}
-                        </Fragment>
-                      );
-                    })}
-                  </Fragment>
-                );
-              })}
-            </SecondaryRail>
+                          {year.months.map((month, monthIndex) => {
+                            const monthOpen = Boolean(trimmedSearch) || isTimelineOpen(month.key, yearIndex === 0 && monthIndex === 0);
+                            return (
+                              <Fragment key={month.key}>
+                                <RailItem
+                                  depth={1}
+                                  icon={<FolderGlyph open={monthOpen} />}
+                                  label={month.label}
+                                  trailing={(
+                                    <>
+                                      <RailCount>{month.entries.length + month.days.length}</RailCount>
+                                      <ChevronRight
+                                        size={12}
+                                        aria-hidden="true"
+                                        className={cn("text-text-muted op-disclosure-chev", monthOpen && "rotate-90")}
+                                      />
+                                    </>
+                                  )}
+                                  aria-expanded={monthOpen}
+                                  onClick={() => toggleTimeline(month.key, yearIndex === 0 && monthIndex === 0)}
+                                />
+                                <MotionDrawer open={monthOpen}>
+                                  <div className="flex flex-col gap-px">
+                                    {month.entries.map((entry) => (
+                                      <RailItem
+                                        key={entry.date}
+                                        depth={2}
+                                        icon={<DocGlyph />}
+                                        label={entry.label}
+                                        trailing={<RailCount>{formatSize(entry.size)}</RailCount>}
+                                        active={selectedDate === entry.date}
+                                        onClick={() => openTimelineDay(entry.date)}
+                                      />
+                                    ))}
+                                    {month.days.map((day) => (
+                                      <RailItem
+                                        key={day.date}
+                                        depth={2}
+                                        icon={<DocGlyph />}
+                                        label={<>{day.dayLabel} <span className={styles.timelineWeekday}>{day.weekday}</span></>}
+                                        name={`${day.dayLabel} ${day.weekday}`}
+                                        trailing={<RailCount>{formatSize(day.size)}</RailCount>}
+                                        active={selectedDate === day.date}
+                                        onClick={() => openTimelineDay(day.date)}
+                                      />
+                                    ))}
+                                  </div>
+                                </MotionDrawer>
+                              </Fragment>
+                            );
+                          })}
+                        </div>
+                      </MotionDrawer>
+                    </Fragment>
+                  );
+                })}
+              </SecondaryRail>
               <div className={styles.rightPane}>
                 {selectedDate ? (
                   <div className={styles.editor}>
                     <div className={styles.editorHeader}>
                       <div className={styles.editorHeaderLeft}>
-                        <ClockIcon className={styles.fileIcon} />
+                        {timelineBackButton}
+                        <ClockIcon className={styles.fileIcon} size={14} />
                         <span className={styles.editorTitle}>{selectedDate}</span>
                       </div>
                       <div className={styles.editorActions}>
                         <span className={styles.fileMeta}>{timelineContent.length} {text("chars", "字符")}</span>
                       </div>
                     </div>
-                    <div className="flex-1 overflow-y-auto min-h-0">
+                    <div className="flex-1 overflow-y-auto min-h-0" onClick={handlePreviewClick}>
                       <div className={styles.markdown} dangerouslySetInnerHTML={{ __html: timelineContent ? renderMarkdown(timelineContent) : "" }} />
                     </div>
                   </div>
@@ -469,134 +633,179 @@ export function MemoryPage({
 
           {/* ── Recent ── */}
           {tab === "recent" && (
-            <>
-              <SecondaryRail as="aside" className={`${styles.tree} ${styles.treeEmpty}`} label={text("Recent", "最近")}>{null}</SecondaryRail>
-              <div className={styles.rightPane}>
-                {recentLoading ? null : recentEvents.length === 0 ? (
-                  <Placeholder icon="clock" text={text("Nothing written yet", "还没有写入任何内容")} />
-                ) : (
-                  <div className={styles.editor}>
-                    <div className={styles.editorHeader}>
-                      <div className={styles.editorHeaderLeft}>
-                        <ActivityIcon size={14} />
-                        <span className={styles.editorTitle}>{text("Recent", "最近")}</span>
-                      </div>
-                      <div className={styles.editorActions}>
-                        <span className={styles.fileMeta}>
-                          {recentEvents.length} / {recentLimit} {text("records", "条记录")}
-                        </span>
-                      </div>
+            <div className={styles.rightPane}>
+              {recentLoading ? (
+                <div className={styles.editor}>
+                  <div className="p-6"><DelayedLoading loading rows={5} /></div>
+                </div>
+              ) : recentEvents.length === 0 ? (
+                <Placeholder icon="clock" text={text("Nothing written yet", "还没有写入任何内容")} />
+              ) : (
+                <div className={styles.editor}>
+                  <div className={styles.editorHeader}>
+                    <div className={styles.editorHeaderLeft}>
+                      <ActivityIcon size={14} />
+                      <span className={styles.editorTitle}>{text("Recent", "最近")}</span>
                     </div>
-                    <div className="flex-1 overflow-y-auto min-h-0">
+                    <div className={styles.editorActions}>
+                      <span className={styles.fileMeta}>
+                        {trimmedSearch
+                          ? text(`${filteredRecentEvents.length} of ${recentEvents.length} matches`, `${filteredRecentEvents.length} / ${recentEvents.length} 条匹配`)
+                          : `${recentEvents.length} / ${recentLimit} ${text("records", "条记录")}`}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-y-auto min-h-0" onClick={handlePreviewClick}>
+                    {filteredRecentEvents.length === 0 ? (
+                      <ManageEmptyState
+                        compact
+                        icon={<ActivityIcon size={20} />}
+                        title={text("No recent records match your search", "没有匹配的最近记录")}
+                        description={text("Try a different search term.", "换一个搜索词试试。")}
+                      />
+                    ) : (
                       <div className={styles.markdown}>
-                        {recentEvents.map((event) => (
+                        {filteredRecentEvents.map((event) => (
                           <div key={event.memory_id} className={styles.recentEvent}>
                             <div className={styles.recentEventMeta}>
-                              {[event.when, event.topic_path].filter(Boolean).join(" · ")}
+                              {event.when}
+                              {event.when && event.topic_path ? " · " : null}
+                              {event.topic_path ? (
+                                <button
+                                  type="button"
+                                  className={styles.recentTopicLink}
+                                  onClick={() => openTopicByPath(event.topic_path)}
+                                >
+                                  {event.topic_path}
+                                </button>
+                              ) : null}
                             </div>
-                            <div className={styles.recentEventContent}>{event.content}</div>
+                            <div
+                              className={styles.recentEventContent}
+                              dangerouslySetInnerHTML={{ __html: renderMarkdown(event.content) }}
+                            />
                           </div>
                         ))}
                       </div>
-                    </div>
+                    )}
                   </div>
-                )}
-              </div>
-            </>
+                </div>
+              )}
+            </div>
           )}
 
           {/* ── Core ── */}
           {tab === "core" && (
-            <>
-              <SecondaryRail as="aside" className={`${styles.tree} ${styles.treeEmpty}`} label={text("Core", "核心")}>{null}</SecondaryRail>
-              <div className={styles.rightPane}>
-                <div className={`${styles.coreControls} grid grid-cols-[minmax(220px,_320px)_minmax(260px,_1fr)] gap-[10px] mb-[10px] shrink-0`}>
-                  <ToggleGroup
-                    type="single" variant="segmented"
-                    className="grid w-full grid-cols-2"
-                    value={coreView}
-                    onValueChange={(value: string) => { if (value) setCoreView(value as typeof coreView); }}
-                    aria-label={text("Core view", "核心视图")}
-                  >
-                    <ToggleGroupItem value="injected" className="min-w-0">{text("MEMORY.md as injected", "注入的 MEMORY.md")}</ToggleGroupItem>
-                    <ToggleGroupItem value="records" className="min-w-0">{text("Source records", "源记录")}</ToggleGroupItem>
-                  </ToggleGroup>
-                  {coreMeta && (
-                    <div className={styles.coreStatusCard}>
-                      <div className={styles.coreStatusRow}>
-                        <span className={coreMeta.injectionEnabled ? styles.coreStatusOn : styles.coreStatusOff}>
-                          {coreMeta.injectionEnabled ? text("Injection enabled", "注入已开启") : text("Injection disabled", "注入已关闭")}
-                        </span>
-                        <span>{coreMeta.injectedTokens.toLocaleString()} / {coreMeta.budgetTokens.toLocaleString()} tokens</span>
-                      </div>
-                      <div
-                        className={styles.coreTokenMeter}
-                        role="progressbar"
-                        aria-label={text("Core token budget usage", "核心记忆 token 预算使用量")}
-                        aria-valuemin={0}
-                        aria-valuemax={coreMeta.budgetTokens}
-                        aria-valuenow={coreMeta.injectedTokens}
-                      >
-                        <span
-                          className={coreMeta.injectedTokens > coreMeta.budgetTokens ? styles.coreTokenFillWarn : styles.coreTokenFill}
-                          style={{ width: `${Math.min(100, coreMeta.budgetTokens > 0 ? (coreMeta.injectedTokens / coreMeta.budgetTokens) * 100 : 0)}%` }}
-                        />
-                      </div>
-                      <div className={styles.coreStatusFoot}>
-                        {coreView === "injected" && coreMeta.renderedMtime <= 0
-                          ? text("No prompt preview yet", "还没有提示词预览")
-                          : coreView === "records" && coreMeta.mtime <= 0
-                          ? text("No source records yet", "还没有源记录")
-                          : coreView === "injected"
-                          ? text(
-                            `Preview rebuilt ${formatDate(coreMeta.renderedMtime, locale)}`,
-                            `预览重建于 ${formatDate(coreMeta.renderedMtime, locale)}`,
-                          )
-                          : text(
-                            `Source ${formatSize(coreMeta.size)} · modified ${formatDate(coreMeta.mtime, locale)}`,
-                            `源记录 ${formatSize(coreMeta.size)} · 修改于 ${formatDate(coreMeta.mtime, locale)}`,
-                          )}
-                      </div>
+            <div className={styles.rightPane}>
+              <div className={cn(styles.coreControls, "grid gap-[10px] mb-[10px] shrink-0 items-start")}>
+                <ToggleGroup
+                  type="single" variant="segmented"
+                  className="self-start"
+                  value={coreView}
+                  onValueChange={(value: string) => { if (value) setCoreView(value as typeof coreView); }}
+                  aria-label={text("Core view", "核心视图")}
+                >
+                  <ToggleGroupItem value="injected">{text("MEMORY.md as injected", "注入的 MEMORY.md")}</ToggleGroupItem>
+                  <ToggleGroupItem value="records">{text("Source records", "源记录")}</ToggleGroupItem>
+                </ToggleGroup>
+                {coreMeta && (
+                  <div className={styles.coreStatusCard}>
+                    <div className={styles.coreStatusRow}>
+                      <span className={coreMeta.injectionEnabled ? styles.coreStatusOn : styles.coreStatusOff}>
+                        {coreMeta.injectionEnabled ? text("Injection enabled", "注入已开启") : text("Injection disabled", "注入已关闭")}
+                      </span>
+                      <span>{coreMeta.injectedTokens.toLocaleString()} / {coreMeta.budgetTokens.toLocaleString()} tokens</span>
                     </div>
-                  )}
-                </div>
-                {coreLoading ? null : coreView === "records" ? (
-                  <MemoryDocument
-                    title={text("Core source records", "核心源记录")}
-                    meta={["topics/core.md"]}
-                    key="core.md"
-                    path="core.md"
-                    url={api("/api/memory/core")}
-                    onSaved={fetchCore}
-                    onGone={showInjectedCore}
-                  />
-                ) : (
-                  <div className={styles.editor}>
-                    <div className={styles.editorHeader}>
-                      <div className={styles.editorHeaderLeft}>
-                        <SparklesIcon size={14} />
-                        <span className={styles.editorTitle}>{text("MEMORY.md as injected", "注入的 MEMORY.md")}</span>
-                      </div>
+                    <div
+                      className={styles.coreTokenMeter}
+                      role="progressbar"
+                      aria-label={text("Core token budget usage", "核心记忆 token 预算使用量")}
+                      aria-valuemin={0}
+                      aria-valuemax={coreMeta.budgetTokens}
+                      aria-valuenow={coreMeta.injectedTokens}
+                    >
+                      <span
+                        className={coreMeta.injectedTokens > coreMeta.budgetTokens ? styles.coreTokenFillWarn : styles.coreTokenFill}
+                        style={{ width: `${Math.min(100, coreMeta.budgetTokens > 0 ? (coreMeta.injectedTokens / coreMeta.budgetTokens) * 100 : 0)}%` }}
+                      />
                     </div>
-                    <div className="flex-1 overflow-y-auto min-h-0">
-                      {coreInjected ? (
-                        <div
-                          className={styles.markdown}
-                          dangerouslySetInnerHTML={{ __html: renderMarkdown(coreInjected) }}
-                        />
-                      ) : (
-                        <ManageEmptyState
-                          compact
-                          icon={<SparklesIcon size={20} />}
-                          title={text("No Core memory is currently injected", "当前没有注入核心记忆")}
-                          description={text("Core rules you add are injected into every conversation's prompt.", "你添加的核心规则会注入每个对话的提示词。")}
-                        />
-                      )}
+                    <div className={styles.coreStatusFoot}>
+                      {coreView === "injected" && coreMeta.renderedMtime <= 0
+                        ? text("No prompt preview yet", "还没有提示词预览")
+                        : coreView === "records" && coreMeta.mtime <= 0
+                        ? text("No source records yet", "还没有源记录")
+                        : coreView === "injected"
+                        ? text(
+                          `Preview rebuilt ${formatDate(coreMeta.renderedMtime, locale)}`,
+                          `预览重建于 ${formatDate(coreMeta.renderedMtime, locale)}`,
+                        )
+                        : text(
+                          `Source ${formatSize(coreMeta.size)} · modified ${formatDate(coreMeta.mtime, locale)}`,
+                          `源记录 ${formatSize(coreMeta.size)} · 修改于 ${formatDate(coreMeta.mtime, locale)}`,
+                        )}
                     </div>
                   </div>
                 )}
               </div>
-            </>
+              {coreLoading ? (
+                <div className={styles.editor}>
+                  <div className="p-6"><DelayedLoading loading rows={5} /></div>
+                </div>
+              ) : coreView === "records" ? (
+                <MemoryDocument
+                  title={text("Core source records", "核心源记录")}
+                  meta={["topics/core.md"]}
+                  key="core.md"
+                  path="core.md"
+                  url={api("/api/memory/core")}
+                  onSaved={fetchCore}
+                  onGone={showInjectedCore}
+                  onPreviewClick={handlePreviewClick}
+                />
+              ) : (
+                <div className={styles.editor}>
+                  <div className={styles.editorHeader}>
+                    <div className={styles.editorHeaderLeft}>
+                      <SparklesIcon size={14} />
+                      <span className={styles.editorTitle}>{text("MEMORY.md as injected", "注入的 MEMORY.md")}</span>
+                    </div>
+                    {trimmedSearch && coreInjected && (
+                      <div className={styles.editorActions}>
+                        <span className={styles.fileMeta}>
+                          {coreMatchCount > 0
+                            ? text(`${coreMatchCount} match${coreMatchCount === 1 ? "" : "es"}`, `${coreMatchCount} 处匹配`)
+                            : text("No matches", "没有匹配")}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex-1 overflow-y-auto min-h-0" onClick={handlePreviewClick}>
+                    {coreInjected ? (
+                      trimmedSearch && coreMatchCount === 0 ? (
+                        <ManageEmptyState
+                          compact
+                          icon={<SparklesIcon size={20} />}
+                          title={text("No matches in Core memory", "核心记忆中没有匹配结果")}
+                          description={text("Try a different search term.", "换一个搜索词试试。")}
+                        />
+                      ) : (
+                        <div
+                          className={styles.markdown}
+                          dangerouslySetInnerHTML={{ __html: renderMarkdown(coreInjected) }}
+                        />
+                      )
+                    ) : (
+                      <ManageEmptyState
+                        compact
+                        icon={<SparklesIcon size={20} />}
+                        title={text("No Core memory is currently injected", "当前没有注入核心记忆")}
+                        description={text("Core rules you add are injected into every conversation's prompt.", "你添加的核心规则会注入每个对话的提示词。")}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

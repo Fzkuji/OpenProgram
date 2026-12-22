@@ -15,21 +15,26 @@ const ORDERLY_STOP_MS = 8_000;
 const REASONS = new Set(["failed", "menu", "shift"]);
 const THEME_PREFS = "theme-prefs.json";
 
+/**
+ * The live process to stop. `worker.lock` comes first: a worker writes its PID
+ * there when it starts, and to `worker.pid` only once its web server runs. Until
+ * then `worker.pid` can still name a crashed worker whose PID another program
+ * now uses.
+ */
 function workerPid(state, isAlive = store.processAlive) {
   try {
-    const pid = Number.parseInt(fs.readFileSync(path.join(state, "worker.pid"), "utf8").trim().split(/\s+/)[0], 10);
-    if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) return pid;
-  } catch {
-    // Fall back to worker.lock when a worker is mid-startup.
-  }
-  try {
     const raw = fs.readFileSync(path.join(state, "worker.lock"), "utf8").trim();
-    if (!raw) return null;
     let parsedPid = Number.parseInt(raw.split(/\s+/)[0], 10);
     if (!Number.isInteger(parsedPid) && raw.startsWith("{")) {
       parsedPid = Number(JSON.parse(raw)?.pid);
     }
-    return Number.isInteger(parsedPid) && parsedPid > 0 && isAlive(parsedPid) ? parsedPid : null;
+    if (Number.isInteger(parsedPid) && parsedPid > 0 && isAlive(parsedPid)) return parsedPid;
+  } catch {
+    // No readable lock file: worker.pid may still name the worker.
+  }
+  try {
+    const pid = Number.parseInt(fs.readFileSync(path.join(state, "worker.pid"), "utf8").trim().split(/\s+/)[0], 10);
+    return Number.isInteger(pid) && pid > 0 && isAlive(pid) ? pid : null;
   } catch {
     return null;
   }

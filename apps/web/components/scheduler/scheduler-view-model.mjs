@@ -5,7 +5,7 @@ export function filterTasks(tasks, filter, search) {
   return tasks.filter((task) => {
     if (filter !== "all" && task.type !== filter) return false;
     if (!query) return true;
-    return [task.title, task.prompt, task.command, task.reminder, task.cron]
+    return [task.title, task.prompt, task.command, task.watch, task.reminder, task.cron]
       .filter(Boolean)
       .join(" ")
       .toLowerCase()
@@ -161,6 +161,24 @@ export function calendarTaskCount(tasks) {
   return tasks.filter((task) => task.type !== "webhook" && task.enabled !== false).length;
 }
 
+/** How many tasks are webhooks (run when called, never placed on the calendar). */
+export function calendarWebhookCount(tasks) {
+  return tasks.filter((task) => task.type === "webhook").length;
+}
+
+/** How many non-webhook tasks are paused (stay off the calendar until resumed). */
+export function calendarPausedCount(tasks) {
+  return tasks.filter((task) => task.type !== "webhook" && task.enabled === false).length;
+}
+
+/** Counts of tasks hidden from the calendar, separated by reason. */
+export function calendarHiddenCounts(tasks) {
+  return {
+    webhookCount: calendarWebhookCount(tasks),
+    pausedCount: calendarPausedCount(tasks),
+  };
+}
+
 /** Why the calendar has nothing to place: "search" (nothing matches the search), "none" (no tasks at all), "type" (none of this type), or null when it has tasks. */
 export function calendarEmptyReason(tasks, visible, search) {
   if (visible.length > 0) return null;
@@ -183,7 +201,7 @@ export function formFromTask(task) {
   const runAt = run && !Number.isNaN(run.getTime())
     ? dateTimeLocalValue(run.getFullYear(), run.getMonth() + 1, run.getDate(), run.getHours(), run.getMinutes())
     : "";
-  return {
+  const form = {
     title: task.title || "",
     type: task.type || "recurring",
     prompt: task.prompt || "",
@@ -191,23 +209,40 @@ export function formFromTask(task) {
     cron: task.cron || "0 9 * * *",
     memoryId: task.memory_refs?.[0]?.memory_id || "",
   };
+  if (task.type === "monitor" || typeof task.watch === "string") {
+    form.watch = task.watch || "";
+  }
+  return form;
 }
 
 /**
  * What the page sends for a form: everything for a new task; for an existing
  * one only what the server lets change (its type and the kind of its body stay).
- * @param {{title: string, type: string, prompt: string, runAt: string, cron: string}} form
+ * @param {{title: string, type: string, prompt: string, runAt: string, cron: string, watch?: string}} form
  * @param {{workspace_id: string, memory_id: string} | undefined} memoryRef
- * @param {{type?: string, prompt?: string} | null} [existing]
+ * @param {{type?: string, prompt?: string, watch?: string} | null} [existing]
  */
 export function taskPayload(form, memoryRef, existing = null) {
   const schedule = form.type === "once"
     ? { run_at: form.runAt ? new Date(form.runAt).toISOString() : "" }
     : { cron: form.cron };
   const memory_refs = memoryRef ? [{ workspace_id: memoryRef.workspace_id, memory_id: memoryRef.memory_id }] : [];
-  if (!existing) return { title: form.title, type: form.type, prompt: form.prompt, ...schedule, memory_refs };
+  const watch = typeof form.watch === "string" ? form.watch.trim() : "";
+  if (!existing) {
+    return {
+      title: form.title,
+      type: form.type,
+      prompt: form.prompt,
+      ...schedule,
+      ...(form.type === "monitor" && watch ? { watch } : {}),
+      memory_refs,
+    };
+  }
   const payload = { title: form.title };
   if (existing.type !== "webhook") Object.assign(payload, schedule);
   if (typeof existing.prompt === "string") Object.assign(payload, { prompt: form.prompt, memory_refs });
+  if (existing.type === "monitor" || typeof existing.watch === "string") {
+    Object.assign(payload, { watch });
+  }
   return payload;
 }

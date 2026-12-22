@@ -3,6 +3,7 @@
 import { ChevronDown, Eraser, GripVertical, Pause, Play, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { HoverTip } from "@/components/ui/tooltip";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import {
   DropdownMenu,
@@ -112,13 +113,14 @@ export function LiveControlStrip() {
   const stripBody = (
     <div className={styles.strip} data-live-control-strip="" data-floating={floatingSurface ? "true" : undefined}>
       {floatingSurface ? (
-        <span
-          className={styles.dragGrip}
-          title={text("Drag to move", "按住拖动位置")}
-          aria-hidden="true"
-        >
-          <GripVertical size={14} />
-        </span>
+        <HoverTip label={text("Drag to move", "按住拖动位置")}>
+          <span
+            className={styles.dragGrip}
+            aria-hidden="true"
+          >
+            <GripVertical size={14} />
+          </span>
+        </HoverTip>
       ) : null}
       <span
         className={styles.dot}

@@ -226,7 +226,7 @@ async function loadTurnPage(
   id: string, direction: HistoryDirection, around: string | undefined, options: { isCurrent: () => boolean } | undefined,
   expected: ReturnType<typeof useSessionHistory.getState>['pages'][string], socket: WebSocket,
 ): Promise<boolean> {
-  updateSessionHistory(id, expected.generation, { loading: true, error: false });
+  updateSessionHistory(id, expected.generation, { loading: true, loadingDirection: direction, error: false });
   const field = direction === 'older' ? {history_before: expected.before}
     : direction === 'newer' ? {history_after: expected.after}
     : direction === 'around' ? {history_around: around} : {history_latest: true};
@@ -235,23 +235,23 @@ async function loadTurnPage(
   if (useSessionHistory.getState().pages[id]?.generation !== expected.generation) return false;
   if (page?.error_code === 'cursor_not_on_branch' && getSocket() === socket) {
     // The branch moved away from this cursor: read the chat again, once.
-    updateSessionHistory(id, expected.generation, {loading:false});
+    updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null});
     requestSessionLoad({action:'load_session', session_id:id}, true);
     return false;
   }
   if (getSocket() !== socket || !page || page.id !== id || !page.window || !Array.isArray(page.turns)) {
-    updateSessionHistory(id, expected.generation, {loading:false,error:true});
+    updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null, error:true});
     return false;
   }
   if (options && !options.isCurrent()) {
-    updateSessionHistory(id, expected.generation, {loading:false});
+    updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null});
     return false;
   }
   const captures = restoreCaptures(id);
   const historyWindow = windows.get(id) ?? new HistoryWindow();
   const known = new Set(historyWindow.rowIds);
   if (!historyWindow.addTurns(page.turns, page.window, direction, direction === 'around' ? around : captures[0]?.anchor?.id)) {
-    updateSessionHistory(id, expected.generation, {loading:false});
+    updateSessionHistory(id, expected.generation, {loading:false, loadingDirection:null});
     return false;
   }
   windows.delete(id); windows.set(id, historyWindow);
@@ -298,7 +298,7 @@ function showWindow(id: string, generation: number, change: {
   const cursor = whole ? { revision } : {};
   flushSync(() => {
     applyReadToView(id, rows, whole);
-    updateSessionHistory(id, generation, {...history, ...cursor, loading:false, error:false});
+    updateSessionHistory(id, generation, {...history, ...cursor, loading:false, loadingDirection:null, error:false});
   });
   restoreViewports(id, direction, change.around, change.captures, new Set(rows.map(row => row.id)));
 }

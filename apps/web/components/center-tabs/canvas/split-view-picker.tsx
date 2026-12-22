@@ -1,23 +1,8 @@
 "use client";
 
-import { FileTypeIcon } from "@/components/files/file-type-icon";
-
-/**
- * SplitViewPicker — "Choose a tab to add to split view".
- *
- * Chrome's model: splitting is an explicit action from the tab context
- * menu, never a drag outcome. The menu entry opens this panel over the
- * center area; picking a row groups the two tabs through the same
- * store action the keyboard menu uses (groupTab).
- *
- * Candidates are the other ungrouped tabs in this window. The selection is
- * revalidated against the latest store before commit so a stale row cannot
- * move a tab that another operation has already grouped.
- */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bookmark, CircleDot, Download, FilePen, FileText, History, MessageCircle, CirclePlus, TerminalSquare, X } from "lucide-react";
+import { X } from "lucide-react";
 
-import { ChromeIcon, FeatherIcon } from "@/components/animated-icons";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import { builtinPageLabel } from "../pages/builtin-page-label";
@@ -27,8 +12,7 @@ import {
 } from "@/lib/tabs/center-tab-groups";
 import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import styles from "../strip/tab-strip.module.css";
-import { ApplicationTabGlyph } from "@/components/applications/application-glyph";
-import { WindowTabIcon } from "../window/window-tab-icon";
+import { TabIcon } from "../strip/tab-icon";
 
 /** Secondary line under a candidate's title: origin for web tabs, path
  *  for files, kind for the rest. */
@@ -49,26 +33,6 @@ function subtitleOf(
   if (tab.kind === "application") return text("Application", "应用");
   if (tab.kind === "window") return tab.nativeWindowApp || text("App window", "应用窗口");
   return text("Chat", "会话");
-}
-
-function IconFor({ tab }: { tab: CenterTab }) {
-  if (tab.kind === "web") return <ChromeIcon size={16} aria-hidden="true" />;
-  if (tab.kind === "file") return <FileTypeIcon name={tab.path ?? ""} />;
-  if (tab.kind === "ntp") return <CirclePlus size={16} aria-hidden="true" />;
-  if (tab.kind === "application") return <ApplicationTabGlyph appId={tab.applicationId} size={16} />;
-  if (tab.kind === "window") return <WindowTabIcon windowId={tab.nativeWindowId} size={16} />;
-  if (tab.kind === "builtin") {
-    if (tab.page === "files") return <FileText size={16} aria-hidden="true" />;
-    if (tab.page === "review") return <FeatherIcon size={16} aria-hidden="true" />;
-    if (tab.page === "history") return <History size={16} aria-hidden="true" />;
-    if (tab.page === "downloads") return <Download size={16} aria-hidden="true" />;
-    if (tab.page === "office") return <FilePen size={16} aria-hidden="true" />;
-    if (tab.page === "recording") return <CircleDot size={16} aria-hidden="true" />;
-    if (tab.page === "browser") return <ChromeIcon size={16} aria-hidden="true" />;
-    if (tab.page === "terminal" || tab.page === "claude") return <TerminalSquare size={16} aria-hidden="true" />;
-    return <Bookmark size={16} aria-hidden="true" />;
-  }
-  return <MessageCircle size={16} aria-hidden="true" />;
 }
 
 export function SplitViewPicker({
@@ -204,29 +168,36 @@ export function SplitViewPicker({
         </p>
       ) : (
         <div role="listbox" aria-label={text("Open tabs", "打开的标签")}>
-          {candidates.map((tab, index) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="option"
-              aria-selected={index === activeIndex}
-              data-split-option
-              tabIndex={index === activeIndex ? 0 : -1}
-              className={styles.splitPickerOption}
-              onFocus={() => setActiveIndex(index)}
-              onClick={() => choose(tab)}
-            >
-              <span className={styles.splitPickerIcon} aria-hidden="true">
-                <IconFor tab={tab} />
-              </span>
-              <span className="flex flex-col min-w-0">
-                <span className={styles.splitPickerName}>{titleOf(tab)}</span>
-                <span className={styles.splitPickerMeta}>
-                  {subtitleOf(tab, text)}
+          {candidates.map((tab, index) => {
+            const title = titleOf(tab);
+            const subtitle = subtitleOf(tab, text);
+            const showSubtitle = Boolean(subtitle) && subtitle.trim().toLowerCase() !== title.trim().toLowerCase();
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="option"
+                aria-selected={index === activeIndex}
+                data-split-option
+                tabIndex={index === activeIndex ? 0 : -1}
+                className={styles.splitPickerOption}
+                onFocus={() => setActiveIndex(index)}
+                onClick={() => choose(tab)}
+              >
+                <span className={styles.splitPickerIcon} aria-hidden="true">
+                  <TabIcon tab={tab} size={16} />
                 </span>
-              </span>
-            </button>
-          ))}
+                <span className="flex flex-col min-w-0">
+                  <span className={styles.splitPickerName}>{title}</span>
+                  {showSubtitle ? (
+                    <span className={styles.splitPickerMeta}>
+                      {subtitle}
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

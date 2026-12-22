@@ -9,7 +9,7 @@
  * carries it to another, or when the list gets another number of columns.
  */
 /** Stored columns further apart than this are shared out anew, once, as the list opens. */
-const UNEVEN_PX = 900;
+const UNEVEN_PX = 300;
 
 /** `column`: it stands there and nowhere else. */
 export interface Card { id: string; height: number; column?: number }
@@ -77,6 +77,13 @@ export class ProjectColumns {
       if (column !== undefined) places.set(source, column);
     }
     this.changed = true;
+  }
+
+  /** Record a row-aligned grid layout so keyboard up/down walks visual columns. */
+  recordGrid(layout: string, columns: number, ids: readonly string[]): void {
+    const out: string[][] = Array.from({ length: columns }, () => []);
+    ids.forEach((id, index) => out[index % columns].push(id));
+    this.drawn.set(layout, out);
   }
 
   /** The card over (-1) or under (1) this one in its column. */

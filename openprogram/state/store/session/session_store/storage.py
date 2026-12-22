@@ -3,6 +3,17 @@ from __future__ import annotations
 from . import shared
 
 
+def is_session_id(session_id: shared.Any) -> bool:
+    """Whether this names a session's folder and nothing outside the store."""
+    return (
+        isinstance(session_id, str)
+        and bool(session_id)
+        and session_id != "."
+        and ".." not in session_id
+        and not any(mark in session_id for mark in ("/", "\\", "\x00"))
+    )
+
+
 class StorageOperations:
     @shared.contextmanager
     def reading_cached_index(self):
@@ -139,15 +150,7 @@ class StorageOperations:
     def _open(self, session_id: str, *, create_if_missing: bool = False) -> shared.Optional[tuple[shared.SessionLog, shared.SessionMemoryIndex]]:
         """Return (log, idx). Loads from disk on first access. None if
         session doesn't exist and ``create_if_missing`` is False."""
-        if (
-            not isinstance(session_id, str)
-            or not session_id
-            or session_id in {".", ".."}
-            or ".." in session_id
-            or "/" in session_id
-            or "\\" in session_id
-            or "\x00" in session_id
-        ):
+        if not is_session_id(session_id):
             return None
         if create_if_missing and shared.is_deleted(self.root_path, session_id):
             return None
@@ -221,6 +224,7 @@ class StorageOperations:
                     session_log.read_meta(),
                     shared._node_conv_predecessor,
                     shared._node_caller,
+                    skipped_lines=session_log.skipped_lines,
                 )
                 session_log.mark_synced(fingerprint)
                 session_log.release_fold_cache()
@@ -271,6 +275,7 @@ class StorageOperations:
                 disk_meta,
                 shared._node_conv_predecessor,
                 shared._node_caller,
+                skipped_lines=session_log.skipped_lines,
             )
             session_log.mark_synced(fingerprint)
             session_log.release_fold_cache()
@@ -335,12 +340,81 @@ class StorageOperations:
             return value
 
 
+    def _stored_log(self, session_id: str) -> shared.Optional[shared.SessionLog]:
+        """The session's log as it lies on disk, or None when there is none.
+
+        For what needs only the session's folder or its fields: the messages
+        are not read and nothing is kept in memory.
+        """
+        if not is_session_id(session_id):
+            return None
+        session_dir = self._session_dir(session_id)
+        if session_dir.is_symlink():
+            return None
+        session_log = shared.SessionLog(session_dir)
+        return session_log if session_log.exists() else None
+
+
+    def _stored_log_once_moved(self, session_id: str) -> shared.Optional[shared.SessionLog]:
+        """``_stored_log``, but a folder that is being moved is waited for.
+
+        A move renames the folder and records its new place under the
+        conversation's lock; between the two the session looks missing.
+        """
+        session_log = self._stored_log(session_id)
+        if session_log is None and is_session_id(session_id):
+            with self._session_lock(session_id):
+                session_log = self._stored_log(session_id)
+        return session_log
+
+
+    def _unopened_fields(self, session_id: str) -> shared.Optional[tuple[shared.SessionLog, dict]]:
+        """The session's log and its fields, read without its messages.
+
+        None sends the caller to ``_open``: the conversation is in memory;
+        its last rewind did not finish, and opening replays the journal
+        before anything is shown; or no session was found, which
+        ``_open`` says under the conversation's lock, because a folder being
+        moved looks missing for a moment.
+        """
+        if not is_session_id(session_id):
+            return None
+        with self._lock:
+            if session_id in self._sessions:
+                return None
+        session_dir = self._session_dir(session_id)
+        if session_dir.is_symlink():
+            return None
+        session_log = shared.SessionLog(session_dir)
+        fields = session_log.read_meta()
+        # Checked after the read: a folder moved meanwhile gave only a part.
+        if not fields or not shared.os.path.isdir(session_dir):
+            return None
+        from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+        if CheckpointStore(session_log.path).has_unfinished_rewind():
+            return None
+        return session_log, fields
+
+
+    def _session_fields(self, session_id: str) -> shared.Optional[dict]:
+        """The session's fields for a reader that needs no messages; None for no session."""
+        found = self._unopened_fields(session_id)
+        if found is not None:
+            return found[1]
+        pair = self._open(session_id)
+        return None if pair is None else dict(pair[1].meta)
+
+
     def session_workdir(self, session_id: str) -> shared.Optional[shared.Path]:
         """Path of the per-session scratch workdir, materialized on first
         write. None if the session doesn't exist yet."""
-        pair = self._open(session_id)
-        if not pair:
+        if not is_session_id(session_id):
             return None
-        session_log, _ = pair
-        session_log._ensure_init()
-        return session_log.workdir_path
+        # Under the lock: a move between the lookup and the folder's creation
+        # would leave an empty second session at the old place.
+        with self._session_lock(session_id):
+            session_log = self._stored_log(session_id)
+            if session_log is None:
+                return None
+            session_log._ensure_init()
+            return session_log.workdir_path

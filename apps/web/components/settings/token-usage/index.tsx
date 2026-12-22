@@ -9,7 +9,9 @@ import { usageUrls } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
 import { ChartNoAxesColumn } from "lucide-react";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HoverTip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { StackedBarChart, type StackPoint } from "./stacked-bar-chart";
 
 // ── API types ───────────────────────────────────────────────────────────────
@@ -221,13 +223,37 @@ function costCard(totals: Summary["totals"], label: string, text: (en: string, z
 // ── main component ───────────────────────────────────────────────────────────
 
 
+type PeriodDays = 7 | 30 | 90;
+const PERIOD_OPTIONS: readonly PeriodDays[] = [7, 30, 90];
+const DAY_SECONDS = 86_400;
+
+function periodUsageUrls(days: PeriodDays, now = Date.now()) {
+  if (days === 30) return usageUrls(now);
+  const today = Math.floor(now / 1000 / DAY_SECONDS);
+  const since = (today - days + 1) * DAY_SECONDS;
+  const trend = (group: string) => `/api/usage/trend?bucket=day&days=${days}&group=${group}`;
+  return {
+    summary: `/api/usage/summary?since=${since}`,
+    call_kind: trend("call_kind"),
+    model_id: trend("model_id"),
+    call_label: trend("call_label"),
+  };
+}
+
 export function TokenUsageSection() {
   const { t, text } = useTranslation();
+  const [days, setDays] = useState<PeriodDays>(30);
   const [dim, setDim] = useState<Dimension>("call_kind");
-  // Read as Settings opens (settings-urls), so these are usually here already;
-  // the last answer shows at once and refreshes behind.
-  const urls = usageUrls();
-  const summary = useSettingsData<Summary>(urls.summary);
+  // Read as Settings opens (settings-urls) for the default 30d window, so
+  // figures show at once and refresh behind; switching periods keeps the last
+  // answer on screen while the new window loads.
+  const urls = periodUsageUrls(days);
+  const curSummary = useSettingsData<Summary>(urls.summary);
+  const [prevSummary, setPrevSummary] = useState<Summary | undefined>(undefined);
+  if (curSummary && curSummary !== prevSummary) {
+    setPrevSummary(curSummary);
+  }
+  const summary = curSummary ?? prevSummary;
   const curTrend = useSettingsData<GroupedTrendResp>(urls[dim]);
   const [prevTrend, setPrevTrend] = useState<GroupedTrendResp | undefined>(undefined);
   if (curTrend && curTrend !== prevTrend) {
@@ -299,7 +325,28 @@ export function TokenUsageSection() {
   }, [summary, dim]);
 
   return (
-    <SettingsPage title={t("settings.tab.usage")} description={t("usage.desc")} bodyClassName={local.usagePage}>
+    <SettingsPage
+      wide
+      title={t("settings.tab.usage")}
+      description={t("usage.desc")}
+      bodyClassName={local.usagePage}
+      actions={
+        <ToggleGroup
+          type="single"
+          variant="segmented"
+          size="sm"
+          value={String(days)}
+          onValueChange={(value) => { if (value) setDays(Number(value) as PeriodDays); }}
+          aria-label={text("Time period", "统计时段")}
+        >
+          {PERIOD_OPTIONS.map((period) => (
+            <ToggleGroupItem key={period} value={String(period)}>
+              {`${period}d`}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      }
+    >
         {totals && totals.events === 0 && (
           <ManageEmptyState
             compact
@@ -311,16 +358,18 @@ export function TokenUsageSection() {
         {totals && totals.events > 0 && shownTrend && (
           <>
             {/* stat cards */}
-            <h3 className={local.sectionTitle}>{text("Last 30 days", "最近 30 天")}</h3>
-            <div className="grid grid-cols-[repeat(auto-fit,_minmax(120px,_1fr))] gap-[12px]">
-              {cards.map((c: Card) => (
-                <div key={c.label} className={local.card}>
-                  {c.tip ? (
-                    <HoverTip label={c.tip}><div className={local.cardValue} tabIndex={0}>{c.value}</div></HoverTip>
-                  ) : <div className={local.cardValue}>{c.value}</div>}
-                  <div className={local.cardLabel}>{c.label}{c.note ? <span className={local.cardNote}> · {c.note}</span> : null}</div>
-                </div>
-              ))}
+            <div className={local.section}>
+              <h3 className={local.sectionTitle}>{text(`Last ${days} days`, `最近 ${days} 天`)}</h3>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+                {cards.map((c: Card) => (
+                  <div key={c.label} className={local.card}>
+                    {c.tip ? (
+                      <HoverTip label={c.tip}><div className={local.cardValue} tabIndex={0}>{c.value}</div></HoverTip>
+                    ) : <div className={local.cardValue}>{c.value}</div>}
+                    <div className={local.cardLabel}>{c.label}{c.note ? <span className={local.cardNote}> · {c.note}</span> : null}</div>
+                  </div>
+                ))}
+              </div>
             </div>
 
             {/* dimension tabs — the shared subnav (tablist + arrow keys) */}
@@ -392,7 +441,7 @@ export function TokenUsageSection() {
             {(summary?.by_model ?? []).length > 0 && (
               <div className={local.section}>
                 <h3 className={local.sectionTitle}>{t("usage.byModel")}</h3>
-                <div className="overflow-x-auto">
+                <div className="@container overflow-x-auto">
                   <table className={local.table}>
                     <thead>
                       <tr>
@@ -400,7 +449,7 @@ export function TokenUsageSection() {
                         <th>{t("usage.col.provider")}</th>
                         <th className={local.num}>{t("usage.col.input")}</th>
                         <th className={local.num}>{t("usage.col.output")}</th>
-                        <th className={local.num}>{t("usage.col.cacheRead")}</th>
+                        <th className={cn(local.num, "@max-[640px]:hidden")}>{t("usage.col.cacheRead")}</th>
                         <th className={local.num}>{t("usage.col.calls")}</th>
                         <th className={local.num}>{t("usage.col.cost")}</th>
                       </tr>
@@ -408,11 +457,15 @@ export function TokenUsageSection() {
                     <tbody>
                       {summary!.by_model.map((r) => (
                         <tr key={`${r.provider}:${r.model}`}>
-                          <td className={local.modelCell}>{r.model}</td>
-                          <td>{r.provider}</td>
+                          <td className={cn(local.modelCell, "max-w-[220px]")}>
+                            <HoverTip label={r.model}><span className="block truncate">{r.model}</span></HoverTip>
+                          </td>
+                          <td className="max-w-[140px]">
+                            <HoverTip label={r.provider}><span className="block truncate">{r.provider}</span></HoverTip>
+                          </td>
                           <td className={local.num}>{fmtNum(r.input_tokens)}</td>
                           <td className={local.num}>{fmtNum(r.output_tokens)}</td>
-                          <td className={local.num}>{fmtNum(r.cache_read_tokens)}</td>
+                          <td className={cn(local.num, "@max-[640px]:hidden")}>{fmtNum(r.cache_read_tokens)}</td>
                           <td className={local.num}>{fmtNum(r.events)}</td>
                           <td className={local.num}>
                             {r.included ? (

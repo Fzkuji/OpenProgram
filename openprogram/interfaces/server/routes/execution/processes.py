@@ -111,14 +111,15 @@ def register(app):
             return _error(exc)
 
     @app.get("/api/session/{session_id}/native-window/frame")
-    def native_window_frame(session_id: str, request: Request, window_id: int):
+    def native_window_frame(session_id: str, request: Request, window_id: int, v: int | None = None):
         """The latest screenshot the Agent took of the app window it operates."""
         try:
             _authorize(request, session_id)
             from fastapi.responses import Response
             from openprogram.host.resources.native_window import latest_window
             entry = latest_window(session_id)
-            if not entry or entry["window_id"] != window_id or entry.get("frame") is None:
+            if (not entry or entry["window_id"] != window_id or entry.get("frame") is None
+                    or (v is not None and entry["sequence"] != v)):
                 return JSONResponse({"error": "not_found"}, status_code=404)
             return Response(entry["frame"], media_type="image/png",
                             headers={"Cache-Control": "no-store"})

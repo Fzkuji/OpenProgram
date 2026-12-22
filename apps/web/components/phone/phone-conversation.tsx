@@ -13,9 +13,11 @@ import { useEffect, useRef } from "react";
 import { PeerSessionPane } from "@/components/chat/pane/peer-session-pane";
 import { activityState } from "@/components/sidebar/sessions/activity";
 import { displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 
 import { Link, Navbar, Page } from "framework7-react";
 
@@ -23,6 +25,7 @@ import { projectTone } from "./phone-home";
 import { PhoneMessageMenu } from "./phone-message-menu";
 import { openDetails } from "./phone-nav";
 import { backTo } from "./phone-router";
+import { ensurePhoneSessionTab } from "./phone-session-tab";
 
 /** A step tapped in the transcript opens as a page of its own: the
  *  desktop puts it in the right panel, which a phone does not have. */
@@ -48,6 +51,20 @@ export function PhoneConversation({ sessionId }: { sessionId: string | null }) {
   const saved = !!conv && !tab?.draft;
   const root = useRef<HTMLDivElement>(null);
   useStepPage(sid);
+
+  useEffect(() => {
+    if (!sessionId || tab) return;
+    ensurePhoneSessionTab(sessionId, {
+      findTab: (id) => useCenterTabs.getState().tabs.find((t) => t.kind === "session" && t.sessionId === id),
+      openSessionTab: (id, nextTitle) => useCenterTabs.getState().openSessionTab(id, nextTitle),
+      preloadSession,
+      getTitle: (id) => {
+        const current = useSessionStore.getState().conversations[id] as LegacyConv | undefined;
+        return (current && displayTitle(current)) || "";
+      },
+    });
+  }, [sessionId, tab]);
+
   const title = (conv && displayTitle(conv)) || text("New chat", "新对话");
   const status = state === "needs_input" ? text("Waiting for you", "等你确认")
     : state === "working" ? text("Running", "运行中")
@@ -79,7 +96,16 @@ export function PhoneConversation({ sessionId }: { sessionId: string | null }) {
         <PhoneMessageMenu root={root}>
           {tab && sid ? (
             <PeerSessionPane key={sid} tabId={tab.id} sessionId={sid} title={tab.title} showTitle={false} />
-          ) : <div className="phone-app-fill" />}
+          ) : (
+            <div className="phone-app-fill phone-app-fill-loading">
+              <DelayedLoading
+                loading
+                delayMs={150}
+                rows={4}
+                label={text("Loading conversation…", "正在加载对话…")}
+              />
+            </div>
+          )}
         </PhoneMessageMenu>
       </div>
     </Page>

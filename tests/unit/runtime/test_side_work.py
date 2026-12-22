@@ -58,6 +58,35 @@ def test_held_side_work_is_allowed_again_after_the_block():
     assert side_work.allowed()
 
 
+def test_a_stopping_worker_ends_a_side_work_thread_without_an_error(monkeypatch):
+    from openprogram.models.providers.failures.errors import ExecInterrupt
+    from openprogram.runtime.conversation import run_control
+
+    @side_work.ends_with_worker
+    def body():
+        raise ExecInterrupt("worker_stopping")
+
+    monkeypatch.setattr(run_control, "is_worker_stopping", lambda: True)
+    body()
+    monkeypatch.setattr(run_control, "is_worker_stopping", lambda: False)
+    with pytest.raises(ExecInterrupt):
+        body()
+
+
+def test_a_stopping_worker_ends_a_function_runs_title_without_an_error(db, monkeypatch):
+    from openprogram.models.providers.failures.errors import ExecInterrupt
+    from openprogram.runtime.conversation import run_control
+
+    def interrupted(*_args):
+        raise ExecInterrupt("worker_stopping")
+
+    db.update_session(SID, title="rename(photos)")
+    monkeypatch.setattr(titles, "_generate_llm_title", interrupted)
+    monkeypatch.setattr(run_control, "is_worker_stopping", lambda: True)
+    titles.fn_form_llm_title(db, SID, "rename(photos)")
+    assert db.get_session(SID)["title"] == "rename(photos)"
+
+
 def test_a_held_title_keeps_the_cut_title_and_starts_no_request(db, monkeypatch):
     threads = _Recorder()
     monkeypatch.setattr(titles, "threading", SimpleNamespace(Thread=threads.Thread))

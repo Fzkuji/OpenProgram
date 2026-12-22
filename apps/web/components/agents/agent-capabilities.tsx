@@ -16,6 +16,7 @@ import styles from "./agents-page.module.css";
 import { SimpleSelect } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { HoverTip } from "@/components/ui/tooltip";
 
 type Kind = "programs" | "skills" | "mcp";
 type Item = { name: string; description: string; group: string; available: boolean };
@@ -46,6 +47,14 @@ async function readCatalog(kind: Kind): Promise<Raw> {
     return Array.isArray(skills) ? skills : [];
   }
   return await readMcpServers() as ServerEntry[];
+}
+
+function cleanDescription(raw: string): string {
+  return raw
+    .replace(/\\n/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function CapabilityPanel({ kind, draft, update, text }: { kind: Kind; draft: Agent; update: (patch: Partial<Agent>) => void; text: Text }) {
@@ -109,11 +118,22 @@ export function CapabilityPanel({ kind, draft, update, text }: { kind: Kind; dra
     else if (kind === "skills") update({ skills: { allowed: [], disabled: next === "none" ? ["*"] : [], categories: [] } });
     else update({ mcp: { allowed: [], disabled: next === "none" ? ["*"] : [], required: next === "none" ? [] : draft.mcp.required } });
   }
-  function toggle(name: string) {
-    const allowed = selected.includes(name) ? selected.filter((entry) => entry !== name) : [...selected, name];
+  function applySelection(allowed: string[]) {
     if (kind === "programs") updateTools(allowed.length ? { mode: "selected", allowed, ...(draft.tools.disabled?.length ? { disabled: draft.tools.disabled.filter((entry) => entry !== "*") } : {}) } : { mode: "none" });
     else if (kind === "skills") update({ skills: { allowed, disabled: allowed.length ? draft.skills.disabled.filter((entry) => entry !== "*") : ["*"], categories: allowed.length ? draft.skills.categories || [] : [] } });
-    else update({ mcp: { allowed, disabled: allowed.length ? draft.mcp.disabled.filter((entry) => entry !== "*") : ["*"], required: allowed.length ? draft.mcp.required.filter((entry) => entry !== name || allowed.includes(name)) : [] } });
+    else update({ mcp: { allowed, disabled: allowed.length ? draft.mcp.disabled.filter((entry) => entry !== "*") : ["*"], required: allowed.length ? draft.mcp.required.filter((entry) => allowed.includes(entry)) : [] } });
+  }
+  function toggle(name: string) {
+    const allowed = selected.includes(name) ? selected.filter((entry) => entry !== name) : [...selected, name];
+    applySelection(allowed);
+  }
+  function toggleGroup(items: Item[]) {
+    const names = items.map((item) => item.name);
+    const allSelected = items.length > 0 && names.every((name) => selected.includes(name));
+    const allowed = allSelected
+      ? selected.filter((entry) => !names.includes(entry))
+      : [...new Set([...selected, ...names])];
+    applySelection(allowed);
   }
   function required(name: string) {
     const next = draft.mcp.required.includes(name) ? draft.mcp.required.filter((entry) => entry !== name) : [...draft.mcp.required, name];
@@ -126,9 +146,52 @@ export function CapabilityPanel({ kind, draft, update, text }: { kind: Kind; dra
     {mode !== "none" && restrictions.length ? <p className={styles.note}>{text("Stored name/category restrictions remain in effect:", "已保存的名称或分类限制继续生效：")} {restrictions.join(", ")}</p> : null}
     <section className={styles.scopeCard}><div><h4>{mode === "all" ? text(`All ${noun}`, `全部${nounZh}`) : mode === "none" ? text(`${noun} disabled`, `${nounZh}已禁用`) : kind === "programs" && draft.tools.preset ? text(`Access preset: ${draft.tools.preset}`, `访问预设：${draft.tools.preset}`) : text("Selected scope", "指定范围")}</h4><p>{kind === "mcp" ? text(`${draft.mcp.required.length} required services. Missing dependencies prevent startup.`, `${draft.mcp.required.length} 个必需服务，缺失时阻止启动。`) : text("Missing references stay until you remove and save them.", "缺失引用会保留，直到删除并保存。")}</p></div><AgentButton variant="elevated" onClick={browse}>{text(`Browse ${noun}…`, `浏览${nounZh}…`)}</AgentButton></section>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className={styles.catalogDialog} onCloseAutoFocus={(event) => { event.preventDefault(); if (opener.current?.isConnected) opener.current.focus(); }}><DialogHeader><DialogTitle>{text(`Manage ${noun}`, `管理${nounZh}`)}</DialogTitle><DialogDescription>{text("Changes remain in this Agent's draft. Removing every selection disables the capability.", "修改保留在此 Agent 的草稿中。取消全部选择会关闭该能力。")}</DialogDescription></DialogHeader>
-      <SearchInput aria-label={text(`Search ${noun}`, `搜索${nounZh}`)} value={search} onChange={setSearch} placeholder={text(`Search ${noun}…`, `搜索${nounZh}…`)} />
-      {kind === "programs" && Object.keys(presets).length ? <label className={styles.presetField}>{text("Access preset", "访问预设")}<SimpleSelect label={text("Access preset", "访问预设")} className="w-full" value={draft.tools.preset || ""} onValueChange={(value) => { if (value) updateTools({ mode: "selected", preset: value }); }} options={[{ value: "", label: text("Custom selection", "自定义选择") }, ...Object.keys(presets).map((name) => ({ value: name, label: name }))]} /></label> : null}
-      <div className={styles.catalogBody}>{loading ? null : !groups.length ? <p className={styles.catalogState}>{text("No matching entries", "没有匹配项")}</p> : groups.map(([group, items]) => <section className={styles.catalogGroup} key={group}><h4>{group}<span>{items.length}</span></h4>{items.map((item) => <div className={styles.catalogRow} key={`${group}:${item.name}`}><label><Checkbox checked={selected.includes(item.name)} onCheckedChange={() => toggle(item.name)} /><span><strong>{item.name}</strong><small>{item.description || text("No description", "暂无描述")}</small></span></label><span className={item.available ? styles.available : styles.missing}>{item.available ? text("Available", "可用") : text("Missing", "缺失")}</span>{kind === "mcp" && selected.includes(item.name) ? <Button type="button" variant="elevated" size="xs" className="max-[680px]:col-span-full max-[680px]:justify-self-start" aria-pressed={draft.mcp.required.includes(item.name)} onClick={() => required(item.name)}>{draft.mcp.required.includes(item.name) ? text("Required", "必需") : text("Optional", "可选")}</Button> : null}</div>)}</section>)}</div>
+      <div className="flex items-center gap-3">
+        <SearchInput className="min-w-0 flex-1" aria-label={text(`Search ${noun}`, `搜索${nounZh}`)} value={search} onChange={setSearch} placeholder={text(`Search ${noun}…`, `搜索${nounZh}…`)} />
+        {!loading && catalog.length > 0 ? (
+          <span className="shrink-0 text-fs-xs text-text-muted">
+            {text(`${selected.length} / ${catalog.length} selected`, `已选 ${selected.length} / ${catalog.length} 项`)}
+          </span>
+        ) : null}
+      </div>
+      {kind === "programs" && Object.keys(presets).length ? <label className={styles.presetField}>{text("Access preset", "访问预设")}<SimpleSelect label={text("Access preset", "访问预设")} className="w-full max-w-none" value={draft.tools.preset || ""} onValueChange={(value) => { if (value) updateTools({ mode: "selected", preset: value }); }} options={[{ value: "", label: text("Custom selection", "自定义选择") }, ...Object.keys(presets).map((name) => ({ value: name, label: name }))]} /></label> : null}
+      <div className={styles.catalogBody}>
+        {loading ? null : !groups.length ? <p className={styles.catalogState}>{text("No matching entries", "没有匹配项")}</p> : groups.map(([group, items]) => {
+          const groupSelected = items.filter((item) => selected.includes(item.name)).length;
+          const allSelected = items.length > 0 && groupSelected === items.length;
+          return (
+            <section className={styles.catalogGroup} key={group}>
+              <div className={styles.catalogGroupHeader}>
+                <h4>{group}</h4>
+                <span className={styles.catalogGroupCount}>{groupSelected} / {items.length}</span>
+                <Button type="button" variant="ghost" size="xs" onClick={() => toggleGroup(items)}>
+                  {allSelected ? text("Clear", "取消全选") : text("Select all", "全选")}
+                </Button>
+              </div>
+              {items.map((item) => {
+                const desc = cleanDescription(item.description);
+                return (
+                  <div className={styles.catalogRow} key={`${group}:${item.name}`}>
+                    <label>
+                      <Checkbox checked={selected.includes(item.name)} onCheckedChange={() => toggle(item.name)} />
+                      <span>
+                        <strong>{item.name}</strong>
+                        {desc ? (
+                          <HoverTip label={desc}><small>{desc}</small></HoverTip>
+                        ) : (
+                          <small>{text("No description", "暂无描述")}</small>
+                        )}
+                      </span>
+                    </label>
+                    <span className={item.available ? styles.available : styles.missing}>{item.available ? text("Available", "可用") : text("Missing", "缺失")}</span>
+                    {kind === "mcp" && selected.includes(item.name) ? <Button type="button" variant="elevated" size="xs" className="max-[680px]:col-span-full max-[680px]:justify-self-start" aria-pressed={draft.mcp.required.includes(item.name)} onClick={() => required(item.name)}>{draft.mcp.required.includes(item.name) ? text("Required", "必需") : text("Optional", "可选")}</Button> : null}
+                  </div>
+                );
+              })}
+            </section>
+          );
+        })}
+      </div>
       <DialogFooter><AgentButton onClick={() => setOpen(false)}>{text("Done", "完成")}</AgentButton></DialogFooter>
     </DialogContent></Dialog>
   </>;

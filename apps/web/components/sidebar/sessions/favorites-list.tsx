@@ -124,10 +124,10 @@ export const FavoritesList = memo(function FavoritesList({ line = false }: { lin
               <DropdownMenuTrigger asChild>
                 <button type="button" className={sidebarNavItemClass + " rail-row bg-transparent"} data-flip="program:more"
                   aria-label={text(`${rest.length} more programs`, `还有 ${rest.length} 个程序`)}>
-                  <span className={sidebarNavIconClass}><MoreHorizontal size={18} aria-hidden="true" /></span>
+                  <span className={sidebarNavIconClass}><MoreHorizontal size={20} aria-hidden="true" /></span>
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" side="bottom" sideOffset={4} className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}>
+              <DropdownMenuContent align="end" side="bottom" sideOffset={4} className={cn(MENU_PANEL, "min-w-[180px] text-text-primary")}>
                 {rest.map((entry) => (
                   <DropdownMenuItem key={entry.key} className={item} onSelect={() => activateEntry(entry)}>
                     <MenuRow icon={<ProgramIcon entry={entry} iconName={iconOf(entry)} size={16} />} label={entry.label} />

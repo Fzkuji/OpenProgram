@@ -61,6 +61,9 @@ class ProgressOperations:
                 started = entry.get("started_monotonic")
                 if started is None or entry.get("budget_cancelled"):
                     continue
+                if retry := entry.get("budget_retry"):
+                    deadlines.append(retry[0])
+                    continue
                 runtime_limit, idle_limit = entry.get("time_limits", (None, None))
                 if runtime_limit is not None:
                     deadlines.append(started + float(runtime_limit))
@@ -75,7 +78,7 @@ class ProgressOperations:
     def _budget_tick(self) -> None:
         """Process one deterministic runtime/idle budget-monitor pass."""
         now = self._monotonic()
-        expired: list[tuple[str, str]] = []
+        expired = []
         pending_cancels: list[tuple[str, str, int, shared.threading.Event]] = []
         with self._lock:
             for job_id, entry in self._jobs.items():
@@ -100,7 +103,11 @@ class ProgressOperations:
                     "time_limits", (None, None),
                 )
                 reason_code = None
-                if (
+                if retry := entry.get("budget_retry"):
+                    if now < retry[0]:
+                        continue
+                    reason_code = retry[1]
+                elif (
                     runtime_limit is not None
                     and now - started >= float(runtime_limit)
                 ):
@@ -112,12 +119,18 @@ class ProgressOperations:
                     reason_code = "budget.idle_exhausted"
                 if reason_code is not None:
                     entry["budget_cancelled"] = True
-                    expired.append((job_id, reason_code))
+                    expired.append((job_id, reason_code, entry, attempt_id, attempt_generation))
         for job_id, attempt_id, generation, cancel_event in pending_cancels:
             self._consume_pending_canonical_cancel(
                 job_id, attempt_id, generation, cancel_event,
             )
-        for job_id, reason_code in expired:
+        for job_id, reason_code, entry, attempt, generation in expired:
+            # Delivering an earlier command above can replace the worker
+            # while the lock is released. Never reuse its expired deadline.
+            with self._lock:
+                if (self._jobs.get(job_id) is not entry or entry.get("attempt_id") != attempt
+                        or entry.get("attempt_generation") != generation):
+                    continue
             try:
                 self._cancel_cascade(
                     job_id,
@@ -125,6 +138,13 @@ class ProgressOperations:
                     root_reason_code=reason_code,
                 )
             except Exception:
+                # A failed request is not a cancellation. Retry only this
+                # attempt, without repeatedly waking on its expired deadline.
+                with self._lock:
+                    if (self._jobs.get(job_id) is entry and entry.get("attempt_id") == attempt
+                            and entry.get("attempt_generation") == generation):
+                        entry["budget_cancelled"] = False
+                        entry["budget_retry"] = (self._monotonic() + 2.0, reason_code)
                 shared._log.exception(
                     "failed to cancel job %s after budget expiry", job_id,
                 )

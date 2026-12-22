@@ -130,7 +130,9 @@ def _patch_turn_execution(monkeypatch, calls_log: list[dict] | None = None):
         authority=None,
         unattended: bool = True,
         on_event=None,
+        notify_on_pause: bool = False,
     ) -> str:
+        assert notify_on_pause  # an HTTP caller is answered when the turn pauses
         counter["n"] += 1
         exec_id = f"exec_{counter['n']}"
         if calls_log is not None:

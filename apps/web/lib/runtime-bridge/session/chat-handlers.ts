@@ -1060,15 +1060,14 @@ export function restoreForegroundExecutionTask(value: unknown, execution?: unkno
   const current = store.runningTasks[sid];
   // A task restored before its ack carries the reply id as a stand-in;
   // the same turn's canonical execution replaces it. A finished turn's
-  // stale execution id also yields immediately when the next turn on this
-  // branch enters `running`.
+  // stale execution id also yields to the next turn on this branch; one
+  // that has not ended keeps the slot, whatever another turn's frame says.
   const priorOrder = current?.execution_id ? store.executionUpdateOrders[current.execution_id] : undefined;
   const priorActive = Boolean(current?.execution_id && !priorOrder?.terminal);
   if (
     priorActive &&
     current!.execution_id !== eid &&
-    current!.msg_id !== msgId &&
-    canonical?.status !== "running"
+    current!.msg_id !== msgId
   ) {
     return;
   }
@@ -1169,7 +1168,7 @@ export function handleRunningTaskClear(
     .catch(() => { /* not a desktop shell */ });
   // The server let the turn go: a queue held after Stop may send now.
   void import("@/lib/chat/send/send-queue")
-    .then(({ releaseStopHold }) => releaseStopHold(sessionId))
+    .then(({ releaseStopHold }) => releaseStopHold(sessionId, true, cleared?.force ? undefined : cleared?.execution_id))
     .catch(() => { /* queue module unavailable: nothing is held */ });
   warmContextBreakdown(sessionId, store.heads[sessionId] ?? null);
   // If the clear is for the currently-active session, also drop the

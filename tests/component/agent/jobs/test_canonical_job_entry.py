@@ -607,6 +607,7 @@ def test_failed_termination_keeps_live_owner_until_exact_recovery(
             job_id,
             attempt_id=execution.current_attempt_id,
             generation=execution.owner_lease["generation"],
+            continuable=True,
         )
         runner._project_canonical_terminal(
             recovery.execution,

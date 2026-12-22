@@ -22,18 +22,19 @@ const messageList = source("components/chat/messages/list/message-list.tsx");
 const messageRail = source("components/chat/messages/navigation/message-rail.tsx");
 const rules = (css) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)];
 
-// ── Focus halo: mouse focus and non-tab buttons never draw an outer halo;
-// top tabs keep a theme-owned focus ring.
+// ── Focus halo: mouse/programmatic focus never draws an outer halo; keyboard
+// :focus-visible paints a clear --focus-ring without double Tailwind rings, and
+// top tabs keep their theme-owned focus outline.
 assert.match(baseCss, /--accent-blue:\s*var\(--theme-accent\);/);
 assert.match(baseCss, /--primary:\s*var\(--accent-blue\);/);
 assert.match(baseCss, /--ring:\s*var\(--focus-ring\);/);
 assert.match(
   baseCss,
-  /button:focus:not\(\[role="tab"\]\),\s*\[role="button"\]:focus\s*\{[^}]*outline:\s*none\s*!important;[^}]*--tw-ring-shadow:\s*0 0 #0000\s*!important;[^}]*--tw-ring-offset-shadow:\s*0 0 #0000\s*!important;/s,
+  /button:focus:not\(\[role="tab"\]\):not\(:focus-visible\),\s*\[role="button"\]:focus:not\(:focus-visible\),[\s\S]*?\{[^}]*outline:\s*none\s*!important;[^}]*--tw-ring-shadow:\s*0 0 #0000\s*!important;[^}]*--tw-ring-offset-shadow:\s*0 0 #0000\s*!important;/s,
 );
 assert.match(
   baseCss,
-  /button:focus-visible:not\(\[role="tab"\]\),\s*\[role="button"\]:focus-visible\s*\{[^}]*box-shadow:\s*none\s*!important;[^}]*filter:\s*brightness\(1\.08\);/s,
+  /button:focus-visible:not\(\[role="tab"\]\),\s*\[role="button"\]:focus-visible,[\s\S]*?\{[^}]*outline:\s*1\.5px solid var\(--focus-ring\);[^}]*outline-offset:\s*2px;[^}]*--tw-ring-shadow:\s*0 0 #0000;/s,
 );
 for (const theme of ["dark", "beige-dark"]) {
   assert.match(source(`app/styles/themes/${theme}.css`), /--focus-ring:\s*color-mix\(in srgb, var\(--text-bright\) 50%, transparent\);/);
@@ -170,7 +171,7 @@ assert.doesNotMatch(chatCss, /\.tl-chev\s*\{[^}]*(?:translate|top|margin-top)\s*
 // hides labels without display:none, measured on a transition-free copy
 // (the measuring itself is tested in compact-controls-row.test.mjs).
 const surfaceStart = composerCss.indexOf("/* Every control in this row is a shadcn Button (buttonVariants");
-const compactStart = composerCss.indexOf("/* Narrow composer control labels", surfaceStart);
+const compactStart = composerCss.indexOf("/* Progressive collapse for narrow composer widths", surfaceStart);
 const compactEnd = composerCss.indexOf("/* The options (+) dropdown", compactStart);
 assert.ok(surfaceStart >= 0 && compactStart > surfaceStart && compactEnd > compactStart, "composer control CSS blocks moved");
 const surfaces = composerCss.slice(surfaceStart, compactStart);
@@ -179,7 +180,7 @@ for (const selector of [".plusBtn", ".toolChip", ".effortText"]) {
 }
 assert.doesNotMatch(surfaces, /var\(--chip-bg\)/, "bottom-row controls must not paint their own chip fill over the Button");
 const compact = composerCss.slice(compactStart, compactEnd);
-assert.match(compact, /\.controlsRow\[data-compact="true"\]/);
+assert.match(compact, /\.controlsRow(?::is\([^)]*\[data-compact="true"\][^)]*\)|\[data-compact="true"\])/);
 assert.match(compact, /\.effortIcon\s*\{\s*color:\s*var\(--effort-color\)/);
 assert.match(compact, /\.permission-badge[\s\S]*aspect-ratio:\s*1;/);
 assert.match(compact, /\.agent-badge[\s\S]*aspect-ratio:\s*1;/);

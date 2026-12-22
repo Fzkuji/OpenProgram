@@ -17,7 +17,7 @@ exportsByModule.set('@/lib/chat/send/send-queue', ['useSendQueue','reconcileAfte
 exportsByModule.set('@/lib/desktop/attention', ['reportExecutionStatus','reportAttention','reportNotifiesDesktop']);
 exportsByModule.set('@/lib/chat/conversation-work', ['notifyConversationWorkChanged']);
 exportsByModule.set('@/lib/chat/transcript/task-blocks', ['useTaskStore']);
-const real = new Set(['@/lib/runtime-bridge/session/session-load','../execution/execution-recovery','./history-fragments','../execution/execution-message-recovery','@/lib/net/execution/execution-cursor']);
+const real = new Set(['@/lib/net/loopback-host','@/lib/runtime-bridge/session/session-load','../execution/execution-recovery','./history-fragments','../execution/execution-message-recovery','@/lib/net/execution/execution-cursor']);
 const hooks=registerHooks({resolve(specifier, context, next) {
   // Recovery has no unsaved composer settings; keep the production read owner.
   if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/agents/branch-settings') return {url:'data:text/javascript,export const pendingBranchSettings=()=>undefined;',shortCircuit:true};
@@ -43,13 +43,13 @@ const store={messageOrder:{},setTranscriptReadStatus(){},runningTasks:{},rowsByV
   acceptExecutionUpdate(id,seq,status,sid,ids){const d=decideExecutionUpdateOrder(orders[id],seq,status,sid,ids);if(d.next)orders[id]=d.next;return d.accepted;},
   setRunningTaskFor(sid,task){store.runningTasks[sid]=task;},setAdditionalWorkingDirs(){},setComposerSettings(){},dequeueDecision(){},enqueueDecision(){},
 };
-let cleanup;const loaded=[];const connections=[];
+let mobile=null;let cleanup;const loaded=[];const connections=[];
 const attentionRequests=[];let inDesktopApp=false;
 globalThis.__wsFixture={exports:{
   useEffect:fn=>{cleanup=fn();}, runtimeState:state, setSocket:s=>{state.ws=s;},
   useSessionStore:{getState:()=>store}, useSendQueue:{getState:()=>({queues:{}})},
   waitForOwnerAuthBootstrap:async()=>{},loadProgramsMeta:async()=>{},
-  restoreCachedSessionList:async()=>null,
+  restoreCachedSessionList:async()=>null,mobileBridge:()=>mobile,
   loadSessionData:d=>loaded.push(d.id), getQueryClient:()=>null,
   consumeCommandErrorFrame:()=>false,interfaceWindowId:()=> 'test-window',
   reportAttention:event=>{attentionRequests.push(event);return inDesktopApp;},reportNotifiesDesktop:frame=>frame.notify_desktop,
@@ -61,18 +61,82 @@ globalThis.document={visibilityState:'visible'};
 globalThis.fetch=async()=>({status:200,ok:true,json:async()=>({questions:[]})});
 class Socket extends EventTarget {
   static OPEN=1;readyState=1;sent=[];
-  constructor(){super();connections.push(this);}
-  send(raw){this.sent.push(JSON.parse(raw));}
+  constructor(url){super();this.url=url;connections.push(this);}
+  send(raw){if(raw!=='ping')this.sent.push(JSON.parse(raw));}
   close(){this.readyState=3;this.onclose?.();}
   receive(frame){if(frame.type==='session_loaded' && !frame.data.request_id)frame.data.request_id=this.sent.findLast(r=>r.action==='load_session'&&r.session_id===frame.data.id)?.request_id;this.onmessage?.({data:JSON.stringify(frame)});}
 }
-globalThis.WebSocket=Socket;
+globalThis.WebSocket=Socket;globalThis.CloseEvent??=class extends Event{};
 const { useWS }=await import(hookURL);
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 // A frame handler's lazy import takes real turns of the event loop.
+const realNow=Date.now;
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
 const tick=async(delay=0)=>{for(const[id,job]of [...jobs])if(job.delay===delay){jobs.delete(id);job.callback();}await flush();};
 const replay=(id,status='completed',sequence=2)=>({type:'execution.replay',execution_id:id,data:{snapshot:{execution_id:id,session_id:'s',status,event_sequence:sequence},event_cursor:{execution_id:id,next_sequence:sequence+1,snapshot_status_version:sequence}}});
+
+/** Bring the page back to the front of `hostname`; returns its connection. */
+async function returnToPage(hostname,bridge=null){
+  globalThis.setTimeout=(callback,delay)=>{jobs.set(++timerId,{callback,delay});return timerId;};
+  globalThis.clearTimeout=id=>jobs.delete(id);
+  location.hostname=hostname;mobile=bridge;
+  useWS();await flush();const connection=connections.at(-1);connection.onopen();await flush();
+  window.dispatchEvent(new Event('online'));
+  return connection;
+}
+function leavePage(){
+  cleanup();jobs.clear();mobile=null;Date.now=realNow;delete location.hostname;
+  globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;
+}
+
+test('a busy worker on this computer keeps its connection when the page returns to the front',async()=>{
+  for(const hostname of ['127.0.0.1','localhost','[::1]']){
+    const connection=await returnToPage(hostname);
+    try{
+      await tick(2000);
+      assert.equal(connection.readyState,1,`${hostname} is not dropped two seconds later`);
+      assert.equal(connections.at(-1),connection);
+      // The ping is answered five seconds late.
+      connection.receive({type:'pong'});
+      await tick(25_000);
+      assert.equal(connection.readyState,1,'a late answer keeps the connection');
+      Date.now=()=>realNow()+1000;window.dispatchEvent(new Event('online'));
+      await tick(25_000);
+      assert.equal(connection.readyState,3,'a connection silent for the whole deadline is replaced');
+    }finally{leavePage();}
+  }
+});
+
+test('returning again before the deadline does not postpone the replacement of a silent connection',async()=>{
+  const connection=await returnToPage('127.0.0.1');
+  try{
+    const deadline=()=>[...jobs].filter(([,job])=>job.delay===25_000).map(([id])=>id);
+    const first=deadline();
+    assert.equal(first.length,1);
+    Date.now=()=>realNow()+10_000;window.dispatchEvent(new Event('online'));
+    assert.deepEqual(deadline(),first,'an unanswered ping keeps its deadline');
+    connection.receive({type:'pong'});
+    Date.now=()=>realNow()+20_000;window.dispatchEvent(new Event('online'));
+    assert.notDeepEqual(deadline(),first,'an answered one starts the next deadline');
+    await tick(25_000);
+    assert.equal(connection.readyState,3);
+  }finally{leavePage();}
+});
+
+test('a phone or a remote page replaces a silent connection after two seconds',async()=>{
+  for(const [hostname,bridge] of [['app',{socket:{url:'ws://computer/ws',protocols:[]}}],['computer.lan',null]]){
+    const connection=await returnToPage(hostname,bridge);
+    let closes=0;connection.addEventListener('close',()=>{closes+=1;});
+    try{
+      connection.url=bridge?.socket.url;
+      await tick(2000);
+      assert.equal(closes,1,'requests waiting on it end at once');
+      assert.equal(connection.readyState,3);
+      await tick(0);
+      assert.notEqual(connections.at(-1),connection,'the next connection opens at once');
+    }finally{leavePage();}
+  }
+});
 
 // First: the lazily imported stubs resolve only while the hooks are registered.
 test('the desktop App answers a report it took; a browser or a muted report does not',async()=>{

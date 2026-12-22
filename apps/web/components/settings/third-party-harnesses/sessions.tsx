@@ -26,6 +26,7 @@ import { formatBytes } from "@/lib/files/archive";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { harnessSessionUrl } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 export type Totals = {
   calls: number;
@@ -173,7 +174,7 @@ export function SessionList({
                 aria-expanded={open}
                 onClick={() => setFolded((f) => ({ ...f, [g.cwd]: !open }))}
               >
-                <ChevronRight className={local.chevron} data-open={open || undefined} aria-hidden="true" />
+                <ChevronRight className={cn("op-disclosure-chev", local.chevron)} data-open={open || undefined} aria-hidden="true" />
                 <span className={local.folderName}>{folderName(g.cwd) || text("No folder", "没有文件夹")}</span>
                 <span className={`${local.folderPath} max-[560px]:hidden`}>{g.cwd}</span>
                 <span className={local.folderCount}>{g.sessions.length}</span>

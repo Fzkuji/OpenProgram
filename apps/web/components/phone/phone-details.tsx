@@ -102,7 +102,7 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
     const names: Record<DetailsPage, string> = {
       changes: text("Changes", "改动"),
       files: activePreviewFile ? (activePreviewFile.split("/").pop() || text("Files", "文件")) : text("Files", "文件"),
-      activity: text("Activity", "活动"),
+      activity: text("Activity", "运行记录"),
       resources: text("Resources", "资源"),
       step: text("Step", "步骤"),
     };
@@ -171,7 +171,7 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
         <Row glyph="git-pull-request" tone="#34c759" label={text("Changes", "改动")} onClick={() => openDetails(sessionId, "changes")}
           trail={lines ? <>+{lines.add} −{lines.del}</> : undefined} />
         <Row glyph="folder-open" tone="#007aff" label={text("Files", "文件")} onClick={() => openDetails(sessionId, "files")} />
-        <Row glyph="history" tone="#af52de" label={text("Activity", "活动")} onClick={() => openDetails(sessionId, "activity")} />
+        <Row glyph="history" tone="#af52de" label={text("Activity", "运行记录")} onClick={() => openDetails(sessionId, "activity")} />
         <Row glyph="box" tone="#ff9500" label={text("Resources", "资源")} onClick={() => openDetails(sessionId, "resources")} />
       </List>
       <BlockTitle>{text("Show", "显示方式")}</BlockTitle>

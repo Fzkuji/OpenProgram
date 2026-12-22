@@ -134,7 +134,7 @@ def test_owner_loss_before_any_model_answer_marks_chat_restart_pending(tmp_path,
     monkeypatch.setattr("openprogram.runtime.execution.process_owner.process_owner_may_be_alive", lambda *args, **kwargs: False)
     service = RuntimeControlService(store, attempts, DriverRegistry())
 
-    recovered = service.recover_owner_loss(running.execution_id, only_if_abandoned=True)
+    recovered = service.recover_owner_loss(running.execution_id, only_if_abandoned=True, continuable=True)
 
     assert recovered.execution.status is ExecutionStatus.PAUSED
     assert recovered.execution.reason_code == "restart_pending"
@@ -146,7 +146,7 @@ def test_forced_tool_owner_loss_is_not_automatically_resumable(tmp_path, monkeyp
     monkeypatch.setattr("openprogram.runtime.execution.process_owner.process_owner_may_be_alive", lambda *args, **kwargs: False)
     service = RuntimeControlService(store, attempts, DriverRegistry())
 
-    recovered = service.recover_owner_loss(running.execution_id, only_if_abandoned=True)
+    recovered = service.recover_owner_loss(running.execution_id, only_if_abandoned=True, continuable=True)
 
     assert recovered.execution.status is ExecutionStatus.INTERRUPTED
     assert recovered.execution.reason_code == "owner_lost"
@@ -188,7 +188,7 @@ def test_startup_reactivates_same_admission_after_two_owner_losses(tmp_path, mon
     monkeypatch.setattr("openprogram.runtime.execution.process_owner.process_owner_may_be_alive", lambda *args, **kwargs: False)
     monkeypatch.setattr("openprogram.runtime.conversation.production_driver.AgentProductionDriver", _StartupDriver)
 
-    first = service.recover_owner_loss(running.execution_id, only_if_abandoned=True)
+    first = service.recover_owner_loss(running.execution_id, only_if_abandoned=True, continuable=True)
     assert first.execution.reason_code == "restart_pending"
     recover_execution_startup(control_service=service)
     assert store.get_execution(running.execution_id).status is ExecutionStatus.PAUSED
@@ -197,7 +197,7 @@ def test_startup_reactivates_same_admission_after_two_owner_losses(tmp_path, mon
     assert resumed.status is ExecutionStatus.RUNNING
     first_attempt = resumed.current_attempt_id
 
-    second = service.recover_owner_loss(running.execution_id, only_if_abandoned=True)
+    second = service.recover_owner_loss(running.execution_id, only_if_abandoned=True, continuable=True)
     assert second.execution.reason_code == "restart_pending"
     recover_execution_startup(control_service=service)
     _restart_after_startup(service, monkeypatch)
@@ -235,7 +235,7 @@ def test_startup_internal_resume_does_not_require_pause_capability(tmp_path, mon
     monkeypatch.setattr("openprogram.runtime.execution.process_owner.process_owner_may_be_alive", lambda *args, **kwargs: False)
     monkeypatch.setattr("openprogram.runtime.conversation.production_driver.AgentProductionDriver", _StartupDriver)
     _StartupDriver.activations = []
-    service.recover_owner_loss(running.execution_id, only_if_abandoned=True)
+    service.recover_owner_loss(running.execution_id, only_if_abandoned=True, continuable=True)
 
     recover_execution_startup(control_service=service)
 
@@ -256,7 +256,7 @@ def test_owner_loss_does_not_replay_tool_without_continuation_record(tmp_path):
     )
     effects.mark_dispatched("write", expected_status=EffectStatus.PLANNED)
     service = RuntimeControlService(store, attempts, DriverRegistry())
-    unresolved = service.recover_owner_loss(running.execution_id)
+    unresolved = service.recover_owner_loss(running.execution_id, continuable=True)
     assert unresolved.execution.status is ExecutionStatus.RECONCILIATION_REQUIRED
     assert effects.get("write").status is EffectStatus.DISPATCHED
 
@@ -288,7 +288,7 @@ def test_owner_loss_tells_the_model_a_tool_was_interrupted(tmp_path, monkeypatch
         "openprogram.runtime.execution.process_owner.process_owner_may_be_alive",
         lambda *args, **kwargs: False,
     )
-    recovered = service.recover_owner_loss(running.execution_id, only_if_abandoned=True)
+    recovered = service.recover_owner_loss(running.execution_id, only_if_abandoned=True, continuable=True)
     assert recovered.execution.status is ExecutionStatus.PAUSED
     assert recovered.execution.reason_code == "restart_recoverable"
     resumed = AgentContinuation.from_checkpoint(
@@ -358,7 +358,7 @@ def test_completed_tool_cursor_resumes_when_next_provider_is_interrupted(tmp_pat
         "result": {"role": "toolResult", "tool_call_id": "tool-1", "tool_name": "echo", "content": [{"type": "text", "text": "saved"}], "timestamp": 2},
     }) is False
     assert hook("provider.before", {"resolved_snapshot": continuation.resolved_snapshot, "context": {"messages": []}}) is False
-    recovered = service.recover_owner_loss(running.execution_id)
+    recovered = service.recover_owner_loss(running.execution_id, continuable=True)
     assert recovered.execution.reason_code == "restart_recoverable"
     head = service.checkpoints.get(recovered.execution.checkpoint_head_id)
     assert head.state_refs["agent_position"]["next_tool_index"] == 1

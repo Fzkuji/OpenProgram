@@ -148,7 +148,7 @@ export function useTabMenu({
     event.stopPropagation();
     const rect = event.currentTarget.getBoundingClientRect();
     const left = "clientX" in event ? event.clientX : rect.left;
-    const top = "clientY" in event ? event.clientY : rect.bottom;
+    const top = "clientY" in event ? Math.max(event.clientY, rect.bottom) : rect.bottom;
     setFocusedTabId(tabId);
     // Desktop shell: the menu must paint above native web-tab views, which
     // always draw over the DOM — route it through the top-layer overlay
@@ -217,8 +217,8 @@ export function useTabMenu({
     }
     setTabMenu({
       tabId,
-      left: Math.min(Math.max(8, left), Math.max(8, window.innerWidth - 208)),
-      top: Math.min(Math.max(8, top), Math.max(8, window.innerHeight - 204)),
+      left: Math.min(Math.max(8, left), Math.max(8, window.innerWidth - 288)),
+      top: Math.min(Math.max(8, top), Math.max(8, window.innerHeight - 280)),
     });
     requestAnimationFrame(() => {
       stripRef.current

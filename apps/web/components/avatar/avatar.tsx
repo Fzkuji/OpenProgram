@@ -172,6 +172,7 @@ export function Avatar({
   const style: AvatarStyle = config?.style ?? "shapes";
   const seed = config?.seed ?? name ?? "default";
 
+  const [failedUploadSrc, setFailedUploadSrc] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(() => ({ style, generator: loadedAvatarStyle(style) }));
   const generator = loadedAvatarStyle(style) ?? (loaded.style === style ? loaded.generator : undefined);
   useEffect(() => {
@@ -287,18 +288,22 @@ export function Avatar({
     ? <MarkPop size={size}>{avatar}</MarkPop>
     : avatar;
 
-  if (kind === "upload" && config?.file) {
+  const uploadMissingOrBroken =
+    kind === "upload" && (!config?.file || failedUploadSrc === config.file);
+
+  if (kind === "upload" && config?.file && !uploadMissingOrBroken) {
     return placed(
       <img
         src={config.file}
         alt={name}
         className={className}
         style={{ ...sharedStyle, objectFit: "cover" }}
+        onError={() => setFailedUploadSrc(config.file ?? null)}
       />,
     );
   }
 
-  if (kind === "letter" || (kind === "dicebear" && !svg)) {
+  if (kind === "letter" || uploadMissingOrBroken || (kind === "dicebear" && !svg)) {
     const letter = (config?.letter || _initialFor(name)).slice(0, 2);
     return placed(
       <span

@@ -119,7 +119,7 @@
 <tr><th scope="row">Rewind apply</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">Waits for the first to end (up to a minute, the store's lock budget), then takes the slot; the store returns the first's recorded outcome (<a href="../session/storage-consistency.html">storage consistency</a>), so files and head change once and both callers get one result, <code translate="no">head_changed</code> included</td></tr>
 <tr><th scope="row">Revert, reapply</th><td><code translate="no">idempotency_key</code> with the turn</td></tr>
 <tr><th scope="row">Head after a rewind</th><td><code translate="no">idempotency_key</code></td><td>The request that applies the rewind mirrors the new head in the server and re-measures the context before it frees the slot. A repeat mirrors it again only while the stored head is still the one the rewind left, so a conversation that has moved on is never pulled back</td></tr>
-<tr><th scope="row">Chat send, function run</th><td><code translate="no">client_request_id</code></td><td>Answered <code translate="no">request_admitted</code> with the running turn's ids, without <code translate="no">retry_query</code>: one send admits one execution, and a <code translate="no">run_active</code> would have the client queue it as a new turn</td></tr>
+<tr><th scope="row">Chat send, function run</th><td><code translate="no">client_request_id</code></td><td>Answered <code translate="no">request_admitted</code> with the execution it already admitted, also after that turn ended (<a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">repeated send</a>), without <code translate="no">retry_query</code>: one send admits one execution, and a <code translate="no">run_active</code> would have the client queue it as a new turn</td></tr>
 <tr><th scope="row">Another key, or none</th><td>Any</td><td>Refused, <code translate="no">run_active</code>. The slot is checked before the store, so it has to know a repeat too</td></tr>
 </tbody>
 </table>
@@ -372,14 +372,43 @@
 <tr><th scope="row">Log recorded a turn's ending, a later line left it unfinished</th><td>Startup restores the recorded ending</td></tr>
 <tr><th scope="row">A pause or a stop wins against the starter</th><td>Each step of starting a turn is a compare-and-swap (lease, activate) or a hand-off the driver may refuse. Whichever loses, one check reads the execution again and gives way to the control intent it finds. Anything else is the starter's failure.</td></tr>
 <tr><th scope="row">What the starter finds when it loses</th><td>Paused with no checkpoint and no attempt: nothing is written, a later Continue starts the turn. Cancelling or cancelled with no attempt: the stop ends the queued turn itself. Cancelling under the starter's own attempt, which no driver heard: that attempt reports its own loss, the execution ends cancelled and the cancel is applied, with the attempt ended <code translate="no">cancelled_during_activation</code>.</td></tr>
+<tr><th scope="row">The driver does not start</th><td>The turn ends failed (<code translate="no">activation_failed</code>) with the cause as its error text, and no restart picks it up. While the Worker is stopping it is an owner loss, left to the next Worker. A continued turn that fails to start stays paused at its checkpoint.</td></tr>
+<tr><th scope="row">An owner is reported lost</th><td>The caller states whether a restart may continue the turn (<code translate="no">continuable</code>): yes when the owner ended with its process, no when the Worker goes on, as for a cancelled turn or a scheduled run ended at its time limit. A turn that may not continue ends.</td></tr>
 <tr><th scope="row">Turn stopped before it started</th><td>Activation returns no result. Every caller reports the turn as stopped before it started: a sub-agent, a merge, a check-in, a channel reply, an MCP call and a function call.</td></tr>
 <tr><th scope="row">Its reply</th><td>A chat turn opens its reply when it starts, so the stop writes it: empty and stopped, after the message. Live and after a reload the page shows a stopped reply, as for a stop just after the start. A turn that writes its message only when it starts leaves nothing to close.</td></tr>
-<tr><th scope="row">No reply row otherwise</th><td>A function call's row, written just after admission, can still arrive; a turn that started and left none has lost it. The stop logs an error and the event effect tries again, five times, then logs that it gave up.</td></tr>
+<tr><th scope="row">No reply row otherwise</th><td>A function call's row, written just after admission, can still arrive; a turn that started and left none has lost it. The ending stays owed and is applied again until the row is there (<a href="#owed-endings">below</a>). The next Worker does not wait for a row nobody can still write.</td></tr>
 <tr><th scope="row">Every owner write (tool result, safe point, wait, steering delivery, finish)</th><td>Verifies inside its transaction that the attempt has not ended, its generation is current and the execution still names it. An owner that fails this check stops.</td></tr>
 </tbody>
 </table>
 
 <p>An attempt that fails keeps its readable error on the attempt row, with credential-shaped values scrubbed and at most 4000 characters. It stays out of snapshots and event payloads; only Activity's per-run events read it. An attempt closed by owner loss has no such text, and older rows read as none.</p>
+
+<h2 id="owed-endings">How an ending reaches the conversation</h2>
+
+<p>The commit that ends an execution also stores its status version in the execution's <code translate="no">ending_owed</code> column. <code translate="no">settle_ending</code> applies the ending to the conversation and then clears the column. A process that dies in between leaves the column set, the session stays marked as unfinished, and the next Worker applies the ending when it starts.</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Part, in order</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Live close</th><td>A turn that registered one writes its own reply, status and last frame. Without one, or if it fails, the next two parts do.</td></tr>
+<tr><th scope="row">Reply row</th><td>An open row gets the status of the execution: completed, <code translate="no">error</code>, cancelled or interrupted; <code translate="no">paused</code> when it needs reconciliation. A failed or cancelled chat turn whose message is stored and that has no reply gets one, with the attempt's error text. A completed or interrupted turn never gets one. The selected branch moves only from the message to its reply.</td></tr>
+<tr><th scope="row">Conversation status</th><td>Failed and unread, idle after a stop, otherwise done unless another turn runs. One error frame is sent, only by the call that wrote the failed row, and none at startup.</td></tr>
+<tr><th scope="row">Engines</th><td>Goal accounting, and closing a scheduled run that no turn can report. A stopping Worker leaves the ending owed, so the next one decides whether the Goal continues. An interrupted turn that a restart may continue as a new turn waits for that decision: the Goal stays active and goes on with the new turn.</td></tr>
+<tr><th scope="row">Clearing</th><td>Compare-and-set on the version. It writes no event and changes no version.</td></tr>
+</tbody>
+</table>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Who settles</th><td>The thread that finishes the attempt, before it returns; the event thread for every other ending; startup for what a previous process left; the Worker, when another process exits, for what that one left. One thread at a time per execution: the event thread postpones that execution's last event, then sends <code translate="no">execution.updated</code>.</td></tr>
+<tr><th scope="row">A part fails</th><td>The other parts still run and the ending stays owed. The event thread tries again after 1 second, then twice as long each time, up to 5 minutes, and never gives up.</td></tr>
+<tr><th scope="row">Repeated</th><td>Each part checks what is already there, so applying an ending again changes nothing</td></tr>
+<tr><th scope="row">Older than 7 days at startup</th><td>Logged and cleared without being applied</td></tr>
+<tr><th scope="row">Deleted conversation</th><td>Nothing is written to it; the engines still release what they held</td></tr>
+<tr><th scope="row">Rows from an earlier release</th><td>Have no such column, which means nothing is owed. That release ignores the column when it reads a newer log, and a log line leaves the column out while nothing is owed.</td></tr>
+</tbody>
+</table>
 
 <h2 id="engine-hooks">How the control plane reaches the engines</h2>
 

@@ -14,11 +14,28 @@
      * collapsed state fades the view host (instead of favorites/conversations)
 */
 
-/* Active nav-item state (currently-showing view) is applied via
-   `sidebarNavItemActiveClass` from `nav-classes.ts` in
-   `right-sidebar.tsx`. The legacy `.right-sidebar .sidebar-nav-item.active`
-   rule no longer matches since nav rows are class strings of Tailwind
-   utilities now (no `.sidebar-nav-item` class). */
+/* Active nav-item state uses the shared <ActivePill> (bg-bg-hover) so the
+   highlight slides cleanly between tabs; unselected rows brighten their text
+   on hover without drawing a second gray box beside the active pill. */
+.right-sidebar .right-nav-item {
+  position: relative;
+}
+.right-sidebar .right-nav-item:hover {
+  background: transparent;
+  color: var(--text-bright);
+}
+.right-sidebar .right-nav-item > [data-active-pill] {
+  z-index: 1;
+}
+.right-sidebar .right-nav-item > :not([data-active-pill]) {
+  position: relative;
+  z-index: 2;
+}
+.right-sidebar .right-nav-active,
+.right-sidebar .right-nav-active:hover {
+  background: transparent;
+  color: var(--nav-color-hover);
+}
 
 /* Shared text roles for right-side panels; reused components keep their fallback elsewhere. */
 .right-sidebar {

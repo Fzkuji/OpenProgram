@@ -14,6 +14,18 @@ installLoader({
     "@/lib/abilities/skills-store": [
       "export const useSkills = () => ({",
       "  skills: globalThis.__skills ?? [],",
+      "  ready: true,",
+      "  fetchSkills: () => {},",
+      "  createSkill: async () => {},",
+      "  discoverySources: [],",
+      "  discoverySuggested: [],",
+      "  fetchDiscoverySources: async () => [],",
+      "  fetchDiscoverySuggested: async () => [],",
+      "  addDiscoverySource: async () => {},",
+      "  removeDiscoverySource: async () => {},",
+      "  browseDiscovery: async () => [],",
+      "  installFromDiscovery: async () => '',",
+      "  deleteSkill: async () => {},",
       "  toggleSkill: (name, enabled) => (globalThis.__toggled ??= []).push([name, enabled]),",
       "});",
     ].join("\n"),
@@ -26,6 +38,7 @@ installLoader({
       "export const DialogContent = ({ children }) => children;",
       "export const DialogHeader = DialogContent;",
       "export const DialogTitle = DialogContent;",
+      "export const DialogFooter = DialogContent;",
     ].join("\n"),
     "/components/mcp/mcp-edit-dialog.tsx": "export const EditDialog = () => null;",
     "/components/ui/confirm-dialog.tsx": "export const confirmAction = async () => true;",
@@ -37,6 +50,7 @@ globalThis.HTMLFormElement = window.HTMLFormElement;
 
 const { createElement } = await import("react");
 const { SkillsList } = await import("../../components/skills/skills-list.tsx");
+const { SkillsPage } = await import("../../components/skills/skills-page.tsx");
 const { McpPage } = await import("../../components/mcp/mcp-page.tsx");
 const { forgetKept } = await import("../../lib/abilities/kept-read.ts");
 
@@ -64,6 +78,7 @@ describe("Skills list switches", () => {
     view = await render(createElement(SkillsList));
     assert.ok(byLabel(view.container, "Enable write"));
     assert.ok(byLabel(view.container, "Enable research"), "a partly enabled folder offers to enable all");
+    assert.ok(view.container.querySelector("[data-partial]"), "a partly enabled folder marks its count as partial");
     await click(view, view.container.querySelector("button[aria-expanded]"));
     assert.ok(byLabel(view.container, "Disable research/arxiv"));
     assert.ok(byLabel(view.container, "Enable research/scholar"));
@@ -71,6 +86,7 @@ describe("Skills list switches", () => {
     globalThis.__skills = skills.map((skill) => ({ ...skill, enabled: true }));
     await view.rerender(createElement(SkillsList, { externalFilter: "" }));
     assert.ok(byLabel(view.container, "Disable research"));
+    assert.equal(view.container.querySelector("[data-partial]"), null, "a fully enabled folder clears the partial marker");
   });
 
   test("a folder switch toggles every skill in the folder; the toggle button only expands", async () => {
@@ -84,6 +100,28 @@ describe("Skills list switches", () => {
     assert.deepEqual(globalThis.__toggled, [], "expanding a folder changes no skill");
     await click(view, byLabel(view.container, "Enable research"));
     assert.deepEqual(globalThis.__toggled, [["research/arxiv", true], ["research/scholar", true]]);
+  });
+
+  test("SkillsPage respects controlled activeTab across remounts so CapabilitiesPage header stays in sync", async () => {
+    globalThis.__skills = skills;
+    const seen = [];
+    view = await render(createElement(SkillsPage, {
+      embedded: true,
+      activeTab: "discovery",
+      onTabChange: (tab) => seen.push(tab),
+    }));
+    const installedTab = view.container.querySelector('#skills-panel-tab-browse');
+    const discoverTab = view.container.querySelector('#skills-panel-tab-discovery');
+    assert.equal(discoverTab?.getAttribute("aria-selected"), "true");
+    assert.equal(installedTab?.getAttribute("aria-selected"), "false");
+    await click(view, installedTab);
+    assert.deepEqual(seen, ["browse"]);
+    await view.rerender(createElement(SkillsPage, {
+      embedded: true,
+      activeTab: "browse",
+      onTabChange: (tab) => seen.push(tab),
+    }));
+    assert.equal(view.container.querySelector('#skills-panel-tab-browse')?.getAttribute("aria-selected"), "true");
   });
 });
 

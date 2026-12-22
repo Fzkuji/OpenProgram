@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Folder, FolderPlus, Sparkles, Trash2 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import styles from "./project-settings.module.css";
@@ -118,14 +119,15 @@ export function ProjectEditor({ project, onClose, onSaved }: {
   }
   return <>
     <Dialog open={!manualOpen} onOpenChange={open => { if (!open && !busy && !manualOpen) onClose(); }}>
-      <DialogContent className={styles.dialog}>
+      <DialogContent className={cn(styles.dialog, "flex flex-col gap-0 overflow-hidden p-0")}>
         <DialogHeader className={styles.heading}>
           <span className={styles.preview} aria-hidden="true">
             <ProjectIcon logoUrl={logoUrl} icon={icon} size={44} radius="lg" fallback={<Folder size={24}/>} />
           </span>
           <div className={styles.headingCopy}><DialogTitle>{text("Edit project", "编辑项目")}</DialogTitle>
           <DialogDescription>{text("Change the display name, icon, and source folders.", "修改显示名称、图标和源文件夹。")}</DialogDescription></div></DialogHeader>
-        <form onSubmit={save} className="grid gap-[18px]">
+        <form onSubmit={save} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="grid min-h-0 flex-1 gap-[18px] overflow-y-auto px-4 py-4">
           <label className={styles.label}>{text("Name", "名称")}<Input className={inputClass} value={name} onChange={e=>setName(e.target.value)} maxLength={200} required disabled={busy}/></label>
           <fieldset disabled={busy} className={`${styles.section} grid gap-[10px] min-w-0`}><legend className="text-fs-base">{text("Icon", "图标")}</legend>
             {canGenerateLogo && (
@@ -183,8 +185,9 @@ export function ProjectEditor({ project, onClose, onSaved }: {
             <Button type="button" variant="elevated" onClick={async()=>{try { const folder=await pickFolder(project.path); if(folder && folder!==project.path) setFolders(items=>[...new Set([...items,folder])]); } catch(err){setError(String(err));}}}><FolderPlus size={16}/>{text("Add folder", "添加文件夹")}</Button>
             <p className={styles.hint}>{text("Additional folders are defaults for chats without their own folder settings. Removing one here does not delete files.", "额外文件夹用于尚未单独设置目录的会话。从此处移除不会删除文件。")}</p>
           </fieldset>
-          {error && <p role="alert" className="text-fs-base text-red-500">{error}</p>}
-          <DialogFooter><Button type="button" variant="elevated" disabled={busy} onClick={onClose}>{text("Cancel", "取消")}</Button><Button type="submit" disabled={busy || !name.trim()}>{saving ? text("Saving…", "保存中…") : text("Save", "保存")}</Button></DialogFooter>
+          {error && <p role="alert" className="text-fs-base text-destructive">{error}</p>}
+          </div>
+          <DialogFooter className="m-0 shrink-0"><Button type="button" variant="elevated" disabled={busy} onClick={onClose}>{text("Cancel", "取消")}</Button><Button type="submit" disabled={busy || !name.trim()}>{saving ? text("Saving…", "保存中…") : text("Save", "保存")}</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

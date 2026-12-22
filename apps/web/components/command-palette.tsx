@@ -3,7 +3,7 @@
 // Cmd/Ctrl+K or the top-left sidebar Search row: unified floating palette
 // built exclusively from OpenProgram's Radix-Nova UI kit primitives.
 
-import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import {
   Blocks,
@@ -71,6 +71,7 @@ import {
 } from "@/lib/command-palette";
 import { registerShortcut } from "@/lib/keybindings/registry";
 import { useKeybindings, useShortcutCaps } from "@/lib/keybindings/use-keybindings";
+import { categoryShortcutKeys } from "./command-palette/shortcut-hints";
 
 interface ServerSearchHit {
   session_id: string;
@@ -158,7 +159,7 @@ export function CommandPalette() {
   return <CommandPaletteDialog onClose={() => setOpen(false)} />;
 }
 
-function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
+export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const { t, text, locale } = useTranslation();
   const { resolved } = useKeybindings();
   const newChatKeys = useShortcutCaps("app.newChat");
@@ -218,6 +219,8 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
+  // Names this field, so its newer query replaces one still waiting on the server.
+  const searchScope = useId();
   useEffect(() => {
     if (!wantsSessionSearch || trimmedSearch.length < 2) return;
     const controller = new AbortController();
@@ -226,6 +229,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
         "search_messages",
         {
           query: trimmedSearch,
+          search_scope: searchScope,
           include_titles: true,
           include_archived: true,
           group_by_session: true,
@@ -252,7 +256,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [wantsSessionSearch, trimmedSearch]);
+  }, [wantsSessionSearch, trimmedSearch, searchScope]);
 
   const defaultProject = useMemo(
     () => projects.find((p) => p.is_default),
@@ -339,7 +343,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       { id: "plugins", label: text("Plugins", "插件"), path: "/plugins", icon: Puzzle, keywords: ["plugins", "插件"] },
       { id: "applications", label: text("Applications", "应用"), path: "/applications", icon: Blocks },
       { id: "projects", label: t("nav.projects"), path: "/projects", icon: FolderKanban },
-      { id: "history", label: t("nav.history"), path: "/chats", icon: History },
+      { id: "history", label: t("nav.history"), path: "/history", icon: History },
       { id: "memory", label: t("nav.memory"), path: "/memory", icon: Brain },
       { id: "tasks", label: t("nav.tasks"), path: "/tasks", icon: CalendarDays },
       { id: "permissions", label: `${t("settings.title")} · ${t("settings.tab.permissions")}`, path: "/settings/permissions", icon: ShieldCheck, keywords: ["permissions", "access", "accessibility", "screen recording", "权限", "屏幕录制", "辅助功能"] },
@@ -795,8 +799,9 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             </span>
             <span className="inline-flex items-center gap-1.5">
               <KbdGroup>
-                <Kbd>←</Kbd>
-                <Kbd>→</Kbd>
+                {categoryShortcutKeys(search.length > 0, resolved.platform).map((cap) => (
+                  <Kbd key={cap}>{cap}</Kbd>
+                ))}
               </KbdGroup>
               <span>{text("Category", "分类")}</span>
             </span>

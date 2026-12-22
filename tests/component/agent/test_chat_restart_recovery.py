@@ -36,7 +36,7 @@ def interrupted_chat(store, *, kind="tool.before", graceful=False):
     if graceful:
         from openprogram.runtime.execution.recovery.restart import prepare_shutdown
         prepare_shutdown(SimpleNamespace(_execution_store=store, _execution_control=adapter.entry.control))
-    adapter.entry.control.recover_owner_loss(admission.execution_id)
+    adapter.entry.control.recover_owner_loss(admission.execution_id, continuable=True)
     return admission, effect
 
 
@@ -308,3 +308,35 @@ def test_goal_created_inside_running_turn_recovers_only_its_original_identity(ru
         assert len(calls) == 1
         assert len(store.list_for_session("goal-chat")) == 1
     assert EffectStore(store).get("midturn-unknown").status is EffectStatus.DISPATCHED
+
+
+@pytest.mark.parametrize("ended_by", ["stopping_worker", "next_worker"])
+def test_a_goal_goes_on_with_the_turn_a_restart_starts(runtime, monkeypatch, ended_by):
+    """The interrupted turn's ending is settled at startup, before the restart
+    decides: the Goal must still be active then."""
+    from openprogram.runtime.conversation import run_control
+    from openprogram.runtime.execution import default_control_service
+    from openprogram.runtime.execution.event_effects import ExecutionEventEffects
+    from openprogram.runtime.execution.recovery.restart import reconcile
+    from openprogram.runtime.execution.store.run_tables import RunTables
+
+    goals, _chat, store = runtime
+    monkeypatch.setattr("openprogram.runtime.execution.recovery.restart.window_seconds", lambda: -1)
+    admission, _effect = interrupted_chat(store, kind=None, graceful=True)
+    if ended_by == "stopping_worker":
+        with monkeypatch.context() as stopping:
+            stopping.setattr(run_control, "is_worker_stopping", lambda: True)
+            ExecutionEventEffects(store, after=0).drain()
+        store.tables = RunTables(type(store.tables.log)(store.tables.log.root))
+    ExecutionEventEffects(store).catch_up()
+    assert goals.load_goal("goal-chat")["status"] == "active"
+
+    effects = ExecutionEventEffects(store)
+    with monkeypatch.context() as admitted_only:
+        admitted_only.setattr(threading.Thread, "start", lambda _thread: None)
+        reconcile(SimpleNamespace(_execution_store=store, _execution_control=default_control_service()))
+    effects.drain()
+    [continued] = [item for item in store.list_for_session("goal-chat") if item.execution_id != admission.execution_id]
+    goal = goals.load_goal("goal-chat")
+    assert (goal["status"], goal["execution_id"]) == ("active", continued.execution_id)
+    assert store.ending_owed(admission.execution_id) is None

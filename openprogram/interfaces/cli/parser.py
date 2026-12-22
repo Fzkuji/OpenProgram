@@ -272,7 +272,7 @@ def _add_maintenance_commands(sub):
         help="Commit or branch to deploy (default: dev)")
     p_dev_checks = dev_sub.add_parser("checks",
         help="Show which checks a deploy makes, or switch one on or off for this machine")
-    p_dev_checks.add_argument("check", nargs="?", choices=("performance", "docs", "uncommitted", "all"),
+    p_dev_checks.add_argument("check", nargs="?", choices=("performance", "docs", "gate", "uncommitted", "all"),
         help="Check to switch; without it, list them all")
     p_dev_checks.add_argument("state", nargs="?", choices=("on", "off"),
         help="Whether later deploys make this check")

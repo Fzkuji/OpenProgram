@@ -33,7 +33,7 @@ import { prefetchAgents } from "@/lib/agents/agents-query";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { api } from "@/lib/net/api";
 import { navigate } from "@/lib/nav/navigate";
-import { callMobile } from "@/lib/mobile/bridge";
+import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
 import { getQueryClient } from "@/lib/query-client";
 import { reopenRails, railChosenFrom } from "@/components/ui/secondary-rail";
 import { PhoneRouteContext, type PhoneRouteBack } from "@/lib/layout/phone-route";
@@ -118,9 +118,10 @@ function NextRoute() {
       {shownBack ? (
         // Back to the list is the page's own: the View stays on this page.
         <Navbar backLink={shownBack.label} backLinkUrl="#" onBackClick={toList} />
-      ) : TAB_ROOT.test(window.location.pathname) ? (
-        // A tab's first page (Settings, Agents): the tab bar is the way
-        // out, as in Telegram, so no Back.
+      ) : Boolean(mobileBridge()) && TAB_ROOT.test(window.location.pathname) ? (
+        // A tab's first page in the native iOS shell (Settings, Agents):
+        // the native tab bar is the way out, as in Telegram, so no Back.
+        // Phone Web has no native tab bar and always shows Back.
         <Navbar />
       ) : (
         <Navbar {...backTo(text("Projects", "项目"))} />

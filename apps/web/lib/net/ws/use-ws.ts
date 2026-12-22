@@ -3,6 +3,7 @@ import { callMobile, mobileBridge } from "@/lib/mobile/bridge";
 import { cachedSessionList, restoreCachedSessionList } from "@/lib/mobile/session-list-cache";
 import { dispatchChanged } from "@/lib/net/ws/changes";
 import { missedSinceLoad, socketClosed, socketOpened } from "@/lib/net/ws/missed-since-load";
+import { isLoopbackHost } from "@/lib/net/loopback-host";
 import { sameSettingsBranch } from "@/lib/session-store/branch-settings";
 import { historyGraphShows } from "@/lib/runtime-bridge/dag";
 import { requestSessionLoad, acceptSessionLoad, failSessionLoad, disposeSessionLoads } from "@/lib/runtime-bridge/session/session-load";
@@ -19,7 +20,7 @@ import { requestSessionLoad, acceptSessionLoad, failSessionLoad, disposeSessionL
 import { useEffect } from "react";
 import { interfaceWindowId, receiveInterface } from "@/lib/framework/connection";
 import { createExecutionRecovery, shouldReleaseAfterExecution } from "../execution/execution-recovery";
-import { createHistoryFragmentDecoder } from "./history-fragments";
+import { createSocketFrameReader, type WsFrame } from "./history-fragments";
 import { noteFrontendBuild } from "./frontend-reload";
 import { executionMessageIds, pendingExecutionReplayRequests } from "../execution/execution-message-recovery";
 import { useFunctions } from "@/lib/abilities/functions-store";
@@ -1270,10 +1271,9 @@ export function useWS(): void {
       }
       if (stopped || generation !== connectGeneration) return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const historyFragments = createHistoryFragmentDecoder();
       const FRAME_BUDGET_MS = 6;
       const MIN_SYNC_FRAMES_PER_SLICE = 8;
-      const pendingRawFrames: string[] = [];
+      const pendingFrames: WsFrame[] = [];
       let drainRafId = 0;
       let drainTimerId: ReturnType<typeof setTimeout> | null = null;
       let sliceWindowStart = 0;
@@ -1289,23 +1289,16 @@ export function useWS(): void {
           clearTimeout(drainTimerId);
           drainTimerId = null;
         }
-        pendingRawFrames.length = 0;
+        pendingFrames.length = 0;
       };
       cancelActiveFrameDrain?.();
       cancelActiveFrameDrain = cancelPendingFrameDrain;
 
-      const processRawFrame = (raw: string) => {
-        const msg = JSON.parse(raw) as {
-          type?: string;
-          data?: { session_id?: string };
-        };
-        const ready = historyFragments.receive(raw, msg);
-        if (ready.length === 1 && ready[0] === raw && msg.type !== "history_fragment") {
-          dispatch(msg);
-          return;
-        }
-        for (const complete of ready) {
-          dispatch(JSON.parse(complete) as { type?: string; data?: Record<string, unknown> });
+      const processFrame = (frame: WsFrame) => {
+        try {
+          dispatch(frame as { type?: string; data?: Record<string, unknown> });
+        } catch (err) {
+          console.error("[useWS] frame handler error:", err);
         }
       };
 
@@ -1341,26 +1334,20 @@ export function useWS(): void {
           cancelPendingFrameDrain();
           return;
         }
-        const nowFn = typeof performance !== "undefined" ? () => performance.now() : Date.now;
         sliceWindowStart = nowFn();
         sliceSpentMs = 0;
         sliceFrameCount = 0;
-        while (pendingRawFrames.length > 0) {
+        while (pendingFrames.length > 0) {
           if (socket !== connection || stopped) {
             cancelPendingFrameDrain();
             return;
           }
-          const raw = pendingRawFrames.shift()!;
           const t0 = nowFn();
-          try {
-            processRawFrame(raw);
-          } catch (err) {
-            console.error("[useWS] onmessage parse error:", err);
-          }
+          processFrame(pendingFrames.shift()!);
           sliceSpentMs += Math.max(0, nowFn() - t0);
           sliceFrameCount += 1;
           if (
-            pendingRawFrames.length > 0
+            pendingFrames.length > 0
             && sliceFrameCount >= MIN_SYNC_FRAMES_PER_SLICE
             && sliceSpentMs >= FRAME_BUDGET_MS
           ) {
@@ -1376,6 +1363,39 @@ export function useWS(): void {
         ? new WebSocket(mobile.socket.url, mobile.socket.protocols)
         : new WebSocket(proto + "//" + location.host + "/ws");
       const connection = socket;
+      const nowFn = typeof performance !== "undefined" ? () => performance.now() : Date.now;
+      // Parsing the frame counts toward the slice's budget.
+      let receivedAt = 0;
+      const reader = createSocketFrameReader(connection, frames => {
+        // Preserve strict FIFO frame ordering whenever an earlier burst slice
+        // is already queued for the next animation frame.
+        if (pendingFrames.length > 0) {
+          pendingFrames.push(...frames);
+          schedulePendingFrameDrain();
+          return;
+        }
+        const canDefer = typeof globalThis.requestAnimationFrame === "function";
+        const t0 = receivedAt;
+        if (t0 - sliceWindowStart >= 8) {
+          sliceWindowStart = t0;
+          sliceSpentMs = 0;
+          sliceFrameCount = 0;
+        }
+        if (canDefer && sliceFrameCount >= MIN_SYNC_FRAMES_PER_SLICE && sliceSpentMs >= FRAME_BUDGET_MS) {
+          pendingFrames.push(...frames);
+          schedulePendingFrameDrain();
+          return;
+        }
+        processFrame(frames[0]);
+        // Frames held back by a rebuilt reply run in a later task: a request
+        // awaiting that reply first applies it, and they apply on top of it.
+        if (frames.length > 1) {
+          pendingFrames.push(...frames.slice(1));
+          schedulePendingFrameDrain();
+        }
+        sliceSpentMs += Math.max(0, nowFn() - t0);
+        sliceFrameCount += 1;
+      });
       recovery?.dispose();
       const connectionRecovery = createExecutionRecovery({
         send: request => {
@@ -1487,41 +1507,19 @@ export function useWS(): void {
       socket.onmessage = (e) => {
         if (socket !== connection || stopped) return;
         heardAt = Date.now();
-        const raw = String(e.data);
-        // Preserve strict FIFO frame ordering whenever an earlier burst slice
-        // is already queued for the next animation frame.
-        if (pendingRawFrames.length > 0) {
-          pendingRawFrames.push(raw);
-          schedulePendingFrameDrain();
-          return;
-        }
-        const canDefer = typeof globalThis.requestAnimationFrame === "function";
-        const nowFn = typeof performance !== "undefined" ? () => performance.now() : Date.now;
-        const t0 = nowFn();
-        if (t0 - sliceWindowStart >= 8) {
-          sliceWindowStart = t0;
-          sliceSpentMs = 0;
-          sliceFrameCount = 0;
-        }
-        if (canDefer && sliceFrameCount >= MIN_SYNC_FRAMES_PER_SLICE && sliceSpentMs >= FRAME_BUDGET_MS) {
-          pendingRawFrames.push(raw);
-          schedulePendingFrameDrain();
-          return;
-        }
+        receivedAt = nowFn();
         try {
-          processRawFrame(raw);
+          reader.receive(String(e.data));
         } catch (err) {
           console.error("[useWS] onmessage parse error:", err);
         }
-        sliceSpentMs += Math.max(0, nowFn() - t0);
-        sliceFrameCount += 1;
       };
 
       socket.onclose = () => {
         cancelPendingFrameDrain();
         connectionRecovery.dispose();
         disposeSessionLoads(connection);
-        historyFragments.clear();
+        reader.clear();
         if (socket !== connection || stopped) return;
         clearTimeout(externalRefresh);
         externalRefresh = undefined;
@@ -1583,7 +1581,7 @@ export function useWS(): void {
     // without a close, so coming back would wait for the next keepalive.
     // On return (and when the app finds another address) a socket that is
     // not open reconnects at once, and an open one must answer a ping
-    // within 2s or is closed and replaced.
+    // within `probeWait` or is closed and replaced.
     // A dead connection's close can take a minute to report: its close
     // handling runs now, and the next socket opens at once.
     const drop = (dead: WebSocket) => {
@@ -1591,8 +1589,15 @@ export function useWS(): void {
       dead.onclose = null;
       reconnectNow = true;
       try { dead.close(); } catch { /* already closed */ }
-      closed?.call(dead, new CloseEvent("close"));
+      const event = new CloseEvent("close");
+      closed?.call(dead, event);
+      // Requests waiting on this socket end now too, not when its close reports.
+      dead.dispatchEvent(event);
     };
+    // The operating system reports a dead peer on this computer as a close,
+    // so silence there means a busy worker, not a dead link.
+    const probeWait = () => !mobileBridge() && isLoopbackHost(location.hostname) ? 25_000 : 2000;
+    let probe: { socket: WebSocket; sent: number } | undefined;
     const wake = () => {
       if (stopped || document.visibilityState === "hidden") return;
       const mobile = mobileBridge();
@@ -1611,10 +1616,15 @@ export function useWS(): void {
       }
       const sent = Date.now();
       try { probed.send("ping"); } catch { /* closing already */ }
+      const wait = probeWait();
+      // The long wait keeps its first deadline: returning again within it
+      // would otherwise postpone the replacement of a silent socket each time.
+      if (wait > 2000 && probe?.socket === probed && heardAt < probe.sent) return;
+      probe = { socket: probed, sent };
       clearTimeout(wakeCheck);
       wakeCheck = setTimeout(() => {
         if (socket === probed && heardAt < sent) drop(probed);
-      }, 2000);
+      }, wait);
     };
     document.addEventListener?.("visibilitychange", wake);
     window.addEventListener?.("online", wake);

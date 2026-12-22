@@ -13,7 +13,7 @@ from openprogram.runtime.execution.driver import (
     RuntimeSnapshot,
     TerminationReceipt,
 )
-from openprogram.runtime.execution.attempts import AttemptRecord, AttemptStatus
+from openprogram.runtime.execution.attempts import AttemptConflict, AttemptRecord, AttemptStatus
 from openprogram.runtime.execution.agent_journal import AGENT_STATE_SCHEMA_VERSION
 from openprogram.runtime.execution.admission_input.runtime_contract import (
     RuntimeContractError,
@@ -21,6 +21,7 @@ from openprogram.runtime.execution.admission_input.runtime_contract import (
 )
 from openprogram.runtime.execution.control.service import RuntimeControlService
 from openprogram.runtime.execution.model import ExecutionStatus
+from openprogram.runtime.execution.store import ExecutionConflict
 from openprogram.runtime.execution.driver import ActivationInput
 
 _log = logging.getLogger(__name__)
@@ -534,10 +535,16 @@ class ActivationOperations:
                 reason_code=reason_code,
                 failure_text=failure_text,
             )
-        except Exception:
+        except (AttemptConflict, ExecutionConflict) as exc:
             # The durable record may already have been handled by another
             # owner or recovery pass. Never replace that state from a
             # transport startup exception.
+            _log.info("failure %s of execution %s not recorded: %s",
+                      reason_code, admission.execution_id, exc)
+            return False
+        except Exception:
+            _log.warning("failure %s of execution %s not recorded",
+                         reason_code, admission.execution_id, exc_info=True)
             return False
         return True
 

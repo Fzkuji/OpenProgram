@@ -112,6 +112,27 @@ async function checkPosixStillSignals() {
   assert.equal(fs.existsSync(stopFile(root)), false, "the file is the Windows route only");
 }
 
+async function checkAStartingWorkerIsStoppedNotTheOldPid() {
+  const root = temporaryRoot();
+  // worker.pid still names a crashed worker, whose PID another program now
+  // uses; the worker that is starting has written only its lock.
+  fs.writeFileSync(path.join(path.dirname(root), "worker.lock"), "4343\n");
+  const signals = [];
+  const realKill = process.kill;
+  const alive = new Set([PID, 4343]);
+  process.kill = (pid, signal) => {
+    signals.push([pid, signal]);
+    alive.delete(pid);
+    return true;
+  };
+  try {
+    await recovery.stopWorker(root, "darwin", { isAlive: (pid) => alive.has(pid), pollMs: 5 });
+  } finally {
+    process.kill = realKill;
+  }
+  assert.deepEqual(signals, [[4343, "SIGTERM"]]);
+}
+
 async function checkPosixWorkerThatIgnoresSigtermIsKilled() {
   const root = temporaryRoot();
   const signals = [];
@@ -159,6 +180,7 @@ async function checkPosixEsrchMeansAlreadyGone() {
   await checkAWindowsWorkerThatSurvivesChangesNothing();
   await checkNoWorkerMeansNothingToDo();
   await checkPosixStillSignals();
+  await checkAStartingWorkerIsStoppedNotTheOldPid();
   await checkPosixWorkerThatIgnoresSigtermIsKilled();
   await checkPosixEsrchMeansAlreadyGone();
   console.log("recovery stop ok");

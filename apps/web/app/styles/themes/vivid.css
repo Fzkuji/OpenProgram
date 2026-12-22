@@ -43,7 +43,7 @@
      --tabrow-color) at full strength. */
   --tabrow-tint: 100%;
   --accent-green: #6e9b76;
-  --accent-red: #c24e42;
+  --accent-red: #ff9689;
   --accent-yellow: #d4a346;
   --accent-purple: #a371f7;
   --accent-cyan: #3bc9db;
@@ -53,9 +53,9 @@
   /* Soft danger-tier accents — used for the permission chip + menu so
      the tier colour reads calm (a step lighter than the base
      success/warning/danger) on the dark surface. */
-  --success-soft: #82a98a;
+  --success-soft: #92c29b;
   --warning-soft: #ddb25f;
-  --danger-soft: #d06a5f;
+  --danger-soft: #ff9689;
   /* Stream-terminal text colours (chat.css .stream-terminal). Bright
      accents read fine on the dark inset; light overrides below. */
   --stream-tool: var(--accent-cyan);

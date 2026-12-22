@@ -58,6 +58,34 @@
 </table>
 <p class="note">Errors are visible; injected flags are always released after transport failure. References: <a href="https://learn.chatgpt.com/docs/prompting#steering-and-queuing">Codex prompting</a>, <a href="https://learn.chatgpt.com/docs/app-server#steer-an-active-turn">App Server steering</a>, which binds to the expected turn with no runtime overrides. OpenProgram uses its execution command service and safe points, with no second session inbox, message broker or provider-specific transport.</p>
 
+<h2 id="repeated-send">Repeated send</h2>
+<p>A client that lost its connection before <code translate="no">chat_ack</code> cannot tell whether its send arrived. It repeats the send with the same <code translate="no">client_request_id</code>, and the Worker decides. Edited content gets a new id; the Worker does not compare contents.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">State of the first send</th><th scope="col">Answer to the repeat</th></tr></thead>
+<tbody>
+<tr><th scope="row">Still being admitted</th><td>Waits for the outcome, up to a minute. If the first is refused, the repeat is handled as the send</td></tr>
+<tr><th scope="row">Queued, running, or waiting for a restart</th><td><code translate="no">request_admitted</code> with the execution id; nothing starts</td></tr>
+<tr><th scope="row">Ended, its message or reply stored</th><td>The same, also after a Worker restart, and when they were deleted since: a retry removes the failed turn it replaces</td></tr>
+<tr><th scope="row">Ended without storing the message</th><td><code translate="no">send_not_saved</code>. The client keeps the text and sends it under a new id</td></tr>
+<tr><th scope="row">Conversation deleted, or being deleted</th><td><code translate="no">session_deleted</code>, for a first send too. The conversation is not created again, and attachments stored for the send are removed</td></tr>
+</tbody>
+</table>
+<ul>
+<li>No answer carries <code translate="no">retry_query</code>, so no client queues the message.</li>
+<li>The execution store keeps one execution per id and conversation.</li>
+<li>Function runs, retries and edits that carry an id follow the same rules; their HTTP routes answer a repeat with 409.</li>
+<li>A send without an id is always a new send.</li>
+<li>A local command that starts no execution, such as <code translate="no">/rename</code>, runs again when repeated.</li>
+</ul>
+<h3 id="lost-message">Message lost with the process</h3>
+<p>The Worker admits a turn before it writes the user message, and the process can stop between the two.</p>
+<ul>
+<li>The restarted turn writes the message from its admission input, under its original id and on its original branch, then runs once.</li>
+<li>That input holds only the text the model reads, so a recovered <code translate="no">/skill</code> message shows the expanded text.</li>
+<li>If the turn is not resumed automatically, the message appears when the paused turn is continued.</li>
+</ul>
+<p class="note">A Worker that follows these rules lists <code translate="no">repeat_send</code> in its capabilities. Clients repeat an id only to such a Worker. Code: <code translate="no">websocket_actions/chat/turn_repeat.py</code>, <code translate="no">turn_runtime/__init__.py</code>.</p>
+
 <h2 id="queue-card">Queue card</h2>
 <p>One raised card docked above the input box. The heading counts rows and how many join this turn, and collapses the card.</p>
 <table class="stack fixed">
@@ -112,6 +140,7 @@
 <tr><th scope="row">Streaming</th><td>Text, reasoning and silent wait interrupt; partial content survives</td><td><code translate="no">test_streaming_steer.py</code></td></tr>
 <tr><th scope="row">Tools and pause</th><td>Whole tool batch completes; paused inputs enter continuation</td><td><code translate="no">test_safe_points.py</code>, <code translate="no">test_continue_step_steer.py</code></td></tr>
 <tr><th scope="row">Durable commands</th><td>Accepted order, idempotency, checkpoint rollback, owner expiry</td><td><code translate="no">test_safe_points.py</code>, <code translate="no">test_continue_step_steer.py</code></td></tr>
+<tr><th scope="row">Repeated send</th><td>While admitted, running, ended, and after a restart; message lost with the process; deleted conversation</td><td><code translate="no">test_repeated_and_deleted_sends.py</code></td></tr>
 <tr><th scope="row">History</th><td>Cancelled partial reply; explicit next-turn predecessor; no head rewind</td><td><code translate="no">test_streaming_steer.py</code>, <code translate="no">test_queue_steer.py</code></td></tr>
 </tbody>
 </table>

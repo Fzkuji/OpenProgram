@@ -20,6 +20,7 @@ import type { ChatMsg } from "@/lib/session-store";
 import { selectRow, useSessionStore } from "@/lib/session-store";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
+import { platformKeyCaps } from "@/lib/shortcut-keys";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
 import {
@@ -109,7 +110,7 @@ export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
               crossSession ? (
                 <TipBody
                   title={text("Open source conversation", "打开源会话")}
-                  detail={text("⌘/Ctrl-click to open in split view", "按住 ⌘/Ctrl 点击以分屏打开")}
+                  detail={text(`${platformKeyCaps("⌘")}-click to open in split view`, `按住 ${platformKeyCaps("⌘")} 点击以分屏打开`)}
                 />
               ) : (
                 text("Switch back to the calling turn", "切回调用它的回合")

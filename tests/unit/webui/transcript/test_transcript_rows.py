@@ -121,3 +121,13 @@ def test_a_reply_carries_when_it_ended_apart_from_when_it_started() -> None:
     replies = {row["id"]: row for row in rows if row["role"] == "assistant"}
     assert (replies["u1_reply"]["timestamp"], replies["u1_reply"]["finishedAt"]) == (100.5, 131.0)
     assert "finishedAt" not in replies["u2_reply"]
+
+
+def test_a_gap_in_the_log_draws_a_line_before_the_row_after_it():
+    rows = project_rows([
+        {"id": "u", "role": "user", "content": "hi"},
+        {"id": "a", "role": "assistant", "content": "yes", "predecessor": "u", "unreadable_before": True},
+    ], session_id="s")
+    assert [(row["id"], row["rowKind"]) for row in rows] == [
+        ("u", "user"), ("a_unreadable", "system_event"), ("a", "assistant")]
+    assert rows[1]["kind"] == "unreadable" and rows[1]["content"]

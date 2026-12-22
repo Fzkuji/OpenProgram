@@ -122,7 +122,7 @@ def _ran_turn(tmp_path, *, scheduled_task=TASK, speaker=None, source=None):
 def _lose_owner(driver, active, store):
     """The Worker died: the turn is left paused for the next one."""
     driver.control_service.recover_owner_loss(active.execution_id, attempt_id=active.attempt_id,
-                                              generation=active.generation)
+                                              generation=active.generation, continuable=True)
     paused = store.get_execution(active.execution_id)
     assert paused.status is ExecutionStatus.PAUSED
     return paused
@@ -593,7 +593,7 @@ def _die_before_the_safe_point(driver, active, store, monkeypatch):
     restart.prepare_shutdown(_restart_runner(driver, store, monkeypatch))
     assert store.get_execution(active.execution_id).status is ExecutionStatus.PAUSING
     driver.control_service.recover_owner_loss(active.execution_id, attempt_id=active.attempt_id,
-                                              generation=active.generation)
+                                              generation=active.generation, continuable=True)
     assert store.get_execution(active.execution_id).status is ExecutionStatus.INTERRUPTED
 
 
@@ -648,18 +648,22 @@ def test_a_new_turn_a_restart_owes_is_read_at_the_next_start(world, tmp_path, mo
     _die_before_the_safe_point(driver, active, store, monkeypatch)
     driver, store = _new_process(tmp_path, monkeypatch)
     started = _record_new_turns(monkeypatch)
+    ExecutionEventEffects(store).catch_up()  # What startup does before it reconciles.
     restart.reconcile(_restart_runner(driver, store, monkeypatch))
     assert started == [active.execution_id]
+    _settled_by_events(store)
     assert store.tables.log.active_sessions() == []  # Answered: nothing to read at the next start.
 
 
 def test_a_conversation_owed_an_answer_stays_in_memory_until_it_gets_one(world, tmp_path, monkeypatch):
     driver, active, store = _ran_turn(tmp_path, scheduled_task=None, source="web")
     _die_before_the_safe_point(driver, active, store, monkeypatch)
+    _settled_by_events(store)
     later = store.get_execution(active.execution_id).updated_at + 100
     assert store.tables.forget_finished_sessions(1, now=later) == 0
     _record_new_turns(monkeypatch)
     restart.reconcile(_restart_runner(driver, store, monkeypatch))
+    _settled_by_events(store)
     assert store.tables.forget_finished_sessions(1, now=later) == 1
 
 
@@ -742,6 +746,37 @@ def test_a_failure_the_turn_reports_itself_is_not_counted_twice(world, tmp_path)
     driver._finish_attempt(active, FAILURE, threading.Event())
     _settled_by_events(store)
     assert _runs() == [(task_runs.FAILED, "the page would not open")]
+
+
+@pytest.mark.parametrize("target,reason", [(ExecutionStatus.INTERRUPTED, "owner_lost"),
+                                           (ExecutionStatus.FAILED, "wait_timeout")])
+def test_an_ending_settled_three_times_is_one_run(world, tmp_path, monkeypatch, target, reason):
+    """What Workers that die before they clear the mark do."""
+    driver, active, store = _ran_turn(tmp_path)
+    paused = _lose_owner(driver, active, store)
+    store.transition_execution(paused.execution_id, expected_version=paused.status_version,
+                               target=target, reason_code=reason)
+    with monkeypatch.context() as cut_off:
+        cut_off.setattr(ExecutionStore, "clear_ending_owed", lambda *_arguments: False)
+        ExecutionEventEffects(store).catch_up()
+        ExecutionEventEffects(store).catch_up()
+    assert ExecutionEventEffects(store).catch_up() == 1
+    assert _runs(status_only=True) == [task_runs.FAILED]
+    assert store.ending_owed(active.execution_id) is None
+
+
+def test_a_completed_run_settled_at_the_next_start_is_not_a_failure(world, tmp_path):
+    driver, active, store = _ran_turn(tmp_path)
+    outcome = run_finish.conclude(SESSION, TASK, active.execution_id, _reply("In stock"), COMPLETED)
+    run_finish.keep(outcome)
+    driver.control_service.attempts.finish(
+        active.attempt_id, generation=active.generation,
+        expected_execution_version=store.get_execution(active.execution_id).status_version,
+        target=ExecutionStatus.COMPLETED, outcome="completed")
+    assert ExecutionEventEffects(store).catch_up() == 1
+    assert task_runs.recent("t1") == []  # Its own process kept the result for the next look.
+    run_finish.finish_kept()
+    assert _runs() == [(task_runs.RESULT, "In stock")] and len(world.reported) == 1
 
 
 def test_an_ordinary_turn_is_nobodys_scheduled_run(world, tmp_path):

@@ -1,3 +1,5 @@
+const { workerMayStillAnswer } = require("./startup-probe");
+
 function createRecoveryState() {
   return { active: false, probeInFlight: false, nextProbeAt: 0, timer: null };
 }
@@ -9,7 +11,36 @@ function createRecoveryCoordinator() {
     restartIssued: false,
     unreachableProbes: 0,
     workerVersionChecked: false,
+    silentPid: null,
+    silentSince: 0,
+    silentSeenAt: 0,
+    silentMs: 0,
   };
+}
+
+// Probes further apart than this were not a watch: the computer slept, or no
+// window was waiting. That time says nothing about the worker.
+const SILENCE_GAP_MS = 60_000;
+
+/**
+ * Measure how long the live worker process `workerPid` has gone unanswered,
+ * across all windows. Another process, or a gap in the probes, starts anew.
+ */
+function recordSilence(coordinator, workerPid, now) {
+  const gap = now - coordinator.silentSeenAt;
+  if (workerPid === null || workerPid !== coordinator.silentPid || gap < 0 || gap > SILENCE_GAP_MS) {
+    coordinator.silentSince = now;
+  }
+  coordinator.silentPid = workerPid;
+  coordinator.silentSeenAt = now;
+  coordinator.silentMs = now - coordinator.silentSince;
+}
+
+/** Note that the worker is being replaced, so probes neither start nor restart another. */
+function recordWorkerRestart(coordinator) {
+  coordinator.workerSpawned = true;
+  coordinator.restartIssued = true;
+  recordSilence(coordinator, null, coordinator.silentSeenAt);
 }
 
 /**
@@ -44,8 +75,9 @@ function beginRecoveryProbe(state, now) {
   return true;
 }
 
-// How long a live worker may stay unreachable after a rejected start before
-// it is restarted: long enough for a cold boot (restore, channels, MCP).
+// How long the backend may stay unreachable after a rejected start before it is
+// restarted, when no worker process is alive. A live one is starting or busy
+// and may be running turns: it gets HUNG_WORKER_MS (startup-probe.js).
 const UNRESPONSIVE_AFTER_MS = 12_000;
 
 /**
@@ -53,7 +85,7 @@ const UNRESPONSIVE_AFTER_MS = 12_000;
  * installer holds the App install lock: the backend is down because it is
  * being replaced, so the App only waits for it (starting a worker from a
  * half-installed runtime would run stale code, and the installer boots it
- * out anyway).
+ * out anyway). `workerPid` is the live worker process, or null.
  */
 function finishRecoveryProbe(
   state,
@@ -63,10 +95,12 @@ function finishRecoveryProbe(
   now,
   retryIntervalMs = 3_000,
   installing = false,
+  workerPid = null,
 ) {
   state.probeInFlight = false;
   if (!state.active) return null;
   state.nextProbeAt = now + retryIntervalMs;
+  recordSilence(coordinator, reachable || installing ? null : workerPid, now);
   if (reachable) {
     coordinator.workerSpawned = false;
     coordinator.startRejected = false;
@@ -88,13 +122,15 @@ function finishRecoveryProbe(
     && !coordinator.workerSpawned
     && coordinator.startRejected
   ) {
-    // ``worker start`` exits non-zero when the PID is alive. Failed health
-    // probes over UNRESPONSIVE_AFTER_MS distinguish a genuinely unresponsive
-    // worker from a temporarily busy/startup phase.
+    // ``worker start`` exits non-zero when another worker holds the lock, so a
+    // rejected start is no sign of a hang while that process is alive.
     const probesBeforeRestart = Math.max(1, Math.ceil(UNRESPONSIVE_AFTER_MS / retryIntervalMs));
-    if (coordinator.unreachableProbes >= probesBeforeRestart && !coordinator.restartIssued) {
-      coordinator.workerSpawned = true;
-      coordinator.restartIssued = true;
+    if (
+      coordinator.unreachableProbes >= probesBeforeRestart
+      && !coordinator.restartIssued
+      && !workerMayStillAnswer({ workerAlive: workerPid !== null, unreachableMs: coordinator.silentMs })
+    ) {
+      recordWorkerRestart(coordinator);
       return "restart";
     }
     return null;
@@ -111,6 +147,7 @@ module.exports = {
   createRecoveryState,
   createRecoveryCoordinator,
   recordWorkerCommandExit,
+  recordWorkerRestart,
   startRecoveryCycle,
   beginRecoveryProbe,
   finishRecoveryProbe,

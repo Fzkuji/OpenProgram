@@ -135,8 +135,12 @@ def start_recovery_turn(store, execution, event):
         except Exception:
             # A concurrent activation/CAS must never fail the winning owner.
             latest = store.get_execution(admission.execution_id)
-            if latest is not None and latest.status is ExecutionStatus.QUEUED and latest.current_attempt_id is None:
+            if latest is None:
+                return
+            if latest.status is ExecutionStatus.QUEUED and latest.current_attempt_id is None:
                 adapter.fail_admission(admission, reason_code="restart_activation_failed")
+                restart.not_continued(store, latest)
+            elif latest.status is ExecutionStatus.FAILED and latest.reason_code == "activation_failed":
                 restart.not_continued(store, latest)
             return
         finally:

@@ -92,6 +92,8 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   platform: process.platform,
   windowId,
   refreshOwnerAuth: () => ipcRenderer.invoke("owner-auth:refresh"),
+  // The wait page's button; the main process answers no other page.
+  restartWorker: () => ipcRenderer.invoke("worker:restart"),
   relaunchForPermissions: () => ipcRenderer.invoke("system-access:relaunch"),
   nativeActionCue: (cue) => ipcRenderer.send("native:action-cue", cue),
   nativeControl: (data) => ipcRenderer.send("native:control", data),

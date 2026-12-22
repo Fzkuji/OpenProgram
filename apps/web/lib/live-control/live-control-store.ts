@@ -116,7 +116,7 @@ export interface LiveControlStoreState {
   resume: () => Promise<void>;
   sendUtterance: (rawText: string) => Promise<boolean>;
   toggleMic: () => Promise<void>;
-  confirm: (confirmId: string, approved: boolean) => Promise<void>;
+  answerConfirm: (confirmId: string, approved: boolean) => Promise<void>;
   approveForegroundClick: () => Promise<void>;
   dismissNeedsDrive: () => Promise<void>;
   openSystemSettings: (capability: string) => Promise<void>;
@@ -798,7 +798,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     }
   },
 
-  async confirm(confirmId: string, approved: boolean) {
+  async answerConfirm(confirmId: string, approved: boolean) {
     const id = activeSessionId ?? get().snapshot?.id;
     if (!id) return;
     set({ confirmNotice: null, errorMsg: "" });

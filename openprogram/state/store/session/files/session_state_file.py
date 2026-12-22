@@ -53,7 +53,6 @@ class _Folded:
     def reset(self) -> None:
         self.offsets: dict[str, int] = {}
         self.inodes: dict[str, int] = {}
-        self.damaged: set[str] = set()
         self.files: dict[str, str] = {}
         #: ``[ts, rows]`` of every ``turn.rows`` line; None once they were
         #: let go (``release_idle_run_rows``), and a reader of them starts over.
@@ -115,8 +114,6 @@ def _start(directory: Path, state: _Folded) -> None:
     for key, position in positions.items():
         state.offsets[key] = position.offset
         state.inodes[key] = position.inode
-        if position.damaged:
-            state.damaged.add(key)
     state.files = dict(content.get("files") or {})
     state.run_rows = list(content.get("run_rows") or [])
     state.covered = sum(state.offsets.values())
@@ -132,11 +129,9 @@ def _new_records(key: str, state: _Folded) -> list[dict] | None:
     if key in state.inodes and (state.inodes[key] != info.st_ino or info.st_size < start):
         return None
     state.inodes[key] = info.st_ino
-    if key in state.damaged or info.st_size == start:
+    if info.st_size == start:
         return []
-    records, state.offsets[key], damaged = read_appended(Path(key), start, containing=_MARKERS)
-    if damaged:
-        state.damaged.add(key)
+    records, state.offsets[key], _skipped = read_appended(Path(key), start, containing=_MARKERS)
     return [record for record in records if record.get("type") in ("file.put", RUN_ROWS_RECORD)]
 
 
@@ -161,8 +156,7 @@ def _caught_up(directory: Path) -> _Folded:
         _apply(state, records)
         total_bytes = sum(state.offsets.values())
         if state.run_rows is not None and total_bytes - state.covered >= CHECKPOINT_AFTER_BYTES:
-            write_records_checkpoint(directory, state.offsets, state.inodes, state.damaged,
-                                     state.files, state.run_rows)
+            write_records_checkpoint(directory, state.offsets, state.inodes, state.files, state.run_rows)
             state.covered = total_bytes
         return state
 

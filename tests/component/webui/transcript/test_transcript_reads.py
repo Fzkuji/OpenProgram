@@ -204,3 +204,35 @@ def test_goal_verifier_turns_read_their_mark_without_scanning_executions(tmp_pat
         _turns(chat, 2)
         _loaded(chat)
     assert seen == [], "a chat with no verifier turn pays for none"
+
+
+def test_adjacent_history_has_a_smaller_budget_and_whole_turn_cursors(tmp_path: Path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.session import load
+
+    monkeypatch.setattr(load, "_SLOW_LOAD_MS", 60_000)
+    with live_chat(tmp_path) as chat:
+        _turns(chat, 7)
+        for n in range(7):
+            chat.sessions.update_node(chat.session_id, f"u{n}_reply", output="a" * (70 * 1024))
+        _loaded(chat)
+        older = _page(chat, history_before="u6")
+        assert [turn["id"] for turn in older["turns"]] == ["u5"]
+        following = _page(chat, history_before=older["window"]["before"])
+        assert [turn["id"] for turn in following["turns"]] == [f"u{n}" for n in range(5)]
+        newer = _page(chat, history_after="u1")
+        assert [turn["id"] for turn in newer["turns"]] == ["u2"]
+        chat.sessions.update_node(chat.session_id, "u5_reply", output="x" * (180 * 1024))
+        assert len(_row(_page(chat, history_before="u6"), "u5_reply")["content"]) == 180 * 1024
+
+def test_slow_history_read_does_not_expand_next_page(tmp_path: Path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.session import load
+
+    monkeypatch.setattr(load, "_SLOW_LOAD_MS", 0)
+    with live_chat(tmp_path) as chat:
+        _turns(chat, 7)
+        for n in range(7):
+            chat.sessions.update_node(chat.session_id, f"u{n}_reply", output="a" * (70 * 1024))
+        _loaded(chat)
+        older = _page(chat, history_before="u6")
+        following = _page(chat, history_before=older["window"]["before"])
+        assert [turn["id"] for turn in following["turns"]] == ["u4"]

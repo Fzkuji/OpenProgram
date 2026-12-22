@@ -7,6 +7,7 @@ import { MoreHorizontal } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { activateOnKey } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ActivePill } from "@/components/ui/active-pill";
 import { BulkConvMenu, ConvMenu } from "./conv-menu";
 import { useSidebarMenu } from "../use-sidebar-menu";
 import { keyFocus, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
@@ -111,14 +112,14 @@ function ConvItem({
   // carried onto another project, other rows ease aside to make room,
   // and all of them ease back if the drag is dropped.
   const base =
-    "ui-list-item group relative isolate shrink-0 overflow-hidden select-none" +
+    "ui-list-item group relative shrink-0 select-none" +
     " leading-[20px] whitespace-nowrap " + styles.reflow +
     (dragProps?.["data-dragging"] ? " " + styles.chatDragging : "");
-  // Selected row: a background highlight marks it; the text steps down
-  // from pure white to the warm off-white (--text-primary) so it isn't
-  // glaringly bright.
+  // Selected row: rendered via shared Framer Motion <ActivePill> so switching
+  // sessions glides smoothly behind row text/icons. `.hasPill` hands off the
+  // row's :hover tint cleanly as the spring arrives without flashing dark.
   const colorCls = selected ? "bg-bg-selected text-text-primary"
-    : active ? styles.lit + " text-text-primary"
+    : active ? styles.hasPill + " text-text-primary"
     : menuOpen ? "bg-bg-hover text-text-primary" : "text-text-primary";
   // 右缘渐隐的三个状态（静止约 8px / 悬停 70%→92% / 滚动中）都在
   // styles/base/list-row.css 的 .title-fade 里，过渡也在那儿——渐变值本身不可插值，
@@ -304,13 +305,14 @@ function ConvItem({
         /* 不给 title：悬停时标题自己滚动（measureMarquee 起的 marquee），
            原生 tooltip 会浮在相邻行上盖住列表，两者只留滚动这一种。 */
       >
-        {/* One highlight for the list: it goes from the chat left to the one opened (moves.tsx).
-            The open row has no hover tint of its own (.lit), so there is never a second one. */}
         {active && !selected ? (
-          <i aria-hidden="true" data-flip="current" data-flip-size="" data-flip-carry=""
-            className="pointer-events-none absolute -inset-px -z-1 rounded-(--ui-list-radius) bg-bg-hover" />
+          <ActivePill
+            layoutId="sidebar-session-active"
+            className={running ? "bg-transparent" : "bg-bg-selected"}
+          >
+            {running ? <RunningGlow /> : null}
+          </ActivePill>
         ) : null}
-        {running && active && <RunningGlow />}
         {/* Leading status marker (Claude-Code-style). Priority:
             needs_input → live running task → unread (red when the turn
             failed) → idle. Pinned or not, a chat has the same mark: the

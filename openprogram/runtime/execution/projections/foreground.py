@@ -210,3 +210,34 @@ def settle_session_status(db, store, session_id: str) -> bool:
     except Exception:
         _log.warning("failed to broadcast settled status for %s", session_id, exc_info=True)
     return True
+
+
+def mark_failed_session(db, store, session_id: str, reply_id: str, *, closed_now: bool) -> bool:
+    """Mark a conversation ``failed`` and unread for a turn that ended with the
+    error reply ``reply_id`` and is not there to do it
+    (``turn_writer.mark_session_finished`` is a live turn's).
+
+    ``closed_now`` says the reply became that error just now. Otherwise the
+    turn may have marked the conversation itself, or been cut off before it
+    could: the mark is missing when the conversation still shows ``running``
+    with no turn left, or when that reply is where it stands. True when it
+    was written.
+    """
+    from openprogram.runtime import interface_link
+
+    session = db.get_session(session_id)
+    if session is None:
+        return False
+    status = session.get("status")
+    if not closed_now and (
+            status == "failed" or another_turn_runs(store, session_id)
+            or (status != "running" and session.get("head_id") != reply_id)):
+        return False
+    unread = not interface_link.session_on_screen(session_id)
+    db.update_session(session_id, status="failed", unread=unread)
+    try:
+        interface_link.broadcast({"type": "session_updated",
+                                  "data": {"id": session_id, "status": "failed", "unread": unread}})
+    except Exception:
+        _log.warning("failed to broadcast failed status for %s", session_id, exc_info=True)
+    return True

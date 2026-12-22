@@ -35,7 +35,7 @@ export function brandPlate(id: string | undefined): "light" | "dark" {
  *  the plate's padding, still on hover. Unknown and custom providers keep
  *  an initial. With `plate="brand"` the plate is the brand's own (white or
  *  black, the same on every theme) and a mono mark is inked to match. */
-export function ProviderIcon({ id, size = 24, plate }: { id: string; size?: number; plate?: "brand" }) {
+export function ProviderIcon({ id, size = 24, plate, lazy = false }: { id: string; size?: number; plate?: "brand"; lazy?: boolean }) {
   const icon = providerLogo(id);
   const dimensions = { width: size, height: size };
   const brand = plate === "brand" ? brandPlate(id) : undefined;
@@ -45,7 +45,7 @@ export function ProviderIcon({ id, size = 24, plate }: { id: string; size?: numb
       <span className={styles.providerIcon} style={dimensions} data-plate={brand} aria-hidden="true">
         {/* A brand plate is the same on every theme, so its logo is too. */}
         <BrandMark logo={brand ? { url: icon.url, mono: icon.mono } : icon}
-          size={size - 2 * (brand ? BRAND_PLATE_PADDING : PLATE_PADDING)} color={ink} lazy />
+          size={size - 2 * (brand ? BRAND_PLATE_PADDING : PLATE_PADDING)} color={ink} lazy={lazy} />
       </span>
     );
   }

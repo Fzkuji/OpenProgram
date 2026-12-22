@@ -498,7 +498,7 @@
   left: 50%;
   top: calc(100% - 2px);
   transform: translateX(-50%);
-  z-index: 1000;
+  z-index: var(--z-popover);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -561,8 +561,10 @@
    MENU_PANEL / itemCls); only placement and the button reset live here. */
 .tabMenu {
   position: fixed;
-  z-index: 1000;
-  width: 200px;
+  z-index: var(--z-popover);
+  min-width: 220px;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
   box-sizing: border-box;
   -webkit-app-region: no-drag;
 }
@@ -588,24 +590,22 @@
    浮在中心区右半边，沿用 tabMenu 的浮层语言（同边框/圆角/阴影）。 */
 .splitPicker {
   position: absolute;
-  z-index: 60;
+  z-index: var(--z-popover);
   top: 12px;
   right: 12px;
-  bottom: 12px;
   width: min(360px, calc(50% - 18px));
+  max-height: min(420px, calc(100% - 24px));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 8px;
+  /* Concentric with 6px padding + 6px (--radius-sm) option radius = 12px (--radius-xl). */
+  padding: 6px;
   overflow-y: auto;
   -webkit-app-region: no-drag;
-  /* Glass popover recipe (app/styles/themes/fallback.css --glass-*). */
-  background: var(--glass-surface);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
-  border: 0.5px solid var(--glass-ring);
-  border-radius: var(--glass-radius);
-  box-shadow: var(--glass-shadow);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--popover-shadow), 0 0 0 1px var(--popover-ring);
 }
 .splitPickerHeader {
   display: flex;
@@ -866,7 +866,7 @@
   color: var(--text-secondary);
   background: transparent;
   border: none;
-  border-radius: 50%; /* 圆形（Chrome 的 ＋ 是正圆） */
+  border-radius: var(--radius-md);
   cursor: pointer;
   flex-shrink: 0; /* tab 压缩时 ＋ 不缩、永远可见 */
 }
@@ -889,7 +889,7 @@
   color: var(--text-secondary);
   background: transparent;
   border: none;
-  border-radius: 50%;
+  border-radius: var(--radius-md);
   cursor: pointer;
 }
 .tabListBtn:hover,
@@ -922,7 +922,7 @@
 }
 .tabListPopover {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--z-popover);
   width: 300px;
   max-width: calc(100vw - 16px);
   max-height: min(440px, calc(100vh - 56px));
@@ -976,7 +976,7 @@
   color: var(--text-secondary);
   background: transparent;
   border: none;
-  border-radius: 50%;
+  border-radius: var(--radius-md);
   cursor: pointer;
 }
 .overviewBtn:hover,
@@ -1000,7 +1000,7 @@
   color: var(--text-secondary);
   background: transparent;
   border: none;
-  border-radius: 50%;
+  border-radius: var(--radius-md);
   cursor: pointer;
   flex-shrink: 0; /* tab 压缩时菜单钮不缩、永远可见 */
 }
@@ -1020,7 +1020,7 @@
 }
 
 .resourceDropError {
-  position: absolute; right: 48px; top: 4px; z-index: 1001;
+  position: absolute; right: 48px; top: 4px; z-index: var(--z-popover);
   max-width: calc(100% - 96px); padding: 4px 12px;
   background: var(--bg-secondary); color: var(--text-primary);
   border: 1px solid var(--border); border-radius: var(--radius-md); font-size: var(--fs-sm);

@@ -91,10 +91,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">页</th><td>完整的轮次：一条提示和它拥有的全部内容，包括调用后代。第一页 6 轮、目标 128 KiB；之后每页 25 轮、512 KiB（<code translate="no">transcript/reader.py</code>）。单个更大的轮次单独发送。</td></tr>
+<tr><th scope="row">页</th><td>完整的轮次：一条提示和它拥有的全部内容，包括调用后代。第一页 6 轮、目标 128 KiB；之后每页 25 轮，首次翻页或慢请求后的相邻页目标为 128 KiB，其他分页为 512 KiB（<code translate="no">transcript/reader.py</code>）。单个更大的轮次单独发送。</td></tr>
 <tr><th scope="row">游标</th><td>捕获的分支头加稳定的游标，分支上任何消息 id 都能找到它所在的轮次。游标不可用时返回明确的可重试错误，不进入重连循环。</td></tr>
 <tr><th scope="row">副作用</th><td>无：分页不修改历史或模型上下文，也不改变焦点、实时头、执行状态或提问重放</td></tr>
-<tr><th scope="row">分片</th><td>超过帧预算的历史和图响应按序分片、等待发送，分发前重组，并与之后的实时通知保持顺序。每连接：64 Mi UTF-16 码元、8 个未完成传输、1,024 个逻辑响应（<code translate="no">history-fragments.ts</code>）。缓冲随连接释放。</td></tr>
+<tr><th scope="row">分片</th><td>超过帧预算的历史和图响应按序分片、等待发送，由每个 socket 唯一的解码器重组。最后一片到达后，响应立即交给等待它的请求，排在它之后的实时通知在它之后应用。每连接：64 Mi UTF-16 码元、8 个未完成传输、1,024 个逻辑响应（<code translate="no">history-fragments.ts</code>）。缓冲随连接释放。</td></tr>
 <tr><th scope="row">线上大小</th><td>从 <code translate="no">extra</code> 去掉重复的提升字段。工具预览保留已授权的完整输出展开。</td></tr>
 <tr><th scope="row">客户端</th><td>按标识在前面插入旧行，不替换较新内容。请求捕获加载代次，重新加载、切换分支或更换 socket 后被忽略。滚动位置保持锚定。</td></tr>
 <tr><th scope="row">重连</th><td>加载最新一页；继续现有执行恢复</td></tr>
@@ -163,6 +163,8 @@
 <dt>断开</dt><dd>取消发送者、释放队列、注销焦点；其他线程不持有 WebSocket Future</dd>
 <dt>聊天 ack</dt><dd>在用户消息持久存储之后；其他 ack 可按 <code translate="no">request_id</code> 幂等查询或重放</dd>
 <dt>客户端关闭</dt><dd>从 close 或超时推导传输状态，不依赖服务器帧</dd>
+<dt>无响应的连接</dt><dd>页面回到前台或网络恢复时，已打开的 socket 必须应答一次 ping：手机或远程地址限 2 秒；回环地址限 25 秒，因为对端失效时操作系统会报告连接关闭，没有应答只说明 Worker 正忙。未应答的 socket 会被替换。</dd>
+<dt>已关闭 socket 上的请求</dt><dd>随即结束，包括分片只到了一部分的响应</dd>
 <dt>指标</dt><dd><code translate="no">queue_frames</code>、<code translate="no">queue_bytes</code>、<code translate="no">oldest_age</code>、<code translate="no">coalesced</code>、<code translate="no">send_failures</code>、<code translate="no">disconnect_reason</code>、<code translate="no">recovery_mode</code>；不含帧内容</dd>
 <dt>目标重连</dt><dd>带抖动的退避；页面可见或显式重试可提前；先恢复协议状态再恢复会话投影</dd>
 </dl>

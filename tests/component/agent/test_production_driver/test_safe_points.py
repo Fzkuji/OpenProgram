@@ -1151,6 +1151,7 @@ def test_function_pause_after_dispatch_keeps_unknown_effect_for_reconciliation(
         active.execution_id,
         attempt_id=active.attempt_id,
         generation=active.generation,
+        continuable=True,
     )
     assert recovered.execution.status is ExecutionStatus.RECONCILIATION_REQUIRED
     with pytest.raises(InvalidCommand):

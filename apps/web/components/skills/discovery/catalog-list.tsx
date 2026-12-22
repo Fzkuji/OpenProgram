@@ -11,34 +11,10 @@ import { fmtCount, hasStats, relTime } from "./helpers";
 import type { Source, SortKey } from "./types";
 import { SimpleSelect } from "@/components/ui/select";
 import { SearchInput } from "@/components/ui/search-input";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ManageCatalogCard, managePageStyles as shared } from "@/components/ui/manage-page";
 import { confirmAction } from "@/components/ui/confirm-dialog";
-
-// Pill-shaped action buttons. Design philosophy: every button looks
-// the same in its idle state — a subtle ``bg-tertiary`` chip that sits
-// one shade brighter than the card surface, with muted text. The
-// button's *intent* (install / update / destroy / etc.) only emerges
-// on hover, when the appropriate accent tints the fill and recolors
-// the label. Idle UI stays calm; the user reads intent the moment
-// they reach for a control. Applies equally to the per-card pills here
-// and the source-row pills in ``index.tsx``.
-export const pillBase =
-  "inline-flex items-center justify-center h-(--ui-button-h-xs) rounded-md px-3 text-fs-xs font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none border border-transparent";
-const pillIdle =
-  "bg-bg-tertiary text-text-secondary";
-export const pillPrimary =
-  pillIdle +
-  " hover:bg-[color-mix(in_srgb,var(--accent-blue)_22%,transparent)] hover:text-accent-blue";
-export const pillNeutral =
-  pillIdle +
-  " hover:bg-[color-mix(in_srgb,var(--text-bright)_10%,var(--bg-tertiary))] hover:text-text-bright";
-export const pillWarn =
-  pillIdle +
-  " hover:bg-[color-mix(in_srgb,var(--pill-warn)_22%,transparent)] hover:text-[color:var(--pill-warn)]";
-export const pillDanger =
-  pillIdle +
-  " hover:bg-[color-mix(in_srgb,var(--pill-danger)_18%,transparent)] hover:text-[color:var(--pill-danger)]";
 
 export function CatalogList({
   entries, source, installedNames, outdatedNames, installingKey, onInstall,
@@ -100,8 +76,8 @@ export function CatalogList({
 
   return (
     <div>
-      <div className="mb-3 flex items-center gap-2">
-        {externalFilter === undefined && (
+      <div className="mb-3 flex items-center justify-between gap-2">
+        {externalFilter === undefined ? (
         <SearchInput
           className="flex-1"
           value={filter}
@@ -111,6 +87,13 @@ export function CatalogList({
             `搜索 ${entries.length} 个技能...`,
           )}
         />
+        ) : (
+          <span className="text-fs-xs text-text-secondary">
+            {text(
+              `${shown.length} skill${shown.length === 1 ? "" : "s"}`,
+              `${shown.length} 个技能`,
+            )}
+          </span>
         )}
         <SimpleSelect
           className="shrink-0"
@@ -118,7 +101,10 @@ export function CatalogList({
           value={sort}
           onValueChange={setSort}
           options={[
-            { value: "default" as SortKey, label: `${text("Sort", "排序")}：${hasMeta ? text("Trending", "热门") : text("Default", "默认")}` },
+            {
+              value: "default" as SortKey,
+              label: hasMeta ? text("Sort: Trending", "排序：热门") : text("Sort: Default", "排序：默认"),
+            },
             { value: "name" as SortKey, label: text("Name", "名称") },
             ...(hasMeta ? [
               { value: "downloads" as SortKey, label: text("Most downloaded", "下载最多") },
@@ -143,8 +129,8 @@ export function CatalogList({
               subtitle={e.display_name && e.display_name !== e.name ? e.name : e.version ? `v${e.version}` : undefined}
               description={e.description}
               status={<>
-                {installed && !outdated && <span className={`${shared.badge} ${shared.badgeGreen}`}>{text("installed", "已安装")}</span>}
-                {outdated && <span className={`${shared.badge} ${shared.badgeYellow}`}>{text("update", "可更新")}</span>}
+                {installed && !outdated && <Badge variant="success">{text("installed", "已安装")}</Badge>}
+                {outdated && <Badge variant="warning">{text("update", "可更新")}</Badge>}
               </>}
               meta={showStats ? <>
                 {(e.stars || 0) > 0 && <span data-tip={text("stars", "星标")}>★ {fmtCount(e.stars)}</span>}

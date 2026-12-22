@@ -66,6 +66,8 @@ class DispatchOperations:
                         execution_id,
                         attempt_id=current.current_attempt_id,
                         generation=current.owner_lease.get("generation"),
+                        # A Job resuming from its checkpoint stays paused there.
+                        continuable=True,
                     )
                 except Exception:
                     shared._log.exception(
@@ -406,6 +408,7 @@ class DispatchOperations:
                     entry["attempt_generation"] = canonical_attempt.generation
                     entry["execution_version"] = canonical_running.status_version
                     entry["driver"] = canonical_binding.driver
+                    entry.pop("budget_retry", None)
                     entry["budget_cancelled"] = False
                 self._consume_pending_canonical_cancel(
                     claim.job_id,

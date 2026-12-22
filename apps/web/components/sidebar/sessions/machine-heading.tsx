@@ -62,7 +62,7 @@ export function MachineSectionHeader({ machineId, count, collapsed, onToggle }: 
   return (
     <GroupHeading
       machineId={machineId}
-      icon={<MachineIcon machine={local ? null : machine} size={18} quiet />}
+      icon={<MachineIcon machine={local ? null : machine} size={20} quiet />}
       iconFlip={`system:${machineId}`}
       name={local ? text("This computer", "这台电脑") : nameOf(machine, machineId)}
       count={count}

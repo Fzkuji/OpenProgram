@@ -60,8 +60,8 @@ class RecoveryOperations:
         *,
         attempt_id: str | None = None,
         generation: int | None = None,
+        continuable: bool,
         only_if_abandoned: bool = False,
-        continuable: bool = True,
         never_bound: bool = False,
     ) -> RecoveryCompletion:
         """Durably finalize work whose physical owner is known to be gone.
@@ -72,10 +72,11 @@ class RecoveryOperations:
         Startup recovery omits the identity because it is the authority that
         discovers abandoned owners.
 
-        A turn lost to a restart may be left paused for the next Worker to
-        continue. ``continuable=False`` is for an owner that is gone while the
-        Worker goes on (a scheduled run's process that was killed): such a
-        turn ends instead, and nothing is recorded for a restart to pick up.
+        ``continuable`` has no default, because only the caller knows it. True
+        for a turn lost to a restart: it may be left paused for the next
+        Worker to continue. False for an owner that is gone while the Worker
+        goes on (a scheduled run's process that was killed): such a turn ends
+        instead, and nothing is recorded for a restart to pick up.
 
         ``never_bound`` is for an owner a cancel reached before any driver was
         bound to run its turn: the attempt ends ``cancelled_during_activation``,
@@ -395,7 +396,8 @@ class RecoveryOperations:
             if ending is None:
                 return None
             version = current.status_version + 1
-            connection.update("executions", {**ending, "status_version": version}, execution_id=execution_id)
+            connection.update("executions", {**ending, "status_version": version, "ending_owed": version},
+                              execution_id=execution_id)
             for row in connection.rows(
                 "commands", execution_id=execution_id,
                 status=[CommandStatus.ACCEPTED.value, CommandStatus.APPLYING.value],
@@ -431,7 +433,8 @@ class RecoveryOperations:
             ):
                 try:
                     recovery = (self._take_recorded_ending(execution.execution_id)
-                                or self.recover_owner_loss(execution.execution_id, only_if_abandoned=True))
+                                or self.recover_owner_loss(execution.execution_id, only_if_abandoned=True,
+                                                           continuable=True))
                 except Exception:  # noqa: BLE001 - one run must not keep the Worker from starting
                     _log.exception("could not recover execution %s", execution.execution_id)
                     continue
@@ -482,6 +485,7 @@ class RecoveryOperations:
         Their process is not a child of this one, so nothing else says when it
         ends, and this process would show them running until its own next start.
         """
+        from ..event_effects import settle_owed_endings
         from ..process_owner import process_owner_may_be_alive
 
         while executions:
@@ -491,5 +495,7 @@ class RecoveryOperations:
             for session_id in {item.session_id for item in ended}:
                 try:
                     self.executions.tables.take_up_other_process_turns(session_id)
+                    # That process may have been cut off after recording the ending.
+                    settle_owed_endings(self.executions, session_id=session_id)
                 except Exception:  # noqa: BLE001 - the next start reads the log anyway
                     _log.warning("finished turns in %s not read back", session_id, exc_info=True)

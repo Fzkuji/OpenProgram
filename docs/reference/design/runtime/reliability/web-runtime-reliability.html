@@ -91,10 +91,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Page</th><td>Whole turns: a prompt and everything it owns, caller descendants included. First page 6 turns and 128 KiB target; later pages 25 turns and 512 KiB (<code translate="no">transcript/reader.py</code>). One larger turn is sent alone.</td></tr>
+<tr><th scope="row">Page</th><td>Whole turns: a prompt and everything it owns, caller descendants included. First page 6 turns and 128 KiB target; later pages 25 turns with 128 KiB for initial or slow adjacent reads and 512 KiB otherwise (<code translate="no">transcript/reader.py</code>). One larger turn is sent alone.</td></tr>
 <tr><th scope="row">Cursor</th><td>Captured branch head plus a stable cursor; any message id on the branch finds its turn. An unavailable cursor gives an explicit retryable error, not a reconnect loop.</td></tr>
 <tr><th scope="row">Side effects</th><td>None: paging never edits history or model context, or changes focus, live head, execution state or question replay</td></tr>
-<tr><th scope="row">Fragments</th><td>History and graph responses over the frame budget go as ordered, awaited fragments, reassembled before dispatch and ordered with later live notifications. Per connection: 64 Mi UTF-16 code units, 8 incomplete transfers, 1,024 logical responses (<code translate="no">history-fragments.ts</code>). Buffers die with the connection.</td></tr>
+<tr><th scope="row">Fragments</th><td>History and graph responses over the frame budget go as ordered, awaited fragments, reassembled by one decoder per socket. The reply reaches the request waiting for it as soon as its last fragment is in, and live notifications behind it are applied after it. Per connection: 64 Mi UTF-16 code units, 8 incomplete transfers, 1,024 logical responses (<code translate="no">history-fragments.ts</code>). Buffers die with the connection.</td></tr>
 <tr><th scope="row">Wire size</th><td>Duplicate promoted fields are dropped from <code translate="no">extra</code>. Tool previews keep authorized full-output expansion.</td></tr>
 <tr><th scope="row">Client</th><td>Prepends older rows by identity without replacing newer content. Requests capture the load generation and are ignored after a reload, branch switch or socket replacement. Scroll stays anchored.</td></tr>
 <tr><th scope="row">Reconnect</th><td>Loads a fresh recent page; existing execution recovery continues</td></tr>
@@ -163,6 +163,8 @@
 <dt>Disconnect</dt><dd>Cancel the sender, free the queue, unregister focus; no other thread holds WebSocket Futures</dd>
 <dt>Chat ack</dt><dd>Follows durable user-message storage; other acks are queryable or replayable by <code translate="no">request_id</code></dd>
 <dt>Client close</dt><dd>Derives transport state from close or timeout, not from a server frame</dd>
+<dt>Silent connection</dt><dd>When the page returns to the front or the network comes back, an open socket must answer a ping: within 2 seconds on a phone or a remote address, within 25 seconds on a loopback address, where the operating system reports a dead peer as a close and silence means a busy Worker. An unanswered socket is replaced.</dd>
+<dt>Requests on a closed socket</dt><dd>End at once, a reply cut off between fragments included</dd>
 <dt>Metrics</dt><dd><code translate="no">queue_frames</code>, <code translate="no">queue_bytes</code>, <code translate="no">oldest_age</code>, <code translate="no">coalesced</code>, <code translate="no">send_failures</code>, <code translate="no">disconnect_reason</code>, <code translate="no">recovery_mode</code>; no frame bodies</dd>
 <dt>Target reconnect</dt><dd>Backoff with jitter; page visibility or explicit retry may go earlier; protocol state restored before session projection</dd>
 </dl>

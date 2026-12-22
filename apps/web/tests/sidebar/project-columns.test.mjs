@@ -39,6 +39,15 @@ test('the whole list keeps its columns over a restart, a filtered one does not',
   assert.deepEqual(new ProjectColumns('no').arrange('/2', 2, cards({ a: 1 })), [['a'], []]);
 });
 
+test('recordGrid walks visual columns in row-aligned squares mode', () => {
+  const columns = new ProjectColumns();
+  columns.recordGrid('/2?d=sq', 2, ['a', 'b', 'c', 'd', 'e']);
+  assert.equal(columns.beside('a', 1), 'c');
+  assert.equal(columns.beside('c', 1), 'e');
+  assert.equal(columns.beside('b', 1), 'd');
+  assert.equal(columns.beside('d', -1), 'b');
+});
+
 test('two projects that are active by turns do not change places', () => {
   const placed = steadyRecency();
   assert.equal(placed('a', 1000), 1000);

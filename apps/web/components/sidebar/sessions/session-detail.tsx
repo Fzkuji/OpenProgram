@@ -12,6 +12,7 @@ import { runningConversations, subscribeRunningConversations } from "@/lib/chat/
 import { MINUTES, useNow } from "@/lib/clock/use-now";
 import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
 import { formatRelativeTime } from "@/lib/format-utils/format";
+import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
 import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/models/harnesses";
@@ -222,49 +223,62 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   const word = state ? words[state] : "";
   const status = [word, time, took].filter(Boolean).join(" · ");
   const now_ = steps?.current || doing;
+  const titleText = decodeHtmlEntities(labelFor(conv, t("sidebar.untitled")));
+  const questionText = data?.question ? stripPreviewMarkdown(data.question) : "";
+  const promptText = data?.prompt ? stripPreviewMarkdown(data.prompt) : "";
+  const replyText = data?.reply ? decodeHtmlEntities(data.reply) : "";
   // Beside the title in a narrow sidebar it is the time alone: the mark has said the state.
   const room = folded && time ? "hidden @min-[340px]:inline" : undefined;
   const when = <span className={styles.detailTime} data-flip="detail:time" data-tip={room && status}>
     {word ? <span className={room}>{word}{time ? " · " : ""}</span> : null}{time}{took ? <span className={room}>{` · ${took}`}</span> : null}
   </span>;
+  const detailLineClass = "flex h-[18px] min-w-0 items-center gap-[6px]";
+  const detailIconClass = "mr-[6px] ml-[-28px] flex w-[16px] flex-none justify-center";
   return (
     <>
       <div className={styles.detailHead}>
         <span className="flex size-[16px] shrink-0 items-center justify-center">
-          {state ? <StateDot state={state} size={8} /> : <i aria-hidden="true" className="size-[6px] rounded-full bg-text-muted opacity-50" />}
+          {state ? <StateDot state={state} diameter={8} /> : <i aria-hidden="true" className="size-[6px] rounded-full bg-text-muted opacity-50" />}
         </span>
-        <span className="truncate font-medium text-text-primary" data-tip={labelFor(conv, t("sidebar.untitled"))}>{labelFor(conv, t("sidebar.untitled"))}</span>
+        <span
+          className="truncate font-medium text-text-primary"
+          onPointerEnter={(event) => {
+            const el = event.currentTarget;
+            if (el.scrollWidth > el.clientWidth) el.dataset.tip = titleText;
+            else delete el.dataset.tip;
+          }}
+        >{titleText}</span>
         {folded ? when : null}
       </div>
       {low ? null : <div className={styles.detailBody} inert={folded}>
         <div className={styles.detailStatus} data-flip="detail:status">
-          <div className={styles.detailLine} data-detail-state={state ?? "idle"}>
+          <div className={detailLineClass} data-detail-state={state ?? "idle"}>
             {/* Away in the first line, it leaves its room: what stands after it stays. */}
             {folded ? <span aria-hidden="true" className={`${styles.detailTime} invisible`}>{status}</span> : when}
             {now_ ? <span className="truncate" data-detail-doing="">{now_}</span> : null}
-            {steps ? <span className="ml-auto shrink-0 tabular-nums">{steps.done}/{steps.total}</span> : null}
+            {steps ? <span className="ml-auto shrink-0">{steps.done}/{steps.total}</span> : null}
           </div>
           <div className={styles.detailBar} data-steps={steps ? "" : undefined}>
             {steps ? <i style={{ transform: `scaleX(${steps.total ? steps.done / steps.total : 0})` }} /> : null}
           </div>
         </div>
         <div className={styles.detailWords} data-flip="detail:words">
-          {state === "needs_input" && data?.question
-            ? <p className={styles.detailQuestion}>{data.question}</p>
+          {state === "needs_input" && questionText
+            ? <p className={styles.detailQuestion}>{questionText}</p>
             : <>
-                {data?.prompt ? <p className="shrink-0 truncate text-text-muted"><Who>{text("You", "你")}</Who>{data.prompt}</p> : null}
+                {promptText ? <p className="shrink-0 truncate text-text-muted"><Who>{text("You", "你")}</Who>{promptText}</p> : null}
                 {/* An answer is read from its end: what came of it, and where one being written is now. */}
-                {data?.reply ? <p className={styles.detailReply}><span>{data.reply}</span></p> : null}
+                {replyText ? <p className={styles.detailReply}><span>{replyText}</span></p> : null}
               </>}
         </div>
-        <div className={styles.detailAbout} data-flip="detail:about">
-          <div className={styles.detailLine}>
-            <span className={styles.detailIcon}><MachineIcon machine={local ? null : machine} size={14} quiet /></span>
+        <div className={`${styles.detailAbout} mt-[6px]`} data-flip="detail:about">
+          <div className={detailLineClass}>
+            <span className={detailIconClass}><MachineIcon machine={local ? null : machine} size={14} quiet /></span>
             <span className="truncate">{place}</span>
-            {turns ? <span className="ml-auto shrink-0 tabular-nums">{turns}</span> : null}
+            {turns ? <span className="ml-auto shrink-0">{turns}</span> : null}
           </div>
-          <div className={styles.detailLine}>
-            <span className={styles.detailIcon}>{conv.harness ? <AgentMark harness={conv.harness} size={14} /> : null}</span>
+          <div className={detailLineClass}>
+            <span className={detailIconClass}>{conv.harness ? <AgentMark harness={conv.harness} size={14} /> : null}</span>
             <span className="truncate">{about}</span>
           </div>
         </div>

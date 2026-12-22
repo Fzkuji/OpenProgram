@@ -550,7 +550,7 @@ class TranscriptPublisher:
         anchor = row["predecessor"]
         return {
             "kind": "row_upsert", "turnId": view.turns[view.positions[anchor]].id, "afterRowId": anchor,
-            "row": project_rows([row], session_id=view.session_id)[0],
+            "row": project_rows([row], session_id=view.session_id)[-1],
         }
 
     def _owner_row(self, row: dict) -> str:

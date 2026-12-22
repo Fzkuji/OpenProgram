@@ -198,4 +198,60 @@ describe("TabListMenu", () => {
       await view.unmount();
     }
   });
+
+  test("live overflow count syncs into aria-label before opening and popover starts with no highlighted row (CHAT-12)", async () => {
+    delete window.openprogramDesktop;
+    let overflow = new Set(["tab:f:config", "tab:b:machines"]);
+    const listeners = new Set();
+
+    const view = await render(
+      h(TabListMenu, {
+        entries: sampleEntries,
+        tabs: sampleTabs,
+        activeId: "s:harness",
+        getOverflowEntryIds: () => overflow,
+        subscribeOverflow: (fn) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        onActivate: () => {},
+        onCloseTab: () => {},
+        onCloseTabs: () => {},
+      }),
+    );
+
+    try {
+      const toggle = view.container.querySelector("[data-tab-list-toggle]");
+      assert.ok(toggle);
+      assert.equal(toggle.getAttribute("aria-label"), "Search tabs (2 hidden)");
+      assert.equal(toggle.getAttribute("title"), "Search tabs (2 hidden)");
+
+      // Live overflow change updates aria-label while the popover is still closed.
+      overflow = new Set(["tab:f:config"]);
+      await view.act(() => {
+        for (const fn of listeners) fn();
+      });
+      assert.equal(toggle.getAttribute("aria-label"), "Search tabs (1 hidden)");
+
+      // Popover opens with highlighted = -1 (no false active highlight on row 0).
+      setRect(toggle, { left: 700, right: 728, top: 6, bottom: 34, width: 28, height: 28 });
+      await view.act(() => toggle.click());
+      const menu = view.container.querySelector('[role="menu"]');
+      assert.ok(menu);
+      const rows = [...menu.querySelectorAll('[role="menuitemradio"]')];
+      assert.equal(rows.every((r) => !r.hasAttribute("data-highlighted")), true);
+
+      // ArrowDown activates row 0.
+      await view.act(() => {
+        window.dispatchEvent(
+          Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), {
+            key: "ArrowDown",
+          }),
+        );
+      });
+      assert.equal(rows[0].getAttribute("data-highlighted"), "true");
+    } finally {
+      await view.unmount();
+    }
+  });
 });

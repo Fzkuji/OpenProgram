@@ -32,7 +32,7 @@ const {
   ownerAuthTokenFromStartUrl,
 } = require("./main/worker/worker-start-url");
 const webPort = require("./main/worker/web-port");
-const { hasLiveWorkerPid, probeLocalHealth, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
+const { SILENT_NOTICE_MS, hasServedWorkerPid, liveWorkerPid, probeLocalHealth, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
 const { createSelfUpdateReopen, registerReopenIpc } = require("./main/self-update/self-update-reopen");
 const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui");
 const { createUiVerificationGuard } = require("./main/self-update/self-update-ui-guard");
@@ -93,6 +93,7 @@ const {
   createRecoveryState,
   createRecoveryCoordinator,
   recordWorkerCommandExit,
+  recordWorkerRestart,
   startRecoveryCycle,
   beginRecoveryProbe,
   finishRecoveryProbe,
@@ -991,10 +992,14 @@ function macosAppBundlePath() {
   return bundle.endsWith(".app") ? bundle : null;
 }
 
+let managedRestarts = 0;
+
 // A sealed version's worker starts through the launcher, so its version guard
 // counts the attempt. An attempt that dies is retried by the recovery cycle
 // until the guard moves the pointer back or the recovery page takes over.
 async function spawnManagedWorker(action) {
+  if (action === "restart") managedRestarts += 1;
+  const restartsBefore = managedRestarts;
   let launch;
   try {
     launch = shellContext.resolveWorker();
@@ -1003,8 +1008,11 @@ async function spawnManagedWorker(action) {
       invalidateWorkerStartUrlCache();
     }
   } catch (error) {
-    if (action === "restart") finishWorkerRestart();
-    else invalidateWorkerStartUrlCache();
+    if (action === "restart") {
+      finishWorkerRestart();
+      // Nothing was replaced: if the old worker ends later, its exit counts.
+      managedRestarts -= 1;
+    } else invalidateWorkerStartUrlCache();
     recoveryCoordinator.workerSpawned = false;
     console.error(`[desktop] worker start failed: ${error.message}`);
     void shellContext.openRecovery("failed");
@@ -1042,6 +1050,8 @@ async function spawnManagedWorker(action) {
   });
   child.on("exit", (code) => {
     invalidateWorkerStartUrlCache();
+    // A restart ended this one: its exit says nothing about its replacement.
+    if (restartsBefore !== managedRestarts) return;
     recoveryCoordinator.workerSpawned = false;
     if (code === 0) return;
     recoveryCoordinator.startRejected = true;
@@ -1328,7 +1338,7 @@ async function resolveStartUrl() {
   if (followMovedWebPort()) return errorPageUrl();
   if (typeof shellContext !== "undefined" && shellContext?.switchingInProgress?.()) return errorPageUrl("updating");
   let workerWasReachable = false;
-  const workerAlive = hasLiveWorkerPid(stateDirForEnv());
+  const workerAlive = hasServedWorkerPid(stateDirForEnv());
   const plan = startupProbePlan({
     platform: process.platform,
     workerPidAlive: workerAlive,
@@ -1374,7 +1384,7 @@ async function resolveStartUrl() {
 // version that failed until it stays silent for the hang limit.
 let unreachableSince = null;
 let recoveryOffered = false;
-function watchManagedRecovery(reachable, installing, workerAlive = () => hasLiveWorkerPid(stateDirForEnv())) {
+function watchManagedRecovery(reachable, installing, workerPid = null) {
   if (!shellContext?.recoveryDue) return;
   if (reachable || installing) {
     unreachableSince = null;
@@ -1383,7 +1393,7 @@ function watchManagedRecovery(reachable, installing, workerAlive = () => hasLive
   }
   unreachableSince ??= Date.now();
   const unreachableMs = Date.now() - unreachableSince;
-  if (workerMayStillAnswer({ workerAlive: workerAlive(), unreachableMs })) return;
+  if (workerMayStillAnswer({ workerAlive: workerPid !== null, unreachableMs: recoveryCoordinator.silentMs })) return;
   if (!recoveryOffered && shellContext.recoveryDue(unreachableMs)) {
     recoveryOffered = true;
     void shellContext.openRecovery("failed");
@@ -1428,7 +1438,7 @@ async function runWindowRecoveryProbe(ctx) {
     // account chose is not reachable for it: its own worker starts and moves.
     const reachable = healthy && !heldByOther;
     const installing = !reachable && appInstallInProgress();
-    watchManagedRecovery(reachable, installing);
+    const workerPid = reachable ? null : liveWorkerPid(stateDirForEnv());
     const action = finishRecoveryProbe(
       state,
       recoveryCoordinator,
@@ -1437,12 +1447,18 @@ async function runWindowRecoveryProbe(ctx) {
       Date.now(),
       RECOVERY_INTERVAL_MS,
       installing,
+      workerPid,
     );
+    // Replacing a hung worker gives the new one a fresh outage: no recovery
+    // page appears while the old process stops.
+    watchManagedRecovery(reachable || (action === "restart" && workerPid !== null), installing, workerPid);
     if (action === "installing") {
       showWaitPage(ctx, "updating");
     } else if (!reachable && !ctx.win.isDestroyed() && isErrorPageUrl(ctx.win.webContents.getURL?.())) {
-      // The installer is done (or was never there): back to the plain wait.
-      showWaitPage(ctx, "waiting");
+      // The installer is done (or was never there): back to the plain wait,
+      // or to the page that offers a restart once a live worker stays silent.
+      const silent = recoveryCoordinator.silentMs >= SILENT_NOTICE_MS && workerRestartSettled() && !workerVersionRestart;
+      showWaitPage(ctx, silent ? "silent" : "waiting");
     }
     if (action === "spawn" || action === "restart") {
       spawnWorker(action === "restart" ? "restart" : "start");
@@ -1459,6 +1475,22 @@ async function runWindowRecoveryProbe(ctx) {
   } finally {
     state.probeInFlight = false;
   }
+}
+
+/** The wait page's restart button. Only that page, in an App window, may ask. */
+function restartSilentWorker(event) {
+  const { sender, senderFrame } = event;
+  const ctx = [...windows.values()].find((item) => !item.win.isDestroyed() && item.win.webContents === sender);
+  if (!ctx || !senderFrame || senderFrame !== sender.mainFrame) return false;
+  if (themeChrome.waitPagePhase(senderFrame.url) !== "silent") return false;
+  if (!workerRestartSettled() || workerVersionRestart || appInstallInProgress()) return false;
+  recordWorkerRestart(recoveryCoordinator);
+  watchManagedRecovery(true, false);
+  spawnWorker("restart");
+  for (const item of windows.values()) {
+    if (themeChrome.waitPagePhase(item.win.webContents.getURL?.()) === "silent") showWaitPage(item, "waiting");
+  }
+  return true;
 }
 
 function startWindowRecovery(ctx, showErrorPage = true) {
@@ -2431,6 +2463,7 @@ function registerWebTabIpc() {
       /* invalid url, ignore */
     }
   });
+  ipcMain.handle("worker:restart", restartSilentWorker);
   ipcMain.handle("system-access:relaunch", async (event) => {
     if (!contextForSender(event)) return false;
     try {

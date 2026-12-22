@@ -30,7 +30,7 @@ export function LiveControlDecision() {
   const needsDrive = useLiveControlStore((s) => s.needsDrive);
   const confirmNotice = useLiveControlStore((s) => s.confirmNotice);
   const errorMsg = useLiveControlStore((s) => s.errorMsg);
-  const confirm = useLiveControlStore((s) => s.confirm);
+  const answerConfirm = useLiveControlStore((s) => s.answerConfirm);
   const approveForegroundClick = useLiveControlStore((s) => s.approveForegroundClick);
   const dismissNeedsDrive = useLiveControlStore((s) => s.dismissNeedsDrive);
   const openSystemSettings = useLiveControlStore((s) => s.openSystemSettings);
@@ -81,7 +81,7 @@ export function LiveControlDecision() {
             type="button"
             variant="elevated"
             size="sm"
-            onClick={() => void confirm(pendingConfirm.id, false)}
+            onClick={() => void answerConfirm(pendingConfirm.id, false)}
           >
             {text("Cancel", "取消")}
           </Button>
@@ -89,7 +89,7 @@ export function LiveControlDecision() {
             type="button"
             variant="destructive"
             size="sm"
-            onClick={() => void confirm(pendingConfirm.id, true)}
+            onClick={() => void answerConfirm(pendingConfirm.id, true)}
           >
             {text("Allow", "允许执行")}
           </Button>

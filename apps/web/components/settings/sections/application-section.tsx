@@ -2,17 +2,19 @@
 
 /** The running OpenProgram's version and its updates, shown at the top of
  *  Settings > Versions and Updates. */
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
 import { describeUpdateProgress, formatUpdateError } from "@/lib/desktop/update-progress";
 import { type DesktopUpdateState } from "@/lib/desktop/desktop-bridge";
 import { useHasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
+import { renderInlineCode } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { SYSTEM_VERSION_URL } from "@/lib/settings/settings-urls";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { SettingsRow, SettingsSection } from "../settings-ui";
@@ -23,21 +25,10 @@ interface HostVersion {
   installType?: unknown;
 }
 
-/** Render inline backtick spans in release notes as code chips instead of raw Markdown. */
-function renderInlineCode(source: string): ReactNode {
-  return source.split(/(`[^`\n]+`)/g).map((part, index) =>
-    part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
-      <code
-        key={index}
-        className="rounded-sm bg-bg-hover px-1 py-0.5 font-mono text-fs-sm text-text-primary"
-      >
-        {part.slice(1, -1)}
-      </code>
-    ) : (
-      part
-    ),
-  );
-}
+const CLI_UPGRADE_COMMANDS = [
+  "openprogram upgrade --check",
+  "openprogram upgrade",
+] as const;
 
 export function ApplicationSection() {
   const { t, text } = useTranslation();
@@ -429,9 +420,13 @@ export function ApplicationSection() {
             <span className="text-fs-base text-text-muted">{installType}</span>
           </SettingsRow>
           <SettingsRow label={text("Check for updates", "检查更新")}>
-            <div className="grid gap-1 text-right font-mono text-fs-base text-text-muted">
-              <code>openprogram upgrade --check</code>
-              <code>openprogram upgrade</code>
+            <div className="flex flex-col items-end gap-1.5">
+              {CLI_UPGRADE_COMMANDS.map((cmd) => (
+                <div key={cmd} className="inline-flex items-center gap-1 rounded-lg bg-bg-hover py-0.5 pr-0.5 pl-2.5">
+                  <code className="font-mono text-fs-sm text-text-primary">{cmd}</code>
+                  <CopyButton value={cmd} label={text(`Copy ${cmd}`, `复制 ${cmd}`)} />
+                </div>
+              ))}
             </div>
           </SettingsRow>
         </>

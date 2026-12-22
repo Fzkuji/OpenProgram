@@ -1,9 +1,5 @@
 "use client";
 
-import { FileTypeIcon } from "@/components/files/file-type-icon";
-import { ApplicationTabGlyph } from "@/components/applications/application-glyph";
-import { WindowTabIcon } from "../window/window-tab-icon";
-
 /**
  * Strip tab presentation — the two components the strip maps over.
  *
@@ -12,11 +8,9 @@ import { WindowTabIcon } from "../window/window-tab-icon";
  * not independently selectable from the strip.
  */
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bookmark, CircleDot, CirclePlus, Download, FilePen, FileText, History, TerminalSquare, X } from "lucide-react";
+import { X } from "lucide-react";
 
 import {
-  ChromeIcon,
-  FeatherIcon,
   MessageCircleIcon,
   type AnimatedNavIconHandle,
 } from "@/components/animated-icons";
@@ -28,9 +22,8 @@ import { useTranslation } from "@/lib/i18n";
 import { localPathFromUrl } from "@/lib/files/local-file-url";
 import { labelOf } from "./tab-label";
 export { labelOf } from "./tab-label";
-import { routePageIcon } from "../pages/route-page-icon";
 import { shiftStyle } from "./tab-strip-geometry";
-import { TabFavicon } from "./tab-favicon";
+import { TabIcon } from "./tab-icon";
 import styles from "./tab-strip.module.css";
 
 interface CompoundTabItemProps {
@@ -79,37 +72,7 @@ export function CompoundMemberIcon({ tab, animate }: { tab: CenterTab; animate: 
   }, [animate]);
   return (
     <span className={styles.tabIcon} aria-hidden="true">
-      {routePageIcon(tab.navigationRoute, 13) ?? (tab.kind === "session" ? (
-        <MessageCircleIcon ref={iconRef} size={14} />
-      ) : tab.kind === "application" ? (
-        <ApplicationTabGlyph appId={tab.applicationId} size={14} />
-      ) : tab.kind === "window" ? (
-        <WindowTabIcon windowId={tab.nativeWindowId} size={14} />
-      ) : tab.kind === "file" ? (
-        <FileTypeIcon name={tab.path ?? ""} size={14} />
-      ) : tab.kind === "web" ? (
-        <TabFavicon url={tab.faviconUrl} />
-      ) : tab.kind === "builtin" ? (
-        tab.page === "files"
-          ? <FileText size={14} />
-          : tab.page === "review"
-          ? <FeatherIcon size={14} />
-          : tab.page === "history"
-          ? <History size={14} />
-          : tab.page === "downloads"
-            ? <Download size={14} />
-          : tab.page === "office"
-            ? <FilePen size={14} />
-          : tab.page === "recording"
-            ? <CircleDot size={14} />
-          : tab.page === "browser"
-            ? <ChromeIcon size={14} />
-            : tab.page === "terminal" || tab.page === "claude"
-              ? <TerminalSquare size={14} />
-              : <Bookmark size={14} />
-      ) : (
-        <CirclePlus size={14} />
-      ))}
+      <TabIcon tab={tab} size={14} sessionIcon={<MessageCircleIcon ref={iconRef} size={14} />} />
     </span>
   );
 }
@@ -393,37 +356,7 @@ function TabItemView({
         }}
       >
         <span className={styles.tabIcon} aria-hidden="true">
-          {routePageIcon(tab.navigationRoute, 13) ?? (tab.kind === "session" ? (
-            <MessageCircleIcon ref={iconRef} size={14} />
-          ) : tab.kind === "application" ? (
-        <ApplicationTabGlyph appId={tab.applicationId} size={14} />
-      ) : tab.kind === "window" ? (
-        <WindowTabIcon windowId={tab.nativeWindowId} size={14} />
-      ) : tab.kind === "file" ? (
-            <FileTypeIcon name={tab.path ?? ""} size={14} />
-          ) : tab.kind === "web" ? (
-            <TabFavicon url={tab.faviconUrl} />
-          ) : tab.kind === "builtin" ? (
-            tab.page === "files"
-              ? <FileText size={14} />
-              : tab.page === "review"
-              ? <FeatherIcon size={14} />
-              : tab.page === "history"
-              ? <History size={14} />
-              : tab.page === "downloads"
-                ? <Download size={14} />
-              : tab.page === "office"
-                ? <FilePen size={14} />
-              : tab.page === "recording"
-                ? <CircleDot size={14} />
-              : tab.page === "browser"
-                ? <ChromeIcon size={14} />
-                : tab.page === "terminal" || tab.page === "claude"
-                  ? <TerminalSquare size={14} />
-                  : <Bookmark size={14} />
-          ) : (
-            <CirclePlus size={14} />
-          ))}
+          <TabIcon tab={tab} size={14} sessionIcon={<MessageCircleIcon ref={iconRef} size={14} />} />
         </span>
         <span className={styles.tabName}>{label}</span>
       </div>

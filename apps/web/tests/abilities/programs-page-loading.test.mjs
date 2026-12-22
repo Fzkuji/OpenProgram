@@ -88,7 +88,7 @@ test('warm Programs remount renders selection immediately while background check
   try {
     await act(async()=>root.render(createElement(ProgramsPage)));
     await settle();
-    const beta=rowOf(host,'applications/beta');
+    const beta=rowOf(host,'Applications/beta');
     assert.ok(beta);
     await act(async()=>beta.dispatchEvent(new window.Event('click',{bubbles:true})));
     await settle();
@@ -99,7 +99,7 @@ test('warm Programs remount renders selection immediately while background check
     root=createRoot(host);
     await act(async()=>root.render(createElement(ProgramsPage)));
     assert.match(host.querySelector('h2').textContent,/beta/);
-    assert.ok(rowOf(host,'applications/beta'));
+    assert.ok(rowOf(host,'Applications/beta'));
     assert.doesNotMatch(host.textContent,/Loading call logic|Loading Programs/);
     block=false;
     await act(async()=>{for(const resolve of waiting.splice(0))resolve();});
@@ -109,28 +109,28 @@ test('warm Programs remount renders selection immediately while background check
   } finally { block=false;for(const resolve of waiting.splice(0))resolve();await act(async()=>root.unmount());host.remove(); }
 });
 
-test('the favourite toggle reports its state, saves the meta and updates the store; Use opens the run URL', async()=>{
+test('the pin toggle reports its state, saves the meta and updates the store; Use opens the run URL', async()=>{
   const host=document.createElement('div'); document.body.append(host);
   const root=createRoot(host);
   try {
     await act(async()=>root.render(createElement(ProgramsPage)));
     await settle();
     assert.match(host.querySelector('h2').textContent,/beta/);
-    const favorite=buttonNamed(host,'Favorite');
-    assert.ok(favorite);
-    assert.equal(favorite.getAttribute('aria-pressed'),'false');
-    await act(async()=>favorite.dispatchEvent(new window.Event('click',{bubbles:true})));
+    const pin=buttonNamed(host,'Pin to sidebar');
+    assert.ok(pin);
+    assert.equal(pin.getAttribute('aria-pressed'),'false');
+    await act(async()=>pin.dispatchEvent(new window.Event('click',{bubbles:true})));
     await settle();
-    const unfavorite=buttonNamed(host,'Unfavorite');
-    assert.ok(unfavorite);
-    assert.equal(unfavorite.getAttribute('aria-pressed'),'true');
+    const unpin=buttonNamed(host,'Unpin from sidebar');
+    assert.ok(unpin);
+    assert.equal(unpin.getAttribute('aria-pressed'),'true');
     assert.deepEqual(postedMeta.at(-1).favorites,['beta_run']);
     assert.deepEqual(globalThis.functionsState.meta.favorites,['beta_run']);
     assert.deepEqual(globalThis.runtimeStateMock.programsMeta.favorites,['beta_run']);
 
-    await act(async()=>unfavorite.dispatchEvent(new window.Event('click',{bubbles:true})));
+    await act(async()=>unpin.dispatchEvent(new window.Event('click',{bubbles:true})));
     await settle();
-    assert.equal(buttonNamed(host,'Favorite').getAttribute('aria-pressed'),'false');
+    assert.equal(buttonNamed(host,'Pin to sidebar').getAttribute('aria-pressed'),'false');
     assert.deepEqual(postedMeta.at(-1).favorites,[]);
 
     await act(async()=>buttonNamed(host,'Use in chat').dispatchEvent(new window.Event('click',{bubbles:true})));
@@ -138,7 +138,7 @@ test('the favourite toggle reports its state, saves the meta and updates the sto
   } finally { await act(async()=>root.unmount()); host.remove(); }
 });
 
-test('sidebar unpins and application pins made while ProgramsPage is open are preserved when favouriting a workflow', async()=>{
+test('sidebar unpins and application pins made while ProgramsPage is open are preserved when pinning a workflow', async()=>{
   metaResponse={favorites:['alpha_run','app:browser'],folders:{},icons:{}};
   globalThis.functionsState.setMeta({favorites:[],folders:{},icons:{}});
   const host=document.createElement('div'); document.body.append(host);
@@ -146,10 +146,10 @@ test('sidebar unpins and application pins made while ProgramsPage is open are pr
   try {
     await act(async()=>root.render(createElement(ProgramsPage)));
     await settle();
-    await act(async()=>rowOf(host,'applications/alpha').dispatchEvent(new window.Event('click',{bubbles:true})));
+    await act(async()=>rowOf(host,'Applications/alpha').dispatchEvent(new window.Event('click',{bubbles:true})));
     await settle();
     assert.match(host.querySelector('h2').textContent,/alpha/);
-    assert.equal(buttonNamed(host,'Unfavorite').getAttribute('aria-pressed'),'true');
+    assert.equal(buttonNamed(host,'Unpin from sidebar').getAttribute('aria-pressed'),'true');
 
     // Simulate external unpin (alpha_run) and app pin (app:example.pdf-editor) while ProgramsPage stays open.
     await act(async()=>{
@@ -160,12 +160,12 @@ test('sidebar unpins and application pins made while ProgramsPage is open are pr
       });
     });
     await settle();
-    assert.equal(buttonNamed(host,'Favorite').getAttribute('aria-pressed'),'false');
+    assert.equal(buttonNamed(host,'Pin to sidebar').getAttribute('aria-pressed'),'false');
 
-    await act(async()=>rowOf(host,'applications/beta').dispatchEvent(new window.Event('click',{bubbles:true})));
+    await act(async()=>rowOf(host,'Applications/beta').dispatchEvent(new window.Event('click',{bubbles:true})));
     await settle();
     assert.match(host.querySelector('h2').textContent,/beta/);
-    await act(async()=>buttonNamed(host,'Favorite').dispatchEvent(new window.Event('click',{bubbles:true})));
+    await act(async()=>buttonNamed(host,'Pin to sidebar').dispatchEvent(new window.Event('click',{bubbles:true})));
     await settle();
 
     assert.deepEqual(postedMeta.at(-1).favorites,['app:browser','app:example.pdf-editor','beta_run']);

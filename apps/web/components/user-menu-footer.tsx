@@ -145,6 +145,10 @@ export function UserMenuFooter() {
         ref={triggerRef}
         type="button"
         className={`${styles.trigger} user-menu-footer-trigger`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={profile.name || text("Account menu", "账户菜单")}
+        data-rail-tip={profile.name || text("Account", "账户")}
         onClick={() => setOpen((v) => !v)}
         onMouseEnter={() => chevronIconRef.current?.startAnimation?.()}
         onMouseLeave={() => chevronIconRef.current?.stopAnimation?.()}
@@ -193,6 +197,7 @@ export function UserMenuFooter() {
           >
             <button
               type="button"
+              role="menuitem"
               className={cn(itemCls(false), styles.item)}
               onClick={goSettings}
               onMouseEnter={() => settingsIconRef.current?.startAnimation?.()}
@@ -204,6 +209,7 @@ export function UserMenuFooter() {
             {hasLiveControl ? (
               <button
                 type="button"
+                role="menuitem"
                 className={cn(itemCls(false), styles.item)}
                 onClick={() => {
                   setOpen(false);
@@ -215,6 +221,7 @@ export function UserMenuFooter() {
               </button>
             ) : null}
             <a
+              role="menuitem"
               className={cn(itemCls(false), styles.item)}
               href="/docs"
               target="_blank"
@@ -224,10 +231,11 @@ export function UserMenuFooter() {
               onMouseLeave={() => docsIconRef.current?.stopAnimation?.()}
             >
               <BookTextIcon ref={docsIconRef} size={16} />
-              Docs
+              {text("Docs", "文档")}
             </a>
             <button
               type="button"
+              role="menuitem"
               className={cn(itemCls(false), styles.item)}
               onClick={toggleFullscreen}
               onMouseEnter={() => fsIconRef.current?.startAnimation?.()}
@@ -238,6 +246,7 @@ export function UserMenuFooter() {
             </button>
             <div className={MENU_SEPARATOR} />
             <a
+              role="menuitem"
               className={cn(itemCls(false), styles.item)}
               href="https://github.com/Fzkuji/OpenProgram"
               target="_blank"

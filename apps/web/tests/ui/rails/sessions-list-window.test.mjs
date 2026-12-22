@@ -114,14 +114,16 @@ test('600 conversations render a bounded window of rows and boxes for the rest',
     await act(async () => { scroller.dispatchEvent(new window.Event('scroll')); });
     assert.deepEqual(drawn(), deep);
 
-    // Opening another chat reads no position and moves no window, so it costs
-    // the same however long the list is: only the chat left behind goes.
+    // Opening another chat reads no row's position and moves no window, so it
+    // costs the same however long the list is: only the chat left behind goes.
+    // The sliding highlight alone is measured, where it leaves and where it lands.
     const measure = window.HTMLElement.prototype.getBoundingClientRect;
-    let reads = 0;
-    window.HTMLElement.prototype.getBoundingClientRect = function () { reads += 1; return measure.call(this); };
+    const reads = [];
+    window.HTMLElement.prototype.getBoundingClientRect = function () { reads.push(this); return measure.call(this); };
     await act(async () => useSessionStore.setState({ currentSessionId: 'c310' }));
     window.HTMLElement.prototype.getBoundingClientRect = measure;
-    assert.equal(reads, 0, 'no position read');
+    assert.ok(reads.every((element) => element.hasAttribute('data-active-pill')), 'no row or box position read');
+    assert.ok(reads.length <= 2, `${reads.length} reads of the highlight, at most 2`);
     assert.deepEqual(drawn(), deep.filter((id) => id !== 'c550'));
     await act(async () => useSessionStore.setState({ currentSessionId: 'c550' }));
     assert.deepEqual(drawn(), deep);

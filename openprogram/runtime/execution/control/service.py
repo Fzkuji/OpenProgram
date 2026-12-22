@@ -113,10 +113,10 @@ class RuntimeControlService(WaitsOperations, CancellationOperations, BranchesOpe
         observer = self._terminal_observer
         if execution.status is ExecutionStatus.CANCELLED:
             try:
-                from ..event_effects import ExecutionEventEffects
-                ExecutionEventEffects(self.executions).project_cancelled_assistant(execution)
+                from ..event_effects import EndingProjection
+                EndingProjection(self.executions).project_cancelled_assistant(execution)
             except Exception:
-                # The event effect retries this; a display failure must not
+                # Settling the ending does this again; a display failure must not
                 # reject a cancellation that is already written.
                 _log.exception("cancelled chat projection deferred for %s", execution.execution_id)
         if observer is not None:

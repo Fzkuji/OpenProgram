@@ -16,12 +16,10 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-import { Badge } from "@/components/ui/badge";
+import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
-import { PlugZapIcon } from "@/components/animated-icons";
 
-import styles from "./mcp-page.module.css";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { showToast } from "@/lib/format-utils/toast";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -87,36 +85,21 @@ export interface ServerDetail extends ServerStatus {
 
 export type BusyAction = null | "enable" | "disable" | "restart" | "delete";
 
-export function stateBadge(s: ServerStatus) {
-  if (s.ready) return { label: "ready", dotCls: styles.dotReady };
-  if (s.error === "disabled")
-    return { label: "disabled", dotCls: styles.dotDisabled };
-  if (s.error) return { label: "error", dotCls: styles.dotError };
-  return { label: "starting", dotCls: styles.dotStarting };
+export function stateBadge(s: ServerStatus): { label: "ready" | "disabled" | "error" | "starting"; variant: BadgeVariant } {
+  if (s.ready) return { label: "ready", variant: "success" };
+  if (s.error === "disabled") return { label: "disabled", variant: "muted" };
+  if (s.error) return { label: "error", variant: "destructive" };
+  return { label: "starting", variant: "warning" };
 }
 
 export function DetailView({
-  server, detail, busy,
-  onRestart, onEnable, onDisable, onDelete, onEdit,
+  server, detail, onRestart,
 }: {
   server: ServerStatus;
   detail: ServerDetail | null;
-  busy: BusyAction;
   onRestart: () => void;
-  onEnable: () => void;
-  onDisable: () => void;
-  onDelete: () => void;
-  onEdit: () => void;
 }) {
-  const { t, text } = useTranslation();
-  const st = stateBadge(server);
-  const statusText = text(st.label, {
-    ready: "就绪",
-    disabled: "已禁用",
-    error: "错误",
-    starting: "启动中",
-  }[st.label] || st.label);
-  const isBusy = busy !== null;
+  const { text } = useTranslation();
   // Background-check whether the catalog has a newer version of this
   // server. Only runs when the server was actually installed from a
   // catalog — hand-added servers have no source URL so nothing to diff.
@@ -161,57 +144,15 @@ export function DetailView({
     }
   }
   return (
-    <div className="flex w-full flex-col gap-4">
-      {/* Header */}
-      <div className="flex items-center gap-3">
-        <span className="text-fs-title"><PlugZapIcon size={20} /></span>
-        <span className="text-fs-md font-semibold text-accent-blue">
-          {server.name}
-        </span>
-        <Badge
-          variant="outline"
-          className="border-border uppercase text-text-muted"
-        >
-          <span className={cn(styles.serverDot, st.dotCls, "mr-1.5")} />
-          {statusText}
-        </Badge>
-
-        <div className="ml-auto flex gap-2">
-          {server.enabled ? (
-            <Button variant="elevated" onClick={onDisable} disabled={isBusy}>
-              {busy === "disable" ? text("Disabling...", "禁用中...") : text("Disable", "禁用")}
-            </Button>
-          ) : (
-            <Button variant="elevated" onClick={onEnable} disabled={isBusy}>
-              {busy === "enable" ? text("Enabling...", "启用中...") : text("Enable", "启用")}
-            </Button>
-          )}
-          <Button variant="elevated"
-            onClick={onRestart}
-            disabled={isBusy || !server.enabled}
-          >
-            {busy === "restart" ? text("Restarting...", "重启中...") : text("Restart", "重启")}
-          </Button>
-          <Button variant="elevated" onClick={onEdit} disabled={isBusy}>
-            {text("Edit", "编辑")}
-          </Button>
-          <Button variant="destructive"
-            onClick={onDelete}
-            disabled={isBusy}
-          >
-            {busy === "delete" ? text("Deleting...", "删除中...") : t("sidebar.delete")}
-          </Button>
-        </div>
-      </div>
-
+    <div className="flex w-full min-w-0 flex-col gap-4">
       {updateAvailable && (
-        <div className="flex items-center gap-3 rounded-md border border-accent-blue bg-bg-secondary p-3">
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-accent-blue bg-bg-secondary p-3">
           <span className="text-fs-2xs font-semibold text-accent-blue">
             ⬆ {text("Update available", "有可用更新")}
           </span>
-          <span className="flex-1 text-fs-2xs text-text-muted">
+          <span className="min-w-0 flex-1 text-fs-2xs text-text-muted">
             {text("The catalog at ", "目录 ")}
-            <code>{server.source_catalog_url}</code>
+            <code className="break-all">{server.source_catalog_url}</code>
             {text(" has a newer version of this server.", " 中有这个服务器的新版本。")}
           </span>
           <Button
@@ -231,7 +172,7 @@ export function DetailView({
             {server.error_kind === "fatal" && text("Connection failed", "连接失败")}
             {!server.error_kind && text("Error", "错误")}
           </div>
-          <div className="text-fs-2xs text-accent-red">
+          <div className="break-words text-fs-2xs text-accent-red">
             {server.error}
           </div>
           {server.error_kind === "needs_reauth" && (
@@ -241,14 +182,14 @@ export function DetailView({
       )}
 
       {/* Config */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-bg-secondary px-3 py-2 text-fs-2xs">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-border bg-bg-secondary px-3 py-2 text-fs-2xs">
         <ConfigChip k={text("Transport", "传输")} v={server.type} />
         <Sep />
         {server.type === "local" ? (
-          <ConfigChip k={text("Command", "命令")} v={<code>{(server.command || []).join(" ")}</code>} />
+          <ConfigChip k={text("Command", "命令")} v={<code className="break-all">{(server.command || []).join(" ")}</code>} />
         ) : (
           <>
-            <ConfigChip k="URL" v={<code>{server.url}</code>} />
+            <ConfigChip k="URL" v={<code className="break-all">{server.url}</code>} />
             <Sep />
             <ConfigChip
               k={text("Auth", "认证")}
@@ -310,11 +251,9 @@ export function DetailView({
       )}
 
       {/* Tools */}
-      <div className="mt-2 flex items-center gap-2">
+      <div className="mt-1 flex flex-wrap items-center gap-2">
         <SectionLabel>{text("Tools", "工具")}</SectionLabel>
-        <span className="rounded-full bg-bg-tertiary px-1.5 text-fs-2xs text-text-muted">
-          {server.tool_count}
-        </span>
+        <Badge variant="muted">{server.tool_count}</Badge>
         {!server.enabled && (
           <span className="text-fs-2xs text-text-muted">
             {text("(server disabled; enable to load tool list)", "（服务器已禁用；启用后加载工具列表）")}
@@ -427,9 +366,9 @@ function Sep() {
 
 function ConfigChip({ k, v }: { k: string; v: React.ReactNode }) {
   return (
-    <span className="flex items-center gap-1.5">
-      <SectionLabel>{k}</SectionLabel>
-      <span>{v}</span>
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+      <SectionLabel className="shrink-0">{k}</SectionLabel>
+      <span className="min-w-0">{v}</span>
     </span>
   );
 }
@@ -437,7 +376,7 @@ function ConfigChip({ k, v }: { k: string; v: React.ReactNode }) {
 function ToolRow({ server, tool }: { server: string; tool: ToolSchema }) {
   return (
     <div className="rounded-md border border-border bg-bg-secondary px-3 py-2 transition-colors">
-      <div className="truncate text-fs-xs font-medium text-accent-blue">
+      <div className="truncate text-fs-xs font-medium text-text-bright">
         {server}__{tool.name}
       </div>
       <div className="mt-0.5 truncate text-fs-2xs text-text-muted">

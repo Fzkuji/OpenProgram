@@ -31,6 +31,7 @@ registerHooks({
 const listeners = new Map();
 const storage = new Map();
 globalThis.window = {
+  fetch: globalThis.fetch,
   addEventListener(type, handler) {
     listeners.set(type, handler);
   },

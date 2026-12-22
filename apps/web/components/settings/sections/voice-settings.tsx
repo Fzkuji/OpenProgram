@@ -17,6 +17,7 @@ import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { renderInlineCode } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { SPOKEN_LANGUAGES, type SpokenLanguage } from "@/lib/voice/spoken-languages";
 import { SettingsDropdown, type DropdownOption } from "./general-section";
@@ -155,9 +156,9 @@ export function VoiceSettings() {
         {[...status.engines]
           .sort((a, b) => Number(b.available) - Number(a.available))
           .map((row) => (
-            <SettingsRow key={row.id} label={engineName(row.id)} description={detail(row)}>
+            <SettingsRow key={row.id} label={engineName(row.id)} description={renderInlineCode(detail(row))}>
               {row.available ? (
-                <Badge variant="default">{text("Ready", "可用")}</Badge>
+                <Badge variant="success" dot>{text("Ready", "可用")}</Badge>
               ) : (
                 <span className="text-fs-xs text-text-muted">{text("Not set up", "未配置")}</span>
               )}

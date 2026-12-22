@@ -102,6 +102,7 @@ export function AppearanceSection() {
               value: m,
               label: MODE_LABELS[m],
               theme: m === "auto" ? THEME_STYLE_PAIRS[style].dark : THEME_STYLE_PAIRS[style][m],
+              splitLight: m === "auto" ? THEME_STYLE_PAIRS[style].light : undefined,
             }))}
           />
         </SettingsRow>
@@ -185,19 +186,20 @@ export function AppearanceSection() {
               ["gradient", text("Gradient", "彩色渐变"), "theme-gradient"],
             ] as const).map(([value, label, id]) => (
               <label key={value} htmlFor={id} className={styles.themeTile}>
-                <span
-                  className={styles.themeSwatch}
-                  data-theme={THEME_STYLE_PAIRS[style][resolvedMode]}
-                  data-scene={value}
-                  aria-hidden="true"
-                >
-                  {value === "code-rain" ? <span className={styles.themeRain}>1 0 1 1</span> : (
-                    <>
-                      <span className={styles.themeDot} style={{ background: value === "gradient" ? "var(--theme-scene-gradient-dot-1)" : "var(--accent-orange)" }} />
-                      <span className={styles.themeDot} style={{ background: value === "gradient" ? "var(--theme-scene-gradient-dot-2)" : "var(--accent-green)" }} />
-                      <span className={styles.themeDot} style={{ background: value === "gradient" ? "var(--theme-scene-gradient-dot-3)" : "var(--text-primary)" }} />
-                    </>
-                  )}
+                <span className={styles.themeSwatchFrame} aria-hidden="true">
+                  <span
+                    className={styles.themeSwatch}
+                    data-theme={THEME_STYLE_PAIRS[style][resolvedMode]}
+                    data-scene={value}
+                  >
+                    {value === "code-rain" ? <span className={styles.themeRain}>1 0 1 1</span> : (
+                      <>
+                        <span className={styles.themeDot} style={{ background: value === "gradient" ? "var(--theme-scene-gradient-dot-1)" : "var(--accent-orange)" }} />
+                        <span className={styles.themeDot} style={{ background: value === "gradient" ? "var(--theme-scene-gradient-dot-2)" : "var(--accent-green)" }} />
+                        <span className={styles.themeDot} style={{ background: value === "gradient" ? "var(--theme-scene-gradient-dot-3)" : "var(--text-primary)" }} />
+                      </>
+                    )}
+                  </span>
                 </span>
                 <span className="flex items-center gap-2">
                   <RadioGroupItem value={value} id={id} />
@@ -247,7 +249,11 @@ export function AppearanceSection() {
         </SettingsRow>
 
         <SettingsRow
-          label={text("Equal-width digits (numbers in lists and menus line up)", "数字等宽（列表和菜单里的数字上下对齐）")}
+          label={text("Equal-width digits", "等宽数字")}
+          description={text(
+            "Align numbers vertically in lists, tables, and menus.",
+            "让列表、表格和菜单中的数字上下对齐。",
+          )}
           htmlFor="equal-width-digits"
         >
           <Switch id="equal-width-digits" checked={tabularNums} onCheckedChange={setTabularNums} />
@@ -382,19 +388,34 @@ function ThemeChoices({
   name: string;
   value: string;
   onChange: (value: string) => void;
-  options: { value: string; label: string; theme: string }[];
+  options: { value: string; label: string; theme: string; splitLight?: string }[];
 }) {
   // Compact tiles in one row: a mini window preview, then the radio and
-  // its label. The selected tile's preview carries the same accent ring
-  // as a selected colour swatch.
+  // its label. The outer frame carries no data-theme so the selected ring
+  // always resolves the active page's --accent-orange (including custom accent).
   return (
     <RadioGroup value={value} onValueChange={onChange} className="flex flex-wrap gap-3">
       {options.map((option) => (
         <label key={option.value} htmlFor={`${name}-${option.value}`} className={styles.themeTile}>
-          <span className={styles.themeSwatch} data-theme={option.theme} aria-hidden="true">
-            <span className={styles.themeDot} style={{ background: "var(--accent-orange)" }} />
-            <span className={styles.themeDot} style={{ background: "var(--accent-green)" }} />
-            <span className={styles.themeDot} style={{ background: "var(--text-primary)" }} />
+          <span className={styles.themeSwatchFrame} aria-hidden="true">
+            {option.splitLight ? (
+              <span className={styles.themeSwatch} data-theme={option.theme} data-split="true">
+                <span className={styles.themeSwatchHalf} data-theme={option.splitLight}>
+                  <span className={styles.themeDot} style={{ background: "var(--accent-orange)" }} />
+                  <span className={styles.themeDot} style={{ background: "var(--text-primary)" }} />
+                </span>
+                <span className={styles.themeSwatchHalf} data-theme={option.theme}>
+                  <span className={styles.themeDot} style={{ background: "var(--accent-orange)" }} />
+                  <span className={styles.themeDot} style={{ background: "var(--text-primary)" }} />
+                </span>
+              </span>
+            ) : (
+              <span className={styles.themeSwatch} data-theme={option.theme}>
+                <span className={styles.themeDot} style={{ background: "var(--accent-orange)" }} />
+                <span className={styles.themeDot} style={{ background: "var(--accent-green)" }} />
+                <span className={styles.themeDot} style={{ background: "var(--text-primary)" }} />
+              </span>
+            )}
           </span>
           <span className="flex items-center gap-2">
             <RadioGroupItem value={option.value} id={`${name}-${option.value}`} />

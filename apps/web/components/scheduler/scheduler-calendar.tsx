@@ -58,6 +58,8 @@ export interface SchedulerCalendarProps {
 
 const VIEW_MONTH = createViewMonthGrid();
 const VIEWS = [VIEW_MONTH, createViewWeek(), createViewDay(), createViewMonthAgenda()] as const;
+const WEEK_GRID_HEIGHT = 1440;
+const DEFAULT_SCROLL_HOUR = 8;
 
 function themeIsDark() {
   return typeof document !== "undefined"
@@ -90,6 +92,7 @@ function toCalendarEvents(entries: CalendarEntry[], timeZone: string): CalendarE
 
 export default function SchedulerCalendar({ tasks, locale, onOpenTask, onCreateAt, onTruncatedChange }: SchedulerCalendarProps) {
   const [timeZone] = useState(localTimeZone);
+  const containerRef = useRef<HTMLDivElement>(null);
   // Schedule-X reads its config once; the callbacks reach the latest props
   // and tasks through refs.
   const latest = useRef({ tasks, onOpenTask, onCreateAt, onTruncatedChange });
@@ -112,7 +115,7 @@ export default function SchedulerCalendar({ tasks, locale, onOpenTask, onCreateA
     firstDayOfWeek: locale === "zh" ? 1 : 7,
     timezone: timeZone as never,
     isDark: themeIsDark(),
-    weekOptions: { gridHeight: 1440 },
+    weekOptions: { gridHeight: WEEK_GRID_HEIGHT },
     monthGridOptions: { nEventsPerDay: 4 },
     callbacks: {
       fetchEvents: async (next) => {
@@ -153,8 +156,47 @@ export default function SchedulerCalendar({ tasks, locale, onOpenTask, onCreateA
     return () => observer.disconnect();
   }, [calendar]);
 
+  // Scroll Week and Day time grids to 08:00 when they mount so working-day runs
+  // are visible immediately instead of an empty 00:00–07:00 stretch.
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    let scrolledGrid: Element | null = null;
+    let rafId = 0;
+
+    const scrollTimeGridToWorkday = () => {
+      const grid = root.querySelector<HTMLElement>(".sx__week-grid");
+      if (!grid) {
+        scrolledGrid = null;
+        return;
+      }
+      if (grid === scrolledGrid) return;
+      scrolledGrid = grid;
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        const scroller = root.querySelector<HTMLElement>(".sx__view-container");
+        if (!scroller) return;
+        const height = grid.clientHeight || WEEK_GRID_HEIGHT;
+        const target = Math.round((height / 24) * DEFAULT_SCROLL_HOUR);
+        if (typeof scroller.scrollTo === "function") {
+          scroller.scrollTo({ top: target, behavior: "instant" as ScrollBehavior });
+        } else {
+          scroller.scrollTop = target;
+        }
+      });
+    };
+
+    scrollTimeGridToWorkday();
+    const observer = new MutationObserver(scrollTimeGridToWorkday);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [calendar]);
+
   return (
-    <div className={`${styles.calendar} flex flex-col flex-1 min-h-0 min-w-0`}>
+    <div ref={containerRef} className={`${styles.calendar} flex flex-col flex-1 min-h-0 min-w-0`}>
       <ScheduleXCalendar calendarApp={calendar} />
     </div>
   );

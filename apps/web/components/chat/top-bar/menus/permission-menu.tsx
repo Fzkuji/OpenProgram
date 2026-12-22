@@ -20,6 +20,7 @@
  * up everywhere immediately.
  */
 import { useEffect, useRef, useState } from "react";
+import { ShieldAlert } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
 import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
@@ -78,6 +79,7 @@ export function PermissionBadge() {
 
   const current = options.find((o) => o.value === mode);
   const label = current?.label ?? mode;
+  const isDanger = Boolean(current?.danger);
 
   function pick(value: PermissionMode) {
     if (pending) return;
@@ -100,18 +102,31 @@ export function PermissionBadge() {
             <button
               type="button"
               id="permissionBadge"
-              className={`${cn(buttonVariants({ variant: "elevated", size: "sm" }))} runtime-badge permission-badge`}
+              data-danger={isDanger ? "true" : undefined}
+              className={cn(
+                buttonVariants({ variant: "elevated", size: "sm" }),
+                "runtime-badge permission-badge",
+                isDanger && "text-[color:var(--accent-red)] hover:text-[color:var(--accent-red)]",
+              )}
               onMouseEnter={() => iconRef.current?.startAnimation?.()}
               onMouseLeave={() => iconRef.current?.stopAnimation?.()}
             >
-              <SolarIcon
-                name="shield-check"
-                ref={iconRef}
-                size={16}
-                fit="fill"
-                className="badge-glyph shrink-0"
-                aria-hidden="true"
-              />
+              {isDanger ? (
+                <ShieldAlert
+                  size={16}
+                  className="badge-glyph shrink-0"
+                  aria-hidden="true"
+                />
+              ) : (
+                <SolarIcon
+                  name="shield-check"
+                  ref={iconRef}
+                  size={16}
+                  fit="fill"
+                  className="badge-glyph shrink-0"
+                  aria-hidden="true"
+                />
+              )}
               <span className="badge-details" aria-live="polite">{pending ? text("Updating permissions…", "正在更新权限…") : label}</span>
             </button>
           </PopoverTrigger>

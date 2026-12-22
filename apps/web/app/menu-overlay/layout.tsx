@@ -1,18 +1,36 @@
+"use client";
+
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 /**
- * Minimal shell for the desktop main-menu overlay view. The menu is
- * loaded into its own top-layer WebContentsView (apps/desktop/main.js
- * openMainMenu), so it must NOT be wrapped by the app's (shell) chrome
- * (sidebar, tab strip). This route lives outside the (shell) group, so
- * it already skips that chrome — this layout only strips the page to a
- * transparent, non-scrolling stage for the floating panel.
+ * Minimal shell for the desktop menu/control overlay views. Each overlay is
+ * loaded into its own top-layer WebContentsView (apps/desktop/main.js), so it
+ * must NOT be wrapped by the app's (shell) chrome (sidebar, tab strip). This
+ * layout strips the page to a transparent, non-scrolling stage and stamps
+ * `data-menu-overlay=""` on both the SSR wrapper stage and `<html>` (before
+ * paint via `useLayoutEffect`, cleaning up on unmount) so narrow desktop
+ * overlays and their portalled popups are exempt from `phone.css` mobile
+ * overrides without React hydration mismatches.
  */
 export default function MenuOverlayLayout({
   children,
 }: {
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
+  useIsomorphicLayoutEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-menu-overlay", "");
+    return () => {
+      root.removeAttribute("data-menu-overlay");
+    };
+  }, []);
+
   return (
     <div
+      data-menu-overlay=""
       style={{
         background: "transparent",
         width: "100vw",

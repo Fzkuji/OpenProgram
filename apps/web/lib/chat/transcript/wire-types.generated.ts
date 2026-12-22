@@ -37,7 +37,7 @@ export interface Row {
   status?: RowStatus;
   timestamp?: number;
   blocks?: Block[];
-  kind?: "compaction" | "snip" | "event";
+  kind?: "compaction" | "snip" | "event" | "unreadable";
   slot?: "card" | "event";
   coveredBy?: string;
   origin?: RowOrigin;

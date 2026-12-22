@@ -1,7 +1,7 @@
 .editor { width: 100%; min-width: 0; text-align: left; }
 .editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .editor textarea { max-height: 360px; overflow-y: auto; }
-.editor[data-dragging="true"] { outline: 2px solid var(--accent); border-radius: 19px; /* shape: the 16px bubble plus its 3px outline */ }
+.editor[data-dragging="true"] { outline: 2px solid var(--accent); border-radius: var(--radius-md); }
 .actions > span { flex: 1; }
 .existingItem :global(.user-attachments) { margin: 0; min-width: 0; }
 .error { color: var(--error-message-edit); font-size: var(--fs-sm); margin: 8px 12px; }

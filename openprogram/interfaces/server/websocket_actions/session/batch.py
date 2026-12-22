@@ -278,29 +278,30 @@ async def delete_sessions_batch(
     deleted_ids: list[str] = []
 
     for sid in ordered:
-        await run_for_conversation(
-            sid,
-            _s._stop_session_work,
-            sid,
-            reason="the target session was deleted",
-        )
-        with _s._sessions_lock:
-            conv = _s._sessions.pop(sid, None)
-        if conv:
-            if conv.get("runtime") and hasattr(conv["runtime"], "close"):
-                try:
-                    conv["runtime"].close()
-                except Exception:
-                    _log.debug("closing runtime of session %s failed", sid, exc_info=True)
-            _s._cleanup_session_resources(sid, conv)
-        _s._follow_up_queues.pop(sid, None)
-        with _s._running_tasks_lock:
-            _s._running_tasks.pop(sid, None)
-        try:
-            await run_for_conversation(sid, db.delete_session, sid)
-        except Exception as exc:
-            _s._log(f"[batch_delete_sessions] {sid}: {exc}")
-            continue
+        with _s._deleting_sessions(sid):
+            await run_for_conversation(
+                sid,
+                _s._stop_session_work,
+                sid,
+                reason="the target session was deleted",
+            )
+            with _s._sessions_lock:
+                conv = _s._sessions.pop(sid, None)
+            if conv:
+                if conv.get("runtime") and hasattr(conv["runtime"], "close"):
+                    try:
+                        conv["runtime"].close()
+                    except Exception:
+                        _log.debug("closing runtime of session %s failed", sid, exc_info=True)
+                _s._cleanup_session_resources(sid, conv)
+            _s._follow_up_queues.pop(sid, None)
+            with _s._running_tasks_lock:
+                _s._running_tasks.pop(sid, None)
+            try:
+                await run_for_conversation(sid, db.delete_session, sid)
+            except Exception as exc:
+                _s._log(f"[batch_delete_sessions] {sid}: {exc}")
+                continue
         _close_browser_tabs(sid)
         deleted_ids.append(sid)
 

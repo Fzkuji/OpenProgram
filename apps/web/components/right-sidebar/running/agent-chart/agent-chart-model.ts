@@ -6,7 +6,7 @@
  *  Pure, so the node tests can load it. */
 import type { ActivityRun, ActivityRunEvent, ActivitySubAgentEvent } from "../../../../lib/net/execution/activity-runs-client";
 import type { Translate } from "../pages/activity-page-types";
-import { attemptLabel, cleanRunTitle, clockTime, durationWords, eventLabel, firstLine, runOutcome, runRowId, runTitle, stepTitle, type ActivityRunOutcome } from "../pages/activity-run-wording.ts";
+import { attemptLabel, cleanRunTitle, clockTime, decodeEntityText, durationWords, eventLabel, firstLine, runOutcome, runRowId, runTitle, stepTitle, type ActivityRunOutcome } from "../pages/activity-run-wording.ts";
 import { readableRequest } from "../../debugger/debugger-presentation.ts";
 
 export const COLUMN_WIDTH = 256;
@@ -453,7 +453,7 @@ function topicsOf(runs: ActivityRun[], text: Translate): Topic[] {
   for (let index = runs.length - 1; index >= 0; index -= 1) {
     const run = runs[index];
     if (run.asked_by !== "you") { topics[index] = auto; continue; }
-    if (run.topic_id && run.topic_title) previous = { key: run.topic_id, title: run.topic_title, order: run.topic_order ?? 0 };
+    if (run.topic_id && run.topic_title) previous = { key: run.topic_id, title: decodeEntityText(run.topic_title), order: run.topic_order ?? 0 };
     topics[index] = previous ?? unsorted;
   }
   return topics;
@@ -706,26 +706,30 @@ export function columnsFor(width: number, levels: number = LEVELS): number {
 }
 
 /** Which columns show: `focus` is the deepest column the reader went to, and
- *  the view ends on it, or starts at the first column when it fits there.
- *  `last` is also the level the chart is laid out at. */
-export function chartWindow(focus: number, count: number, levels: number = LEVELS): { first: number; last: number } {
-  const first = Math.max(0, Math.min(levels - count, focus - count + 1));
+ *  the view ends on it, or starts at the first visible column (`floor`) when
+ *  it fits there. `last` is also the level the chart is laid out at. */
+export function chartWindow(focus: number, count: number, levels: number = LEVELS, floor = 0): { first: number; last: number } {
+  const minFirst = Math.max(0, Math.min(floor, levels - 1));
+  const maxFirst = Math.max(minFirst, levels - count);
+  const first = Math.max(minFirst, Math.min(maxFirst, focus - count + 1));
   return { first, last: Math.min(levels - 1, first + count - 1) };
 }
 
 /** The focus after the reader opens `column`: a column already in view moves
  *  nothing, and is remembered for when the sidebar narrows. */
-export function focusOn(focus: number, count: number, column: number, levels: number = LEVELS): number {
-  const { first, last } = chartWindow(focus, count, levels);
+export function focusOn(focus: number, count: number, column: number, levels: number = LEVELS, floor = 0): number {
+  const { first, last } = chartWindow(focus, count, levels, floor);
   if (column >= first && column <= last) return Math.max(focus, column);
-  return Math.max(0, Math.min(levels - 1, column < first ? column + count - 1 : column));
+  const minFirst = Math.max(0, Math.min(floor, levels - 1));
+  return Math.max(minFirst, Math.min(levels - 1, column < first ? column + count - 1 : column));
 }
 
 /** One column further (1) or back (-1); null when the view is already at that end. */
-export function stepFocus(focus: number, count: number, direction: number, levels: number = LEVELS): number | null {
-  const { first, last } = chartWindow(focus, count, levels);
+export function stepFocus(focus: number, count: number, direction: number, levels: number = LEVELS, floor = 0): number | null {
+  const { first, last } = chartWindow(focus, count, levels, floor);
+  const minFirst = Math.max(0, Math.min(floor, levels - 1));
   if (direction > 0) return last >= levels - 1 ? null : last + 1;
-  return first <= 0 ? null : last - 1;
+  return first <= minFirst ? null : last - 1;
 }
 
 /** How long a move between columns takes: the slow motion tier for a whole

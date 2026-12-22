@@ -226,6 +226,7 @@ class NodeDeletionOperations:
             idx.rebuild(
                 session_log.list_history(), meta,
                 shared._node_conv_predecessor, shared._node_caller,
+                skipped_lines=session_log.skipped_lines,
             )
             session_log.mark_synced(fingerprint)
 

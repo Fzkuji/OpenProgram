@@ -24,7 +24,7 @@
 
 <ol>
 <li>拒绝未提交或未跟踪的文件。同一时间只跑一次部署，第二次等待。</li>
-<li>同步 Git hooks，报告上次部署以来的文档问题，但不中止。构建 Web 资源和 OpenProgram wheel；违反格式的页面变成可见的错误页。</li>
+<li>同步 Git hooks，报告上次部署以来的文档问题和没有测试记录的提交，但不中止。构建 Web 资源和 OpenProgram wheel；违反格式的页面变成可见的错误页。</li>
 <li>只有 Python、文档和测试以外的已跟踪文件自上次部署后变了，才重新构建 Web 导出；否则再次使用上次的导出。</li>
 <li>对这次构建运行<a href="../ui/performance-architecture.zh.html#scenarios">交互场景和包体预算</a>，约三分钟；失败就在这里停下，什么都不切换。沿用的导出如果连同场景和预算已经通过，就不再跑。</li>
 <li>在运行时里安装一次完整的 CPython 3.12（<code translate="no">uv python install --install-dir</code>），同步到发布版使用的锁定依赖，重装 wheel。</li>
@@ -40,6 +40,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">performance</code></th><td>交互场景和包体预算</td></tr>
 <tr><th scope="row"><code translate="no">docs</code></th><td>文档问题；从不中止部署</td></tr>
+<tr><th scope="row"><code translate="no">gate</code></th><td>没有<a href="../testing/test-system.zh.html#gate">测试记录</a>的提交；从不中止部署</td></tr>
 <tr><th scope="row"><code translate="no">uncommitted</code></th><td>第 1 步的拒绝；只在直接于 checkout 里运行脚本时有意义</td></tr>
 </tbody>
 </table>

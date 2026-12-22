@@ -655,11 +655,11 @@ async def open_traced(headers: Any, agent: str, model: Any, options: Any,
     events = call.events
     read = [False]
 
-    async def traced_events():
+    async def traced_events(*, streaming: bool = True):
         read[0] = True
         status, error = 200, ""
         try:
-            async for event in events():
+            async for event in events(streaming=streaming):
                 kind = getattr(event, "type", None)
                 if kind == "retry":
                     default.retried(route, str(getattr(event, "error", "") or getattr(event, "reason", "") or ""))

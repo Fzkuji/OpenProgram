@@ -1,6 +1,7 @@
 """Global and project permission rules: list, add, remove, presets, and dry-run tester."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
@@ -252,7 +253,7 @@ async def handle_get_security_posture(ws, cmd: dict):
         "status": "ok",
     }
     try:
-        response.update(security_posture_summary())
+        response.update(await asyncio.to_thread(security_posture_summary))
     except (ValueError, OSError, TypeError) as exc:
         response.update(status="error", error=str(exc))
     await ws.send_text(json.dumps({"type": "security_posture", "data": response}))
@@ -271,7 +272,8 @@ async def handle_list_security_audit_events(ws, cmd: dict):
     try:
         limit = int(raw_limit) if raw_limit is not None else 50
         sid = session_id.strip() if isinstance(session_id, str) and session_id.strip() else None
-        response["events"] = read_security_audit_events(limit=limit, session_id=sid)
+        response["events"] = await asyncio.to_thread(
+            read_security_audit_events, limit=limit, session_id=sid)
     except (ValueError, OSError, TypeError) as exc:
         response.update(status="error", error=str(exc))
     await ws.send_text(json.dumps({"type": "security_audit_events", "data": response}))

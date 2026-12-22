@@ -21,6 +21,11 @@ fallback for anything the Worker does not name:
   its requests sent (``models/providers/recording/wire_facts.py``);
 * ``no_web``: a ``chat`` command's ``turn_no_web`` runs that turn with no
   web tool and no provider-side search (``openprogram --print --no-web``);
+* ``repeat_send``: a send, function run, retry or edit repeated with its
+  ``client_request_id`` is answered ``request_admitted`` with the execution
+  of the first one, whatever became of it, and starts nothing
+  (``websocket_actions/chat/turn_repeat.py``). A client that does not know
+  whether its send arrived repeats the id only to a Worker that names this;
 * ``remote_machine``: another computer's Worker may list this one's
   conversations and forward actions on them here
   (``remote_machines``); a Worker that does not name it is not connected.
@@ -45,7 +50,7 @@ HISTORY_PROTOCOL = 3
 
 #: What a ``chat`` turn's frames carry, beside the control capabilities.
 CHAT_CAPABILITIES = ("structured_output", "error_kind", "turn_overrides", "wire_facts",
-                     "no_web")
+                     "no_web", "repeat_send")
 
 #: What another computer's Worker relies on to list and forward here.
 REMOTE_CAPABILITY = "remote_machine"

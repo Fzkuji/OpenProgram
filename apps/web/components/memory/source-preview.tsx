@@ -1,6 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
+import { cn } from "@/lib/utils";
 import { renderMarkdown } from "./markdown/markdown";
 import { useTranslation } from "@/lib/i18n";
 import styles from "./memory-page.module.css";
@@ -17,6 +21,10 @@ export function MemorySourcePreview({ children }: { children: React.ReactNode })
   const [source, setSource] = useState<Cited | null>(null);
   const generation = useRef(0);
   useEffect(() => () => { generation.current++; }, []);
+  const close = () => {
+    generation.current++;
+    setSource(null);
+  };
   async function onClick(event: React.MouseEvent) {
     const anchor = (event.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
     if (!anchor) return;
@@ -36,13 +44,20 @@ export function MemorySourcePreview({ children }: { children: React.ReactNode })
       else setSource({ ...data, error: undefined, turns: Array.isArray(data.turns) ? data.turns : [] });
     } catch (error) { if (request === generation.current) setSource({ error: String(error) }); }
   }
+  const loading = source !== null && !source.error && !source.turns;
   return <div style={{ display: "contents" }} onClick={onClick}>
     {children}
-    <Dialog open={source !== null} onOpenChange={open => { if (!open) { generation.current++; setSource(null); } }}>
-      <DialogContent className={styles.sourceDialog}>
-        <DialogTitle>{text("Memory source", "记忆来源")}</DialogTitle>
-        {source?.error ? <p role="alert">{source.error}</p> : source?.turns ?
-          <>
+    <Dialog open={source !== null} onOpenChange={open => { if (!open) close(); }}>
+      <DialogContent className={cn(styles.sourceDialog, "flex flex-col gap-0 overflow-hidden p-0")}>
+        <DialogHeader className="shrink-0 border-b border-border px-4 pt-4 pb-3 pr-10">
+          <DialogTitle>{text("Memory source", "记忆来源")}</DialogTitle>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          {loading ? (
+            <DelayedLoading loading rows={3} />
+          ) : source?.error ? (
+            <p role="alert" className="text-fs-base text-destructive">{source.error}</p>
+          ) : source?.turns ? (
             <div className="flex flex-col gap-[8px]">
               {source.turns.map(turn => <section key={turn.message_id} className={turn.cited ? styles.sourceTurnCited : styles.sourceTurn}>
                 <div className={styles.sourceTurnMeta}>
@@ -52,8 +67,28 @@ export function MemorySourcePreview({ children }: { children: React.ReactNode })
                 <div className={styles.markdown} dangerouslySetInnerHTML={{ __html: renderMarkdown(turn.text) }} />
               </section>)}
             </div>
-            {source.session_id && <a href={"/s/" + encodeURIComponent(source.session_id)}>{text("Open original session", "打开原会话")}</a>}
-          </> : null}
+          ) : null}
+        </div>
+        <DialogFooter className="m-0 shrink-0">
+          <Button type="button" variant="elevated" size="sm" onClick={close}>
+            {text("Close", "关闭")}
+          </Button>
+          {source?.session_id && (
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => {
+                const sessionId = source.session_id!;
+                const messageId = source.message_id ?? null;
+                close();
+                openSessionAtMessage(sessionId, messageId);
+              }}
+            >
+              {text("Open original session", "打开原会话")}
+            </Button>
+          )}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   </div>;

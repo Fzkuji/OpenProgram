@@ -184,6 +184,7 @@ class RecoveryOperations:
                             job_id,
                             attempt_id=execution.current_attempt_id,
                             generation=generation,
+                            continuable=True,
                         )
                         execution = recovery.execution
                     except Exception:

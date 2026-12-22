@@ -1,0 +1,708 @@
+"""Run the affected tests for exactly one change before it enters ``dev``.
+
+Usage (from the repository root):
+
+    python -m scripts.testing.gate -- a.py b.py   # HEAD plus these paths, then commit them
+    python -m scripts.testing.gate --merge BRANCH # test the merge, then fast-forward dev to it
+    python -m scripts.testing.gate --unrecorded REV  # commits since REV without a recorded run
+
+The change is built with Git plumbing from a temporary index, checked out into
+a worktree of its own (``~/.cache/openprogram-gate/<repository>/tree``) and
+tested there, so other sessions' files in the shared checkout are neither
+tested nor touched, and no index lock is held while tests run. One gate runs at a time
+on a machine. A pass is recorded in ``<git common dir>/openprogram-gate/`` under
+a hash of the changed blobs: an unrelated commit keeps the record valid,
+another change to the same file does not.
+
+The pre-commit hook calls ``--check-staged``, which only looks the record up.
+It reports a missing one and lets the commit through, unless this repository
+refuses such commits: ``git config openprogram-gate.refuse true``.
+``OPENPROGRAM_SKIP_GATE='<reason>'`` records why a commit goes without a run.
+
+Exit status: 0 passed or let through, 1 tests failed or the merge was refused,
+2 the gate could not judge, 3 a commit refused by the hook. Python exits 1 on
+an unhandled error, so the hook only blocks on 3.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+TRUNK = "dev"
+PASSED, FAILED, NOT_JUDGED, REFUSED = 0, 1, 2, 3
+SKIP_VARIABLE = "OPENPROGRAM_SKIP_GATE"
+REFUSE_SETTING = "openprogram-gate.refuse"
+# Changes only here need no record: docs keep their own check in the hook.
+EXEMPT = ("docs/", "drafts/", "plans/", "website/")
+# How often a merge is rebuilt because dev moved while it was tested.
+REBUILDS = 3
+WORKERS = "4"
+LISTED = 20
+# Inherited from a hook or a shell, these would redirect Git from the
+# repository, index or worktree each command names.
+_GIT_LOCATION = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX",
+)
+LIMITS = ("Not judged here: apps/desktop, apps/cli and apps/mobile (affected_tests has no rule for them), "
+          "and whether two changes that passed separately pass together.")
+
+
+class GateError(Exception):
+    """The gate cannot judge this change; the message says why."""
+
+
+# ---------------------------------------------------------------------- git
+
+
+def _git(root: Path, *arguments: str, stdin: str | None = None, env: dict[str, str] | None = None,
+         check: bool = True) -> subprocess.CompletedProcess[str]:
+    # Without optional locks `git status` leaves the shared index alone.
+    done = subprocess.run(
+        ["git", "--no-optional-locks", *arguments], cwd=root, input=stdin, capture_output=True,
+        encoding="utf-8", errors="surrogateescape", env={**os.environ, **(env or {})},
+    )
+    if check and done.returncode != 0:
+        raise GateError(f"git {arguments[0]} failed: {done.stderr.strip() or done.returncode}")
+    return done
+
+
+def _out(root: Path, *arguments: str) -> str:
+    return _git(root, *arguments).stdout.strip()
+
+
+def _names(output: str) -> list[str]:
+    return [name for name in output.split("\0") if name]
+
+
+def _common_dir(root: Path) -> Path:
+    return Path(_out(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+
+
+def _entries(raw: str) -> list[tuple[str, str]]:
+    """``(path, "old-mode new-mode old-blob new-blob")`` for ``--raw -z --no-renames`` output."""
+    fields = _names(raw)
+    return sorted((path, meta.lstrip(":").rsplit(" ", 1)[0]) for meta, path in zip(fields[::2], fields[1::2]))
+
+
+def entries_between(root: Path, parent: str, commit: str) -> list[tuple[str, str]]:
+    return _entries(_out(root, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", parent, commit))
+
+
+def staged_entries(root: Path) -> list[tuple[str, str]]:
+    """The change about to be committed; with ``git commit -- <paths>`` Git shows the hook only those paths."""
+    return _entries(_out(root, "diff-index", "--cached", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "HEAD"))
+
+
+def change_key(entries: list[tuple[str, str]]) -> str:
+    """Names one change by what it does to each file, not by the commit it sits on."""
+    text = "".join(f"{meta} {path}\0" for path, meta in sorted(entries))
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def is_exempt(entries: list[tuple[str, str]]) -> bool:
+    return all(path.startswith(EXEMPT) for path, _meta in entries)
+
+
+# ------------------------------------------------------------------ records
+
+
+def _store(common: Path) -> Path:
+    return common / "openprogram-gate"
+
+
+def _read(common: Path, name: str) -> dict[str, dict]:
+    """The last record of each key in one of the append-only files."""
+    records: dict[str, dict] = {}
+    try:
+        text = (_store(common) / name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return records
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+            records[record["key"]] = record
+        except (ValueError, KeyError, TypeError):
+            continue  # a line cut short by a full disk or a killed process
+    return records
+
+
+def _append(common: Path, name: str, record: dict) -> None:
+    _store(common).mkdir(exist_ok=True)
+    with (_store(common) / name).open("ab+") as stream:
+        # A line cut short earlier must not take this record with it.
+        if stream.seek(0, os.SEEK_END):
+            stream.seek(-1, os.SEEK_END)
+            cut_short = stream.read() != b"\n"
+        else:
+            cut_short = False
+        stream.write((("\n" if cut_short else "") + json.dumps(record) + "\n").encode())
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+# --------------------------------------------------------------- candidates
+
+
+def commit_of_paths(root: Path, named: list[str]) -> tuple[str, str, list[str]]:
+    """``(parent, commit, files)``: HEAD plus the named paths as they are on disk.
+
+    Takes what ``git commit -- <paths>`` would take: under a named folder only
+    files Git knows, so another session's new file there stays out. A new file
+    named itself is included.
+    """
+    head = _out(root, "rev-parse", "HEAD")
+    with tempfile.TemporaryDirectory(prefix="openprogram-gate-") as folder:
+        index = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        _git(root, "read-tree", head, env=index)
+        files: set[str] = set()
+        for path in named:
+            absolute = Path(os.path.abspath(path))
+            absolute = absolute.parent.resolve() / absolute.name
+            try:
+                relative = absolute.relative_to(root).as_posix()
+            except ValueError:
+                raise GateError(f"{path} is outside {root}") from None
+            listing = ("--literal-pathspecs", "ls-files", "-z", "--", relative)
+            found = {*_names(_git(root, *listing).stdout), *_names(_git(root, *listing, env=index).stdout)}
+            if not found and (absolute.is_file() or absolute.is_symlink()):
+                found = {relative}
+            if not found:
+                raise GateError(f"{path} matches no file known to Git; name new files one by one")
+            files |= found
+        _git(root, "update-index", "--add", "--remove", "--replace", "-z", "--stdin",
+             stdin="".join(f"{name}\0" for name in sorted(files)), env=index)
+        tree = _git(root, "write-tree", env=index).stdout.strip()
+    # Never enters a branch: the real commit is made by the author afterwards.
+    identity = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")
+                for field, value in (("NAME", "openprogram gate"), ("EMAIL", "gate@localhost"))}
+    commit = _git(root, "commit-tree", tree, "-p", head, "-m", "Gate candidate", env=identity).stdout.strip()
+    return head, commit, sorted(files)
+
+
+def commit_of_merge(root: Path, parent: str, tip: str, branch: str, message: str) -> str:
+    done = _git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", parent, tip, check=False)
+    fields = _names(done.stdout)
+    if done.returncode == 1:
+        raise GateError(f"{branch} conflicts with {TRUNK} in:\n  " + "\n  ".join(fields[1:])
+                        + f"\nmerge {TRUNK} into {branch} first")
+    if done.returncode != 0:
+        raise GateError(f"git merge-tree failed: {done.stderr.strip()}")
+    return _git(root, "commit-tree", fields[0], "-p", parent, "-p", tip, "-m", message).stdout.strip()
+
+
+# ------------------------------------------------------- one run at a time
+
+
+def cache_root() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "openprogram-gate"
+
+
+def _try_lock(path: Path, flags: int = os.O_RDWR | os.O_CREAT) -> int | None:
+    import fcntl  # not on Windows, where neither instance is developed
+
+    descriptor = os.open(path, flags, 0o644)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+def _waiting_before(queue: Path, ticket: str) -> int:
+    """Live runs that asked earlier. A ticket nobody holds locked belongs to a run that ended."""
+    ahead = 0
+    for path in sorted(queue.glob("*.ticket")):
+        if path.name >= ticket:
+            break
+        try:
+            descriptor = _try_lock(path, os.O_RDWR)
+        except FileNotFoundError:
+            continue
+        if descriptor is None:
+            ahead += 1
+        else:
+            path.unlink(missing_ok=True)
+            os.close(descriptor)
+    return ahead
+
+
+@contextmanager
+def machine_lock() -> Iterator[None]:
+    """One gate at a time, in the order they asked.
+
+    The kernel drops these locks when the process ends, however it ends, so
+    there is no stale owner to detect and no process number to mistake.
+    """
+    queue = cache_root() / "queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    name = f"{time.time_ns():020d}-{os.getpid()}.ticket"
+    # Locked before it can be seen: an unlocked ticket would be taken for a dead one.
+    hidden = queue / f"{name}.new"
+    ticket = _try_lock(hidden)
+    hidden.rename(queue / name)
+    held = shown = None
+    try:
+        while True:
+            ahead = _waiting_before(queue, name)
+            if not ahead and (held := _try_lock(cache_root() / "lock")) is not None:
+                break
+            if (ahead := max(ahead, 1)) != shown:
+                print(f"gate: waiting, position {ahead} behind the running gate", flush=True)
+                shown = ahead
+            time.sleep(0.5)
+        _end_leftover_run()
+        yield
+    finally:
+        (queue / name).unlink(missing_ok=True)
+        for descriptor in (held, ticket):
+            if descriptor is not None:
+                os.close(descriptor)
+
+
+# --------------------------------------------------------- running commands
+
+
+def _started(process: int) -> str:
+    """When a process started: with its number, that names one process for good."""
+    return subprocess.run(["ps", "-o", "lstart=", "-p", str(process)], capture_output=True, text=True).stdout.strip()
+
+
+def _end_group(group: int) -> None:
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(group, number)
+            for _ in range(30):
+                time.sleep(0.1)
+                os.killpg(group, 0)
+        except (ProcessLookupError, PermissionError):
+            return  # macOS reports a group of exited processes as not permitted
+
+
+def _end_leftover_run() -> None:
+    """End the tests of a gate that was killed: they still use the test tree."""
+    note = cache_root() / "running.json"
+    try:
+        running = json.loads(note.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if running["started"] and _started(running["group"]) == running["started"]:
+        print("gate: ending the tests of a gate that was killed", flush=True)
+        _end_group(running["group"])
+    note.unlink(missing_ok=True)
+
+
+def _environment() -> dict[str, str]:
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in (*_GIT_LOCATION, "PYTHONPATH", SKIP_VARIABLE)}
+    # pytest-xdist reads this for `-n auto`; the machine is shared.
+    environment.setdefault("PYTEST_XDIST_AUTO_NUM_WORKERS", WORKERS)
+    return environment
+
+
+def _run(command: list[str], directory: Path) -> tuple[int, list[str]]:
+    """Run at low priority in a process group of its own; echo and return the output."""
+    print(f"\n$ {shlex.join(command)}", flush=True)
+    process = subprocess.Popen(
+        ["nice", "-n", "10", *command], cwd=directory, env=_environment(), start_new_session=True,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+    )
+    note = cache_root() / "running.json"
+    lines: list[str] = []
+    try:
+        note.write_text(json.dumps({"group": process.pid, "started": _started(process.pid)}), encoding="utf-8")
+        assert process.stdout is not None
+        for line in process.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            lines.append(line)
+        return process.wait(), lines
+    finally:
+        _end_group(process.pid)
+        process.wait()
+        note.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- test tree
+
+
+class CandidateTree:
+    """The worktree candidates are tested in, kept between runs for its node_modules."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.common = _common_dir(root)
+        self.main = self.common.parent
+        folder = cache_root() / hashlib.sha256(str(self.common).encode()).hexdigest()[:16]
+        folder.mkdir(parents=True, exist_ok=True)
+        self.path = folder / "tree"
+        self.packages_note = folder / "node-packages"
+
+    def _packages(self, commit: str) -> str:
+        """Changes with the locked packages and with every npm install in the main checkout."""
+        locked = _git(self.root, "rev-parse", "--verify", "--quiet", f"{commit}:package-lock.json", check=False).stdout
+        try:
+            installed = (self.main / "node_modules/.package-lock.json").read_bytes()
+        except OSError:
+            installed = b""
+        return f"{locked.strip()} {hashlib.sha256(installed).hexdigest()}"
+
+    def place(self, commit: str) -> None:
+        """Check ``commit`` out with nothing else beside it."""
+        # The user's hooks act on checkouts people work in, not on this one.
+        quiet = ("-c", "core.hooksPath=/dev/null")
+        packages = self._packages(commit)
+        if self._is_ours():
+            keep = self.packages_note.is_file() and self.packages_note.read_text(encoding="utf-8") == packages
+            excluded = ("-e", "node_modules") if keep else ()
+            placed = (_git(self.path, *quiet, "checkout", "--quiet", "--force", "--detach", commit, check=False),
+                      _git(self.path, "clean", "-ffdxq", *excluded, check=False))
+            if any(done.returncode for done in placed):
+                shutil.rmtree(self.path)  # for instance an index lock left by a killed Git
+        if not self.path.exists() or not self._is_ours():
+            shutil.rmtree(self.path, ignore_errors=True)
+            # Twice: a gate killed while Git created the worktree leaves its registration locked.
+            _git(self.root, *quiet, "worktree", "add", "--quiet", "--force", "--force", "--detach",
+                 str(self.path), commit)
+        self.packages_note.write_text(packages, encoding="utf-8")
+
+    def _is_ours(self) -> bool:
+        if not (self.path / ".git").is_file():
+            return False
+        done = _git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+        return done.returncode == 0 and Path(done.stdout.strip()) == self.common
+
+
+def _python(main: Path) -> str:
+    venv = main / ".venv/bin/python"
+    return str(venv) if venv.exists() else sys.executable
+
+
+# ------------------------------------------------------------------ judging
+
+
+def _again(failed: dict) -> list[str]:
+    """The command limited to the test files that failed, one process, or whole when it stopped early."""
+    command = failed["command"]
+    is_pytest = "pytest" in command
+    if failed["complete"] and failed["files"]:
+        command = [part for part in command if not part.startswith("tests/")] + failed["files"]
+    if is_pytest and (failed["complete"] or failed["status"] == 5):
+        at = command.index("-n")
+        # Serially, one file that cannot be imported would keep the others from running.
+        command = [*command[:at], "--continue-on-collection-errors", *command[at + 2:]]
+    return command
+
+
+def judge_change(tree: CandidateTree, parent: str, commit: str) -> dict | None:
+    """Run the affected tests of ``commit``; what to record, or None when it breaks something."""
+    from scripts.testing.affected_tests import REQUIRED_NODE_TREE, _label, judge, prepare_web
+
+    tree.place(commit)
+    report_file = tree.path.parent / "report.json"
+    report_file.unlink(missing_ok=True)
+    status, _lines = _run([_python(tree.main), "-m", "scripts.testing.affected_tests", "--base", parent, "--run",
+                           "--report", str(report_file)], tree.path)
+    if not report_file.is_file():
+        raise GateError(f"affected_tests stopped before running tests (exit {status})")
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    if status != 0 and not report["failed"] and not report["unavailable"]:
+        raise GateError(f"affected_tests failed (exit {status}) without naming a check")
+
+    second_run: list[str] = []
+    remaining: list[tuple[dict, list[str]]] = []
+    already: list[str] = []
+    broken: list[str] = []
+    for failed in report["failed"]:
+        print("\ngate: running what failed once more", flush=True)
+        command = _again(failed)
+        repeated = judge(failed["directory"], command, *_run(command, tree.path / failed["directory"]))
+        still: list[str] = []
+        if repeated is None:
+            second_run += failed["failures"] or [_label(failed["command"])]
+        elif not repeated.complete:
+            broken.append(f"{_label(failed['command'])}: exit {repeated.status} without naming what failed")
+        elif not failed["complete"]:
+            still = repeated.failures
+        else:
+            # A test that failed in only one of the two runs has passed once.
+            # A file that could not be loaded the first time has not had its tests judged.
+            unloaded = tuple(f"{file}:" for file in failed["files"]
+                             if {file, f"{file}: {file}"} & set(failed["failures"]))
+            still = [name for name in repeated.failures
+                     if name in failed["failures"] or name.startswith(unloaded)]
+            second_run += [name for name in failed["failures"] if name not in repeated.failures]
+        if still:
+            remaining.append(({**failed, "command": command}, still))
+
+    if remaining:
+        # Arguments that are files in the candidate; the parent may lack some.
+        files = {part for failed, _still in remaining for part in failed["command"][2:]
+                 if (tree.path / failed["directory"] / part).exists()}
+        had_packages = (tree.path / REQUIRED_NODE_TREE).is_dir()
+        tree.place(parent)
+        # Another lockfile takes node_modules away. Without it everything that
+        # needs node would fail on the parent and excuse what this change broke.
+        if had_packages and (missing_packages := prepare_web(tree.path)):
+            raise GateError(f"the parent cannot be compared: {missing_packages}")
+        for failed, still in remaining:
+            print(f"\ngate: running it on the parent {parent[:10]}", flush=True)
+            directory = tree.path / failed["directory"]
+            named = files.intersection(failed["command"])
+            missing = {part for part in named if not (directory / part).exists()}
+            command = [part for part in failed["command"] if part not in missing]
+            # Without any file named, a check would judge the whole repository.
+            lost_all = bool(named) and missing == named
+            before = None if lost_all or not directory.is_dir() else judge(
+                failed["directory"], command, *_run(command, directory))
+            known = set(before.failures) if before else set()
+            already += [name for name in still if name in known]
+            broken += [name for name in still if name not in known]
+
+    for title, names in (("passed only on the second run", second_run),
+                         ("already failing on the parent, not counted", already),
+                         ("FAILED because of this change", broken)):
+        if names:
+            print(f"\ngate: {title}:\n  " + "\n  ".join(names))
+    if broken:
+        return None
+    if report["unavailable"]:
+        raise GateError(f"some selected tests could not run: {report['unavailable']}")
+    return {"second_run": second_run, "already_failing": already, "not_covered": len(report["uncovered"])}
+
+
+def ensure_tested(root: Path, parent: str, commit: str) -> bool:
+    """Whether this change has a passing run, testing it when there is no record yet."""
+    common = _common_dir(root)
+    entries = entries_between(root, parent, commit)
+    key = change_key(entries)
+
+    def recorded() -> bool:
+        record = _read(common, "passed.jsonl").get(key)
+        if record:
+            print(f"gate: this change passed at {record['time']}")
+        return record is not None
+
+    if not entries or recorded():
+        return True
+    with machine_lock():
+        if recorded():  # by the run this one waited for
+            return True
+        began = time.monotonic()
+        print(f"gate: testing {len(entries)} changed file(s) on {parent[:10]}", flush=True)
+        outcome = judge_change(CandidateTree(root), parent, commit)
+        duration = round(time.monotonic() - began, 1)
+        if outcome is not None:
+            _append(common, "passed.jsonl",
+                    {"key": key, "time": _now(), "parent": parent, "duration": duration, **outcome})
+    print(f"\ngate: {'passed' if outcome is not None else 'not passed'} in {duration:.0f} s. {LIMITS}")
+    return outcome is not None
+
+
+# ----------------------------------------------------------------- commands
+
+
+def _command(root: Path, paths: list[str]) -> str:
+    python = ".venv/bin/python" if (root / ".venv/bin/python").exists() else "python"
+    return f"{python} -m scripts.testing.gate -- {shlex.join(paths)}"
+
+
+def gate_paths(root: Path, named: list[str]) -> int:
+    parent, commit, files = commit_of_paths(root, named)
+    if not entries_between(root, parent, commit):
+        print("gate: these paths do not differ from HEAD")
+        return PASSED
+    if not ensure_tested(root, parent, commit):
+        return FAILED
+    # `git commit -- <paths>` refuses a file Git does not know yet.
+    known = {*_names(_out(root, "ls-files", "-z")), *_names(_out(root, "ls-tree", "-r", "-z", "--name-only", "HEAD"))}
+    new = [name for name in files if name not in known]
+    add = f"git add -- {shlex.join(new)} && " if new else ""
+    print(f"commit it with: {add}git commit -- {shlex.join(files)}")
+    return PASSED
+
+
+def _changed_on_disk(checkout: Path) -> set[str]:
+    """Paths with staged, unstaged or untracked changes."""
+    status = _git(checkout, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all").stdout
+    return {entry[3:] for entry in _names(status)}
+
+
+def _checkout_of(root: Path, branch: str) -> Path | None:
+    path = None
+    for field in _names(_out(root, "worktree", "list", "--porcelain", "-z")):
+        if field.startswith("worktree "):
+            path = Path(field.removeprefix("worktree "))
+        elif field == f"branch refs/heads/{branch}":
+            return path
+    return None
+
+
+def _refuse_overwriting(main: Path, parent: str, commit: str) -> bool:
+    touched = {path for path, _meta in entries_between(main, parent, commit)}
+    blocked = sorted(touched & _changed_on_disk(main))
+    if blocked:
+        print(f"gate: not merging, {main} has uncommitted changes to files this merge changes:\n  "
+              + "\n  ".join(blocked), file=sys.stderr)
+    return bool(blocked)
+
+
+def _fast_forward(main: Path, commit: str) -> subprocess.CompletedProcess[str]:
+    """``git merge --ff-only``, waiting while another session's commit holds the index.
+
+    Whatever the user configured, Git must refuse changed and ignored files
+    here: an autostash would put other sessions' work through the shared stash.
+    """
+    for _ in range(60):
+        if _checkout_of(main, TRUNK) != main:
+            raise GateError(f"{main} no longer has {TRUNK} checked out")
+        done = _git(main, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit, check=False)
+        if done.returncode == 0 or "index.lock" not in done.stderr:
+            break
+        time.sleep(0.5)
+    return done
+
+
+def gate_merge(root: Path, branch: str, message: str | None) -> int:
+    main = _checkout_of(root, TRUNK)
+    if main is None:
+        raise GateError(f"no checkout has {TRUNK} checked out")
+    tip = _out(root, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
+    checkout = _checkout_of(root, branch)
+    if checkout is not None and (dirty := _changed_on_disk(checkout)):
+        print(f"gate: {checkout} has uncommitted changes, which would stay out of the merge:\n  "
+              + "\n  ".join(sorted(dirty)), file=sys.stderr)
+        return FAILED
+    for _ in range(1 + REBUILDS):
+        if _git(root, "merge-base", "--is-ancestor", tip, TRUNK, check=False).returncode == 0:
+            print(f"gate: {branch} is already in {TRUNK}")
+            return PASSED
+        parent = _out(root, "rev-parse", TRUNK)
+        commit = commit_of_merge(root, parent, tip, branch, message or f"Merge branch '{branch}' into {TRUNK}")
+        # Asked before the tests to save them, and again after: others kept working.
+        if _refuse_overwriting(main, parent, commit) or not ensure_tested(root, parent, commit):
+            return FAILED
+        if _refuse_overwriting(main, parent, commit):
+            return FAILED
+        done = _fast_forward(main, commit)
+        print(done.stdout + done.stderr, end="")
+        if done.returncode == 0:
+            print(f"gate: {branch} entered {TRUNK} as {commit[:10]}")
+            return PASSED
+        if _out(root, "rev-parse", TRUNK) == parent:
+            return FAILED  # Git said why
+        print(f"gate: {TRUNK} moved during the run; building the merge again", flush=True)
+    print(f"gate: {TRUNK} moved {1 + REBUILDS} times during the run; try again later", file=sys.stderr)
+    return FAILED
+
+
+def check_staged(root: Path) -> int:
+    """For the pre-commit hook: whether the commit being made has a recorded run."""
+    entries = staged_entries(root)
+    common = _common_dir(root)
+    key = change_key(entries)
+    if is_exempt(entries) or key in _read(common, "passed.jsonl"):
+        return PASSED
+    paths = [path for path, _meta in entries]
+    if reason := os.environ.get(SKIP_VARIABLE, "").strip():
+        _append(common, "skipped.jsonl", {"key": key, "time": _now(), "parent": _out(root, "rev-parse", "HEAD"),
+                                          "reason": reason, "paths": len(paths)})
+        print(f"gate: skipped, reason recorded: {reason}", file=sys.stderr)
+        return PASSED
+    refuses = _git(root, "config", "--type=bool", "--get", REFUSE_SETTING, check=False).stdout.strip() == "true"
+    print(f"gate: {'commit refused, ' if refuses else ''}no passing test run is recorded for this change. Run:\n"
+          f"  {_command(root, paths)}\n"
+          "It tests these paths as they are on disk; any later edit to them needs a new run.", file=sys.stderr)
+    if refuses:
+        print(f"A commit that has to go without one: {SKIP_VARIABLE}='<reason>' git commit ...", file=sys.stderr)
+        return REFUSED
+    print("The commit goes through: this check only reports here.", file=sys.stderr)
+    return PASSED
+
+
+def list_unrecorded(root: Path, base: str) -> int:
+    """Print the commits on this line since ``base`` whose change has no recorded run."""
+    common = _common_dir(root)
+    passed, skipped = _read(common, "passed.jsonl"), _read(common, "skipped.jsonl")
+    # First parents only: a merge is judged as a whole, by what it changed here.
+    log = _out(root, "log", "--first-parent", "--reverse", "--format=%H %P%x09%s", f"{base}..HEAD")
+    missing: list[str] = []
+    gate_exists = False
+    for line in log.splitlines():
+        hashes, _tab, subject = line.partition("\t")
+        commit, *parents = hashes.split(" ")
+        if not parents or not parents[0]:
+            continue
+        # A commit made before the gate was there could not have used it.
+        gate_exists = gate_exists or _git(
+            root, "cat-file", "-e", f"{parents[0]}:scripts/testing/gate.py", check=False).returncode == 0
+        entries = entries_between(root, parents[0], commit) if gate_exists else []
+        key = change_key(entries)
+        if is_exempt(entries) or key in passed:
+            continue
+        reason = f"  (skipped: {skipped[key]['reason']})" if key in skipped else ""
+        missing.append(f"  {commit[:10]} {subject}{reason}")
+    if missing:
+        print(f"gate: {len(missing)} commit(s) entered without a recorded test run:")
+        print("\n".join(missing[-LISTED:]))
+        if len(missing) > LISTED:
+            print(f"  and {len(missing) - LISTED} earlier ones")
+    return PASSED
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.testing.gate",
+        description="Run the affected tests for exactly one change before it enters dev, and record the pass.",
+        epilog=LIMITS,
+    )
+    parser.add_argument("paths", nargs="*", help="files to test on top of HEAD, as git commit -- <paths> takes them")
+    parser.add_argument("--merge", metavar="BRANCH", help=f"test BRANCH merged into {TRUNK}, then fast-forward {TRUNK}")
+    parser.add_argument("-m", "--message", help="message of the merge commit")
+    parser.add_argument("--check-staged", action="store_true", help="for the pre-commit hook: look the record up")
+    parser.add_argument("--unrecorded", metavar="REV", help="list commits since REV without a recorded run")
+    arguments = parser.parse_args(argv)
+    modes = (arguments.paths, arguments.merge, arguments.check_staged, arguments.unrecorded)
+    if sum(map(bool, modes)) != 1:
+        parser.error("give paths, --merge, --check-staged or --unrecorded")
+    if arguments.message and not arguments.merge:
+        parser.error("--message belongs to --merge")
+    try:
+        root = Path(_out(Path.cwd(), "rev-parse", "--path-format=absolute", "--show-toplevel"))
+        if arguments.check_staged:
+            return check_staged(root)
+        if arguments.unrecorded:
+            return list_unrecorded(root, arguments.unrecorded)
+        for name in _GIT_LOCATION:
+            os.environ.pop(name, None)
+        # Ends the tests in the `finally` blocks, as an interrupt from the keyboard does.
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, lambda received, _frame: sys.exit(128 + received))
+        if arguments.merge:
+            return gate_merge(root, arguments.merge, arguments.message)
+        return gate_paths(root, arguments.paths)
+    except KeyboardInterrupt:
+        return 128 + signal.SIGINT
+    except (GateError, OSError) as error:
+        print(f"gate: could not judge this change: {error}", file=sys.stderr)
+        return NOT_JUDGED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

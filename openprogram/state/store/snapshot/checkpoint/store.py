@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import threading
+import time
 from typing import Any
 import uuid
 from contextlib import contextmanager
@@ -30,6 +31,10 @@ _log = logging.getLogger(__name__)
 
 
 _STATS_MAX_BYTES = 1024 * 1024
+#: Intent directory → (inode, mtime) at which it held no unfinished rewind.
+_NO_UNFINISHED_REWIND: dict[str, tuple[int, int]] = {}
+#: The coarsest file time in use (FAT) is two seconds.
+_DIRECTORY_TIME_SETTLED_NS = 3 * 10**9
 _DIR_FD_APPLY_SUPPORTED = (
     hasattr(os, "O_DIRECTORY")
     and hasattr(os, "O_NOFOLLOW")
@@ -1445,6 +1450,35 @@ class CheckpointStore:
             if not recovery_required:
                 self._discard_guards(intent, intent_path)
             return self._rewind_intent_result(intent, replayed=True)
+
+    def has_unfinished_rewind(self) -> bool:
+        """Whether a rewind of this session stopped between its intent and its outcome.
+
+        Every change of an intent renames a file into the directory and so
+        changes the directory's time; "none" is remembered with that time. A
+        time that is only just past could be shared by a change still to come
+        and is not relied on.
+        """
+        key = os.path.join(session_backup_root(self.session_dir), "intents")
+        try:
+            info = os.stat(key)
+        except OSError:
+            return False
+        stamp = (info.st_ino, info.st_mtime_ns)
+        if _NO_UNFINISHED_REWIND.get(key) == stamp:
+            return False
+        for path in Path(key).glob("*.json"):
+            try:
+                value = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(value, dict) and value.get("status") in {"prepared", "applying"}:
+                return True
+        if time.time_ns() - info.st_mtime_ns > _DIRECTORY_TIME_SETTLED_NS:
+            if len(_NO_UNFINISHED_REWIND) >= 8192:
+                _NO_UNFINISHED_REWIND.clear()
+            _NO_UNFINISHED_REWIND[key] = stamp
+        return False
 
     def recover_rewind_intents(self, *, get_head, compare_and_set_head) -> list[dict]:
         root = session_backup_root(self.session_dir) / "intents"

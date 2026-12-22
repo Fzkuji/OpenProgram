@@ -16,7 +16,6 @@ import {
 import { DesktopAttentionSection } from "./desktop-attention-section";
 import { WebPushSection } from "./web-push-section";
 import { SchemaSettings } from "./schema-settings";
-import { SecurityPolicySection } from "./security-policy-section";
 import { SimpleSelect } from "@/components/ui/select";
 import { setComposerPredictions, useComposerPredictions } from "@/lib/prefs/composer-predictions";
 import { Input } from "@/components/ui/input";
@@ -148,8 +147,11 @@ export function GeneralSection() {
         </SettingsRow>
 
         <SettingsRow
-          label={text("Suggest your next message after each reply (Tab to use it; one extra model call per turn)",
-            "每次回复后建议下一句（按 Tab 采用；每轮多一次模型调用）")}
+          label={text("Next-message suggestions", "下一句输入建议")}
+          description={text(
+            "Suggest your next message after each reply. Press Tab to use it; one extra model call per turn.",
+            "每次回复后建议下一句，按 Tab 采用；每轮多一次模型调用。",
+          )}
           htmlFor="composer-predictions"
         >
           <Switch id="composer-predictions" checked={predictions} onCheckedChange={setComposerPredictions} />
@@ -167,12 +169,6 @@ export function GeneralSection() {
       <WebPushSection />
 
       <SchemaSettings group="Ports" title={text("Web server", "网页服务")} />
-
-      <SchemaSettings group="Security" title={text("Default Permission Mode", "默认权限模式")} />
-
-      <SecurityPolicySection />
-
-      <SchemaSettings group="Sandbox" title={text("Sandbox & Isolation", "沙箱与隔离")} />
 
     </SettingsPage>
   );

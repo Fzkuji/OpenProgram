@@ -9,7 +9,7 @@ import { approvalDisplayText, COMMAND_TOOLS, readSandboxEscalation, type Sandbox
 
 import { useState } from "react";
 import { SolarIcon } from "@/components/solar-icons";
-import { OperationCode } from "./approvals/operation-code";
+import { ExecutionDetails, OperationCode } from "./approvals/operation-code";
 import { ComputerUseApproval } from "./approvals/computer-use-approval";
 import { asksAboutComputerUse } from "./approvals/computer-use-step";
 import { TerminalApproval } from "./approvals/terminal-approval";
@@ -480,10 +480,9 @@ function StepBody({
         ) : null}
         {step.args && Object.keys(step.args).length > 0 ? (
           command ? (
-            <details className={approvalStyles.executionDetails}>
-              <summary><SolarIcon name="alt-arrow-right" size={16} aria-hidden="true" />{text("Execution details", "查看执行详情")}</summary>
+            <ExecutionDetails label={text("Execution details", "查看执行详情")}>
               <OperationCode value={JSON.stringify(step.args, null, 2)} language="json" />
-            </details>
+            </ExecutionDetails>
           ) : <OperationCode value={JSON.stringify(step.args, null, 2)} language="json" />
         ) : !esc && summary ? <OperationCode value={summary} language="text" /> : null}
       </>

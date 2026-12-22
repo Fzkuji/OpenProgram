@@ -3,20 +3,23 @@
   margin: 0;
 }
 
-.workspace {
-  /* Match every other hub rail (287px = --sidebar-width - 1px). */
-  --programs-explorer-width: calc(var(--sidebar-width) - 1px);
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: var(--programs-explorer-width) minmax(0, 1fr);
-}
-
 /* The catalog is the Files panel's tree (PierreFileTree): it owns rows,
    insets and scrolling, so the rail adds no padding or scroller of its own. */
 .workspace > .catalog {
   padding: 0;
   overflow: hidden;
+}
+
+@media (min-width: 761px) {
+  /* Specificity (0,3,0) strictly outranks SecondaryRail's .split[data-rail="collapsed"] (0,2,0)
+     regardless of CSS chunk order; visibility: hidden keeps collapsed tree rows out of Tab order. */
+  .workspace[data-collapsible][data-rail="collapsed"] {
+    grid-template-columns: 0px minmax(0, 1fr);
+  }
+  .workspace[data-collapsible][data-rail="collapsed"] > .catalog {
+    border-right: 0;
+    visibility: hidden;
+  }
 }
 
 .tree {
@@ -166,7 +169,7 @@
   padding: 8px 10px 8px 13px;
   border: 1px solid var(--border);
   border-bottom: 0;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -197,7 +200,7 @@
 .callGraph {
   min-height: 240px;
   border: 1px solid var(--border);
-  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
   background: var(--bg-primary);
 }
 
@@ -214,7 +217,7 @@
   align-items: center;
   gap: 7px;
   position: relative;
-  border-radius: var(--ui-list-radius);
+  border-radius: var(--radius-md);
 }
 
 .callRow:hover {
@@ -288,7 +291,7 @@
   height: 25px;
   display: grid;
   place-items: center;
-  border-radius: var(--ui-list-radius);
+  border-radius: var(--radius-sm);
   color: var(--theme-accent);
   background: var(--bg-secondary);
 }
@@ -354,13 +357,26 @@
   padding: 8px 10px;
   position: absolute;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
   box-shadow: var(--shadow-sm);
+  transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+
+.graphNodeClickable {
+  cursor: pointer;
+}
+
+.graphNodeClickable:hover {
+  border-color: var(--border-light);
+  background: var(--bg-hover);
 }
 
 .graphRoot {
@@ -373,7 +389,7 @@
   height: 27px;
   display: grid;
   place-items: center;
-  border-radius: var(--ui-list-radius);
+  border-radius: var(--radius-sm);
   color: var(--theme-accent);
   background: var(--bg-primary);
 }
@@ -395,7 +411,7 @@
 .graphNode small {
   overflow: hidden;
   color: var(--text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -408,16 +424,6 @@
 
   .toolbar {
     width: 100%;
-  }
-
-  .workspace {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(190px, 36vh) minmax(0, 1fr);
-  }
-
-  .catalog {
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
   }
 
   .logicContent {
@@ -463,14 +469,11 @@
 .detailTitle p {
   display: flex;
   flex-wrap: wrap;
-  margin: 3px 0 0;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 4px 0 0;
   color: var(--text-muted);
   font-size: var(--fs-sm);
-}
-
-.detailTitle p > span + span::before {
-  content: "·";
-  margin: 0 7px;
 }
 
 .detailTitle code,
@@ -620,38 +623,30 @@
   border-top: 1px solid var(--border);
 }
 
-.callLogicDisclosure > summary {
+.callLogicTrigger {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 14px 0;
-  list-style: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
-.callLogicDisclosure > summary::-webkit-details-marker {
-  display: none;
-}
-
-.callLogicDisclosure > summary strong {
+.callLogicTrigger strong {
   color: var(--text-bright);
   font-size: var(--fs-sm);
   font-weight: 600;
 }
 
-.callLogicDisclosure > summary span {
+.callLogicTrigger span {
   margin-left: auto;
   color: var(--text-muted);
   font-size: var(--fs-sm);
-}
-
-.disclosureChevron {
-  color: var(--text-muted);
-  transition: transform var(--motion-medium) var(--ease-standard);
-}
-
-.callLogicDisclosure[open] .disclosureChevron {
-  transform: rotate(90deg);
 }
 
 @media (max-width: 760px) {

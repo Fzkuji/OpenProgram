@@ -1,15 +1,16 @@
 .dialog {
   width: min(520px, calc(100vw - 32px));
   max-width: none;
-  max-height: calc(100dvh - 48px);
-  overflow-y: auto;
+  max-height: min(86vh, calc(100dvh - 48px));
 }
 .heading {
   display: flex;
   flex-direction: row;
   align-items: center;
+  flex-shrink: 0;
   gap: 14px;
-  padding-right: 22px;
+  padding: 16px 40px 12px 16px;
+  border-bottom: 1px solid var(--border);
   text-align: left;
 }
 .preview {

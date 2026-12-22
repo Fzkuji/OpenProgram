@@ -37,24 +37,19 @@
 }
 
 .title {
-  display: inline-flex;
-  align-items: center;
+  display: block;
+  min-width: 0;
+  flex-shrink: 1;
   height: var(--ui-button-h);
   font-size: var(--fs-title);
   font-weight: 600;
-  line-height: 1;
+  line-height: var(--ui-button-h);
   color: var(--text-bright);
-  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.tabIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-}
 .toolbar {
   display: flex;
   align-items: center;
@@ -63,8 +58,18 @@
   min-width: 0;
 }
 
-/* Scrollable single-column body — the shape /skills browse uses. */
+/* Unified header search box width across /tasks, /agents, /abilities, /history. */
+.headerSearch {
+  flex: none;
+  min-width: 140px;
+  width: clamp(150px, 24vw, 280px);
+  max-width: 280px;
+}
+
+/* Scrollable single-column body — flex column so ManageEmptyState centers vertically. */
 .body {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -246,7 +251,7 @@
 }
 
 .rowIcon {
-  width: 16px;
+  min-width: 16px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -456,6 +461,19 @@
   flex-shrink: 0;
 }
 
+.subnavScroller[data-fade="right"] {
+  -webkit-mask-image: linear-gradient(to right, black, black calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to right, black, black calc(100% - 20px), transparent);
+}
+.subnavScroller[data-fade="left"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 20px, black);
+  mask-image: linear-gradient(to right, transparent, black 20px, black);
+}
+.subnavScroller[data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 20px, black calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to right, transparent, black 20px, black calc(100% - 20px), transparent);
+}
+
 /* A tab's count: a quiet number after the label, in a header or a subnav. */
 .tabCountQuiet {
   color: var(--text-muted);
@@ -487,7 +505,8 @@
     height: auto;
     min-height: 64px;
     flex-wrap: wrap;
-    gap: 8px;
+    row-gap: 8px;
+    column-gap: 8px;
     padding: 12px 16px;
   }
   /* The title shares the first row with the phone's drawer button and the
@@ -501,9 +520,18 @@
     margin-left: 0;
     gap: 6px;
   }
-  .subnav { flex-wrap: wrap; }
-  .subnav { padding-block: 10px; }
-  .subnavEnd { width: 100%; margin-left: 0; padding-bottom: 10px; }
+  .toolbar .headerSearch {
+    flex: 1 1 120px;
+    min-width: 96px;
+    width: auto;
+    max-width: none;
+  }
+  .subnav {
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    padding: 10px 16px;
+  }
+  .subnavEnd { width: 100%; margin-left: 0; }
   .subnavSummary { margin-right: auto; white-space: normal; }
   .body { padding: 14px 16px 16px; }
   .splitBody { grid-template-columns: minmax(150px, 38%) 1fr; }

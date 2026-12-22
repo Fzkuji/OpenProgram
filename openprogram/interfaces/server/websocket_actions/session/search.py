@@ -34,6 +34,13 @@ async def handle_search_session(ws, cmd: dict) -> None:
 _SEARCH_QUERY_MAX = 500
 
 
+def _superseded(ws, cmd: dict) -> bool:
+    """Whether a newer query of the same field arrived (``websocket_dispatch._note_search``)."""
+    latest = getattr(ws, "_latest_searches", None)
+    scope = cmd.get("search_scope")
+    return bool(latest) and isinstance(scope, str) and latest.get(scope, cmd) is not cmd
+
+
 def _extract_snippet(content: str, query: str, max_len: int = 140) -> str:
     """Return a whitespace-collapsed snippet centered around the match."""
     collapsed = " ".join((content or "").split())
@@ -82,10 +89,7 @@ async def handle_search_messages(ws, cmd: dict):
     offset = max(0, int(raw_offset)) if isinstance(raw_offset, (int, float)) and not isinstance(raw_offset, bool) else 0
     request_id = cmd.get("request_id")
 
-    search_seq = getattr(ws, "_search_seq", 0) + 1
-    ws._search_seq = search_seq
-
-    if not query:
+    if not query or _superseded(ws, cmd):
         await ws.send_text(json.dumps({
             "type": "search_results",
             "data": {
@@ -95,6 +99,8 @@ async def handle_search_messages(ws, cmd: dict):
                 "has_more": False,
                 "next_offset": None,
                 "action": "search_messages",
+                # Not "nothing found": a newer query of the same field replaced it.
+                **({"superseded": True} if query else {}),
                 **({"request_id": request_id} if request_id is not None else {}),
             },
         }, default=str))
@@ -105,8 +111,6 @@ async def handle_search_messages(ws, cmd: dict):
     allowed_ids = _project_member_ids(project_id_filter) if project_id_filter else None
 
     def _run_search() -> tuple[list[dict], bool]:
-        if getattr(ws, "_search_seq", search_seq) != search_seq:
-            return [], False
         target_count = offset + limit + 1
         search_limit = (
             max(target_count * 4, 150)
@@ -269,8 +273,6 @@ async def handle_search_messages(ws, cmd: dict):
         return page, has_more
 
     results, has_more = await _session_io(_run_search)
-    if getattr(ws, "_search_seq", search_seq) != search_seq and request_id is None:
-        return
     await ws.send_text(json.dumps({
         "type": "search_results",
         "data": {

@@ -16,10 +16,11 @@ import { confirmAction } from "@/components/ui/confirm-dialog";
 interface Props {
   bindings: ChannelBinding[];
   accounts: ChannelAccount[];
+  stepNumber?: number;
   onChange: () => void | Promise<void>;
 }
 
-export function BindingsList({ bindings, accounts, onChange }: Props) {
+export function BindingsList({ bindings, accounts, stepNumber = 3, onChange }: Props) {
   const { text } = useTranslation();
   const [addOpen, setAddOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -62,7 +63,7 @@ export function BindingsList({ bindings, accounts, onChange }: Props) {
     <>
       <div className="flex items-start justify-between gap-[16px]">
         <div>
-          <div className={styles.sectionTitle}>{text("Step 4 - Dispatch rules", "步骤 4 - 分发规则")}</div>
+          <div className={styles.sectionTitle}>{text(`Step ${stepNumber} - Dispatch rules`, `步骤 ${stepNumber} - 分发规则`)}</div>
           <div className={styles.sectionSub}>
             {text(
               "Decide which agent handles which incoming messages. Without any rule, every message goes to the default agent. Add a rule to route a specific platform / group / sender to a chosen agent. Most-specific rule wins.",
@@ -71,7 +72,7 @@ export function BindingsList({ bindings, accounts, onChange }: Props) {
           </div>
         </div>
         <Button
-          variant="default"
+          variant="elevated"
           onClick={() => setAddOpen(true)}
           type="button"
         >
@@ -87,33 +88,35 @@ export function BindingsList({ bindings, accounts, onChange }: Props) {
           )}
         </div>
       ) : (
-        <table className={styles.rowTable}>
-          <thead>
-            <tr>
-              <th>{text("When a message looks like", "当消息匹配")}</th>
-              <th>{text("Send it to agent", "发送到 Agent")}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {bindings.map((b) => (
-              <tr key={b.id}>
-                <td>{describeMatch(b.match)}</td>
-                <td><span className="inline-flex items-center gap-[6px]"><AgentAvatarById agentId={b.agent_id} size={16} /><code>{b.agent_id}</code></span></td>
-                <td>
-                  <Button
-                    variant="destructive" size="xs"
-                    onClick={() => handleDelete(b.id)}
-                    disabled={busyId === b.id}
-                    type="button"
-                  >
-                    {busyId === b.id ? text("Removing...", "移除中...") : text("Remove", "移除")}
-                  </Button>
-                </td>
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className={styles.rowTable}>
+            <thead>
+              <tr>
+                <th>{text("When a message looks like", "当消息匹配")}</th>
+                <th>{text("Send it to agent", "发送到 Agent")}</th>
+                <th></th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {bindings.map((b) => (
+                <tr key={b.id}>
+                  <td>{describeMatch(b.match)}</td>
+                  <td><span className="inline-flex items-center gap-[6px]"><AgentAvatarById agentId={b.agent_id} size={16} /><code>{b.agent_id}</code></span></td>
+                  <td>
+                    <Button
+                      variant="destructive" size="xs"
+                      onClick={() => handleDelete(b.id)}
+                      disabled={busyId === b.id}
+                      type="button"
+                    >
+                      {busyId === b.id ? text("Removing...", "移除中...") : text("Remove", "移除")}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {addOpen && (

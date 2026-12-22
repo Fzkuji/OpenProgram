@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 /** The right panel's views, as RightSidebar names them. */
 const PANELS: { view: string; glyph: MenuGlyph; en: string; zh: string }[] = [
   { view: "files", glyph: "folder-open", en: "Files", zh: "文件" },
-  { view: "running", glyph: "history", en: "Activity", zh: "活动" },
+  { view: "running", glyph: "history", en: "Activity", zh: "运行记录" },
   { view: "resources", glyph: "box", en: "Resources", zh: "资源" },
 ];
 
@@ -71,7 +71,7 @@ export function PhoneTitleMenu() {
       >
         <button type="button" className="phone-nav-title-button" aria-label={text(`${label}, conversation menu`, `${label}，对话菜单`)}>
           <span className="phone-nav-title-text">{label}</span>
-          <ChevronDown size={15} aria-hidden="true" />
+          <ChevronDown size={16} aria-hidden="true" />
         </button>
       </SessionActionsMenu>
     </div>

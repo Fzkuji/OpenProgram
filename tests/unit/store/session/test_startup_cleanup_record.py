@@ -31,7 +31,7 @@ def test_a_session_found_with_its_log_is_not_looked_at_again(tmp_path, monkeypat
     SessionStore(root).close()  # the first start after the session aged looks at it
     assert "s_logged" in looked
     record = json.loads((root / "startup-cleanup.json").read_text(encoding="utf-8"))
-    assert record == {"version": 1, "logged": ["s_logged"]}
+    assert record == {"version": 2, "logged": ["s_logged"]}
 
     looked.clear()
     SessionStore(root).close()

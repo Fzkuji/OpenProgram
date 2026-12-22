@@ -65,19 +65,17 @@
   cursor: pointer;
 }
 .copyButton:hover { color: var(--text-primary); }
-.executionDetails { margin: 0; }
-.executionDetails summary {
-  display: flex;
+.executionSummary {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 0;
-  list-style: none;
+  border: 0;
+  background: transparent;
   color: var(--text-muted);
   font-family: var(--font-sans);
   font-size: var(--fs-base);
   line-height: 1.5;
   cursor: pointer;
 }
-.executionDetails summary::-webkit-details-marker { display: none; }
-.executionDetails[open] summary svg { transform: rotate(90deg); }
-.executionDetails > .codeBlock { margin-top: 12px; }
+.executionSummary:hover { color: var(--text-primary); }

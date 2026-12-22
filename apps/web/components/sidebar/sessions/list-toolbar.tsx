@@ -57,7 +57,7 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
       {show === key ? chosen : null}
       <i aria-hidden="true" style={{ background: color }} />
       <span className={show === key ? "hidden @min-[290px]:inline" : "hidden @min-[400px]:inline"}>{label}</span>
-      <span className="tabular-nums">{value}</span>
+      <span>{value}</span>
     </button>
   ) : null;
   const mark = useRef<HTMLElement>(null);
@@ -84,7 +84,7 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
               data-tip={text("Clear the filters", "清除筛选")}>
               {show === "all" ? chosen : null}
               <span className="truncate">{status === "archived" ? text("Archived", "已归档") : text("Filtered", "已筛选")}</span>
-              <span className="tabular-nums">{found}</span>
+              <span>{found}</span>
               <X size={12} aria-hidden="true" className="shrink-0" />
             </button>
           ) : (
@@ -92,7 +92,7 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
               onClick={() => setRecentsView({ show: "all" })}>
               {show === "all" ? chosen : null}
               <span className="shrink-0">{text("All", "全部")}</span>
-              <span className="tabular-nums @max-[210px]:hidden">{Math.max(total, loaded)}</span>
+              <span className="@max-[210px]:hidden">{Math.max(total, loaded)}</span>
             </button>
           )}
           {chip("running", text("Running", "运行中"), running, "var(--status-working)")}

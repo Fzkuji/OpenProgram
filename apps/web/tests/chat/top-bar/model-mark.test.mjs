@@ -48,7 +48,7 @@ test("Claude's and DeepSeek's marks carry their optical corrections", () => {
   assert.equal(providerLogo("openprogram")?.optical, undefined);
 });
 
-test("the Harness menu shows Claude Code's official mark and OpenProgram's small mark", async () => {
+test("the Harness menu shows each harness's official brand mark and OpenProgram's small mark", async () => {
   const agent = async (harness) => {
     const view = await render(h(AgentMark, { harness }));
     const html = view.container.innerHTML;
@@ -56,6 +56,9 @@ test("the Harness menu shows Claude Code's official mark and OpenProgram's small
     return html;
   };
   assert.match(await agent("claude-code"), /src="\/images\/providers\/claude-color\.svg"/);
+  assert.match(await agent("codex"), /mask:url\(&quot;\/images\/providers\/openai\.svg&quot;\)/);
+  assert.match(await agent("gemini-cli"), /src="\/images\/providers\/gemini-color\.svg"/);
+  assert.match(await agent("antigravity"), /src="\/images\/providers\/gemini-color\.svg"/);
   const own = await agent("openprogram");
   assert.match(own, /data-brand-mark="fill"/);
   assert.match(own, /src="\/images\/providers\/openprogram-mark\.svg"/);

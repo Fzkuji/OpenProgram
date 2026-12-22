@@ -211,6 +211,13 @@ function checkErrorPageAndListingUseThemeSurface() {
   const updatingUrl = themeChrome.buildErrorPageUrl(chrome, "openprogram worker start", "updating");
   assert.equal(themeChrome.waitPagePhase(updatingUrl), "updating");
   assert.equal(themeChrome.isErrorPageUrl(updatingUrl), true);
+  // A live worker that stays silent: the page says so and offers the restart.
+  for (const [chinese, label] of [[false, "Restart background process"], [true, "重启后台进程"]]) {
+    const silentUrl = themeChrome.buildErrorPageUrl(chrome, "", "silent", { chinese });
+    assert.equal(themeChrome.waitPagePhase(silentUrl), "silent");
+    assert.match(decodeURIComponent(silentUrl), new RegExp(`restartWorker\\(\\)[^]*>${label}</button>`));
+  }
+  assert.doesNotMatch(html, /<button/, "an ordinary start shows no button");
   // A page built before the marker existed is still the waiting page.
   const legacy = "data:text/html;charset=utf-8," + encodeURIComponent("<h2>Waiting for backend to start...</h2>");
   assert.equal(themeChrome.waitPagePhase(legacy), "waiting");

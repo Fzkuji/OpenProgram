@@ -4,8 +4,9 @@
 // refuses one in any stylesheet or .ts / .tsx file:
 //
 //   type     font sizes are --fs-* tiers (text-fs-*), never px, rem, an
-//            arbitrary text-[…] or the stock text-xs … text-2xl; Settings
-//            owns the typeface and equal-width digits.
+//            arbitrary text-[…], literal SVG fontSize attributes, or the
+//            stock text-xs … text-2xl; Settings owns the typeface and
+//            equal-width digits.
 //   weight   400 / 500 / 600 / 700 only.
 //   radius   --radius-* tiers (rounded-*), never a px literal or an
 //            arbitrary rounded-[…].
@@ -20,7 +21,8 @@
 //            only layout properties is counted per file, and the count may
 //            only go down (scripts/ui/module-layout-baseline.json; run with
 //            --write-layout-baseline after moving such rules out).
-//   colour   a colour literal (#hex, rgb(), hsl()) is written only where a
+//   colour   a colour literal (#hex, rgb(), hsl()) or raw Tailwind palette
+//            class (bg-red-500, text-amber-600 …) is written only where a
 //            colour token is defined: app/styles/themes/, app/styles/design/
 //            and custom-property lines in app/styles/. Components name a
 //            token; data palettes, drawing APIs and artwork are listed below.
@@ -49,10 +51,12 @@ const OWNERS = new Set([
   "components/settings/sections/appearance-section.tsx",
 ]);
 
-// The Code rain theme is pixel art: its glyphs, the welcome canvas and the
-// Settings swatch share one terminal face on purpose, whatever the setting.
+// The Code rain theme is pixel art and Launchpad icons are illustrated
+// viewBox="0 0 100 100" SVG artwork whose internal glyphs scale with the
+// tile coordinate space rather than the CSS type ramp.
 const ART = new Set([
   "app/styles/chat/welcome/code-rain-style.css",
+  "components/center-tabs/pages/launchpad/launchpad-icons.tsx",
   "components/settings/settings-page.module.css",
 ]);
 
@@ -112,6 +116,7 @@ const COLOUR_DATA = new Set([
 ]);
 const COLOUR_OWNERS = /^app\/styles\/(?:themes|design)\//;
 const COLOUR_LITERAL = /(?<![&\w])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?)\(/;
+const RAW_TAILWIND_PALETTE = /(?:^|[\s"'`:/!])(?:bg|text|border|ring|fill|stroke|from|to|via)-(?:amber|yellow|green|blue|red|orange|purple|pink|indigo|teal|cyan|emerald|lime|rose|violet|fuchsia|sky|slate|gray|zinc|neutral|stone)-[0-9]{2,3}(?:\/[0-9]+)?(?![\w-])/;
 // The phone app (apps/mobile) follows iOS / Telegram native metrics, radii,
 // SF icon sizes and palette rather than the desktop design tiers.
 const PHONE_SKIN = /^(?:app\/styles\/base\/phone(?:-app)?\.css$|components\/phone\/|components\/layout\/phone-title-menu\.tsx$)/;
@@ -207,6 +212,20 @@ for (const dir of ["app", "components", "lib"]) {
           const value = m[1].trim().replace(/^["'`]|["'`]$/g, "");
           if (/^[\d.]+$/.test(value) || literalSize(value)) problems.push(`${at} sets a literal size; use "var(--fs-*)": ${m[0].trim()}`);
         }
+        if (!ART.has(path)) {
+          for (const m of line.matchAll(/\b(?:fontSize|font-size)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+            const value = (m[1] ?? m[2] ?? "").trim();
+            if (/^[\d.]+$/.test(value) || literalSize(value)) {
+              problems.push(`${at} sets a literal SVG fontSize; use "var(--fs-*)": ${m[0].trim()}`);
+            }
+          }
+          for (const m of line.matchAll(/\bfontSize=\{\s*(?:(\d+(?:\.\d+)?)|"([^"]*)"|'([^']*)')\s*\}/g)) {
+            const value = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+            if (/^[\d.]+$/.test(value) || literalSize(value)) {
+              problems.push(`${at} sets a literal SVG fontSize; use "var(--fs-*)": ${m[0].trim()}`);
+            }
+          }
+        }
       }
       if (path.endsWith(".css")) {
         // The shorthand also resets font-variant-numeric, which silently
@@ -268,6 +287,10 @@ for (const dir of ["app", "components", "lib"]) {
           && !(path.startsWith("app/styles/") && /^\s*--[\w-]+\s*:/.test(line))) {
         const bare = line.replace(/#0000\b/g, "");
         if (COLOUR_LITERAL.test(bare)) problems.push(`${at} writes a colour literal; name a colour token`);
+        const paletteMatch = RAW_TAILWIND_PALETTE.exec(bare);
+        if (paletteMatch) {
+          problems.push(`${at} uses a raw Tailwind palette class (${paletteMatch[0].trim()}); use a semantic colour token`);
+        }
       }
 
       // icons

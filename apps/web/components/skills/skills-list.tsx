@@ -2,9 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSkills, type Skill } from "@/lib/abilities/skills-store";
+import { Button } from "@/components/ui/button";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Switch } from "@/components/ui/switch";
 import { SearchInput } from "@/components/ui/search-input";
-import { ManageEmptyState, ManageIconButton, ManageRow, managePageStyles as shared } from "@/components/ui/manage-page";
+import { HoverTip } from "@/components/ui/tooltip";
+import { ManageEmptyState, ManageRow, managePageStyles as shared } from "@/components/ui/manage-page";
+import { cn } from "@/lib/utils";
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, TextSearch } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { pushPath } from "@/lib/nav/shallow-nav";
@@ -113,6 +117,7 @@ function TreeBranch({
   walk(node);
   const enabledCount = subSkills.filter((s) => s.enabled).length;
   const allOn = enabledCount === subSkills.length && subSkills.length > 0;
+  const isPartial = enabledCount > 0 && !allOn;
   const folderIconRef = useRef<AnimatedNavIconHandle>(null);
   const { text } = useTranslation();
 
@@ -130,6 +135,11 @@ function TreeBranch({
           aria-expanded={isOpen}
           onClick={() => toggleExpanded(node.path)}
         >
+        <ChevronRight
+          size={14}
+          aria-hidden
+          className={cn("shrink-0 text-text-muted op-disclosure-chev", isOpen && "rotate-90")}
+        />
         {/* Two states, both real pqoqubbw icons: collapsed = `folder-code`,
             expanded = `folder-open`. Each animates on row hover via the
             shared ref (only one is mounted at a time). */}
@@ -149,7 +159,12 @@ function TreeBranch({
           />
         )}
         <span className={shared.groupName}>{node.segment}</span>
-        <span className={shared.rowCount}>{enabledCount}/{subSkills.length}</span>
+        <span
+          className={cn(shared.rowCount, isPartial && "font-medium text-primary")}
+          data-partial={isPartial ? "" : undefined}
+        >
+          {enabledCount}/{subSkills.length}
+        </span>
         </button>
         <div className="ml-auto">
           <Switch
@@ -161,7 +176,7 @@ function TreeBranch({
           />
         </div>
       </div>
-      {isOpen && (
+      <MotionDrawer open={isOpen}>
         <div className="mt-1 space-y-1">
           {children.map((c) =>
             c.skill && c.children.size === 0 ? (
@@ -178,12 +193,20 @@ function TreeBranch({
             )
           )}
         </div>
-      )}
+      </MotionDrawer>
     </div>
   );
 }
 
-export function SkillsList({ externalFilter }: { externalFilter?: string } = {}) {
+export function SkillsList({
+  externalFilter,
+  searchBody: searchBodyProp,
+  onSearchBodyChange,
+}: {
+  externalFilter?: string;
+  searchBody?: boolean;
+  onSearchBodyChange?: (next: boolean) => void;
+} = {}) {
   const { text } = useTranslation();
   const { skills, toggleSkill } = useSkills();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set<string>());
@@ -193,7 +216,16 @@ export function SkillsList({ externalFilter }: { externalFilter?: string } = {})
   // Server-driven full-text search when ?body=true so query hits the
   // actual SKILL.md content. Local name/description filter handles the
   // default empty-query / quick-typing case without a roundtrip.
-  const [searchBody, setSearchBody] = useState(false);
+  const [localSearchBody, setLocalSearchBody] = useState(false);
+  const searchBody = searchBodyProp !== undefined ? searchBodyProp : localSearchBody;
+  const toggleSearchBody = () => {
+    const next = !searchBody;
+    if (onSearchBodyChange) onSearchBodyChange(next);
+    else setLocalSearchBody(next);
+  };
+  const showLocalBodyToggle = onSearchBodyChange === undefined;
+  const toolbarButtonSize = externalFilter === undefined ? "default" : "sm";
+  const toolbarIconSize = externalFilter === undefined ? "icon" : "icon-sm";
   const [bodyHits, setBodyHits] = useState<Set<string> | null>(null);
   useEffect(() => {
     if (!searchBody || !filterValue.trim()) { setBodyHits(null); return; }
@@ -280,32 +312,56 @@ export function SkillsList({ externalFilter }: { externalFilter?: string } = {})
   return (
     <div>
       {skills.length > 0 && (
-      <div className="mb-3 flex items-center gap-1">
+      <div className="mb-3 flex items-center gap-2">
         {externalFilter === undefined && (
         <SearchInput
-          className="flex-1 min-w-0"
+          className="min-w-0 flex-1"
           value={filter}
           onChange={setFilter}
           placeholder={text("Search skills...", "搜索技能...")}
         />
         )}
-        <button
+        {showLocalBodyToggle && (
+        <Button
           type="button"
-          onClick={() => setSearchBody((v) => !v)}
+          variant="elevated"
+          size={toolbarButtonSize}
+          onClick={toggleSearchBody}
           aria-pressed={searchBody}
           title={searchBody
             ? text("Searching name + description + body", "正在搜索名称、描述和正文")
             : text("Click to also search SKILL.md body", "点击后同时搜索 SKILL.md 正文")}
-          className={
-            "shrink-0 inline-flex items-center gap-1.5 h-[var(--ui-button-h)] rounded-md border px-2.5 text-fs-xs leading-none transition-colors " +
-            (searchBody
-              ? "border-border bg-bg-input text-text-bright"
-              : "border-transparent text-text-secondary hover:bg-bg-hover hover:text-nav-color-hover")
-          }
-        ><TextSearch size={14} aria-hidden />{text("Search SKILL.md", "搜索 SKILL.md")}</button>
-        <span className="ml-auto" />
-        <ManageIconButton label={text("Expand all", "全部展开")} onClick={expandAll}><ChevronsUpDown /></ManageIconButton>
-        <ManageIconButton label={text("Collapse all", "全部折叠")} onClick={collapseAll}><ChevronsDownUp /></ManageIconButton>
+        >
+          <TextSearch size={toolbarButtonSize === "default" ? 16 : 14} aria-hidden />
+          {text("Search SKILL.md", "搜索 SKILL.md")}
+        </Button>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          <HoverTip label={text("Expand all", "全部展开")}>
+            <Button
+              type="button"
+              variant="ghost"
+              size={toolbarIconSize}
+              className="text-text-secondary"
+              aria-label={text("Expand all", "全部展开")}
+              onClick={expandAll}
+            >
+              <ChevronsUpDown aria-hidden />
+            </Button>
+          </HoverTip>
+          <HoverTip label={text("Collapse all", "全部折叠")}>
+            <Button
+              type="button"
+              variant="ghost"
+              size={toolbarIconSize}
+              className="text-text-secondary"
+              aria-label={text("Collapse all", "全部折叠")}
+              onClick={collapseAll}
+            >
+              <ChevronsDownUp aria-hidden />
+            </Button>
+          </HoverTip>
+        </div>
       </div>
       )}
       <div className="space-y-1">
@@ -330,12 +386,12 @@ export function SkillsList({ externalFilter }: { externalFilter?: string } = {})
             type="button"
             aria-expanded={showOptional}
             onClick={() => setShowOptional((v) => !v)}
-            className="flex w-full items-center gap-2 text-fs-2xs text-text-secondary hover:text-nav-color-hover select-none"
+            className="flex w-full items-center gap-2 text-fs-xs text-text-secondary hover:text-nav-color-hover select-none"
           >
-            <ChevronRight size={14} aria-hidden className={"shrink-0 transition-transform " + (showOptional ? "rotate-90" : "")} />
+            <ChevronRight size={14} aria-hidden className={cn("shrink-0 text-text-muted op-disclosure-chev", showOptional && "rotate-90")} />
             <span>{text("Optional", "可选")} ({optionalSkills.length})</span>
           </button>
-          {showOptional && (
+          <MotionDrawer open={showOptional}>
             <div className="mt-2 space-y-1">
               {sortedChildren(optionalTree).map((c) =>
                 c.skill && c.children.size === 0 ? (
@@ -352,7 +408,7 @@ export function SkillsList({ externalFilter }: { externalFilter?: string } = {})
                 )
               )}
             </div>
-          )}
+          </MotionDrawer>
         </div>
       )}
       {skills.length > 0 && filtered.length === 0 && (

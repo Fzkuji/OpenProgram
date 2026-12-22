@@ -152,6 +152,8 @@ export function whenAreaScrollSettles(
 export interface AnimateJumpOptions {
   getTarget?: () => number;
   reducedMotion?: boolean;
+  /** Ride duration in ms (defaults to JUMP_RIDE_MS). */
+  durationMs?: number;
   /** Frame scheduler and clock; tests pass their own. */
   requestFrame?: (cb: (time: number) => void) => number;
   cancelFrame?: (id: number) => void;
@@ -162,6 +164,12 @@ export interface AnimateJumpOptions {
  *  own smooth scroll grows with distance (up to ~1.5 s) and could not be
  *  timed; a fixed ride driven here can. */
 export const JUMP_RIDE_MS = 480;
+
+/** Snappier glide when the user sends a message and brings the new turn into view. */
+export const SEND_SCROLL_MS = 280;
+
+/** Breathing room above the just-sent user bubble when anchored at the top of the viewport. */
+export const TURN_STAGE_TOP_MARGIN_PX = 16;
 
 /** A ride starts at most this many screens above the latest: a longer
  *  distance hops to there first, so each frame moves a readable amount. */
@@ -218,12 +226,13 @@ export function animateJumpToLatest(
   stopAreaScroll(area);
   const startTop = jumpRideStart(area.scrollTop, first, area.clientHeight);
   if (startTop !== area.scrollTop) area.scrollTop = startTop;
+  const rideMs = Math.max(1, options?.durationMs ?? JUMP_RIDE_MS);
   const t0 = now();
   let finished = false;
   let frameId = 0;
   const step = () => {
     if (finished) return;
-    const t = Math.min(1, (now() - t0) / JUMP_RIDE_MS);
+    const t = Math.min(1, (now() - t0) / rideMs);
     const target = getTarget();
     if (t < 1) {
       area.scrollTop = startTop + (target - startTop) * easeInOutSine(t);
@@ -263,6 +272,9 @@ export type TakeLatestNote = {
   scrollerKey: string;
   turnSeed: string;
   generation: number;
+  /** Distinguishes an explicit user send from a session open/switch so sends
+   *  can smoothly stage the new turn at the top of the viewport. */
+  reason?: "send" | "open";
 };
 
 type TakeLatestListener = (note: TakeLatestNote) => void;
@@ -290,6 +302,7 @@ export function noteTakeLatest(
     scrollerKey: note.scrollerKey,
     turnSeed: note.turnSeed,
     generation: takeLatestGeneration,
+    ...(note.reason ? { reason: note.reason } : {}),
   };
   takeLatestNotes.set(takeLatestMapKey(note.sessionId, note.scrollerKey), stamped);
   pruneTakeLatest();

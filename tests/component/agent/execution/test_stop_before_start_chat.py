@@ -136,7 +136,7 @@ def test_a_turn_stopped_before_it_started_ends_as_a_stopped_reply(real_agent_cha
         _wait(lambda: h.store.get_execution(stopped[0]).status is ExecutionStatus.CANCELLED, timeout=10)
         _wait(lambda: not h.server._is_run_active(h.session_id), timeout=10)
         # The event effect follows every event, each as often as it would retry.
-        for _ in range(event_effects._RETRY_LIMIT + 1):
+        for _ in range(6):
             effects.drain()
 
     assert unhandled == []

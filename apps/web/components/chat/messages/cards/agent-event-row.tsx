@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
+import { platformKeyCaps } from "@/lib/shortcut-keys";
 import {
   MAIN_CONVERSATION,
   noticeDetail,
@@ -117,7 +118,7 @@ function AgentEventRow({
             label={
               <TipBody
                 title={text("Open conversation", "打开会话")}
-                detail={text("⌘/Ctrl-click to open in split view", "按住 ⌘/Ctrl 点击以分屏打开")}
+                detail={text(`${platformKeyCaps("⌘")}-click to open in split view`, `按住 ${platformKeyCaps("⌘")} 点击以分屏打开`)}
               />
             }
           >

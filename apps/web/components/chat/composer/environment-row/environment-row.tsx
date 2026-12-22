@@ -22,7 +22,11 @@ export const EnvironmentRow = memo(function EnvironmentRow({ sessionId }: Enviro
   useCompactEnvironmentRow(rowRef);
 
   return (
-    <div ref={rowRef} className={styles.envChips} data-environment-row>
+    <div
+      ref={rowRef}
+      className={`${styles.envChips} -mt-[6px] mb-[4px] min-[761px]:mx-auto min-[761px]:max-w-[min(calc(var(--chat-column-max)_+_12px),calc(100%_-_2_*_var(--composer-column-gutter,var(--chat-column-gutter))_+_12px))] max-[760px]:-mx-[6px] max-[760px]:w-[calc(100%_+_12px)] max-[760px]:max-w-none`}
+      data-environment-row
+    >
       <EnvironmentChip />
       {/* Checkout or the branch's own worktree (Codex's Local / Worktree). */}
       <WorktreeChip />

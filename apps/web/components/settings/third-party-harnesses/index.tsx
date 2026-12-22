@@ -22,6 +22,7 @@ import { RestoreOnQuit } from "./restore-on-quit";
 import { ICON, SelectionBar, SessionList, TrashList, sessionKey, type Session, type Totals, type Trashed } from "./sessions";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
 import { SearchInput } from "@/components/ui/search-input";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -93,17 +94,19 @@ export function ThirdPartyHarnessesSection() {
       title={text("Third-Party Clients", "第三方客户端")}
       description={text("Connect local clients and view their sessions and usage.", "连接本机客户端，查看会话与用量。")}
       bodyClassName={usage.usagePage}
+      subnav={
+        <ToggleGroup type="single" variant="segmented" size="sm" value={section} onValueChange={(value) => { if (value) setSection(value); }} aria-label={text("Client settings", "客户端设置")}>
+          <ToggleGroupItem value="clients">{text("Clients", "客户端")}</ToggleGroupItem>
+          <ToggleGroupItem
+            value="history"
+            onPointerEnter={() => prefetchSettings(HARNESSES_URL)}
+            onFocus={() => prefetchSettings(HARNESSES_URL)}
+          >
+            {text("Sessions and Usage", "会话与用量")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      }
     >
-      <ToggleGroup type="single" variant="segmented" size="sm" value={section} onValueChange={(value) => { if (value) setSection(value); }} aria-label={text("Client settings", "客户端设置")}>
-        <ToggleGroupItem value="clients">{text("Clients", "客户端")}</ToggleGroupItem>
-        <ToggleGroupItem
-          value="history"
-          onPointerEnter={() => prefetchSettings(HARNESSES_URL)}
-          onFocus={() => prefetchSettings(HARNESSES_URL)}
-        >
-          {text("Sessions and Usage", "会话与用量")}
-        </ToggleGroupItem>
-      </ToggleGroup>
       {section === "clients" ? <><HarnessModels /><RestoreOnQuit /></> : <HarnessHistory />}
     </SettingsPage>
   );
@@ -243,6 +246,7 @@ function HarnessHistory() {
   return (
     <>
       <SchemaSettings group="Harnesses" />
+      {!data && <DelayedLoading delayMs={180} rows={4} />}
       {data && !data.enabled && (
         <ManageEmptyState
           compact
@@ -267,55 +271,57 @@ function HarnessHistory() {
       )}
       {data && data.enabled && !empty && (
         <>
-          <h3 className={usage.sectionTitle}>{text(`Last ${DAYS} days`, `最近 ${DAYS} 天`)}</h3>
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
-            {data.agents.map((a) => {
-              const quota = data.quota.find((q) => q.agent === a.agent);
-              return (
-                <div key={a.agent} className={usage.card}>
-                  <div className="flex items-center gap-2">
-                    <ProviderIcon id={ICON[a.agent] ?? a.agent} size={20} />
-                    <span className={local.agentName}>{a.label}</span>
-                    <span className={local.agentMeta}>{text(`${a.sessions} sessions`, `${a.sessions} 个会话`)}</span>
-                  </div>
-                  <div className="mt-2 mb-1 flex flex-wrap gap-x-6 gap-y-2">
-                    <div><div className={usage.cardValue}>{fmtNum(a.total_tokens)}</div><div className={usage.cardLabel}>{text("Tokens", "Token")}</div></div>
-                    <div><div className={usage.cardValue}>{fmtNum(a.output_tokens)}</div><div className={usage.cardLabel}>{text("Output", "输出")}</div></div>
-                    <div>
-                      <HoverTip label={estimateTip}><div className={usage.cardValue} tabIndex={0}>{cost(a.cost, a.unpriced_calls)}</div></HoverTip>
-                      <div className={usage.cardLabel}>
-                        {text("API estimate", "按 API 价估算")}
-                        {a.unpriced_calls > 0 && <span className={usage.cardNote}> · {text(`${a.unpriced_calls} calls unpriced`, `${a.unpriced_calls} 次无价格`)}</span>}
+          <div className={usage.section}>
+            <h3 className={usage.sectionTitle}>{text(`Last ${DAYS} days`, `最近 ${DAYS} 天`)}</h3>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
+              {data.agents.map((a) => {
+                const quota = data.quota.find((q) => q.agent === a.agent);
+                return (
+                  <div key={a.agent} className={usage.card}>
+                    <div className="flex items-center gap-2">
+                      <ProviderIcon id={ICON[a.agent] ?? a.agent} size={20} />
+                      <span className={local.agentName}>{a.label}</span>
+                      <span className={local.agentMeta}>{text(`${a.sessions} sessions`, `${a.sessions} 个会话`)}</span>
+                    </div>
+                    <div className="mt-2 mb-1 flex flex-wrap gap-x-6 gap-y-2">
+                      <div><div className={usage.cardValue}>{fmtNum(a.total_tokens)}</div><div className={usage.cardLabel}>{text("Tokens", "Token")}</div></div>
+                      <div><div className={usage.cardValue}>{fmtNum(a.output_tokens)}</div><div className={usage.cardLabel}>{text("Output", "输出")}</div></div>
+                      <div>
+                        <HoverTip label={estimateTip}><div className={usage.cardValue} tabIndex={0}>{cost(a.cost, a.unpriced_calls)}</div></HoverTip>
+                        <div className={usage.cardLabel}>
+                          {text("API estimate", "按 API 价估算")}
+                          {a.unpriced_calls > 0 && <span className={usage.cardNote}> · {text(`${a.unpriced_calls} calls unpriced`, `${a.unpriced_calls} 次无价格`)}</span>}
+                        </div>
                       </div>
                     </div>
+                    {quota?.windows.map((w, i) => (
+                      <div key={i} className={local.quota}>
+                        <div className={local.quotaRow}>
+                          <span>
+                            {w.window_minutes && w.window_minutes >= 10080 ? text("Weekly limit", "每周额度")
+                              : w.window_minutes && w.window_minutes <= 300 ? text("5-hour limit", "5 小时额度")
+                              : text("Plan limit", "套餐额度")}
+                            {quota.plan ? ` · ${quota.plan}` : ""}
+                          </span>
+                          <span>{text(`${Math.round(w.used_percent)}% used`, `已用 ${Math.round(w.used_percent)}%`)}</span>
+                        </div>
+                        <div className={local.meter} role="meter" aria-valuenow={w.used_percent} aria-valuemin={0} aria-valuemax={100}>
+                          <i style={{ width: `${Math.min(100, w.used_percent)}%` }} />
+                        </div>
+                        <div className={usage.cardLabel}>
+                          {w.resets_at ? text(`Resets ${when(w.resets_at)}`, `${when(w.resets_at)} 重置`) + " · " : ""}
+                          {quota.credits != null && i === 0 ? text(`Credits ${Math.round(quota.credits).toLocaleString()}`, `Credits ${Math.round(quota.credits).toLocaleString()}`) + " · " : ""}
+                          {text(`as of ${when(quota.observed_at)}`, `截至 ${when(quota.observed_at)}`)}
+                        </div>
+                      </div>
+                    ))}
+                    {!quota && a.agent === "claude_code" && (
+                      <div className={usage.cardLabel}>{text("Claude Code keeps no plan limits in its files.", "Claude Code 的文件里没有套餐额度。")}</div>
+                    )}
                   </div>
-                  {quota?.windows.map((w, i) => (
-                    <div key={i} className={local.quota}>
-                      <div className={local.quotaRow}>
-                        <span>
-                          {w.window_minutes && w.window_minutes >= 10080 ? text("Weekly limit", "每周额度")
-                            : w.window_minutes && w.window_minutes <= 300 ? text("5-hour limit", "5 小时额度")
-                            : text("Plan limit", "套餐额度")}
-                          {quota.plan ? ` · ${quota.plan}` : ""}
-                        </span>
-                        <span>{text(`${Math.round(w.used_percent)}% used`, `已用 ${Math.round(w.used_percent)}%`)}</span>
-                      </div>
-                      <div className={local.meter} role="meter" aria-valuenow={w.used_percent} aria-valuemin={0} aria-valuemax={100}>
-                        <i style={{ width: `${Math.min(100, w.used_percent)}%` }} />
-                      </div>
-                      <div className={usage.cardLabel}>
-                        {w.resets_at ? text(`Resets ${when(w.resets_at)}`, `${when(w.resets_at)} 重置`) + " · " : ""}
-                        {quota.credits != null && i === 0 ? text(`Credits ${Math.round(quota.credits).toLocaleString()}`, `Credits ${Math.round(quota.credits).toLocaleString()}`) + " · " : ""}
-                        {text(`as of ${when(quota.observed_at)}`, `截至 ${when(quota.observed_at)}`)}
-                      </div>
-                    </div>
-                  ))}
-                  {!quota && a.agent === "claude_code" && (
-                    <div className={usage.cardLabel}>{text("Claude Code keeps no plan limits in its files.", "Claude Code 的文件里没有套餐额度。")}</div>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
 
           <div className={usage.section}>
@@ -345,7 +351,7 @@ function HarnessHistory() {
             ]}
             activeTab={agent}
             onTabChange={(id) => { setAgent(id); stopSelecting(); }}
-            ariaLabel={text("Harness", "Harness")}
+            ariaLabel={text("Client", "客户端")}
             panelId="harness-sessions"
             end={
               <>
@@ -410,7 +416,7 @@ function HarnessHistory() {
                   <thead>
                     <tr>
                       <th>{text("Model", "模型")}</th>
-                      <th>{text("Harness", "Harness")}</th>
+                      <th>{text("Client", "客户端")}</th>
                       <th className={usage.num}>{text("Input", "输入")}</th>
                       <th className={usage.num}>{text("Cache read", "缓存读取")}</th>
                       <th className={usage.num}>{text("Output", "输出")}</th>
@@ -446,7 +452,7 @@ function HarnessHistory() {
                   <thead>
                     <tr>
                       <th>{text("App", "应用")}</th>
-                      <th>{text("Harness", "Harness")}</th>
+                      <th>{text("Client", "客户端")}</th>
                       <th className={usage.num}>{text("Calls", "调用")}</th>
                       <th className={usage.num}>{text("Tokens", "Token")}</th>
                       <th className={usage.num}>{text("API estimate", "按 API 价估算")}</th>

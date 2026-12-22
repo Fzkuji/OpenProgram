@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -225,6 +226,135 @@ def test_ws_public_command_requires_exact_wait_generation(monkeypatch, tmp_path)
     assert command.kind is CommandKind.WAIT_ANSWER
     assert command.status.value == "applied"
     assert updated.execution_id == execution.execution_id
+
+
+class _WebSocket:
+    def __init__(self) -> None:
+        from openprogram.runtime.permissions.authority import owner_authority
+
+        self.frames: list[dict] = []
+        self.scope = {"state": {"authority": owner_authority("owner/install/0123456789abcdef")}}
+
+    async def send_text(self, text: str) -> None:
+        self.frames.append(json.loads(text))
+
+
+@pytest.fixture
+def paused_approval(monkeypatch, tmp_path):
+    """An execution paused on an approval; ``activated`` lists its continuations."""
+    executions, attempts, execution, attempt = _active_execution(tmp_path)
+    activated: list[str] = []
+
+    async def activate(next_attempt, _activation):
+        activated.append(next_attempt.execution_id)
+
+    service = RuntimeControlService(executions, attempts, DriverRegistry(), activator=activate)
+    suspended = service.open_wait_at_safe_point(
+        execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
+        generation=attempt.generation, expected_version=execution.status_version,
+        fragment=_decision_fragment(), kind="approval", request={"prompt": "Allow?"},
+        policy_snapshot={
+            "version": 1, "kind": "approval", "allowed_scopes": ["once"],
+            "on_answer": "continue", "on_decline": "continue", "on_timeout": "fail",
+        },
+        expires_at=9_999_999_999, wait_id="wait_phone",
+    )
+    monkeypatch.setattr(execution_module, "default_store", lambda: executions)
+    monkeypatch.setattr(execution_module, "default_control_service", lambda: service)
+    return executions, suspended, activated
+
+
+def _submit_over_ws(action: str, execution, payload: dict, *, command_id: str = "phone-command") -> dict:
+    """Send one command through the WebSocket handler; returns its result."""
+    from openprogram.interfaces.server.websocket_actions import runtime
+
+    ws = _WebSocket()
+    asyncio.run(runtime.ACTIONS[action](ws, {
+        "type": "execution.command", "action": action, "command_id": command_id,
+        "execution_id": execution.execution_id, "expected_version": execution.status_version,
+        "payload": payload,
+    }))
+    return next(
+        frame["command"] for frame in ws.frames if frame["type"] == "execution.command.updated"
+    )
+
+
+# The payloads of the iOS versions already released, field for field.
+_RELEASED_PHONE_PAYLOADS = [
+    ("execution.wait.answer", {"answer": {"answer": "approve", "scope": "once"}}, WaitStatus.RESOLVED),
+    ("execution.wait.decline", {"reason": "declined"}, WaitStatus.DECLINED),
+]
+
+
+@pytest.mark.parametrize("generation_field", ["wait_generation", "generation"])
+@pytest.mark.parametrize("action, decision, closed_as", _RELEASED_PHONE_PAYLOADS)
+def test_phone_decision_closes_the_wait_and_continues_the_execution(
+    paused_approval, action, decision, closed_as, generation_field,
+) -> None:
+    executions, suspended, activated = paused_approval
+
+    command = _submit_over_ws(action, suspended.execution, {
+        "wait_id": suspended.wait.wait_id,
+        generation_field: suspended.wait.claim_generation, **decision,
+    })
+
+    assert (command["status"], command["rejection_code"]) == ("applied", None)
+    assert DurableWaitStore(executions).get_wait("wait_phone").status is closed_as
+    assert executions.get_execution(suspended.execution.execution_id).status.value == "running"
+    assert activated == [suspended.execution.execution_id]
+
+
+@pytest.mark.parametrize("action, payload", [
+    ("execution.wait.answer", {"wait_generation": 0, "generation": 0, "answer": "approve"}),
+    ("execution.wait.decline", {"wait_generation": 0, "generation": 0}),
+    ("execution.wait.answer", {"wait_generation": 0, "answer": "approve", "claim_generation": 0}),
+    ("execution.wait.answer", {"waitGeneration": 0, "answer": "approve"}),
+    ("execution.wait.answer", {"wait_generation": "0", "answer": "approve"}),
+    ("execution.wait.decline", {"wait_generation": 0, "answer": "approve"}),
+    ("execution.pause", {"wait_generation": 0}),
+    ("execution.continue", {"wait_generation": 0}),
+    ("execution.steer", {"wait_generation": 0, "message": "go on"}),
+    ("execution.cancel", {"wait_generation": 0}),
+])
+def test_other_unknown_payload_fields_stay_refused(paused_approval, action, payload) -> None:
+    executions, suspended, activated = paused_approval
+    if action.startswith("execution.wait."):
+        payload = {"wait_id": suspended.wait.wait_id, **payload}
+
+    command = _submit_over_ws(action, suspended.execution, payload)
+
+    assert (command["status"], command["rejection_code"]) == ("rejected", "invalid_payload")
+    assert DurableWaitStore(executions).get_wait("wait_phone").status is WaitStatus.OPEN
+    assert activated == []
+
+
+def test_released_phone_answer_to_a_closed_wait_is_refused(paused_approval) -> None:
+    executions, suspended, activated = paused_approval
+    action, decision, _closed_as = _RELEASED_PHONE_PAYLOADS[0]
+    payload = {"wait_id": suspended.wait.wait_id, "wait_generation": 0, **decision}
+    assert _submit_over_ws(action, suspended.execution, payload, command_id="first")["status"] == "applied"
+    current = executions.get_execution(suspended.execution.execution_id)
+
+    late = _submit_over_ws(action, current, payload, command_id="second")
+
+    assert (late["status"], late["rejection_code"]) == ("rejected", "wait_generation")
+    assert activated == [suspended.execution.execution_id]
+
+
+@pytest.mark.parametrize("resent_field", ["wait_generation", "generation"])
+def test_answer_sent_again_after_a_reconnect_gets_the_stored_result(paused_approval, resent_field) -> None:
+    """The phone repeats an unanswered command, with its id, on the next connection."""
+    executions, suspended, activated = paused_approval
+    action, decision, _closed_as = _RELEASED_PHONE_PAYLOADS[0]
+    payload = {"wait_id": suspended.wait.wait_id, **decision}
+    generation = suspended.wait.claim_generation
+
+    first = _submit_over_ws(action, suspended.execution, {**payload, "generation": generation})
+    again = _submit_over_ws(action, suspended.execution, {**payload, resent_field: generation})
+
+    assert (first["status"], again["status"]) == ("applied", "applied")
+    assert again["result_version"] == first["result_version"]
+    assert activated == [suspended.execution.execution_id]
 
 
 def test_wait_safe_point_publishes_checkpoint_and_releases_owner_atomically(tmp_path) -> None:

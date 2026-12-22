@@ -5,25 +5,36 @@ import dynamic from "next/dynamic";
 import { Bell, CalendarClock, Clock3, Eye, Link2, Pause, Pencil, Play, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { SearchInput } from "@/components/ui/search-input";
 import { SimpleSelect } from "@/components/ui/select";
-import { ManageEmptyState, ManageIconButton, ManagePage, ManageRow, ManageSubnav, ManageSummary, managePageStyles as shared } from "@/components/ui/manage-page";
+import {
+  MANAGE_HEADER_SEARCH,
+  ManageEmptyState,
+  ManageIconButton,
+  ManagePage,
+  ManageRow,
+  ManageSubnav,
+  managePageStyles as shared,
+} from "@/components/ui/manage-page";
+import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { TasksHeader } from "@/components/tasks/tasks-tabs";
 import { PlusIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useTranslation } from "@/lib/i18n";
 import { isAbort, keep, lastKept, readKept, readUntilAnswered } from "@/lib/abilities/kept-read";
 import { errorDetailText } from "@/lib/net/error-text";
+import { cn } from "@/lib/utils";
 import { MEMORY_REFS_KEY, readMemoryRefs, readTasks, TASKS_KEY } from "./scheduler-reads";
 import styles from "./scheduler-page.module.css";
 import {
   actionAccessibleName,
   calendarEmptyReason,
-  calendarTaskCount,
+  calendarHiddenCounts,
   coerceSchedulerView,
   filterTasks,
   numberedTasks,
@@ -76,6 +87,7 @@ interface Task {
   enabled: boolean;
   prompt?: string;
   command?: string;
+  watch?: string;
   /** Shown to the user when it fires; with wake, the agent acts on it too. */
   reminder?: string;
   wake?: boolean;
@@ -91,6 +103,7 @@ const EMPTY_FORM = {
   title: "",
   type: "once" as TaskType,
   prompt: "",
+  watch: "",
   runAt: "",
   cron: "0 9 * * *",
   memoryId: "",
@@ -198,7 +211,7 @@ export function ScheduledTasks({ header, onCountChange }: {
   // kind of its body, so only its title, time, prompt and memory change.
   function beginEdit(task: Task) {
     setEditingId(task.id);
-    setForm(formFromTask(task) as typeof EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, ...(formFromTask(task) as Partial<typeof EMPTY_FORM>) });
     setError("");
     setDetailOpen(false);
     setOpen(true);
@@ -275,23 +288,21 @@ export function ScheduledTasks({ header, onCountChange }: {
   const rowsBusy = loading || deleting;
   const detailTask = detailId ? tasks.find((task) => task.id === detailId) ?? null : null;
   const editingTask = editingId ? tasks.find((task) => task.id === editingId) ?? null : null;
-  const hiddenWebhooks = visible.length - calendarTaskCount(visible);
+  const { webhookCount, pausedCount } = calendarHiddenCounts(visible);
+  const summaryText = loadedOnce && tasks.length > 0
+    ? text(`${activeCount} of ${tasks.length} active`, `已启用 ${activeCount}/${tasks.length} 个`)
+    : undefined;
 
   return (
     <ManagePage className={styles.view}>
         {header({
           toolbar: (
-            <>
-              {loadedOnce && tasks.length > 0 && (
-                <ManageSummary>{text(`${activeCount} of ${tasks.length} active`, `已启用 ${activeCount}/${tasks.length} 个`)}</ManageSummary>
-              )}
-              <SearchInput
-                className={styles.headerSearch}
-                placeholder={text("Search tasks...", "搜索任务...")}
-                value={search}
-                onChange={setSearch}
-              />
-            </>
+            <SearchInput
+              className={MANAGE_HEADER_SEARCH}
+              placeholder={text("Search tasks...", "搜索任务...")}
+              value={search}
+              onChange={setSearch}
+            />
           ),
           actions: [
             { label: text("Refresh", "刷新"), onClick: () => void reload(), icon: RefreshCwIcon, iconOnly: true, disabled: loading },
@@ -302,6 +313,7 @@ export function ScheduledTasks({ header, onCountChange }: {
           tabs={filterTabs}
           activeTab={filter}
           onTabChange={(id) => setFilter(id as TaskFilter)}
+          summary={summaryText}
           ariaLabel={text("Task types", "任务类型")}
           panelId="scheduler-panel"
           end={(
@@ -323,16 +335,25 @@ export function ScheduledTasks({ header, onCountChange }: {
             role="tabpanel"
             aria-labelledby={`scheduler-panel-tab-${filter}`}
             className={view === "calendar" && loadedOnce
-              ? "flex flex-col flex-1 min-w-0 min-h-0 gap-[8px] p-[16px_24px_24px]"
+              ? "flex flex-col flex-1 min-w-0 min-h-0 gap-[8px] p-[16px_24px_24px] max-[760px]:p-[14px_16px_16px]"
               : styles.content}
           >
-            {!loadedOnce ? null : view === "calendar" ? (
+            {!loadedOnce ? (
+              <DelayedLoading loading delayMs={300} rows={5} />
+            ) : view === "calendar" ? (
               <>
-                {hiddenWebhooks > 0 && (
+                {webhookCount > 0 && (
                   <p className={styles.calendarNote} role="status">
-                    {hiddenWebhooks === 1
-                      ? text("The webhook task runs when it is called, so it has no time on the calendar.", "这个 Webhook 任务在被调用时运行，日历上没有它的时间。")
-                      : text(`${hiddenWebhooks} webhook tasks run when they are called, so they have no time on the calendar.`, `${hiddenWebhooks} 个 Webhook 任务在被调用时运行，日历上没有它们的时间。`)}
+                    {webhookCount === 1
+                      ? text("1 webhook task runs when it is called, so it has no time on the calendar.", "1 个 Webhook 任务在被调用时运行，日历上没有它的时间。")
+                      : text(`${webhookCount} webhook tasks run when they are called, so they have no time on the calendar.`, `${webhookCount} 个 Webhook 任务在被调用时运行，日历上没有它们的时间。`)}
+                  </p>
+                )}
+                {pausedCount > 0 && (
+                  <p className={styles.calendarNote} role="status">
+                    {pausedCount === 1
+                      ? text("1 paused task is hidden from the calendar until you resume it.", "1 个已暂停任务暂不显示在日历上，恢复后会重新显示。")
+                      : text(`${pausedCount} paused tasks are hidden from the calendar until you resume them.`, `${pausedCount} 个已暂停任务暂不显示在日历上，恢复后会重新显示。`)}
                   </p>
                 )}
                 {calendarEmptyReason(tasks, visible, search) && (
@@ -439,7 +460,7 @@ export function ScheduledTasks({ header, onCountChange }: {
         </main>
 
       <Dialog open={detailOpen && !!detailTask} onOpenChange={setDetailOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-[480px]">
           {detailTask && (
             <>
               <DialogHeader>
@@ -451,10 +472,10 @@ export function ScheduledTasks({ header, onCountChange }: {
               <dl className={`${styles.detail} grid grid-cols-[max-content_minmax(0,_1fr)] gap-[8px_16px]`}>
                 <dt>{detailTask.type === "once" ? text("Runs at", "执行时间") : detailTask.type === "webhook" ? text("Runs", "运行") : text("Schedule", "计划")}</dt>
                 <dd>{formatSchedule(detailTask, text, locale)}</dd>
-                {detailBody(detailTask, text).map(([label, value]) => (
+                {detailBody(detailTask, text).map(({ label, value, mono }) => (
                   <div key={label} className="contents">
                     <dt>{label}</dt>
-                    <dd className={styles.detailBody}>{value}</dd>
+                    <dd className={cn(styles.detailBody, mono && "font-mono text-fs-xs")}>{value}</dd>
                   </div>
                 ))}
                 {!!detailTask.memory_refs?.length && (
@@ -467,6 +488,7 @@ export function ScheduledTasks({ header, onCountChange }: {
               <DialogFooter>
                 <Button
                   variant="destructive"
+                  className="sm:mr-auto"
                   disabled={rowsBusy}
                   onClick={() => { setDetailOpen(false); setPendingDelete(detailTask); setDeleteOpen(true); }}
                 >
@@ -504,7 +526,7 @@ export function ScheduledTasks({ header, onCountChange }: {
       </Dialog>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-[460px]">
           <DialogHeader>
             <DialogTitle>{editingTask ? text("Edit scheduled task", "编辑定时任务") : text("Create scheduled task", "创建定时任务")}</DialogTitle>
             <DialogDescription>{editingTask
@@ -514,7 +536,7 @@ export function ScheduledTasks({ header, onCountChange }: {
           <div className={`${styles.form} flex flex-col gap-[13px]`}>
             <label>{text("Title", "标题")}<Input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
             {!editingTask && (
-              <label>{text("Type", "类型")}<SimpleSelect label={text("Type", "类型")} className="w-full" value={form.type} onValueChange={(value) => setForm({ ...form, type: value })} options={[
+              <label>{text("Type", "类型")}<SimpleSelect label={text("Type", "类型")} className="w-full max-w-none" value={form.type} onValueChange={(value) => setForm({ ...form, type: value })} options={[
                 { value: "once" as TaskType, label: text("One-time", "一次性") },
                 { value: "recurring" as TaskType, label: text("Recurring", "周期") },
                 { value: "monitor" as TaskType, label: text("Monitor", "监控") },
@@ -525,9 +547,20 @@ export function ScheduledTasks({ header, onCountChange }: {
             ) : (
               <label>{text("Cron expression", "Cron 表达式")}<Input value={form.cron} onChange={(event) => setForm({ ...form, cron: event.target.value })} placeholder="0 9 * * 1-5" /></label>
             )}
+            {(form.type === "monitor" || Boolean(editingTask?.watch)) && (
+              <label>
+                {text("Watch command (optional)", "监控命令（可选）")}
+                <Input
+                  className="font-mono"
+                  value={form.watch}
+                  onChange={(event) => setForm({ ...form, watch: event.target.value })}
+                  placeholder={text("e.g. python -m scripts.docs_site.checklinks", "例如：python -m scripts.docs_site.checklinks")}
+                />
+              </label>
+            )}
             {(!editingTask || typeof editingTask.prompt === "string") && <>
-            <label>{text("Task prompt", "任务提示")}<textarea value={form.prompt} onChange={(event) => setForm({ ...form, prompt: event.target.value })} rows={4} /></label>
-            <label>{text("Memory context (optional)", "记忆上下文（可选）")}<SimpleSelect label={text("Memory context", "记忆上下文")} className="w-full" contentClassName="max-w-[min(520px,90vw)]" value={form.memoryId} onValueChange={(value) => setForm({ ...form, memoryId: value })} options={[
+            <label>{text("Task prompt", "任务提示")}<Textarea className="resize-y" value={form.prompt} onChange={(event) => setForm({ ...form, prompt: event.target.value })} rows={4} /></label>
+            <label>{text("Memory context (optional)", "记忆上下文（可选）")}<SimpleSelect label={text("Memory context", "记忆上下文")} className="w-full max-w-none" contentClassName="max-w-[min(520px,90vw)]" value={form.memoryId} onValueChange={(value) => setForm({ ...form, memoryId: value })} options={[
               { value: "", label: text("No Memory reference", "不引用记忆") },
               ...memoryRefs.map((ref) => ({ value: ref.memory_id, label: `${ref.topic_path} · ${ref.content.slice(0, 70)}` })),
             ]} /></label>
@@ -583,13 +616,17 @@ function formatSchedule(task: Task, text: (en: string, zh: string) => string, lo
   return task.cron || "";
 }
 
-// What the task does when it runs: its prompt, command or reminder.
-function detailBody(task: Task, text: (en: string, zh: string) => string): Array<[string, string]> {
-  const rows: Array<[string, string]> = [];
-  if (task.prompt) rows.push([text("Prompt", "提示"), task.prompt]);
-  if (task.command) rows.push([text("Command", "命令"), task.command]);
+// What the task does when it runs: its watch command, prompt, command or reminder.
+function detailBody(task: Task, text: (en: string, zh: string) => string): Array<{ label: string; value: string; mono?: boolean }> {
+  const rows: Array<{ label: string; value: string; mono?: boolean }> = [];
+  if (task.watch) rows.push({ label: text("Watch command", "监控命令"), value: task.watch, mono: true });
+  if (task.prompt) rows.push({ label: text("Prompt", "提示"), value: task.prompt });
+  if (task.command) rows.push({ label: text("Command", "命令"), value: task.command, mono: true });
   if (task.reminder !== undefined) {
-    rows.push([task.wake ? text("Reminder · wakes agent", "提醒 · 唤醒 Agent") : text("Reminder", "提醒"), task.reminder]);
+    rows.push({
+      label: task.wake ? text("Reminder · wakes agent", "提醒 · 唤醒 Agent") : text("Reminder", "提醒"),
+      value: task.reminder,
+    });
   }
   return rows;
 }

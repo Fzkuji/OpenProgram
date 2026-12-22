@@ -88,6 +88,7 @@ def test_the_frame_route_serves_only_the_current_window_of_an_allowed_session(tm
     processes.register(app)
     with TestClient(app) as client:
         frame = client.get("/api/session/conv/native-window/frame?window_id=7")
+        assert client.get("/api/session/conv/native-window/frame?window_id=7&v=2").status_code == 404
         stale = client.get("/api/session/conv/native-window/frame?window_id=9")
         other = client.get("/api/session/other/native-window/frame?window_id=7")
         state = client.get("/api/session/conv/native-window")
@@ -358,3 +359,14 @@ def test_subprocess_teardown_ends_unclosed_native_control(monkeypatch, _clean, t
     assert len(controls) == 2
     assert controls[0]["session_id"] == "conv-kill" and controls[0]["window_id"] == 55 and controls[0]["active"] is True
     assert controls[1]["session_id"] == "conv-kill" and controls[1]["window_id"] == 55 and controls[1]["active"] is False
+
+
+@pytest.mark.parametrize("change", [{"pid": 99}, {"app_name": "Terminal"}])
+def test_reused_window_id_does_not_inherit_picture_or_title(tmp_path, change):
+    step = _step(tmp_path)
+    step["window"]["window_title"] = "Previous"
+    nw.note_operated_window(step)
+    nw.note_operated_window({"window": {"window_id": 7, "pid": 42, "app_name": "WeChat", **change}})
+    current = nw.latest_window("conv")
+    assert current["frame"] is None
+    assert not current.get("window_title")

@@ -19,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { itemCls } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -147,7 +148,7 @@ export function useRemoteFolderPicker(): {
               )}
             </DialogDescription>
           </DialogHeader>
-          <input
+          <Input
             autoFocus
             value={typed}
             onChange={(event) => setTyped(event.target.value)}
@@ -159,7 +160,7 @@ export function useRemoteFolderPicker(): {
               }
             }}
             placeholder="/home/user/project"
-            className="h-(--ui-button-h) w-full rounded-md border border-border bg-background px-3 font-mono text-fs-base text-text-primary outline-none focus:border-[color:var(--accent-blue)]"
+            className="font-mono"
             aria-invalid={problem ? true : undefined}
             aria-label={text("Folder on the device", "设备上的文件夹")}
           />
@@ -170,20 +171,25 @@ export function useRemoteFolderPicker(): {
               </div>
             ) : null}
             {listing?.ok && listing.parent ? (
-              <div className={itemCls(false)} onClick={() => void go(listing.parent ?? "/")}>
+              <button
+                type="button"
+                className={cn(itemCls(false), "w-full border-0 bg-transparent text-left")}
+                onClick={() => void go(listing.parent ?? "/")}
+              >
                 <SolarIcon name="folder" size={16} className="opacity-70" aria-hidden="true" />
                 <span className="flex-1 truncate">..</span>
-              </div>
+              </button>
             ) : null}
             {(listing?.ok ? listing.folders ?? [] : []).map((folder) => (
-              <div
+              <button
                 key={folder}
-                className={cn(itemCls(false), folder.startsWith(".") && "text-text-muted")}
+                type="button"
+                className={cn(itemCls(false), "w-full border-0 bg-transparent text-left", folder.startsWith(".") && "text-text-muted")}
                 onClick={() => void go(`${(listing?.path ?? "").replace(/\/$/, "")}/${folder}`)}
               >
                 <SolarIcon name="folder" size={16} className="opacity-70" aria-hidden="true" />
                 <span className="flex-1 truncate">{folder}</span>
-              </div>
+              </button>
             ))}
           </div>
           {problem ? (

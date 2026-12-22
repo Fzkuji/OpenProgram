@@ -8,8 +8,10 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   HUNG_WORKER_MS,
+  WORKER_LOCK_FILE,
   WORKER_PID_FILE,
-  hasLiveWorkerPid,
+  hasServedWorkerPid,
+  liveWorkerPid,
   workerMayStillAnswer,
   probeLocalHealth,
   startupProbePlan,
@@ -57,14 +59,28 @@ function close(server) {
   // 2. Live worker PID detection is resilient to missing/invalid files.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "op-probe-"));
   try {
-    assert.equal(hasLiveWorkerPid(dir), false);
-    assert.equal(hasLiveWorkerPid(null), false);
-    fs.writeFileSync(path.join(dir, WORKER_PID_FILE), "not-a-pid\n", "utf8");
-    assert.equal(hasLiveWorkerPid(dir), false);
-    fs.writeFileSync(path.join(dir, WORKER_PID_FILE), "999999\n", "utf8");
-    assert.equal(hasLiveWorkerPid(dir, (pid) => pid === 4242), false);
-    fs.writeFileSync(path.join(dir, WORKER_PID_FILE), "4242\nextra\n", "utf8");
-    assert.equal(hasLiveWorkerPid(dir, (pid) => pid === 4242), true);
+    for (const file of [WORKER_PID_FILE, WORKER_LOCK_FILE]) {
+      assert.equal(liveWorkerPid(dir), null);
+      assert.equal(liveWorkerPid(null), null);
+      fs.writeFileSync(path.join(dir, file), "not-a-pid\n", "utf8");
+      assert.equal(liveWorkerPid(dir), null);
+      fs.writeFileSync(path.join(dir, file), "999999\n", "utf8");
+      assert.equal(liveWorkerPid(dir, (pid) => pid === 4242), null);
+      fs.writeFileSync(path.join(dir, file), "4242\nextra\n", "utf8");
+      assert.equal(liveWorkerPid(dir, (pid) => pid === 4242), 4242);
+      assert.equal(hasServedWorkerPid(dir, (pid) => pid === 4242), file === WORKER_PID_FILE,
+        "a PID only in worker.lock is a worker whose web server has not started");
+      fs.rmSync(path.join(dir, file));
+    }
+    // The lock names the newer worker while worker.pid still names the last.
+    fs.writeFileSync(path.join(dir, WORKER_PID_FILE), "4242\n", "utf8");
+    fs.writeFileSync(path.join(dir, WORKER_LOCK_FILE), "4343\n", "utf8");
+    assert.equal(liveWorkerPid(dir, () => true), 4343);
+    assert.equal(liveWorkerPid(dir, (pid) => pid === 4242), 4242);
+    // A worker that stopped leaves its lock file empty.
+    fs.writeFileSync(path.join(dir, WORKER_LOCK_FILE), "", "utf8");
+    fs.rmSync(path.join(dir, WORKER_PID_FILE));
+    assert.equal(liveWorkerPid(dir, () => true), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

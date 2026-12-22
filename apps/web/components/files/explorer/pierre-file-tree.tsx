@@ -3,7 +3,7 @@
 import { draggedRows, writeProjectPaths } from "@/lib/files/project-path-drag";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { FileTree, useFileTree } from "@pierre/trees/react";
-import { pierreTreeIcons as icons, pierreTreeCSS as css, fileColumnWidths } from "./pierre-tree-theme";
+import { computeFileColumnLayout, pierreTreeIcons as icons, pierreTreeCSS as css } from "./pierre-tree-theme";
 import { folderSizeLabel, formatFileBytes, peekFolderSize, useFolderSize } from "../file-management";
 import { createDecorationRedraw, showsBox } from "./decoration-redraw";
 import { useTranslation } from "@/lib/i18n";
@@ -406,13 +406,13 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       const measure = () => {
         const width = scroll.clientWidth;
         if (!width) return;
-        const all = !bare && width >= 720;
-        const meta = bare ? 0 : fileColumnWidths.size + fileColumnWidths.padding + (all ? fileColumnWidths.modified + fileColumnWidths.kind : 0);
-        const rows = width - 2 * fileColumnWidths.inset;
-        host.current?.style.setProperty("--op-files-name-width", `${bare ? rows : Math.max(120, rows - meta)}px`);
-        host.current?.style.setProperty("--op-files-meta-width", `${meta}px`);
+        const { all, nameWidth, sizeWidth, metaWidth } = computeFileColumnLayout(width, bare);
+        host.current?.style.setProperty("--op-files-name-width", `${nameWidth}px`);
+        host.current?.style.setProperty("--op-files-size-width", `${sizeWidth}px`);
+        host.current?.style.setProperty("--op-files-meta-width", `${metaWidth}px`);
         host.current?.style.setProperty("--op-files-more-columns", all ? "block" : "none");
-        host.current?.style.setProperty("--op-files-meta-columns", all ? "100px 200px 140px" : "100px");
+        host.current?.style.setProperty("--op-files-meta-columns", all ? `${sizeWidth}px 200px 140px` : `${sizeWidth}px`);
+        host.current?.style.setProperty("--op-files-size-start", all ? "12px" : "6px");
         host.current?.style.setProperty("--op-files-size-end", all ? "10px" : "0px");
         if (columns) columns.style.width = `${width}px`;
         setAllColumns(all);

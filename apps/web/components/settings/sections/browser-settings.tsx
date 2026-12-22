@@ -34,7 +34,7 @@ function YourBrowsers() {
       {browsers.map((browser) => (
         <SettingsRow key={browser.name} label={browser.label}>
           {browser.ready ? (
-            <Badge variant="success">
+            <Badge variant="success" dot>
               {browser.engine === "chromium" ? text("Extension installed", "已安装扩展") : text("Ready", "可用")}
             </Badge>
           ) : <>

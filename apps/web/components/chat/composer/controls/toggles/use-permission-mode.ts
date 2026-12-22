@@ -43,6 +43,8 @@ export interface PermissionModeOption {
   tag?: string;
   /** The mode a session starts in (DEFAULT_MODE) — the menu tags it "Default". */
   isDefault?: boolean;
+  /** Runs without approval gates (Full access / Bypass permissions). */
+  danger?: boolean;
 }
 
 // The default first, then the tiers by how much proceeds without asking. Every
@@ -277,6 +279,7 @@ export function usePermissionMode(): PermissionModeHook {
       description: m.enDesc ? text(m.enDesc, m.zhDesc ?? m.enDesc) : undefined,
       tag: m.tag,
       isDefault: m.value === DEFAULT_MODE,
+      danger: m.value === "bypass" && (!isAntigravity || externalPreset === "turbo"),
     }));
   const applyPreset = useCallback((data: { external_permission_preset?: unknown } | null) => {
     if (data && "external_permission_preset" in data) {

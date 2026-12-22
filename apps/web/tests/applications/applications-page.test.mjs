@@ -31,7 +31,7 @@ await build({
   outfile: join(temp, "page.mjs"),
   bundle: true, packages: "external", format: "esm", platform: "node", jsx: "automatic",
   loader: { ".css": "empty" }, plugins: [{ name: "services", setup(b) {
-    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
+    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|live-control-store|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ resolveDir: web, contents:
       a.path.endsWith("net/applications") ? 'export const applicationRequest = async (...args) => { globalThis.calls.push(args); return {}; };'
       : a.path.includes("application-list") ? 'export const useApplicationList=()=>globalThis.applicationList; export const refreshApplications=async()=>[];'
@@ -39,7 +39,8 @@ await build({
       : a.path.includes("center-tabs-store") ? 'export const useCenterTabs={getState:()=>({openBuiltinTab:(page)=>globalThis.tabs.push(page)})};'
       : a.path.includes("use-application-launcher") ? 'export const useApplicationLauncher=()=>({launch:async(app)=>{globalThis.launched.push(app.id)},error:"",dialog:null});'
       : a.path.includes("folder-picker") ? 'export const useFolderPicker=()=>({pickFolder:async()=>"",folderPickerDialog:null});'
-      : a.path.includes("animated-icons") ? 'const Icon=()=>null; export const BoxesIcon=Icon, FolderOpenIcon=Icon, RefreshCwIcon=Icon, PanelLeftOpenIcon=Icon;'
+      : a.path.includes("animated-icons") ? 'const Icon=()=>null; export const BoxesIcon=Icon, FolderOpenIcon=Icon, PlusIcon=Icon, RefreshCwIcon=Icon, SearchIcon=Icon, XIcon=Icon, PanelLeftOpenIcon=Icon;'
+      : a.path.includes("live-control-store") ? 'export const useLiveControlStore={getState:()=>({start:async()=>{globalThis.startedLive.push("live");}})};'
       : 'export const useRouter=()=>({push(path){globalThis.pushed.push(path)}});'
     }));
   } }],
@@ -152,23 +153,27 @@ test("the Applications page lists every application with Open, a switch and a me
     assert.deepEqual(globalThis.calls[0], ["/api/programs/meta"]);
     assert.deepEqual(globalThis.calls.at(-1), ["/api/applications/example.calculator", "PATCH", { enabled: true }]);
 
-    // The filter keeps only the built-in or the installed ones.
-    const filter = label => [...host.querySelectorAll('[role="radio"]')].find(button => button.textContent === label);
+    // The filter keeps only the built-in or the installed ones (ManageSubnav tabs).
+    const filter = label => [...host.querySelectorAll('[role="tab"]')].find(button => button.textContent.startsWith(label));
     await click(filter("Built in"));
     await settle();
     assert.deepEqual([...host.querySelectorAll('[role="group"]')].map(row => row.getAttribute("aria-label")), ["Browser"]);
     await click(filter("Installed"));
     await settle();
     assert.deepEqual([...host.querySelectorAll('[role="group"]')].map(row => row.getAttribute("aria-label")), ["Calculator", "PDF editor"]);
+    await click(filter("All"));
+    await settle();
+    // SearchInput in header filters across applications.
+    const searchInput = host.querySelector('input[aria-label="Search applications"]');
+    assert.ok(searchInput, "Applications header provides SearchInput");
     // The install form lives in a dialog behind Install…, not on the page.
     assert.equal(host.querySelector("#application-directory"), null);
     assert.ok([...host.querySelectorAll("button")].some(button => button.textContent === "Install…"));
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
-test("Live Control shows an Open action on macOS desktop and opens the floating HUD", async () => {
-  const openedBars = [];
-  window.openprogramDesktop = { liveControl: { openBar: async () => { openedBars.push("live"); return true; } } };
+test("Live Control shows an Open action on macOS desktop, reserves Pin slot, and navigates to chat", async () => {
+  window.openprogramDesktop = { platform: "darwin" };
   const liveControlRow = {
     id: "live_control",
     enabled: true,
@@ -178,7 +183,7 @@ test("Live Control shows an Open action on macOS desktop and opens the floating 
     description: "Stream your screen and voice.",
     icon: "live-control",
   };
-  Object.assign(globalThis, { calls: [], tabs: [], launched: [], pushed: [], applicationList: { loaded: true, applications: [], builtin: [liveControlRow] } });
+  Object.assign(globalThis, { calls: [], tabs: [], launched: [], pushed: [], startedLive: [], applicationList: { loaded: true, applications: [], builtin: [liveControlRow] } });
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   try {
@@ -188,8 +193,10 @@ test("Live Control shows an Open action on macOS desktop and opens the floating 
     assert.ok(row);
     const openBtn = [...row.querySelectorAll("button")].find(button => button.textContent === "Open");
     assert.ok(openBtn, "Open button rendered for Live Control when desktop bridge is present");
+    assert.ok(row.querySelector('span[aria-hidden="true"]'), "non-pinnable row reserves fixed-width Pin slot");
     await click(openBtn);
-    assert.deepEqual(openedBars, ["live"]);
+    assert.deepEqual(globalThis.startedLive, ["live"]);
+    assert.deepEqual(globalThis.pushed, ["/chat"]);
   } finally {
     delete window.openprogramDesktop;
     await act(async () => root.unmount());

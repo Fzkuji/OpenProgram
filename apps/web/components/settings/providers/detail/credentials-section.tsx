@@ -27,7 +27,7 @@ import {
   DndContext, KeyboardCode, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
   type Announcements, type DragEndEvent, type KeyboardCoordinateGetter,
 } from "@dnd-kit/core";
-import { ExternalLink, GripVertical, KeyRound, MoreHorizontal, Plus, UserRound } from "lucide-react";
+import { ChevronRight, ExternalLink, GripVertical, KeyRound, MoreHorizontal, Plus, UserRound } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -159,14 +159,13 @@ function CredentialItem({
     ? (index === 0 ? text(`signed in with ${via}`, `已用 ${via} 登录`)
       : !usage.length ? text("takes over when the one above is used up", "上一个用完后接上") : "")
     : "";
-  const parts: React.ReactNode[] = [
+  const metaParts: React.ReactNode[] = [
     ...(!signIn && row.key_tail ? [<span key="tail" className="font-mono text-fs-xs">{maskedTail(row.key_tail)}</span>] : []),
     ...(!signIn && row.added_via && row.added_via_label ? [
       <span key="origin">{text(`Added via ${row.added_via_label.short}`, `通过 ${row.added_via_label.short_zh} 添加`)}</span>,
     ] : []),
     ...(lead ? [<span key="lead" className={cn(row.env_var && "font-mono text-fs-xs")}>{lead}</span>] : []),
-    ...(failure ? [<span key="fail" className={failureTone}>{failure}</span>]
-      : [...(quiet ? [<span key="quiet">{quiet}</span>] : []), ...usage.map((u) => <span key={u}>{u}</span>)]),
+    ...(!failure ? [...(quiet ? [<span key="quiet">{quiet}</span>] : []), ...usage.map((u) => <span key={u}>{u}</span>)] : []),
   ];
   const style = drag.transform ? { transform: `translate3d(0, ${drag.transform.y}px, 0)` } : undefined;
   const commit = () => { const label = draft.trim(); if (label && label !== (row.label || shownName)) onRename(label); else onCancelRename(); };
@@ -201,13 +200,22 @@ function CredentialItem({
             onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") onCancelRename(); }} />
         ) : shownName}
         meta={row.id === list.active ? <Badge variant="accent">{text("In use", "使用中")}</Badge> : null}
-        description={parts.length ? (
-          <span className="flex min-w-0 items-center gap-2 truncate">
-            {parts.map((p, i) => (
-              <span key={i} className="contents">
-                {i > 0 ? <span className="text-text-muted">·</span> : null}{p}
+        description={metaParts.length || failure ? (
+          <span className="flex min-w-0 flex-col gap-0.5 whitespace-normal">
+            {metaParts.length ? (
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                {metaParts.map((p, i) => (
+                  <span key={i} className="contents">
+                    {i > 0 ? <span className="text-text-muted">·</span> : null}{p}
+                  </span>
+                ))}
               </span>
-            ))}
+            ) : null}
+            {failure ? (
+              <span className={cn("block whitespace-normal [overflow-wrap:anywhere]", failureTone)}>
+                {failure}
+              </span>
+            ) : null}
           </span>
         ) : undefined}
         actions={(
@@ -488,6 +496,11 @@ export function CredentialsSection({
       </Card>
       {rows.length > 1 && <div>
         <Button variant="ghost" size="sm" aria-expanded={accountsOpen} onClick={() => setAccountsOpen(!accountsOpen)}>
+          <ChevronRight
+            data-icon="inline-start"
+            aria-hidden="true"
+            className={cn("op-disclosure-chev", accountsOpen && "rotate-90")}
+          />
           {text("Advanced · Agent accounts", "高级 · 智能体账号")}
         </Button>
         <MotionDrawer open={accountsOpen}>

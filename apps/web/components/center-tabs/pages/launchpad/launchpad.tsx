@@ -46,6 +46,15 @@ type Intent =
   | { type: "merge"; target: string }
   | { type: "folder"; index: number };
 
+/** Dynamic column count from container width so narrow/mobile viewports never
+ *  squeeze Launchpad icon labels into overlapping cells. */
+export function launchpadColumns(containerWidth: number): number {
+  if (containerWidth <= 0) return COLUMNS;
+  if (containerWidth < 460) return 4;
+  if (containerWidth <= 720) return 5;
+  return COLUMNS;
+}
+
 const FOLDER_COLUMNS = 5;
 const PLACEHOLDER = "\u0000placeholder";
 const REORDER_DWELL = 120;
@@ -113,6 +122,7 @@ interface CellProps {
   entry: Entry;
   items: Map<string, LaunchItem>;
   icon: number;
+  labelMaxWidth: number;
   editing: boolean;
   selected: boolean;
   mergeTarget: boolean;
@@ -125,7 +135,7 @@ interface CellProps {
   removeLabel: (title: string) => string;
 }
 
-function Cell({ entry, items, icon, editing, selected, mergeTarget, launching, wobble, canDrag, label, onActivate, onLongPress, removeLabel }: CellProps) {
+function Cell({ entry, items, icon, labelMaxWidth, editing, selected, mergeTarget, launching, wobble, canDrag, label, onActivate, onLongPress, removeLabel }: CellProps) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: entry.id, disabled: !canDrag });
   const press = useRef<{ timer: number; fired: boolean } | null>(null);
   const item = entry.kind === "item" ? items.get(entry.id) : undefined;
@@ -160,7 +170,7 @@ function Cell({ entry, items, icon, editing, selected, mergeTarget, launching, w
         }}
       >
         {entry.kind === "folder" ? <FolderTile folder={entry} items={items} size={icon} open={mergeTarget} /> : item && <Tile item={item} size={icon} />}
-        <span className={styles.label} style={{ maxWidth: icon * 1.5 }}>{label}</span>
+        <span className={styles.label} style={{ maxWidth: labelMaxWidth }}>{label}</span>
       </button>
       {editing && item?.remove && (
         <button type="button" className={styles.remove} aria-label={removeLabel(item.title)} onClick={item.remove} style={{ left: `calc(50% - ${icon / 2 + 7}px)`, top: `calc(50% - ${(icon + 24) / 2 + 7}px)` }}>
@@ -209,14 +219,18 @@ export function Launchpad({ items: itemList }: { items: LaunchItem[] }) {
   const current = Math.min(page, shownPages.length - 1);
   useEffect(() => { if (!dragId && page > pageCount - 1) setPage(pageCount - 1); }, [dragId, page, pageCount]);
 
-  // Geometry: the grid keeps 7 × 5 and scales its icons to the tab.
+  // Geometry: dynamically adapt column count to container width (<460: 4, 460–720: 5, >720: 7)
+  // and clamp labels to cellW - 8px so narrow and mobile viewports never overlap.
+  const cols = launchpadColumns(box.width);
   const top = 92, bottom = 64;
-  const side = Math.max(24, box.width * 0.06);
-  const cellW = Math.min(Math.max(box.width - side * 2, 0) / COLUMNS, 168);
+  const side = box.width < 460 ? 16 : Math.max(24, box.width * 0.06);
+  const cellW = Math.min(Math.max(box.width - side * 2, 0) / cols, 168);
   const cellH = Math.min(Math.max(box.height - top - bottom, 0) / ROWS, 150);
-  const icon = Math.round(Math.max(36, Math.min(cellW * 0.6, cellH * 0.6, 96)));
-  const gridLeft = (box.width - cellW * COLUMNS) / 2;
+  const icon = Math.round(Math.max(36, Math.min(cellW * 0.56, cellH * 0.56, 96)));
+  const labelMaxWidth = Math.max(40, Math.floor(cellW - 8));
+  const gridLeft = (box.width - cellW * cols) / 2;
   const gridTop = top + Math.max(0, (box.height - top - bottom - cellH * ROWS) / 2);
+  const folderCols = Math.min(FOLDER_COLUMNS, cols);
 
   const save = useCallback((next: LaunchpadLayout) => setLaunchpadLayout(next), []);
   const openFolder = openFolderId ? layout.pages.flat().find((entry): entry is FolderEntry => entry.kind === "folder" && entry.id === openFolderId) ?? null : null;
@@ -314,9 +328,9 @@ export function Launchpad({ items: itemList }: { items: LaunchItem[] }) {
     if (openFolder && panel) {
       if (x >= panel.left && x <= panel.right && y >= panel.top && y <= panel.bottom) {
         const grid = folderPanelRef.current!.querySelector("[data-folder-grid]")!.getBoundingClientRect();
-        const col = Math.max(0, Math.min(FOLDER_COLUMNS - 1, Math.floor((x - grid.left) / cellW)));
+        const col = Math.max(0, Math.min(folderCols - 1, Math.floor((x - grid.left) / cellW)));
         const row = Math.max(0, Math.floor((y - grid.top) / cellH));
-        propose({ type: "folder", index: Math.min(row * FOLDER_COLUMNS + col, openFolder.items.length - 1) }, REORDER_DWELL);
+        propose({ type: "folder", index: Math.min(row * folderCols + col, openFolder.items.length - 1) }, REORDER_DWELL);
       } else {
         // Leaving the panel takes the icon out of the folder, as Launchpad does.
         setOpenFolderId(null);
@@ -352,9 +366,10 @@ export function Launchpad({ items: itemList }: { items: LaunchItem[] }) {
       }
     }
     const col = Math.floor((lx - gridLeft) / cellW), row = Math.floor((ly - gridTop) / cellH);
-    if (col < 0 || col >= COLUMNS || row < 0 || row >= ROWS) return;
     const shown = previewPage(current);
-    const index = row * COLUMNS + col;
+    const gridRows = Math.max(ROWS, Math.ceil((shown.length + 1) / cols));
+    if (col < 0 || col >= cols || row < 0 || row >= gridRows) return;
+    const index = row * cols + col;
     const under = shown[index];
     // Over the gap the icon would land in, nothing changes.
     if (under?.id === PLACEHOLDER) { propose(intent, REORDER_DWELL); return; }
@@ -448,7 +463,7 @@ export function Launchpad({ items: itemList }: { items: LaunchItem[] }) {
       event.preventDefault();
       return;
     }
-    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -COLUMNS, ArrowDown: COLUMNS }[event.key];
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[event.key];
     if (step && !openFolderId && visible.length) {
       event.preventDefault();
       const next = selected === null ? 0 : selected + step;
@@ -655,14 +670,14 @@ export function Launchpad({ items: itemList }: { items: LaunchItem[] }) {
 
   // ---- render -----------------------------------------------------------
   const shift = reduceMotion ? { duration: 0 } : { type: "spring" as const, stiffness: 520, damping: 40 };
-  const gridStyle: CSSProperties = { gridTemplateColumns: `repeat(${COLUMNS}, ${cellW}px)`, gridAutoRows: cellH, left: gridLeft, top: gridTop };
+  const gridStyle: CSSProperties = { gridTemplateColumns: `repeat(${cols}, ${cellW}px)`, gridAutoRows: cellH, left: gridLeft, top: gridTop };
   const removeLabel = (title: string) => text(`Remove ${title}`, `移除 ${title}`);
   const renderEntry = (entry: Entry, index: number, selectedIndex: number | null) => entry.id === PLACEHOLDER
     ? <motion.div key={PLACEHOLDER} layout transition={shift} className={`${styles.cell} relative w-full h-full flex items-center justify-center`} />
     : (
       <motion.div key={entry.id} layout={!!dragId} transition={shift}>
         <Cell
-          entry={entry} items={items} icon={icon} editing={editing} wobble={index} canDrag={!results}
+          entry={entry} items={items} icon={icon} labelMaxWidth={labelMaxWidth} editing={editing} wobble={index} canDrag={!results}
           selected={selectedIndex === index}
           mergeTarget={intent?.type === "merge" && intent.target === entry.id}
           launching={launching === entry.id}
@@ -754,7 +769,7 @@ export function Launchpad({ items: itemList }: { items: LaunchItem[] }) {
                   onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
                 />
                 <div ref={folderPanelRef} className={styles.folderPanel}>
-                  <div data-folder-grid className="grid" style={{ gridTemplateColumns: `repeat(${Math.min(FOLDER_COLUMNS, Math.max(openFolder.items.length, 1))}, ${cellW}px)`, gridAutoRows: cellH }}>
+                  <div data-folder-grid className="grid" style={{ gridTemplateColumns: `repeat(${Math.min(folderCols, Math.max(openFolder.items.length, 1))}, ${cellW}px)`, gridAutoRows: cellH }}>
                     {previewFolder(openFolder).map((id, index) => id === PLACEHOLDER
                       ? <motion.div key={PLACEHOLDER} layout transition={shift} className={`${styles.cell} relative w-full h-full flex items-center justify-center`} />
                       : renderEntry({ kind: "item", id }, index, null))}

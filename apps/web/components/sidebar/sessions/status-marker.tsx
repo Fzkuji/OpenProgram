@@ -55,6 +55,7 @@ function MarkerGlyph({
     return (
       <Spinner
         variant="ring"
+        data-flip-glyph="ring"
         className="block text-[color:var(--status-working)]"
         role="img"
         aria-label={labels.working}
@@ -66,6 +67,7 @@ function MarkerGlyph({
     // Awaiting the user → amber filled dot.
     return (
       <span
+        data-flip-glyph="dot"
         className="block size-[8px] shrink-0 rounded-full bg-[color:var(--status-needs-input)]"
         aria-label={labels.needsInput}
         data-tip={labels.needsInput}
@@ -76,6 +78,7 @@ function MarkerGlyph({
     // Failed, not yet opened → red filled dot.
     return (
       <span
+        data-flip-glyph="dot"
         className="block size-[8px] shrink-0 rounded-full bg-[color:var(--status-failed)]"
         aria-label={labels.failed}
         data-tip={labels.failed}
@@ -86,6 +89,7 @@ function MarkerGlyph({
     // Finished, not yet opened → blue filled dot.
     return (
       <span
+        data-flip-glyph="dot"
         className="block size-[8px] shrink-0 rounded-full bg-[color:var(--status-unread)]"
         aria-label={labels.unread}
         data-tip={labels.unread}
@@ -96,6 +100,7 @@ function MarkerGlyph({
   // under it (.convMarker).
   return (
     <span
+      data-flip-glyph="dot"
       className="block size-[8px] shrink-0 rounded-full"
       style={{
         background: "color-mix(in srgb, var(--text-secondary) 55%, var(--bg-sidebar, var(--bg-secondary)))",

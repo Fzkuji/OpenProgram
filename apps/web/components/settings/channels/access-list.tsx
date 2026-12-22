@@ -4,6 +4,7 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { useState } from "react";
 
 import styles from "./channels.module.css";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import { PLATFORM_LABEL } from "./types";
@@ -89,62 +90,64 @@ export function AccessList({ access, onChange }: Props) {
           )}
         </div>
       ) : (
-        <table className={styles.rowTable}>
-          <thead>
-            <tr>
-              <th>{text("Bot account", "Bot 账号")}</th>
-              <th>{text("Sender", "发送者")}</th>
-              <th>{text("State", "状态")}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {access.flatMap((account) => [
-              ...account.pending.map((sender) => {
-                const key = `approve:${account.channel}:${account.account_id}:${sender.code}`;
-                return (
-                  <tr key={key}>
-                    <td>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
-                    <td>{sender.display || sender.user_id} · <code>{sender.user_id}</code></td>
-                    <td><span className={styles.badgeWarn}>{sender.code}</span></td>
-                    <td>
-                      <Button
-                        variant="default" size="xs"
-                        disabled={busyKey !== null}
-                        onClick={() => approve(account, sender.code)}
-                        aria-label={text(`Approve ${sender.user_id}`, `批准 ${sender.user_id}`)}
-                        type="button"
-                      >
-                        {busyKey === key ? text("Approving...", "批准中...") : text("Approve", "批准")}
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              }),
-              ...account.paired.map((sender) => {
-                const key = `revoke:${account.channel}:${account.account_id}:${sender.user_id}`;
-                return (
-                  <tr key={key}>
-                    <td>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
-                    <td>{sender.display || sender.user_id} · <code>{sender.user_id}</code></td>
-                    <td><span className={styles.badgeOk}>{text("paired", "已配对")}</span></td>
-                    <td>
-                      <Button
-                        variant="destructive" size="xs"
-                        disabled={busyKey !== null}
-                        onClick={() => revoke(account, sender.user_id)}
-                        aria-label={text(`Revoke ${sender.user_id}`, `撤销 ${sender.user_id}`)}
-                        type="button"
-                      >
-                        {busyKey === key ? text("Revoking...", "撤销中...") : text("Revoke", "撤销")}
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              }),
-            ])}
-          </tbody>
-        </table>
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className={styles.rowTable}>
+            <thead>
+              <tr>
+                <th>{text("Bot account", "Bot 账号")}</th>
+                <th>{text("Sender", "发送者")}</th>
+                <th>{text("State", "状态")}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {access.flatMap((account) => [
+                ...account.pending.map((sender) => {
+                  const key = `approve:${account.channel}:${account.account_id}:${sender.code}`;
+                  return (
+                    <tr key={key}>
+                      <td>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
+                      <td>{sender.display || sender.user_id} · <code>{sender.user_id}</code></td>
+                      <td><Badge variant="warning" dot>{sender.code}</Badge></td>
+                      <td>
+                        <Button
+                          variant="default" size="xs"
+                          disabled={busyKey !== null}
+                          onClick={() => approve(account, sender.code)}
+                          aria-label={text(`Approve ${sender.user_id}`, `批准 ${sender.user_id}`)}
+                          type="button"
+                        >
+                          {busyKey === key ? text("Approving...", "批准中...") : text("Approve", "批准")}
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                }),
+                ...account.paired.map((sender) => {
+                  const key = `revoke:${account.channel}:${account.account_id}:${sender.user_id}`;
+                  return (
+                    <tr key={key}>
+                      <td>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
+                      <td>{sender.display || sender.user_id} · <code>{sender.user_id}</code></td>
+                      <td><Badge variant="success" dot>{text("paired", "已配对")}</Badge></td>
+                      <td>
+                        <Button
+                          variant="destructive" size="xs"
+                          disabled={busyKey !== null}
+                          onClick={() => revoke(account, sender.user_id)}
+                          aria-label={text(`Revoke ${sender.user_id}`, `撤销 ${sender.user_id}`)}
+                          type="button"
+                        >
+                          {busyKey === key ? text("Revoking...", "撤销中...") : text("Revoke", "撤销")}
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                }),
+              ])}
+            </tbody>
+          </table>
+        </div>
       )}
     </>
   );

@@ -53,7 +53,7 @@ class Row(TypedDict, total=False):
     status: RowStatus
     timestamp: float
     blocks: list[Block]
-    kind: Literal["compaction", "snip", "event"]
+    kind: Literal["compaction", "snip", "event", "unreadable"]
     slot: Literal["card", "event"]
     coveredBy: str
     origin: RowOrigin

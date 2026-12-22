@@ -119,6 +119,6 @@ test("CSS positions banner below tab strip with opaque popover surface and toast
   );
   assert.match(css, /top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*56px\)/);
   assert.match(css, /z-index:\s*var\(--z-toast\)/);
-  assert.match(css, /background:\s*var\(--surface-popover\)/);
+  assert.match(css, /background:\s*var\(--popover\)/);
   assert.doesNotMatch(css, /--bg-surface(?![\w-])|--surface(?![\w-])/);
 });

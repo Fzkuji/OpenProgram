@@ -1,13 +1,15 @@
 """Behaviour of session logs and run tables after a profile uses them."""
 
 
-def _finished_turn(store, session_id):
+def _finished_turn(store, session_id, *, settled=True):
     from openprogram.runtime.execution.model import ExecutionStatus
 
     revision = store.create_revision(manifest={"entrypoint": "chat"})
     record = store.create_execution(session_id=session_id, revision_id=revision.revision_id)
     store.transition_execution(record.execution_id, expected_version=record.status_version,
                                target=ExecutionStatus.INTERRUPTED, reason_code="test")
+    if settled:
+        assert store.clear_ending_owed(record.execution_id, store.ending_owed(record.execution_id))
     return record.execution_id
 
 
@@ -20,6 +22,14 @@ def test_a_quiet_finished_session_leaves_memory_and_comes_back_from_its_log(tmp_
     assert store.tables.forget_finished_sessions(-1) == 1
     assert store.tables.handle.count("executions") == 0
     assert store.get_execution(finished).status.value == "interrupted"
+
+
+def test_a_session_that_owes_the_consequences_of_an_ending_stays_in_memory(tmp_path):
+    from openprogram.runtime.execution.store import ExecutionStore
+
+    store = ExecutionStore(tmp_path / "tables.sqlite3")
+    _finished_turn(store, "owing", settled=False)
+    assert store.tables.forget_finished_sessions(-1) == 0
 
 
 def test_a_session_with_unfinished_work_stays_in_memory(tmp_path):

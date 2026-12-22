@@ -352,6 +352,15 @@ class BranchesOperations:
         return msg_id in idx.nodes_by_id
 
 
+    def message_was_written(self, session_id: str, msg_ids: list[str]) -> bool:
+        """Whether one of these messages is in the conversation or was, before it was deleted."""
+        pair = self._open(session_id)
+        if pair is None:
+            return False
+        session_log, idx = pair
+        return any(msg_id in idx.nodes_by_id for msg_id in msg_ids) or session_log.wrote_node(msg_ids)
+
+
     def has_persisted_ancestor(
         self, session_id: str, ancestor_id: str, descendant_id: str,
     ) -> bool:
@@ -680,11 +689,9 @@ class BranchesOperations:
 
     def branch_entries(self, session_id: str) -> dict[str, dict[str, shared.Any]]:
         """Every branch meta entry of the session, keyed by tip."""
-        pair = self._open(session_id)
-        if pair is None:
-            return {}
-        _session_log, idx = pair
-        return {head: dict(entry) for head, entry in (idx.meta.get("branches") or {}).items()
+        fields = self._session_fields(session_id) or {}
+        # Snapshot: a concurrent turn can add an entry to a held conversation's map.
+        return {head: dict(entry) for head, entry in list((fields.get("branches") or {}).items())
                 if isinstance(entry, dict)}
 
 
@@ -693,11 +700,8 @@ class BranchesOperations:
         or ``{}`` if the branch has no entry. Used by the auto-namer to
         re-read the lock before writing back (see branch-naming.md
         "优先级与锁")."""
-        pair = self._open(session_id)
-        if pair is None:
-            return {}
-        _session_log, idx = pair
-        return dict((idx.meta.get("branches") or {}).get(head_msg_id) or {})
+        fields = self._session_fields(session_id) or {}
+        return dict((fields.get("branches") or {}).get(head_msg_id) or {})
 
 
     def set_branch_meta(
@@ -905,6 +909,7 @@ class BranchesOperations:
                         session_log.read_meta(),
                         shared._node_conv_predecessor,
                         shared._node_caller,
+                        skipped_lines=session_log.skipped_lines,
                     )
                     session_log.mark_synced(fingerprint)
                     session_log.release_fold_cache()

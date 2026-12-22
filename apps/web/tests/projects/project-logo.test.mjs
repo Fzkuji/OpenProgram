@@ -10,7 +10,7 @@ installLoader({
     '/components/ui/button.tsx': 'import {createElement as h} from "react"; export const Button=({variant,size,...props})=>h("button",props); export const buttonVariants=()=>"";',
     '/components/ui/select.tsx': 'import {createElement as h} from "react"; export const SimpleSelect=({value,onValueChange,options,"aria-label":label})=>h("select",{"aria-label":label,value,onChange:e=>onValueChange(e.target.value)},options.map(o=>h("option",{key:o.value,value:o.value},o.label)));',
     '/components/ui/folder-picker.tsx': 'export const useFolderPicker=()=>({pickFolder:async()=>"/extra",folderPickerDialog:null,manualOpen:false});',
-    '/components/solar-icons/index.ts': 'import {createElement as h} from "react"; export const SolarIcon=({name})=>h("i",{"data-icon":name});',
+    '/components/solar-icons/index.ts': 'import {createElement as h} from "react"; export const SolarIcon=({name})=>h("i",{"data-icon":name}); export const SOLAR_BODIES={}; export const SOLAR_VIEWBOXES={}; export const solarFillViewBox=()=>"0 0 24 24";',
     '/lib/session-store/session-scope.tsx': 'export const useOptionalScopedSessionId=()=>null;',
     '/lib/runtime-bridge/ui.ts': 'export const closeAllPopovers=()=>{};',
     '/components/ui/popover.tsx': 'export const Popover=({children})=>children;export const PopoverTrigger=Popover;export const PopoverContent=()=>null;',

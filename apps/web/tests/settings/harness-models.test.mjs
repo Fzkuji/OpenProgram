@@ -41,9 +41,16 @@ test("client rows keep primary controls visible and expand only one row", async 
   assert.equal(view.container.querySelectorAll(".modelDetails").length, 0);
   const connectionDetails = [...view.container.querySelectorAll(".providerNote")];
   assert.equal(connectionDetails.length, 2);
+  assert.ok(connectionDetails.every((detail) => detail.parentElement.classList.contains("modelPrimary")));
+  for (const detail of connectionDetails) {
+    const toggle = detail.querySelector("button");
+    assert.ok(toggle);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    await view.act(async () => { toggle.click(); await settle(view); });
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  }
   assert.match(connectionDetails[0].textContent, /A running session is cut off/);
   assert.match(connectionDetails[1].textContent, /Adds a model source/);
-  assert.ok(connectionDetails.every((detail) => detail.parentElement.classList.contains("modelPrimary")));
   const buttons = [...view.container.querySelectorAll("button")];
   // Advanced, like following a CLI, sits in the row's options menu.
   const advanced = [...view.container.querySelectorAll('[role="menuitem"]')].filter(b => b.textContent.includes("Advanced"));

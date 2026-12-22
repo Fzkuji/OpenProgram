@@ -1,37 +1,28 @@
-/* Standalone /skills/<name> frame: reserve the collapsed main-sidebar
-   rail at narrow widths, like the shared management frame. A phone's
-   sidebar is a drawer that leaves no rail (app/styles/base/phone.css). */
-@media (max-width: 900px) and (min-width: 761px) {
-  .view { padding-left: var(--rail-collapsed-w); }
-}
-
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 16px 24px;
-  height: 64px;
-  box-sizing: border-box;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.title {
-  font-size: var(--fs-title);
-  font-weight: 600;
-  color: var(--text-bright);
-  flex-shrink: 0;
-}
-
-.body {
+/* /skills/<name> detail layout: main column + metadata sidebar.
+   Concentric card override for expanded Skills Discovery drawers. */
+.bodyDetail {
   flex: 1;
   display: grid;
-  grid-template-columns: calc(var(--sidebar-width) - 1px) 1fr;
-  padding: 0;
+  grid-template-columns: minmax(0, 1fr) 320px;
   min-height: 0;
   overflow: hidden;
 }
-/* The detail page: content column plus a fixed metadata aside. */
-.bodyDetail {
-  grid-template-columns: 1fr 320px;
+
+@media (max-width: 1024px) {
+  .bodyDetail {
+    grid-template-columns: minmax(0, 1fr) 260px;
+  }
+}
+
+@media (max-width: 760px) {
+  .bodyDetail {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+}
+
+/* Inside a rounded-xl (12px) discovery source container with 8px padding,
+   nested catalog cards step down to rounded-md (8px) for concentric corners. */
+.discoveryBody article {
+  border-radius: var(--radius-md);
 }

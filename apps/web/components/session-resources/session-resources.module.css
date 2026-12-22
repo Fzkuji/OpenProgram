@@ -1,6 +1,6 @@
 .panel { display: flex; flex-direction: column; min-height: 0; height: 100%; min-width: 0; padding: 0 8px 16px; gap: 12px; font-size: var(--right-panel-text-size, var(--fs-base)); line-height: var(--right-panel-line-height, 1.5); font-family: var(--font-sans); }
 .groupCurrent, .groupCount { color: var(--text-muted); font-size: var(--right-panel-meta-size, var(--fs-2xs)); }
-.row { display: flex; align-items: center; border-radius: var(--radius-sm); gap: 2px; padding: 0; min-height: 44px; }
+.row { display: flex; align-items: center; border-radius: var(--ui-list-radius); gap: 2px; padding: 0; min-height: 44px; }
 .row:hover { background: var(--bg-hover); }
 .row[data-active="true"] { background: var(--bg-selected); }
 .page { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 6px 8px; font: inherit; text-align: left; background: transparent; border: 0; color: var(--text-primary); cursor: pointer; }

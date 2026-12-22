@@ -109,8 +109,23 @@ def test_budget_reason_survives_cancel_intent_persistence_failure(
                 )
 
         assert wait_until(monitor_ready, timeout=10.0)
+        cancel = runner._cancel_cascade
+        attempts = []
+
+        def transient_failure(*args, **kwargs):
+            attempts.append(kwargs["root_reason_code"])
+            if len(attempts) == 1:
+                raise OSError("temporary storage failure")
+            return cancel(*args, **kwargs)
+
+        monkeypatch.setattr(runner, "_cancel_cascade", transient_failure)
         clock.advance(1.1)
         runner._budget_tick()
+        runner._budget_tick()
+        assert attempts == ["budget.runtime_exhausted"]
+        clock.advance(2)
+        runner._budget_tick()
+        assert attempts == ["budget.runtime_exhausted"] * 2
         final = runner.await_job(job_id, timeout=10.0)
 
         assert final.status == JobStatus.CANCELLED
@@ -458,3 +473,26 @@ def test_bounded_operation_timeout_clamps_and_rejects_unbounded_strict_work(
     finally:
         fake_worker[1].set()
         runner.shutdown()
+
+
+def test_budget_retry_never_cancels_replacement_after_pending_delivery():
+    from types import SimpleNamespace
+    from openprogram.runtime.jobs.runner.progress import ProgressOperations
+
+    cancelled = []
+    entry = dict(started_monotonic=1, budget_retry=(3, "budget.idle_exhausted"),
+                 attempt_id="old", attempt_generation=1, event=threading.Event())
+
+    def replace_attempt(*args):
+        entry.update(attempt_id="new", attempt_generation=2, budget_cancelled=False)
+        entry.pop("budget_retry")
+
+    runner = SimpleNamespace(
+        _jobs={"job": entry}, _monotonic=lambda: 4, _lock=threading.Lock(),
+        _consume_pending_canonical_cancel=replace_attempt,
+        _cancel_cascade=lambda *a, **k: cancelled.append(entry["attempt_id"]),
+        _delegation_tick=lambda now: None,
+    )
+    ProgressOperations._budget_tick(runner)
+    assert cancelled == []
+    assert not entry["budget_cancelled"]

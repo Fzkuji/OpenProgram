@@ -77,7 +77,7 @@ function effortLabel(agent: Agent, text: Text) {
 /** The chip row under the editor's header; each chip opens its tab. */
 export function AgentChips({ draft, catalog, text, onTab }: { draft: Agent; catalog: ModelCatalog; text: Text; onTab: (tab: TabId) => void }) {
   const alwaysOn = draft.always_on.enabled;
-  return <div className="flex flex-wrap gap-[6px]" role="group" aria-label={text("Agent summary", "Agent 概览")}>
+  return <div className="flex flex-wrap gap-[6px] max-[760px]:hidden" role="group" aria-label={text("Agent summary", "Agent 概览")}>
     <AgentButton variant="elevated" icon={BrainIcon} onClick={() => onTab("overview")}>{modelLabel(draft, catalog, text)}</AgentButton>
     <AgentButton variant="elevated" icon={FlameIcon} onClick={() => onTab("overview")}>{effortLabel(draft, text)}</AgentButton>
     <AgentButton variant="elevated" icon={BoxIcon} onClick={() => onTab("programs")}>{capabilityLabel("programs", draft, text)}</AgentButton>
@@ -157,25 +157,28 @@ function QuickSettings({ draft, catalog, text, dirty, busy, formError, canStart,
     <div className="flex items-center gap-[10px] p-[16px_12px_12px_16px]">
       <span className="grid size-[32px] flex-none place-items-center"><AgentAvatar agent={draft} size={32} /></span>
       <span className={`${styles.cardName} min-w-0 flex-1 flex flex-col`}><strong>{draft.name || draft.id}</strong><small>{draft.id}{draft.default ? ` · ${text("Default", "默认")}` : ""}</small></span>
+      <AgentButton variant="elevated" className="shrink-0" onClick={() => openFull("overview")}>{text("All settings", "全部设置")}</AgentButton>
       <HoverTip label={text("Close", "关闭")}><AgentButton variant="ghost" size="icon" icon={XIcon} aria-label={text("Close", "关闭")} onClick={close} /></HoverTip>
     </div>
     <div className={styles.quickActions}>
       <AgentButton variant="elevated" icon={MessageCircleIcon} disabled={busy || !canStart || Boolean(formError)} title={text("Start a new conversation with the draft; memory is read only or off.", "使用草稿开始新对话；记忆只读或关闭。")} onClick={() => start(true)}>{text("Try draft", "试运行草稿")}</AgentButton>
       <AgentButton icon={MessageCircleIcon} disabled={busy} onClick={() => start(false)}>{text("New conversation", "新对话")}</AgentButton>
     </div>
-    <fieldset className={styles.quickBody} disabled={busy}>
-      <label className={styles.dialogField} htmlFor="quick-name">{text("Display name", "显示名称")}<Input id="quick-name" value={draft.name} maxLength={80} onChange={(event) => update({ name: event.target.value })} /></label>
-      <label className={styles.dialogField} htmlFor="quick-description">{text("Description", "描述")}<Textarea id="quick-description" className={styles.descriptionField} rows={2} value={draft.description} maxLength={2000} onChange={(event) => update({ description: event.target.value })} placeholder={text("When to use this Agent", "说明何时使用此 Agent")} /></label>
-      <div className={styles.quickModel}><ModelPicker draft={draft} update={update} text={text} catalog={catalog} announceEffortError={dirty} idPrefix="quick" /></div>
-      <div className={styles.quickRow}>
-        <label htmlFor="quick-always-on"><strong>{text("Always-on", "常驻")}</strong><small>{text("Conversations wake on a schedule while you are away.", "你离开时会话按计划唤醒。")}</small></label>
-        <Switch id="quick-always-on" checked={draft.always_on.enabled} onCheckedChange={(enabled) => update({ always_on: { ...draft.always_on, enabled } })} />
-      </div>
-      <div className={styles.quickRow}>
-        <span><strong>{text("Capabilities", "能力")}</strong><small>{(["programs", "skills", "mcp"] as const).map((kind) => capabilityLabel(kind, draft, text)).join(" · ")}</small></span>
-        <AgentButton variant="ghost" onClick={() => openFull("programs")}>{text("Manage", "管理")}</AgentButton>
-      </div>
-    </fieldset>
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
+      <fieldset className="m-0 flex min-w-0 flex-col gap-[14px] border-0 p-0" disabled={busy}>
+        <label className={styles.dialogField} htmlFor="quick-name">{text("Display name", "显示名称")}<Input id="quick-name" value={draft.name} maxLength={80} onChange={(event) => update({ name: event.target.value })} /></label>
+        <label className={styles.dialogField} htmlFor="quick-description">{text("Description", "描述")}<Textarea id="quick-description" className={styles.descriptionField} rows={2} value={draft.description} maxLength={2000} onChange={(event) => update({ description: event.target.value })} placeholder={text("When to use this Agent", "说明何时使用此 Agent")} /></label>
+        <div className={styles.quickModel}><ModelPicker draft={draft} update={update} text={text} catalog={catalog} announceEffortError={dirty} idPrefix="quick" /></div>
+        <div className={styles.quickRow}>
+          <label htmlFor="quick-always-on"><strong>{text("Always-on", "常驻")}</strong><small>{text("Conversations wake on a schedule while you are away.", "你离开时会话按计划唤醒。")}</small></label>
+          <Switch id="quick-always-on" checked={draft.always_on.enabled} onCheckedChange={(enabled) => update({ always_on: { ...draft.always_on, enabled } })} />
+        </div>
+        <div className={styles.quickRow}>
+          <span><strong>{text("Capabilities", "能力")}</strong><small>{(["programs", "skills", "mcp"] as const).map((kind) => capabilityLabel(kind, draft, text)).join(" · ")}</small></span>
+          <AgentButton variant="ghost" onClick={() => openFull("programs")}>{text("Manage", "管理")}</AgentButton>
+        </div>
+      </fieldset>
+    </div>
     <div className={styles.quickFoot}>
       {formError ? <span role="alert" className={styles.inlineError}>{formError}</span> : <span>{dirty ? text("Unsaved changes", "有未保存的修改") : ""}</span>}
       <AgentButton variant="ghost" disabled={!dirty || busy} onClick={discard}>{text("Discard", "放弃")}</AgentButton>

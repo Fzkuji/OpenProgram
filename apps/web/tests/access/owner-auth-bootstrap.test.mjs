@@ -297,6 +297,8 @@ describe("owner auth bootstrap", () => {
       release("E".repeat(43));
       assert.deepEqual(await Promise.all([p1, p2]), [true, true]);
       assert.equal(refreshes, 1, "concurrent 401s share one IPC token refresh");
+      assert.equal(await recoverOwnerAuth(), true);
+      assert.equal(refreshes, 2, "a 401 after a settled recovery refreshes again");
     } finally {
       if (prevWindow === undefined) delete globalThis.window;
       else globalThis.window = prevWindow;

@@ -8,9 +8,14 @@
  * in the browser, or when there is no update.
  */
 import { useState } from "react";
-import * as DM from "@radix-ui/react-dropdown-menu";
 
 import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import {
   GROUP_LABEL, MENU_ITEM_STATES, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, itemCls,
@@ -21,12 +26,7 @@ import { describeUpdateProgress, formatUpdateError } from "@/lib/desktop/update-
 import { useHasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { useTranslation } from "@/lib/i18n";
 
-const surface =
-  MENU_PANEL +
-  " z-(--z-popover) text-text-primary" +
-  " data-[state=open]:animate-in data-[state=closed]:animate-out" +
-  " data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" +
-  " data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95";
+const surface = MENU_PANEL + " text-text-primary";
 
 export function UpdateBadge() {
   const { text } = useTranslation();
@@ -66,8 +66,8 @@ export function UpdateBadge() {
         ? "Wait"
         : "New";
   return (
-    <DM.Root open={open} onOpenChange={setOpen} modal={false}>
-      <DM.Trigger asChild>
+    <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
+      <DropdownMenuTrigger asChild>
         {/* Capitals at fs-2xs in a 16px pill: the pill spans the wordmark's
             cap height, top to baseline, and the letters sit at its centre
             (lowercase "New" read as riding high). */}
@@ -94,176 +94,174 @@ export function UpdateBadge() {
             {badgeText}
           </button>
         </Badge>
-      </DM.Trigger>
-      <DM.Portal>
-        <DM.Content align="start" sideOffset={6} className={surface + " min-w-[220px]"}>
-          {readyVersion && install ? (
-            <>
-              <div className={GROUP_LABEL}>
-                {installing
-                  ? text(`Updating to ${version}…`, `正在更新至 ${version}…`)
-                  : text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)}
-              </div>
-              <p className={MENU_NOTE + (!installing && running && !scheduledInstall && !updates.installWhenIdle ? " " + MENU_NOTE_ERROR : "")}>
-                {installing
-                  ? installPhaseLabel
-                  : scheduledInstall
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" sideOffset={6} className={surface + " min-w-[220px]"}>
+        {readyVersion && install ? (
+          <>
+            <div className={GROUP_LABEL}>
+              {installing
+                ? text(`Updating to ${version}…`, `正在更新至 ${version}…`)
+                : text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)}
+            </div>
+            <p className={MENU_NOTE + (!installing && running && !scheduledInstall && !updates.installWhenIdle ? " " + MENU_NOTE_ERROR : "")}>
+              {installing
+                ? installPhaseLabel
+                : scheduledInstall
+                  ? text(
+                    "Waiting for running tasks to finish. Will update automatically once idle.",
+                    "等待运行中的任务结束，空闲后将自动更新。",
+                  )
+                  : running && updates.installWhenIdle
                     ? text(
-                      "Waiting for running tasks to finish. Will update automatically once idle.",
-                      "等待运行中的任务结束，空闲后将自动更新。",
+                      "A task is running now. Queue the update to apply automatically once it finishes.",
+                      "现在有任务在运行，可安排在任务结束后自动更新。",
                     )
-                    : running && updates.installWhenIdle
+                    : running
                       ? text(
-                        "A task is running now. Queue the update to apply automatically once it finishes.",
-                        "现在有任务在运行，可安排在任务结束后自动更新。",
+                        "Downloaded and checked. A task is running now; restarting stops it.",
+                        "已下载并校验。现在有任务在运行，重启会中断它。",
                       )
-                      : running
+                      : !requiresRestart
                         ? text(
-                          "Downloaded and checked. A task is running now; restarting stops it.",
-                          "已下载并校验。现在有任务在运行，重启会中断它。",
+                          "Downloaded and checked. Applies in place without restarting the app.",
+                          "已下载并校验，可无感应用，无需重启窗口。",
                         )
-                        : !requiresRestart
-                          ? text(
-                            "Downloaded and checked. Applies in place without restarting the app.",
-                            "已下载并校验，可无感应用，无需重启窗口。",
-                          )
-                          : text(
-                            "Downloaded and checked. Restarting switches OpenProgram to it.",
-                            "已下载并校验，重启后就换成新版本。",
-                          )}
-              </p>
-              {scheduledInstall && updates.cancelScheduledInstall && (
-                <DM.Item
+                        : text(
+                          "Downloaded and checked. Restarting switches OpenProgram to it.",
+                          "已下载并校验，重启后就换成新版本。",
+                        )}
+            </p>
+            {scheduledInstall && updates.cancelScheduledInstall && (
+              <DropdownMenuItem
+                className={itemCls(false) + " " + MENU_ITEM_STATES}
+                disabled={installing}
+                onSelect={(event) => { event.preventDefault(); void updates.cancelScheduledInstall!(); }}
+              >
+                <MenuRow
+                  glyph="close-circle"
+                  label={text("Cancel auto-update", "取消自动更新")}
+                />
+              </DropdownMenuItem>
+            )}
+            {!scheduledInstall && running && updates.installWhenIdle && (
+              <DropdownMenuItem
+                className={itemCls(false) + " " + MENU_ITEM_STATES}
+                disabled={installing}
+                onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
+              >
+                <MenuRow
+                  glyph="clock-circle"
+                  label={text("Update when idle", "任务结束后更新")}
+                />
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              className={itemCls(false) + " " + MENU_ITEM_STATES}
+              disabled={installing}
+              onSelect={() => { void install(); }}
+            >
+              <MenuRow
+                glyph={requiresRestart ? "restart" : "refresh"}
+                label={installing
+                  ? (requiresRestart ? text("Restarting…", "正在重启…") : text("Updating…", "正在更新…"))
+                  : (scheduledInstall || (running && updates.installWhenIdle))
+                    ? (requiresRestart ? text("Restart now", "立即重启更新") : text("Update now", "立即更新"))
+                    : (requiresRestart ? text("Restart to update", "重启以更新") : text("Update now", "立即更新"))}
+              />
+            </DropdownMenuItem>
+          </>
+        ) : progressView ? (
+          <>
+            <div className={GROUP_LABEL}>{text(`Updating to ${version}`, `正在更新至 ${version}`)}</div>
+            <div
+              className="px-2.5 py-2 space-y-1.5"
+              role="progressbar"
+              aria-valuemin={progressView.indeterminate ? undefined : 0}
+              aria-valuemax={progressView.indeterminate ? undefined : state?.progress?.total}
+              aria-valuenow={progressView.indeterminate ? undefined : state?.progress?.downloaded}
+              aria-valuetext={progressView.label}
+            >
+              <div className="flex items-center justify-between gap-3 text-fs-xs">
+                <span className="text-text-primary">{progressView.shortLabel}</span>
+                {progressView.detail && (
+                  <span className="text-text-muted">{progressView.detail}</span>
+                )}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-hover" aria-hidden="true">
+                <div
+                  className={progressView.indeterminate
+                    ? "h-full rounded-full bg-accent updateProgressIndeterminate"
+                    : "h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
+                  style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
+                />
+              </div>
+            </div>
+            {scheduledInstall && updates.cancelScheduledInstall ? (
+              <>
+                <p className={MENU_NOTE}>
+                  {text("Will apply automatically once running tasks finish.", "下载完成且任务空闲后自动更新。")}
+                </p>
+                <DropdownMenuItem
                   className={itemCls(false) + " " + MENU_ITEM_STATES}
-                  disabled={installing}
                   onSelect={(event) => { event.preventDefault(); void updates.cancelScheduledInstall!(); }}
                 >
                   <MenuRow
                     glyph="close-circle"
                     label={text("Cancel auto-update", "取消自动更新")}
                   />
-                </DM.Item>
-              )}
-              {!scheduledInstall && running && updates.installWhenIdle && (
-                <DM.Item
-                  className={itemCls(false) + " " + MENU_ITEM_STATES}
-                  disabled={installing}
-                  onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
-                >
-                  <MenuRow
-                    glyph="clock-circle"
-                    label={text("Update when idle", "任务结束后更新")}
-                  />
-                </DM.Item>
-              )}
-              <DM.Item
+                </DropdownMenuItem>
+              </>
+            ) : running && updates.installWhenIdle ? (
+              <DropdownMenuItem
                 className={itemCls(false) + " " + MENU_ITEM_STATES}
-                disabled={installing}
-                onSelect={() => { void install(); }}
+                onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
               >
                 <MenuRow
-                  glyph={requiresRestart ? "restart" : "refresh"}
-                  label={installing
-                    ? (requiresRestart ? text("Restarting…", "正在重启…") : text("Updating…", "正在更新…"))
-                    : (scheduledInstall || (running && updates.installWhenIdle))
-                      ? (requiresRestart ? text("Restart now", "立即重启更新") : text("Update now", "立即更新"))
-                      : (requiresRestart ? text("Restart to update", "重启以更新") : text("Update now", "立即更新"))}
+                  glyph="clock-circle"
+                  label={text("Update when idle", "下载完并在空闲后更新")}
                 />
-              </DM.Item>
-            </>
-          ) : progressView ? (
-            <>
-              <div className={GROUP_LABEL}>{text(`Updating to ${version}`, `正在更新至 ${version}`)}</div>
-              <div
-                className="px-2.5 py-2 space-y-1.5"
-                role="progressbar"
-                aria-valuemin={progressView.indeterminate ? undefined : 0}
-                aria-valuemax={progressView.indeterminate ? undefined : state?.progress?.total}
-                aria-valuenow={progressView.indeterminate ? undefined : state?.progress?.downloaded}
-                aria-valuetext={progressView.label}
-              >
-                <div className="flex items-center justify-between gap-3 text-fs-xs">
-                  <span className="text-text-primary">{progressView.shortLabel}</span>
-                  {progressView.detail && (
-                    <span className="text-text-muted">{progressView.detail}</span>
-                  )}
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-bg-hover" aria-hidden="true">
-                  <div
-                    className={progressView.indeterminate
-                      ? "h-full rounded-full bg-accent updateProgressIndeterminate"
-                      : "h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
-                    style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
-                  />
-                </div>
-              </div>
-              {scheduledInstall && updates.cancelScheduledInstall ? (
-                <>
-                  <p className={MENU_NOTE}>
-                    {text("Will apply automatically once running tasks finish.", "下载完成且任务空闲后自动更新。")}
-                  </p>
-                  <DM.Item
-                    className={itemCls(false) + " " + MENU_ITEM_STATES}
-                    onSelect={(event) => { event.preventDefault(); void updates.cancelScheduledInstall!(); }}
-                  >
-                    <MenuRow
-                      glyph="close-circle"
-                      label={text("Cancel auto-update", "取消自动更新")}
-                    />
-                  </DM.Item>
-                </>
-              ) : running && updates.installWhenIdle ? (
-                <DM.Item
-                  className={itemCls(false) + " " + MENU_ITEM_STATES}
-                  onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
-                >
-                  <MenuRow
-                    glyph="clock-circle"
-                    label={text("Update when idle", "下载完并在空闲后更新")}
-                  />
-                </DM.Item>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <div className={GROUP_LABEL}>{text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}</div>
-              {errorMessage && (
-                <p className={MENU_NOTE + " " + MENU_NOTE_ERROR}>{errorMessage}</p>
-              )}
-              {running && state?.installsInPlace && updates.installWhenIdle && (
-                <DM.Item
-                  className={itemCls(false) + " " + MENU_ITEM_STATES}
-                  disabled={downloading}
-                  onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
-                >
-                  <MenuRow
-                    glyph="clock-circle"
-                    label={text("Download & update when idle", "下载并在空闲后更新")}
-                  />
-                </DM.Item>
-              )}
-              <DM.Item
+              </DropdownMenuItem>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <div className={GROUP_LABEL}>{text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}</div>
+            {errorMessage && (
+              <p className={MENU_NOTE + " " + MENU_NOTE_ERROR}>{errorMessage}</p>
+            )}
+            {running && state?.installsInPlace && updates.installWhenIdle && (
+              <DropdownMenuItem
                 className={itemCls(false) + " " + MENU_ITEM_STATES}
                 disabled={downloading}
-                onSelect={(event) => { event.preventDefault(); void updates.download(); }}
+                onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
               >
                 <MenuRow
-                  glyph="download-minimalistic"
-                  label={state?.installsInPlace === false
-                    ? text("Download and open installer", "下载并打开安装程序")
-                    : text("Download update", "下载更新")}
+                  glyph="clock-circle"
+                  label={text("Download & update when idle", "下载并在空闲后更新")}
                 />
-              </DM.Item>
-            </>
-          )}
-          <DM.Item
-            className={itemCls(false) + " " + MENU_ITEM_STATES}
-            onSelect={() => { void updates.openRelease(); }}
-          >
-            <MenuRow glyph="document-text" label={text("What's new", "查看更新说明")} />
-          </DM.Item>
-        </DM.Content>
-      </DM.Portal>
-    </DM.Root>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              className={itemCls(false) + " " + MENU_ITEM_STATES}
+              disabled={downloading}
+              onSelect={(event) => { event.preventDefault(); void updates.download(); }}
+            >
+              <MenuRow
+                glyph="download-minimalistic"
+                label={state?.installsInPlace === false
+                  ? text("Download and open installer", "下载并打开安装程序")
+                  : text("Download update", "下载更新")}
+              />
+            </DropdownMenuItem>
+          </>
+        )}
+        <DropdownMenuItem
+          className={itemCls(false) + " " + MENU_ITEM_STATES}
+          onSelect={() => { void updates.openRelease(); }}
+        >
+          <MenuRow glyph="document-text" label={text("What's new", "查看更新说明")} />
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

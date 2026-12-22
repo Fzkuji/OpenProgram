@@ -25,6 +25,8 @@ import { ProviderIcon } from "../providers/icons/provider-icon";
 import local from "./harnesses.module.css";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { FieldDescription } from "@/components/ui/field";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
@@ -37,7 +39,7 @@ import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon, MoreHorizontalIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRight, MoreHorizontalIcon } from "lucide-react";
 
 /** A field with `options` is a choice (Codex's "applies to", Kiro Crew's harness), not a model. */
 /** `kept`: the user's own setting (agy's fast tools), shown and set while disconnected too. */
@@ -99,6 +101,7 @@ export function HarnessModels() {
   });
   const { data: picker } = useQuery({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels });
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
   const [notices, setNotices] = useState<Record<string, string>>({});
 
@@ -153,7 +156,7 @@ export function HarnessModels() {
     }
   }
 
-  if (!data) return null;
+  if (!data) return <DelayedLoading delayMs={180} rows={5} />;
   const agy = data.find((row) => row.id === "agy");
   const hasAntigravity = data.some((row) => row.id === "antigravity");
   const installedApp = data.some((row) => row.id === "antigravity" && row.installed === true);
@@ -295,12 +298,27 @@ export function HarnessModels() {
                       />
                     </div>
                   )}
-                  {!row.config.applied && providerNotes.length > 0 && (
-                    <details className={local.providerNote}>
-                      <summary>{text("Connection details", "接入说明")}</summary>
-                      {providerNotes.map((note) => <FieldDescription key={note}>{note}</FieldDescription>)}
-                    </details>
-                  )}
+                  {!row.config.applied && providerNotes.length > 0 && (() => {
+                    const noteOpen = Boolean(openNotes[row.id]);
+                    return (
+                      <div className={local.providerNote}>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          aria-expanded={noteOpen}
+                          className="px-0 has-data-[icon=inline-start]:pl-0 text-text-secondary hover:bg-transparent hover:text-text-primary aria-expanded:bg-transparent aria-expanded:text-text-primary dark:hover:bg-transparent"
+                          onClick={() => setOpenNotes((n) => ({ ...n, [row.id]: !noteOpen }))}
+                        >
+                          <ChevronRight data-icon="inline-start" className={cn("op-disclosure-chev", noteOpen && "rotate-90")} aria-hidden="true" />
+                          {text("Connection details", "接入说明")}
+                        </Button>
+                        <MotionDrawer open={noteOpen} slidePx={4} scaleFrom={0.99} innerClassName="pt-1 flex flex-col gap-1">
+                          {providerNotes.map((note) => <FieldDescription key={note}>{note}</FieldDescription>)}
+                        </MotionDrawer>
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className={`${local.modelMore} flex justify-end`}>
                   {hasMenu && (
@@ -341,13 +359,15 @@ export function HarnessModels() {
                 </FieldDescription>
               )}
               {notices[row.id] && <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]">{notices[row.id]}</FieldDescription>}
-              {hasDetails && isExpanded && (
-                <div id={`harness-details-${row.id}`} className={`${local.modelDetails} pt-0 pr-[14px] pb-[14px] pl-[44px] @max-[520px]:pl-[14px]`}>
-                  <div className={`${local.modelRows} mt-1 flex flex-col`}>
-                    {row.id === "claude_code" && <ClaudePlanSignIn />}
-                    {(!row.switch || row.terminal) && tierRows}
+              {hasDetails && (
+                <MotionDrawer open={isExpanded} id={`harness-details-${row.id}`} slidePx={6} scaleFrom={0.99}>
+                  <div className={`${local.modelDetails} pt-0 pr-[14px] pb-[14px] pl-[44px] @max-[520px]:pl-[14px]`}>
+                    <div className={`${local.modelRows} mt-1 flex flex-col`}>
+                      {row.id === "claude_code" && <ClaudePlanSignIn />}
+                      {(!row.switch || row.terminal) && tierRows}
+                    </div>
                   </div>
-                </div>
+                </MotionDrawer>
               )}
             </div>
             {row.id === "antigravity" && row.installed === true && missingAgy && (

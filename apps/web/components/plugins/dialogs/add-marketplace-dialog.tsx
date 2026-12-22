@@ -7,6 +7,7 @@ import { useTranslation } from "@/lib/i18n";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 interface Props {
   onClose: () => void;
@@ -42,22 +43,26 @@ export function AddMarketplaceDialog({ onClose }: Props) {
       <DialogContent className={styles.dialog} aria-describedby={undefined}>
         <DialogHeader><DialogTitle>{text("Add Marketplace", "添加 Marketplace")}</DialogTitle></DialogHeader>
         <div className={styles.dialogBody}>
-          <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: "var(--fs-xs)", marginBottom: 4, color: "var(--text-secondary)" }}>{text("Index URL", "索引 URL")}</div>
-            <Input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://example.com/plugins.json"
-            />
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="marketplace-url">{text("Index URL", "索引 URL")}</Label>
+              <Input
+                id="marketplace-url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://example.com/plugins.json"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="marketplace-name">{text("Name (optional)", "名称（可选）")}</Label>
+              <Input
+                id="marketplace-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            {err && <div className="text-fs-xs text-(--error-form)">{err}</div>}
           </div>
-          <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: "var(--fs-xs)", marginBottom: 4, color: "var(--text-secondary)" }}>{text("Name (optional)", "名称（可选）")}</div>
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-          {err && <div style={{ color: "var(--error-form)", fontSize: "var(--fs-xs)" }}>{err}</div>}
         </div>
         <DialogFooter>
           <Button variant="elevated" onClick={onClose} disabled={busy}>{t("sidebar.cancel")}</Button>

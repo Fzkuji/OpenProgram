@@ -1,5 +1,6 @@
 "use client";
 
+import { ActivePill } from "@/components/ui/active-pill";
 import styles from "../providers/provider-pane.module.css";
 import { SearchProviderGlyph } from "./glyph";
 import type { SearchProvider } from "./types";
@@ -17,7 +18,9 @@ export function SearchProviderItem({
   const { text } = useTranslation();
   const dot = p.available ? "on" : p.configured ? "off" : "unconfigured";
   return (
-    <div
+    <button
+      type="button"
+      aria-current={active ? "true" : undefined}
       className={
         styles.providerItem
         + (active ? " " + styles.active : "")
@@ -25,6 +28,7 @@ export function SearchProviderItem({
       }
       onClick={onSelect}
     >
+      {active ? <ActivePill layoutId="search-providers" className="bg-bg-hover" /> : null}
       <SearchProviderGlyph id={p.id} />
       <span className={styles.providerLabel}>{p.name}</span>
       {p.is_default && (
@@ -48,6 +52,6 @@ export function SearchProviderItem({
               : text("Not configured", "未配置")
         }
       />
-    </div>
+    </button>
   );
 }

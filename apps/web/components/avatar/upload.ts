@@ -38,7 +38,10 @@ export interface UploadResult {
 }
 export interface UploadError {
   ok: false;
+  code: "too_large" | "read_failed";
   error: string;
+  fileSize?: number;
+  maxBytes?: number;
 }
 
 /** Read a picked file into a data URL, with size validation up
@@ -52,13 +55,16 @@ export function fileToDataUrl(
   if (file.size > maxBytes) {
     return Promise.resolve({
       ok: false,
+      code: "too_large",
+      fileSize: file.size,
+      maxBytes,
       error: `File is ${formatBytes(file.size)}, max ${formatBytes(maxBytes)}`,
     });
   }
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => resolve({ ok: true, dataUrl: String(reader.result || "") });
-    reader.onerror = () => resolve({ ok: false, error: "Failed to read file." });
+    reader.onerror = () => resolve({ ok: false, code: "read_failed", error: "Failed to read file." });
     reader.readAsDataURL(file);
   });
 }

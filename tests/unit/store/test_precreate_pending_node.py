@@ -91,6 +91,8 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
         captured["record_exists"] = store.message_exists(
             "s1", kw.get("execution_id") or "",
         )
+        captured["status_while_running"] = [
+            (n.metadata or {}).get("status") for n in store.get_nodes("s1") if n.name == "word_count"]
         captured["run_active"] = real_is_run_active("s1")
         captured["provider"] = kw.get("provider")
         captured["model"] = kw.get("model")
@@ -226,7 +228,9 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     tops = [n for n in nodes if n.is_code() and n.name == "word_count"]
     assert len(tops) == 1
     node = tops[0]
-    assert (node.metadata or {}).get("status") == "running"
+    assert captured["status_while_running"][:1] == ["running"]
+    # The child left the node open; the end of its execution closes it.
+    assert (node.metadata or {}).get("status") == "completed"
     assert node.input == {"text": "hi"}
     assert node.metadata["client_request_id"] == "req-function"
     assert node.metadata["surface_origin"] == {
@@ -389,7 +393,9 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     # Admission succeeds before thread startup. A startup failure closes the
     # parent-created DAG projection instead of leaving a permanent running
     # node; the execution lifecycle is still finalized by AgentDriver.
-    assert failed_node.metadata["status"] == "failed"
+    assert failed_node.metadata["status"] == "error"
+    assert failed_node.metadata["error"] == "agent_runner_error"
+    assert failed_node.output == "[error] RuntimeError: thread unavailable"
 
     monkeypatch.setattr(
         routes_chat, "threading", SimpleNamespace(Thread=_inline_thread),
@@ -417,7 +423,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
         node for node in store.get_nodes("s1")
         if node.input == {"text": "dispatcher cannot import"}
     )
-    assert import_failed_node.metadata["status"] == "failed"
+    assert import_failed_node.metadata["status"] == "error"
 
     def _always_fail_precreate(**kwargs):
         raise RuntimeError("persistent pre-create failure")

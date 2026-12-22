@@ -11,6 +11,7 @@ from .turns import TurnReader
 SNIPPET_CONTEXT = 40
 PAGE_TURNS = 25
 PAGE_BYTES = 512 * 1024
+ADJACENT_PAGE_BYTES = 128 * 1024
 INITIAL_PAGE_TURNS = 6
 INITIAL_PAGE_BYTES = 128 * 1024
 SEARCH_LIMIT = 1000
@@ -48,6 +49,8 @@ def _take(db: Any, view: TranscriptView, order: Iterable[int], byte_limit: int, 
             break
         chosen[at] = turn
         size += cost
+        if size >= byte_limit:
+            break
     positions = sorted(chosen)
     turns = [chosen[at] for at in positions]
     return turns, _window(view, turns, positions[0] if positions else empty_at)
@@ -80,21 +83,23 @@ def _around(position: int, total: int, limit: int) -> list[int]:
 
 def page(
     db: Any, view: TranscriptView, *, before: str | None = None, after: str | None = None, around: str | None = None,
+    fast_continuation: bool = False,
 ) -> tuple[list[Turn], Window]:
     """A page beside any row of the branch, or the newest page with no cursor."""
     limit = PAGE_TURNS
+    adjacent = PAGE_BYTES if fast_continuation else min(PAGE_BYTES, ADJACENT_PAGE_BYTES)
     with view.lock:
         total = len(view.turns)
         if after is not None:
             position = _position(view, after)
             order = range(position + 1, min(position + 1 + limit, total))
-            return _take(db, view, order, PAGE_BYTES, position + 1)
+            return _take(db, view, order, adjacent, position + 1)
         if around is not None:
             order = _around(_position(view, around), total, limit)
             return _take(db, view, order, PAGE_BYTES, 0)
         stop = total if before is None else _position(view, before)
         order = range(stop - 1, max(stop - limit, 0) - 1, -1)
-        return _take(db, view, order, PAGE_BYTES, 0)
+        return _take(db, view, order, adjacent if before is not None else PAGE_BYTES, 0)
 
 
 def one_turn(db: Any, view: TranscriptView, row_id: str) -> tuple[list[Turn], Window]:

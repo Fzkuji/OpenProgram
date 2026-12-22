@@ -47,7 +47,7 @@ globalThis.localStorage = {
 globalThis.WebSocket = { OPEN: 1 };
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(window, "location", {
-  value: { pathname: "/chat" },
+  value: { pathname: "/chat", hash: "" },
   configurable: true,
 });
 window.matchMedia = () => ({

@@ -162,6 +162,23 @@ def validate_execution_command_request(cmd: dict, operation: str) -> str | None:
     return "invalid_command"
 
 
+def _accept_released_wait_payload(cmd: dict, operation: str) -> dict:
+    """Read ``wait_generation`` as ``generation`` in a wait answer or decline.
+
+    Released iOS versions send the field under the name ``question.asked``
+    gives it. Which versions are installed is unknown, so this stays. A
+    payload with both names is left as it is, and validation refuses it.
+    """
+    if operation not in {"wait_answer", "wait_decline"} or not isinstance(cmd, dict):
+        return cmd
+    payload = cmd.get("payload")
+    if not isinstance(payload, dict) or "wait_generation" not in payload or "generation" in payload:
+        return cmd
+    payload = dict(payload)
+    payload["generation"] = payload.pop("wait_generation")
+    return {**cmd, "payload": payload}
+
+
 #: Fields of a stop that names a send (``session_id`` and the send's
 #: ``client_request_id``) instead of an execution, for a client that has not
 #: been told the execution id yet.
@@ -390,7 +407,7 @@ def _check_resume(store, service, execution, command_id: str, operation: str) ->
         if isinstance(generation, int):
             service.recover_owner_loss(
                 execution_id, attempt_id=execution.current_attempt_id,
-                generation=generation,
+                generation=generation, continuable=True,
             )
     raise ExecutionConflict("unresolved_effect", "execution has an unresolved external effect")
 
@@ -424,6 +441,7 @@ async def submit_execution_control(
 
     from .shared import off_loop
 
+    cmd = _accept_released_wait_payload(cmd, operation)
     raw_actor = dict(actor) if isinstance(actor, dict) else {}
     actor = normalize_authority(raw_actor)
     if operation == "cancel" and names_request(cmd):

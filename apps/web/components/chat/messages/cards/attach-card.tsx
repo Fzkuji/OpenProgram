@@ -27,6 +27,7 @@ import { agentCardLive, agentCardState, costOf, taskWords, type AgentCardState }
 import { onFindReveal } from "@/lib/chat/transcript/conversation-find";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { useTranslation } from "@/lib/i18n";
+import { platformKeyCaps } from "@/lib/shortcut-keys";
 import type { JobResourceView } from "@/lib/net/ws/ws-events";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { fetchBranches, openSessionAtBranch } from "@/lib/runtime-bridge/session/conversations";
@@ -455,7 +456,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                     ) : (
                       <TipBody
                         title={text("Open peer session", "打开关联会话")}
-                        detail={text("⌘/Ctrl-click to open in split view", "按住 ⌘/Ctrl 点击以分屏打开")}
+                        detail={text(`${platformKeyCaps("⌘")}-click to open in split view`, `按住 ${platformKeyCaps("⌘")} 点击以分屏打开`)}
                       />
                     )
                   }

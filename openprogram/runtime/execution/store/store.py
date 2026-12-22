@@ -441,6 +441,14 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
             return row["execution_id"] if row is not None else None
 
 
+    def request_of_execution(self, execution_id: str) -> str | None:
+        """The ``client_request_id`` of the send that admitted this execution, if it had one."""
+        self.tables.ensure_execution(execution_id)
+        with closing(self._connect()) as connection:
+            row = connection.get("execution_inputs", execution_id)
+            return row["client_request_id"] if row is not None else None
+
+
     def stop_by_request(
         self,
         *,

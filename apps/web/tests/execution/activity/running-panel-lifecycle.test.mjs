@@ -69,6 +69,7 @@ const { RunningPanel } = await import("../../../components/right-sidebar/running
 const { MessageList } = await import("../../../components/chat/messages/list/message-list.tsx");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
 
 function response(payload, status = 200) {
   return { ok: status === 200, status, async json() { return payload; }, async text() { return JSON.stringify(payload); } };
@@ -141,6 +142,8 @@ test("a conversation's last read draws at once, and a fresh one is not read agai
   const { useExecutionDebugger } = await import("../../../lib/execution/use-execution-debugger.ts");
   const { forgetActivityReads } = await import("../../../lib/execution/activity-reads.ts");
   forgetActivityReads();
+  // The store's connection status follows the page's socket.
+  setSocket({ readyState: WebSocket.OPEN, send() {} });
   useSessionStore.setState({ wsStatus: "open" });
   const Probe = () => {
     const state = useExecutionDebugger(true, "session-read", { inspect: false });
@@ -174,6 +177,7 @@ test("a conversation's last read draws at once, and a fresh one is not read agai
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     assert.equal(requests.length, 3);
   });
+  setSocket(null);
   useSessionStore.setState({ wsStatus: "connecting" });
 });
 

@@ -61,6 +61,9 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         #: Which call first read each cached session in, for the Worker's
         #: memory sample (``opening_call``).
         self._opened_by: dict[str, str] = {}
+        #: session_id → (HEAD, whether it is a call without a predecessor),
+        #: for the sessions answered from their fields (``get_session``).
+        self._head_on_call: "OrderedDict[str, tuple[str, bool]]" = shared.OrderedDict()
         #: When each cached session was last asked for (``release_idle``).
         self._used_at: dict[str, float] = {}
         self._lock = shared.threading.Lock()
@@ -299,14 +302,23 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         """
         with self._lock:
             held = session_id in self._sessions
+            if not held:
+                # Room for this one, so reading it in drops no other.
+                self._cache_cap += 1
         try:
             yield
         finally:
             if not held:
                 with self._lock:
+                    self._cache_cap -= 1
                     self._sessions.pop(session_id, None)
                     self._opened_by.pop(session_id, None)
                     self._used_at.pop(session_id, None)
+
+    def in_memory(self) -> set[str]:
+        """The sessions held in memory now."""
+        with self._lock:
+            return set(self._sessions)
 
     def release_idle(self, idle_seconds: float) -> int:
         """Drop the sessions nobody asked for in this long from memory.
@@ -360,18 +372,17 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         a merged head resolving to ITSELF instead of snapping onto
         whichever live branch swallowed it.
         """
-        pair = self._open(session_id)
-        if pair is None:
+        fields = self._session_fields(session_id)
+        if fields is None:
             return set()
-        session_log, idx = pair
-        merged = set(idx.meta.get("merged_heads") or [])
+        merged = set(fields.get("merged_heads") or [])
         # Fallback: auto-detect merged peers by scanning recent
         # ContextCommits for multi-parent commits (= merge commits).
         # Their non-primary parents resolve to head_node_ids that
         # got consumed by the merge. This catches the case where
         # ``mark_merged`` was bypassed by an early-return in
         # ``process_merge_turn`` so the panel still cleans up.
-        commits_dir = session_log.path / "context" / "commits"
+        commits_dir = self._session_dir(session_id) / "context" / "commits"
         try:
             st = shared.os.stat(commits_dir)
         except OSError:
@@ -419,8 +430,12 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         into another one and drops it from the live tip list, archiving
         records that the agent on it is finished. This view reads the
         ``archived`` flag straight off the branch entries, so a branch
-        that was both merged and archived is still listed.
+        that was both merged and archived is still listed. The messages
+        are read only when a branch is archived, to leave out a tip that
+        is gone.
         """
+        if not any(entry.get("archived") for entry in self.branch_entries(session_id).values()):
+            return []
         pair = self._open(session_id)
         if pair is None:
             return []
@@ -466,6 +481,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                         session_log.read_meta(),
                         shared._node_conv_predecessor,
                         shared._node_caller,
+                        skipped_lines=session_log.skipped_lines,
                     )
                     session_log.mark_synced(fingerprint)
                     session_log.release_fold_cache()

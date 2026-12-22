@@ -31,6 +31,7 @@ import {
   setDesktopSplitLayoutAvailable,
 } from "@/lib/desktop/desktop-bridge";
 import { ToastHost } from "./ui/toast-host";
+import { CommandPalette } from "./command-palette/command-palette-shell";
 import { ZoomIndicator } from "./ui/zoom-indicator";
 import { ConnectionBanner } from "./ui/connection-banner";
 import { Composer } from "./chat/composer";
@@ -93,6 +94,7 @@ const WARM_ROUTES = [
   "/settings/providers",
   "/memory",
   "/tasks",
+  "/history",
   "/chats",
   "/projects",
   "/settings/machines",
@@ -140,10 +142,6 @@ const PhoneApp = dynamic(() => import("./phone/phone-app").then((m) => m.PhoneAp
 // First-run desktop permission onboarding loads only inside the Electron app.
 const FirstRunPermissions = dynamic(
   () => import("./settings/devices/first-run-permissions").then((m) => m.FirstRunPermissions),
-  { ssr: false },
-);
-const CommandPalette = dynamic(
-  () => import("./command-palette").then((m) => m.CommandPalette),
   { ssr: false },
 );
 
@@ -804,7 +802,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {startupSettled ? <VersionNotices /> : null}
       {hasRewindFlow ? <RewindDialog /> : null}
       {hasRewindPicker ? <RewindPicker /> : null}
-      {startupSettled ? <CommandPalette /> : null}
+      <CommandPalette />
       </div>
     </div>
   );

@@ -22,7 +22,7 @@
   --theme-accent-fill-hover: var(--accent-orange-hover);
   --accent-blue: var(--theme-accent);
   --accent-green: #6e9b76;
-  --accent-red: #c24e42;
+  --accent-red: #ff9689;
   /* +N / −N diff counts: the Claude app's git green and red, picked by
      each theme's color-scheme. */
   --git-added: light-dark(#1e9e3c, #32d74b);
@@ -156,9 +156,9 @@
 
   /* PDF preview (files/preview/pdf-preview.module.css): the page well,
      the thumbnail shadow and the current-page outline. */
-  --pdf-viewport-bg: #252527;
-  --pdf-thumb-shadow: #0004;
-  --pdf-thumb-current: #4a90e2;
+  --pdf-viewport-bg: light-dark(#e9eaee, #252527);
+  --pdf-thumb-shadow: light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.35));
+  --pdf-thumb-current: var(--accent-blue);
 
   /* Hairlines of a GUI tool's activity card and step list
      (right-sidebar/running/gui-tool-detail.module.css). */

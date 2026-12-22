@@ -12,11 +12,11 @@ await build({absWorkingDir:root, stdin:{contents:`
 export {useCenterTabs} from './lib/tabs/center-tabs-store';
 export {useWebTabPip,pipHostMode,collapseWebTabToPip} from './lib/browser/web-tab/web-tab-pip-store';
 export {applyFollowPreview,restorePagePreview} from './lib/browser/browser-resource-projection';
-export {resetBrowserResources,hideResourcePreview} from './lib/chat/resources/session-resources';
+export {resetBrowserResources,hideResourcePreview,followNativeWindow,appPreviewTarget} from './lib/chat/resources/session-resources';
 export {browserPageInventory} from './lib/desktop/desktop-bridge';
 export {revealExistingWebTab} from './lib/browser/web-tab/web-page-management';
 `,resolveDir:root},bundle:true,format:'esm',platform:'node',packages:'external',tsconfig:join(root,'tsconfig.json'),outfile:join(dir,'probe.mjs')});
-const {useCenterTabs:c,useWebTabPip:p,pipHostMode,applyFollowPreview,restorePagePreview,hideResourcePreview,resetBrowserResources,browserPageInventory,revealExistingWebTab,collapseWebTabToPip}=await import(pathToFileURL(join(dir,'probe.mjs')));
+const {useCenterTabs:c,useWebTabPip:p,pipHostMode,applyFollowPreview,restorePagePreview,hideResourcePreview,followNativeWindow,appPreviewTarget,resetBrowserResources,browserPageInventory,revealExistingWebTab,collapseWebTabToPip}=await import(pathToFileURL(join(dir,'probe.mjs')));
 const page = {id:'w:private-a',kind:'web',url:'https://a.example',title:'A page',agentOpened:true,agentSessionId:'A'};
 function reset(){
  resetBrowserResources(); p.getState().end();
@@ -104,4 +104,15 @@ test('showing a closed preview again keeps it shown through the next projection'
  assert.equal(visible(),null);
  restorePagePreview(page.id,'s:A'); applyFollowPreview('A',c.getState().tabs);
  assert.equal(p.getState().tabId,page.id); assert.equal(visible(),'chat');
+});
+
+test('restoring a page from its chip replaces the desktop preview', () => {
+  reset();
+  followNativeWindow('A', 7);
+  applyFollowPreview('A', c.getState().tabs);
+  assert.equal(appPreviewTarget('A', null), 'native:7');
+  restorePagePreview(page.id, 's:A');
+  applyFollowPreview('A', c.getState().tabs);
+  assert.equal(appPreviewTarget('A', null), null);
+  assert.equal(p.getState().tabId, page.id);
 });

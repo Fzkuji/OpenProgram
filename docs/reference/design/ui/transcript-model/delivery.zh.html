@@ -56,7 +56,7 @@
 <table class="stack">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">改动</th><td><code translate="no">HistorySnapshot</code> 按轮次为分组键，切分前用成员规则按显示顺序遍历，压缩行留在确切位置。每个行 id 都进入 <code translate="no">_positions</code>。搜索返回行 id。上限改为 6 轮或 128 KiB，以及 25 轮或 512 KiB。移除无用的 <code translate="no">history_page</code>。客户端不动。重写 <code translate="no">chat-turn-visual-spec</code> 中的分页单位和 <code translate="no">runtime/reliability/web-runtime-reliability</code> 中的页上限，先英文后中文。</td></tr>
+<tr><th scope="row">改动</th><td><code translate="no">HistorySnapshot</code> 按轮次为分组键，切分前用成员规则按显示顺序遍历，压缩行留在确切位置。每个行 id 都进入 <code translate="no">_positions</code>。搜索返回行 id。上限改为 6 轮或 128 KiB，以及 25 轮，首次翻页或慢请求后的相邻页目标为 128 KiB，其他分页为 512 KiB。移除无用的 <code translate="no">history_page</code>。客户端不动。重写 <code translate="no">chat-turn-visual-spec</code> 中的分页单位和 <code translate="no">runtime/reliability/web-runtime-reliability</code> 中的页上限，先英文后中文。</td></tr>
 <tr><th scope="row">修复</th><td>F1、F5（页边界）、F40（分支上的 id）。</td></tr>
 <tr><th scope="row">验证</th><td><code translate="no" data-claim="example">test_session_history_pages.py</code>：attach、占位、插话或重启行都不作为分组之首；每个边界的扫描等于不分页读取；重启续接轮次内的压缩行保持位置；长常驻链保持每轮一行；服务端基准不超基线。</td></tr>
 <tr><th scope="row">回滚</th><td>回退；客户端和数据不变。</td></tr>

@@ -77,7 +77,7 @@ import { useThinkingEffort } from "./controls/effort/use-thinking-effort";
 import { useSessionAgentSettings, useSessionComposerSettled } from "./state/use-session-agent-settings";
 import { useToolsToggles } from "./controls/toggles/use-tools-toggles";
 import { useModelAvailability } from "./controls/toggles/use-model-availability";
-import { isHarnessProvider } from "@/lib/models/harnesses";
+import { harnessOf, isHarnessProvider } from "@/lib/models/harnesses";
 import { useUnattendedMode } from "./controls/toggles/use-unattended-mode";
 import { useSandboxToggle } from "./controls/toggles/use-sandbox-toggle";
 import { ControlsCluster } from "./controls/controls-cluster";
@@ -165,6 +165,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   placeholder?: string;
 } = {}) {
   const { text } = useTranslation();
+  const [phoneDanger, setPhoneDanger] = useState(false);
   const bound = boundSessionId ?? null;
   const focusedSessionId = useSessionStore((s) => s.currentSessionId);
   const focusedChatKey = useSessionStore((s) => s.activeChatKey);
@@ -496,12 +497,14 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const setContextPanelOpen = useSessionScope((s) => s.setContextPanelOpen);
 
   // Slash menu (state + open/close timing + command dispatch).
+  const outsideHarness = Boolean(chatAgent.harness ?? harnessOf(chatAgent.provider));
   const slash = useSlashMenu({
     boundSessionId: bound,
     input,
     textareaRef,
     send,
     openContextPanel: () => setContextPanelOpen(true),
+    outsideHarness,
   });
 
   /* ---- Submit -------------------------------------------------------- */
@@ -797,8 +800,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       <div className={styles.composerStack} data-composer-session={currentSessionId}>
       {/* The tuck band's outer half: a transparent ring behind the box
           (use-tucked-controls.ts). */}
-      {tuck.enabled ? <div ref={tuck.bandRef} className={styles.tuckBand} style={{ borderRadius: `calc(var(--radius-xl) + ${RIM_OUT}px)` }} data-tuck-band aria-hidden="true" /> : null}
-      <div className={styles.slashClip}>
+      {tuck.enabled ? <div ref={tuck.bandRef} className="absolute" style={{ borderRadius: `calc(var(--radius-xl) + ${RIM_OUT}px)` }} data-tuck-band aria-hidden="true" /> : null}
+      <div className="absolute bottom-full left-0 size-0">
         <SlashMenu
           visible={slash.visible}
           closing={slash.closing}
@@ -819,6 +822,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         data-tuckable={tuck.enabled ? "" : undefined}
         data-voice={voice.state !== "idle" ? voice.state : undefined}
         data-phone-layout={touchPhone && !fnFormActive ? "" : undefined}
+        data-phone-danger={touchPhone && !fnFormActive && phoneDanger ? "" : undefined}
         // Something to send or to stop: on the phone the button for it has
         // the mic's place (styles/base/phone-app.css).
         data-sendable={showStop || !sendDisabled ? "" : undefined}
@@ -901,6 +905,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             thinkingOptions={thinkingOptions}
             setThinking={setThinking}
             settled={newChat || hasMessages}
+            onDangerChange={setPhoneDanger}
           />
         ) : null}
 

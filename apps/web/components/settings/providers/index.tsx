@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react";
 import { LayoutGrid, List, Plus, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { Turning } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -152,7 +153,7 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
 
   if (selectedId) {
     return (
-      <SettingsPage title={t("settings.tab.providers")}>
+      <SettingsPage title={t("settings.tab.providers")} wide>
         {selected ? (
           <Detail
             key={selected.id}
@@ -165,7 +166,9 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
             onChanged={reloadAll}
             onDeleted={() => { setLeft(selected.id); reloadAll(); showList(); }}
           />
-        ) : null}
+        ) : (
+          <DelayedLoading delayMs={180} rows={4} />
+        )}
         {dialogEl}
       </SettingsPage>
     );
@@ -198,23 +201,22 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
     </div>
   );
 
+  const subnav = !empty ? (
+    <Tabs value={segment} onValueChange={(v) => setSegment(v as Segment)}>
+      <TabsList aria-label={text("Section", "分区")}>
+        <TabsTrigger value="providers" className="px-3">{text("Providers", "服务商")}</TabsTrigger>
+        <TabsTrigger value="routing" className="px-3">{text("Routing", "路由")}</TabsTrigger>
+        <TabsTrigger value="behavior" className="px-3">{text("Behavior", "行为")}</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  ) : undefined;
+
   return (
     <SettingsPage
-      title={
-        <span className="flex items-center gap-3">
-          {t("settings.tab.providers")}
-          {!empty ? (
-            <Tabs value={segment} onValueChange={(v) => setSegment(v as Segment)}>
-              <TabsList aria-label={text("Section", "分区")}>
-                <TabsTrigger value="providers" className="px-3">{text("Providers", "服务商")}</TabsTrigger>
-                <TabsTrigger value="routing" className="px-3">{text("Routing", "路由")}</TabsTrigger>
-                <TabsTrigger value="behavior" className="px-3">{text("Behavior", "行为")}</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          ) : null}
-        </span>
-      }
+      title={t("settings.tab.providers")}
+      subnav={subnav}
       actions={actions}
+      wide
     >
       {empty ? (
         <div className="flex flex-col gap-[14px] w-full max-w-[640px] mx-auto mt-[24px]" data-empty>
@@ -241,7 +243,9 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
             </Masonry>
           )}
         </div>
-      ) : null}
+      ) : (
+        <DelayedLoading delayMs={180} rows={4} />
+      )}
       {dialogEl}
       {credentialDialog}
     </SettingsPage>

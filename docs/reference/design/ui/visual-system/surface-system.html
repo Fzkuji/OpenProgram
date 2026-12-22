@@ -45,7 +45,7 @@
 <tr><th scope="row">Why white rails</th><td>The rails share a material with the input box and user bubble; those stand out on the centre card</td></tr>
 <tr><th scope="row">Split layout</th><td><code translate="no">.center-col[data-split]</code>: the centre card dissolves, each pane is a card of the same material, 7px to rails and edges, 8px apart. Empty panes draw the card themselves.</td></tr>
 <tr><th scope="row">Collapsed rail</th><td><code translate="no">--rail-collapsed-w</code> 62px; <code translate="no">components/layout/use-resizable-rail.ts</code> carries the same number</td></tr>
-<tr><th scope="row">Focus</th><td>No mouse focus ring on buttons; keyboard focus is a small brightness change. Top-strip <code translate="no">role="tab"</code> uses each theme's <code translate="no">--focus-ring</code>.</td></tr>
+<tr><th scope="row">Focus</th><td>No mouse focus ring on buttons or form controls (<code translate="no">:focus:not(:focus-visible)</code>); keyboard navigation (<code translate="no">:focus-visible</code>) draws a 1.5px <code translate="no">--focus-ring</code>. Top-strip <code translate="no">role="tab"</code> uses each theme's <code translate="no">--focus-ring</code>.</td></tr>
 </tbody>
 </table>
 </details>
@@ -112,7 +112,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Trigger</th><td>A face: <code translate="no">rounded-lg</code>, <code translate="no">bg-input</code>, <code translate="no">shadow-raised</code> (deeper on hover and while open), no border, <code translate="no">--ui-button-h</code> or <code translate="no">-sm</code>. Default <code translate="no">w-full max-w-48</code>; call sites add only width; an error is a destructive ring.</td></tr>
+<tr><th scope="row">Trigger</th><td>A face: <code translate="no">rounded-md</code>, <code translate="no">bg-input</code>, <code translate="no">shadow-raised</code> (deeper on hover and while open), no border, <code translate="no">--ui-button-h</code> or <code translate="no">-sm</code>. Default <code translate="no">w-full max-w-48</code> when no width utility is passed; call sites passing <code translate="no">w-*</code> override the cap directly; an error is a destructive ring.</td></tr>
 <tr><th scope="row">Popup</th><td>Solid <code translate="no">bg-popover</code> in the menu frame, <code translate="no">item-aligned</code>, <code translate="no">z-[130]</code> above dialogs. Muted heading names the choice (<code translate="no">label</code>, else <code translate="no">aria-label</code>), one per group. Plain check on the chosen row.</td></tr>
 <tr><th scope="row">Empty value</th><td>Radix reserves <code translate="no">""</code>: an option with that value uses a sentinel inside <code translate="no">SimpleSelect</code>; otherwise <code translate="no">""</code> shows the placeholder</td></tr>
 <tr><th scope="row">Other menus</th><td>DropdownMenu, popover pickers, sidebar footer, tab and function context menus use <code translate="no">MENU_PANEL</code>, <code translate="no">itemCls</code>, <code translate="no">GROUP_LABEL</code>, <code translate="no">MENU_SEPARATOR</code> from <code translate="no">components/ui/menu/menu-styles.ts</code>. A CSS module keeps only placement.</td></tr>
@@ -138,7 +138,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Nova, at the docs' scale</th></tr></thead>
 <tbody>
-<tr><th scope="row">Panel</th><td><code translate="no">rounded-lg</code> <code translate="no">p-1</code> <code translate="no">min-w-32</code>, solid <code translate="no">bg-popover</code></td></tr>
+<tr><th scope="row">Panel</th><td><code translate="no">rounded-xl</code> <code translate="no">p-1</code> <code translate="no">min-w-32</code>, solid <code translate="no">bg-popover</code> (12px outer = 8px row + 4px inset)</td></tr>
 <tr><th scope="row">Row</th><td><code translate="no">min-h-7</code> (28px), <code translate="no">rounded-md</code>, <code translate="no">px-1.5 py-1</code>, <code translate="no">text-fs-base</code>, <code translate="no">gap-1.5</code>, <code translate="no">size-4</code> icons not shifted</td></tr>
 <tr><th scope="row">Hover</th><td><code translate="no">bg-accent</code> (ink at 9%), <code translate="no">text-bright</code></td></tr>
 <tr><th scope="row">Label</th><td><code translate="no">px-1.5 py-1</code> <code translate="no">text-fs-xs</code> <code translate="no">font-medium</code>, muted</td></tr>
@@ -162,7 +162,7 @@
 <tr><th scope="row">Content</th><td><code translate="no">rounded-xl</code> <code translate="no">bg-popover</code> <code translate="no">ring-1 ring-foreground/10</code> <code translate="no">p-4</code> <code translate="no">gap-4</code> <code translate="no">max-w-sm</code> <code translate="no">z-[120]</code></td></tr>
 <tr><th scope="row">Title, description</th><td><code translate="no">text-fs-md font-medium</code>; <code translate="no">text-fs-base</code> muted</td></tr>
 <tr><th scope="row">Footer</th><td><code translate="no">-mx-4 -mb-4</code> <code translate="no">border-t</code> <code translate="no">bg-muted/50</code> <code translate="no">p-4</code>, right-aligned, Cancel first, Buttons only: <code translate="no">elevated</code> Cancel or Close, <code translate="no">default</code> main</td></tr>
-<tr><th scope="row">Close</th><td><code translate="no">ghost</code> <code translate="no">icon-sm</code>, <code translate="no">top-2 right-2</code> (Dialog only)</td></tr>
+<tr><th scope="row">Close</th><td><code translate="no">ghost</code> <code translate="no">icon</code>, <code translate="no">top-1 right-1</code> (Dialog only; 8px corner + 4px inset = 12px)</td></tr>
 <tr><th scope="row">Motion</th><td>100ms fade and <code translate="no">zoom-in-95</code>, no slide</td></tr>
 <tr><th scope="row">Confirmation</th><td><code translate="no">ConfirmDialog</code> or <code translate="no">await confirmAction({...})</code> through <code translate="no">&lt;ConfirmDialogHost /&gt;</code> in <code translate="no">app/providers.tsx</code>. <code translate="no">destructive</code> when it deletes or lowers a safeguard. Escape, outside click and Cancel all cancel.</td></tr>
 <tr><th scope="row">Three answers</th><td><code translate="no">await chooseAction({..., alternateLabel})</code> adds a third button on the left, as macOS sets <strong>Don't Save</strong> apart from Cancel and Save.</td></tr>

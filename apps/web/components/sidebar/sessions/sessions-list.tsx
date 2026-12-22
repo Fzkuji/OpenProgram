@@ -29,6 +29,7 @@
  * reads) for instant feedback before the server's echo lands.
  */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { LayoutGroup } from "framer-motion";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { copyText } from "@/lib/clipboard";
 import { useAppRouter } from "@/lib/nav/use-app-router";
@@ -60,7 +61,7 @@ import { freshResults, machineAway } from "../use-machine-load";
 import { useListColumns } from "../use-wide-list";
 import { SQUARES_PREVIEW } from "./project-squares";
 import { keepProjectColumns, projectColumns } from "./project-columns";
-import { groupState } from "./state-dot";
+import { groupCounts, groupState } from "./state-dot";
 import { useCurrentSessionId } from "../use-window-globals";
 import { ProjectSectionHeading } from "../projects/project-menu";
 import { MovesOn } from "../moves";
@@ -78,7 +79,15 @@ import { PROJECT_PREVIEW, PROJECT_STEP, ProjectRun, shownRows, type ProjectActio
 import { RecentsFilter } from "./recents-filter";
 import { RowRun } from "./row-run";
 import { SectionHeader } from "./section-header";
-import { firstRows, listSections, PINNED_CHATS, placedAt } from "./sections";
+import {
+  firstRows,
+  isPinnedProjectKey,
+  listSections,
+  PINNED_CHATS,
+  pinnedProjectKey,
+  placedAt,
+  projectIdFromGroupKey,
+} from "./sections";
 import { useChatDrag } from "./use-chat-drag";
 import { useConversationList } from "./use-conversation-list";
 import { useProjectDrag } from "./use-project-drag";
@@ -97,10 +106,16 @@ const PROJECT_CARD_PREVIEW = 5;
 const CARD_MATCHES = 30;
 const NO_ROWS: readonly ConvSummary[] = [];
 
+interface SectionMember {
+  project: SidebarProject;
+  /** Group key in `list.groups` (`project.id` or `pinnedProjectKey(project.id)`). */
+  groupKey: string;
+}
+
 interface ProjectSection {
   section: string;
   key: string;
-  members: SidebarProject[];
+  members: SectionMember[];
   /** The section is this computer's. */
   machine?: string;
   /** There is nothing to tell apart: no heading, nothing to fold. */
@@ -213,13 +228,12 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const autoExpandedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!projectMode || !currentId || autoExpandedFor.current === currentId) return;
-    // Pinned by itself, it is not in its project's list.
-    const owner = conversationOf(currentId)?.pinned ? undefined : owners.get(currentId);
+    const owner = rowsView.groupOf(currentId) ?? owners.get(currentId);
     if (!owner) return; // registry not loaded yet — retry on next answer
     autoExpandedFor.current = currentId;
     if (!collapsedProjects.has(owner)) return;
     collapseProjects(new Set([...collapsedProjects].filter((id) => id !== owner)));
-  }, [projectMode, currentId, owners, collapsedProjects, collapseProjects]);
+  }, [projectMode, currentId, rowsView, owners, collapsedProjects, collapseProjects]);
 
   const [archiveStaleOpen, setArchiveStaleOpen] = useState(false);
   useEffect(() => {
@@ -417,6 +431,16 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     : wide ? PROJECT_CARD_PREVIEW : PROJECT_PREVIEW;
 
   const pinnedIds = useMemo(() => pinnedProjectIds(view, defaultId ?? undefined), [view, defaultId]);
+  const wholePinnedIds = useMemo(() => {
+    const ids = new Set(pinnedIds);
+    if (view.pinnedMachines.length) {
+      const machines = new Set(view.pinnedMachines);
+      for (const project of projects) {
+        if (machines.has(project.machine_id ?? LOCAL_ID)) ids.add(project.id);
+      }
+    }
+    return ids;
+  }, [pinnedIds, view.pinnedMachines, projects]);
   const projectOrder: ProjectOrder = {
     order: view.projectOrder, sort: view.projectSort, pinned: pinnedIds,
     latest: (id) => { const row = latest.groups.get(id)?.rows[0]; return placedRecency(id, row ? row.updated_at || row.created_at || 0 : 0); },
@@ -435,24 +459,35 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       : view.projectSectionNames.includes(view.projectSections[id]) ? view.projectSections[id] : "";
     const bySection = new Map<string, SidebarProject[]>(
       ["__pinned__", ...view.projectSectionNames, ""].map((section) => [section, []]));
+    const pinnedMembers: SectionMember[] = [];
     for (const project of orderProjects(projects, projectOrder)) {
-      if (list.groups.has(project.id)) bySection.get(sectionOf(project.id))!.push(project);
+      const partialKey = pinnedProjectKey(project.id);
+      if (list.groups.has(partialKey)) {
+        pinnedMembers.push({ project, groupKey: partialKey });
+      }
+      if (list.groups.has(project.id)) {
+        const sec = sectionOf(project.id);
+        if (sec === "__pinned__") pinnedMembers.push({ project, groupKey: project.id });
+        else bySection.get(sec)!.push(project);
+      }
     }
     const sections = [...bySection].flatMap(([section, members]): ProjectSection[] => {
+      if (section === "__pinned__") return [{ section, members: pinnedMembers, key: `project-section:${section}` }];
       const byMachine = section === "" ? machineSections(members, machineOrder.split("\n"),
         projects.filter((project) => !project.hidden && (project.unarchived_session_count ?? 0) > 0)) : null;
       if (byMachine?.length) {
         return byMachine.map(({ machine, members: run }) => ({
-          section, members: run, machine, key: `project-machine:${machine}`,
+          section, members: run.map((project) => ({ project, groupKey: project.id })), machine, key: `project-machine:${machine}`,
         }));
       }
+      const wrapped = members.map((project) => ({ project, groupKey: project.id }));
       // `byMachine`, and nobody in it: they are all pinned, or a filter leaves none.
-      return [section ? { section, members, key: `project-section:${section}` }
-        : { section, members, machine: LOCAL_ID, key: `project-machine:${LOCAL_ID}`, plain: true }];
+      return [section ? { section, members: wrapped, key: `project-section:${section}` }
+        : { section, members: wrapped, machine: LOCAL_ID, key: `project-machine:${LOCAL_ID}`, plain: true }];
     });
     const pinnedLane = ({ machine }: ProjectSection) => !!machine && view.pinnedMachines.includes(machine);
     const lanes = sections.filter(pinnedLane);
-    const pinned = lanes.length > 0 || list.groups.has(PINNED_CHATS) || !!bySection.get("__pinned__")!.length;
+    const pinned = lanes.length > 0 || list.groups.has(PINNED_CHATS) || pinnedMembers.length > 0;
     const shown = sections.filter((each) => !pinnedLane(each))
       .map((each) => each.section === "__pinned__" ? { ...each, lanes } : each)
       // Nothing pinned, no such group; everything pinned, nothing under it.
@@ -462,18 +497,24 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectMode, projects, view, pinnedIds, list, latest, machineOrder]);
 
-  function reorderProject(source: string, target: string, side: "before" | "after") {
+  function reorderProject(sourceKey: string, targetKey: string, side: "before" | "after") {
+    const source = projectIdFromGroupKey(sourceKey);
+    const target = projectIdFromGroupKey(targetKey);
+    const partialSource = isPinnedProjectKey(sourceKey);
     // Include hidden/empty projects so filtering cannot discard their position.
     const order = orderProjects(projects, { ...projectOrder, includeHidden: true }).map((project) => project.id);
     if (source === target || !order.includes(source) || !order.includes(target)) return;
     try {
+      const targetPinned = pinnedIds.includes(target) || isPinnedProjectKey(targetKey);
       setRecentsView({ projectSort: "manual", projectOrder: moveProject(order, source, target, side),
-        pinnedProjects: pinnedIds.includes(target) ? [...new Set([...view.pinnedProjects,source])] : view.pinnedProjects.filter(id=>id!==source),
-        // Dropped among the pinned or out of them, the default project is pinned or not like any other.
-        defaultUnpinned: source === defaultId ? !pinnedIds.includes(target) : view.defaultUnpinned,
-        projectSections: pinnedIds.includes(target) ? view.projectSections : {...view.projectSections,[source]:view.projectSections[target]||""},
+        ...(partialSource ? {} : {
+          pinnedProjects: targetPinned ? [...new Set([...view.pinnedProjects, source])] : view.pinnedProjects.filter(id => id !== source),
+          // Dropped among the pinned or out of them, the default project is pinned or not like any other.
+          defaultUnpinned: source === defaultId ? !targetPinned : view.defaultUnpinned,
+          projectSections: targetPinned ? view.projectSections : { ...view.projectSections, [source]: view.projectSections[target] || "" },
+        }),
       });
-      projectColumns().stand(source, target);
+      projectColumns().stand(sourceKey, targetKey);
       setOrderNotice(text("Project order saved", "项目顺序已保存"));
     } catch {
       setOrderNotice(text("Order changed, but could not be saved on this device", "顺序已更改，但无法保存在此设备上"));
@@ -511,10 +552,15 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     for (const id of ids) if (await moveChat(id, projectId)) moved += 1;
     if (target && moved > 1) setOrderNotice(text(`Moved ${moved} chats to ${target.name}`, `已把 ${moved} 个聊天移到“${target.name}”`));
   }
-  // A dropped chat: into the other project first, then at the place it
-  // was let go.
-  async function dropChat(sessionId: string, projectId: string, prevId: string | null, nextId: string | null) {
+  // A dropped chat: into the other project first, then pin/unpin if moved across
+  // a partially pinned project card boundary, then at the place it was let go.
+  async function dropChat(sessionId: string, targetGroupKey: string, prevId: string | null, nextId: string | null) {
+    const projectId = projectIdFromGroupKey(targetGroupKey);
+    const intoPartialPinned = isPinnedProjectKey(targetGroupKey);
     if (projectId !== projectOf(sessionId) && !(await moveChat(sessionId, projectId))) return;
+    const isPinned = !!conversationOf(sessionId)?.pinned;
+    if (intoPartialPinned && !isPinned) setFlags(sessionId, { pinned: true });
+    else if (!intoPartialPinned && isPinned && !wholePinnedIds.has(projectId)) setFlags(sessionId, { pinned: false });
     placeChat(sessionId, prevId, nextId);
   }
   // What each row's menus list: no targets with a single project.
@@ -538,19 +584,19 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       window.dispatchEvent(new Event("project-changed"));
     },
     saved: (updated) => setProjects((items) => items.map((item) => item.id === updated.id ? { ...item, ...updated } : item)),
-    move(id, direction) {
-      const shown = inOrder(projectSections).filter(({ key }) => !folds.folded(key)).flatMap(({ members }) => members.map((project) => project.id));
-      const target = wide ? projectColumns().beside(id, direction) : shown[shown.indexOf(id) + direction];
+    move(key, direction) {
+      const shown = inOrder(projectSections).filter((each) => !folds.folded(each.key)).flatMap(({ members }) => members.map(({ groupKey }) => groupKey));
+      const target = wide ? projectColumns().beside(key, direction) : shown[shown.indexOf(key) + direction];
       if (!target) return;
-      reorderProject(id, target, direction < 0 ? "before" : "after");
+      reorderProject(key, target, direction < 0 ? "before" : "after");
       // Crossing section parents remounts the header; retain keyboard focus.
-      requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(id)}"] [aria-keyshortcuts]`)?.focus());
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(key)}"] [aria-keyshortcuts]`)?.focus());
     },
-    showMore(id, load) {
-      setProjectLimits((prev) => ({ ...prev, [id]: Math.max(prev[id] ?? 0, firstCap) + (squares ? SQUARES_PREVIEW : PROJECT_STEP) }));
-      if (load) requestMoreSessions({ projectId: id, limit: 50 });
+    showMore(key, load) {
+      setProjectLimits((prev) => ({ ...prev, [key]: Math.max(prev[key] ?? 0, firstCap) + (squares ? SQUARES_PREVIEW : PROJECT_STEP) }));
+      if (load && !isPinnedProjectKey(key)) requestMoreSessions({ projectId: projectIdFromGroupKey(key), limit: 50 });
     },
-    showLess: (id) => setProjectLimits(({ [id]: _limit, ...others }) => others),
+    showLess: (key) => setProjectLimits(({ [key]: _limit, ...others }) => others),
     headerProps,
   });
 
@@ -608,11 +654,11 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   useEffect(keepProjectColumns);
 
   const groupedProjects = inOrder(projectSections).flatMap(({ members }) => members);
-  const collapseAllProjects = () => collapseProjects(new Set([...collapsedProjects, ...groupedProjects.map(({ id }) => id)]));
+  const collapseAllProjects = () => collapseProjects(new Set([...collapsedProjects, ...groupedProjects.map(({ groupKey }) => groupKey)]));
   const expandRecentProjects = () => {
     const cutoff = Date.now() / 1000 - 7 * 86400;
     const isRecent = (row: ConvSummary) => (row.updated_at || row.created_at || 0) >= cutoff;
-    collapseProjects(new Set(groupedProjects.filter(({ id }) => !list.groups.get(id)!.rows.some(isRecent)).map(({ id }) => id)));
+    collapseProjects(new Set(groupedProjects.filter(({ groupKey }) => !list.groups.get(groupKey)!.rows.some(isRecent)).map(({ groupKey }) => groupKey)));
   };
 
   const isEmpty = list.size === 0;
@@ -651,11 +697,15 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     dragProps, twoLines, projectMode, now, rowActions]);
 
   const pinnedChats = projectMode ? list.groups.get(PINNED_CHATS)?.rows ?? NO_ROWS : NO_ROWS;
-  /** The chats the server counts in a project, without the ones pinned by themselves. */
-  const countedIn = (project: SidebarProject) =>
-    (project.unarchived_session_count ?? 0) - pinnedChats.filter(({ id }) => projectOf(id) === project.id).length;
-  const chatsOf = (project: SidebarProject) => {
-    const rows = list.groups.get(project.id)?.rows.length ?? 0;
+  /** The chats the server counts in a project, without the ones shown in its partial pinned card (or fallback loose list). */
+  const countedIn = (project: SidebarProject) => {
+    const partial = list.groups.get(pinnedProjectKey(project.id))?.rows.length ?? 0;
+    const looseCount = pinnedChats.filter(({ id }) => projectOf(id) === project.id).length;
+    return Math.max(0, (project.unarchived_session_count ?? 0) - partial - looseCount);
+  };
+  const chatsOf = ({ project, groupKey }: SectionMember) => {
+    const rows = list.groups.get(groupKey)?.rows.length ?? 0;
+    if (isPinnedProjectKey(groupKey)) return rows;
     return filtering ? rows : Math.max(rows, countedIn(project));
   };
   /** Projects none of whose chats are loaded yet: not drawn, but counted with their computer. */
@@ -664,26 +714,28 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   /** By computer: under its own heading a name is unclear only beside its like there. */
   const sameNamed = new Map((machineSections(projects, machineOrder.split("\n")) ?? [{ members: projects }])
     .flatMap(({ members }) => [...duplicateNamePrefixes(members)]));
-  const projectItem = (project: SidebarProject, underMachine: boolean): ProjectGroupProps => {
+  const projectItem = (project: SidebarProject, underMachine: boolean, groupKey = project.id): ProjectGroupProps => {
     const { id } = project;
-    const group = list.groups.get(id)!;
-    const expanded = filtering || !collapsedProjects.has(id);
-    const cap = Math.max(projectLimits[id] ?? 0, firstCap);
+    const partialPinned = isPinnedProjectKey(groupKey);
+    const group = list.groups.get(groupKey)!;
+    const expanded = filtering || !collapsedProjects.has(groupKey);
+    const cap = Math.max(projectLimits[groupKey] ?? 0, firstCap);
     const rows = filtering || squares ? firstRows(group.rows, cap) : shownRows(rowsView, group, cap, currentId);
-    const unloaded = !filtering
+    const unloaded = !filtering && !partialPinned
       ? Math.max(0, countedIn(project) - group.rows.length) : 0;
     const hidden = group.rows.length - rows.length;
     const canFold = cap > firstCap && group.rows.length > firstCap;
-    const pending = squares && hasMoreSessions ? Math.min(unloaded, cap - rows.length) : 0;
+    const pending = squares && hasMoreSessions && !partialPinned ? Math.min(unloaded, cap - rows.length) : 0;
     const footer = hidden + unloaded - pending > 0 || canFold;
-    shape.push(`${id}:${expanded}:${footer}:${pending}`);
+    shape.push(`${groupKey}:${expanded}:${footer}:${pending}`);
     const start = expanded ? layOut(rows) : rowsAbove;
+    const { running: runningCount, attention } = groupCounts(group.marked, running);
     return {
-      project, parent: sameNamed.get(id), rows, start, expanded, hidden, unloaded, pending, canFold, footer, underMachine, actions: projectActions,
-      state: groupState(group.marked, running), squares,
+      project, groupKey, parent: sameNamed.get(id), rows, start, expanded, hidden, unloaded, pending, canFold, footer, underMachine, actions: projectActions,
+      state: groupState(group.marked, running), running: runningCount, attention, squares,
       wide, skip: wide && !squares && !draggingProject && !draggingChat,
-      offset: projectOffset(id), offsetX: projectOffsetX(id), dropSide: projectDropSide(id), headerOffset: headerOffset(id), dragging: draggingProject?.id === id,
-      dropGrow: dropProject === id ? dropGrow : null,
+      offset: projectOffset(groupKey), offsetX: projectOffsetX(groupKey), dropSide: projectDropSide(groupKey), headerOffset: headerOffset(groupKey), dragging: draggingProject?.id === groupKey,
+      dropGrow: dropProject === groupKey ? dropGrow : null,
     };
   };
 
@@ -699,12 +751,12 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     </div>
   );
   /** The chats of a section, loaded or not. */
-  const countOf = ({ machine, members }: ProjectSection) => members.reduce((sum, project) => sum + chatsOf(project), 0)
+  const countOf = ({ machine, members }: ProjectSection) => members.reduce((sum, member) => sum + chatsOf(member), 0)
     + (filtering || !machine ? 0 : unlisted.filter((project) => (project.machine_id ?? LOCAL_ID) === machine)
-      .reduce((sum, project) => sum + chatsOf(project), 0));
+      .reduce((sum, project) => sum + chatsOf({ project, groupKey: project.id }), 0));
   /** What goes on among the pinned things, as a computer's heading tells it of its own (use-machine-load.ts). */
   const pinnedLoad = (section: ProjectSection) => {
-    const marked = [list.groups.get(PINNED_CHATS), ...inOrder([section]).flatMap(({ members }) => members.map(({ id }) => list.groups.get(id)))]
+    const marked = [list.groups.get(PINNED_CHATS), ...inOrder([section]).flatMap(({ members }) => members.map(({ groupKey }) => list.groups.get(groupKey)))]
       .flatMap((group) => group?.marked ?? []);
     return {
       attention: marked.filter(needsAttention).length,
@@ -731,8 +783,8 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       <section key={key} aria-label={name} data-machine-lane={machine} data-open={lane && !folded ? "" : undefined}
         data-cards={wide && !lane && !folded && members.length ? "" : undefined}
         data-flip={flip}
-        className={"group/sec relative isolate flex flex-col [&>*+*+*]:mt-px"
-          + (lane ? " " + styles.lane : "")}>
+        className={"group/sec relative flex flex-col [&>*+*+*]:mt-px"
+          + (lane ? " " + styles.lane + " mt-px" : "")}>
         {plain ? null : machine ? <MachineSectionHeader machineId={machine} count={countOf(each)} collapsed={folded} onToggle={() => folds.toggle(key)} />
           : lanes ? <PinnedHeading {...pinnedLoad(each)} count={pinnedChats.length + inOrder([each]).reduce((sum, one) => sum + countOf(one), 0)}
               collapsed={folded} onToggle={() => folds.toggle(key)} />
@@ -743,7 +795,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
             {unsorted ? <RowRun rows={loose} start={layOut(loose)} />
               : members.length || (lanes && pinnedChats.length) ? (
                 <ProjectRun name={key} filter={filter} chats={lanes && pinnedChats.length ? { rows: pinnedChats, start: layOut(pinnedChats) } : undefined}
-                  items={members.map((project) => projectItem(project, !!machine))} />
+                  items={members.map(({ project, groupKey }) => (
+                    isPinnedProjectKey(groupKey) ? projectItem(project, !!machine, groupKey) : projectItem(project, !!machine)
+                  ))} />
               ) : null}
             {lanes?.map((one) => sectionBody(one, true))}
           </div>
@@ -788,7 +842,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           <div data-flip={`in:${section.key}`} data-flip-wipe=""><RowRun rows={rows} start={layOut(rows)} /></div>
         )}
         {!folded && remaining > 0 ? (
-          <div data-flip={`more:${section.key}`} data-flip-wipe="" className={styles.more + " py-[4px] text-fs-xs text-text-muted"}>
+          <div data-flip={`more:${section.key}`} data-flip-wipe="" className={styles.more + " py-[4px] pl-[35px] pr-[8px] text-fs-xs text-text-muted"}>
             <button
               type="button"
               onClick={() => setFlatLimit((n) => n + FLAT_STEP)}
@@ -806,7 +860,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   return (
     <>
       <MovesOn form={[listed, view.groupBy, squares, columns, carrying, isEmpty, ...shape].join()} />
-      <MovesOn form={currentId ?? ""} only="[data-flip='current']" />
+      {squares ? <MovesOn form={currentId ?? ""} only="[data-flip='current']" /> : null}
       <ListToolbar
         total={totalActive} found={list.size} narrowed={narrowed}
         unreadMenu={<ActivityMenu unread={list.size} onMarkAllRead={markAllRead} />}
@@ -821,7 +875,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           window finds them under this element. */}
       <div ref={rowWindow.scopeRef} className="contents" data-carrying={carrying || undefined}>
         <ListContext.Provider value={listState}>
-          {body}
+          <LayoutGroup id="sidebar-sessions">
+            {body}
+          </LayoutGroup>
         </ListContext.Provider>
       </div>
 

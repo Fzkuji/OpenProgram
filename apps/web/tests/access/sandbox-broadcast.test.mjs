@@ -21,7 +21,7 @@ globalThis.probeValues={
  sameSettingsBranch:(current,data)=>data.active_branch_id===undefined||data.active_branch_id===current.active_branch_id,
  useSessionStore:{getState:()=>({composerSettingsBySession:{A:{active_branch_id:"a"}},setComposerSettings:(patch,id)=>{Object.assign(state,patch);void id}})},
  recordExecutionCursor:()=>({}),consumeCommandErrorFrame:()=>false,
- createHistoryFragmentDecoder:()=>({receive:wire=>[wire],clear(){}}),
+ createSocketFrameReader:(_ws,inOrder)=>({receive:raw=>inOrder([JSON.parse(raw)]),clear(){}}),
  restoreCachedSessionList:async()=>null,
  runtimeState:{},setSocket:s=>{socket=s},waitForOwnerAuthBootstrap:async()=>{},
 };

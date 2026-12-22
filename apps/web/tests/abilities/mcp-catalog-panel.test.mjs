@@ -7,6 +7,24 @@ installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
     "@/lib/net/fetch-client": "export const jsonFetch = (...args) => globalThis.__jsonFetch(...args);",
+    "@radix-ui/react-select": [
+      "import { createElement as h } from 'react';",
+      "export const Root = ({ children }) => h('div', null, children);",
+      "export const Trigger = ({ children, ...rest }) => h('button', { type: 'button', role: 'combobox', ...rest }, children);",
+      "export const Value = ({ placeholder }) => h('span', null, placeholder ?? '');",
+      "export const Icon = ({ children }) => children ?? null;",
+      "export const Portal = ({ children }) => children;",
+      "export const Content = () => null;",
+      "export const Viewport = ({ children }) => children;",
+      "export const Group = ({ children }) => children;",
+      "export const Label = ({ children }) => children;",
+      "export const Item = () => null;",
+      "export const ItemText = ({ children }) => children;",
+      "export const ItemIndicator = ({ children }) => children;",
+      "export const Separator = () => null;",
+      "export const ScrollUpButton = () => null;",
+      "export const ScrollDownButton = () => null;",
+    ].join("\n"),
   },
   replace: {
     "/components/ui/tooltip.tsx": "export const HoverTip = ({ children }) => children;",
@@ -222,5 +240,61 @@ describe("MCP catalog panel", () => {
     const post = requests.find((request) => request.url === "/api/mcp/servers");
     assert.equal(post.init.method, "POST");
     assert.deepEqual(JSON.parse(post.init.body), floo);
+  });
+
+  test("ABIL-05: catalog_name from backend renders cleanly (never undefined) and places results above custom URL", async () => {
+    serve((url) => {
+      if (url === "/api/mcp/catalog/suggested") return Promise.resolve(SUGGESTED);
+      if (url.startsWith("/api/mcp/catalog?")) {
+        return Promise.resolve({
+          catalog_name: "OpenProgram bundled catalog",
+          servers: [{ name: "context7", type: "remote", url: "https://mcp.context7.com/mcp" }],
+          skipped: 0,
+        });
+      }
+      return Promise.resolve({});
+    });
+    view = await mount();
+    await flush(view);
+    await click(view, button(view.container, "Official"));
+    await flush(view);
+    assert.match(view.container.textContent, /OpenProgram bundled catalog - 1 installable/);
+    assert.doesNotMatch(view.container.textContent, /undefined - /);
+    const loadedSection = view.container.querySelector('[data-testid="mcp-loaded-catalog"]');
+    const urlInput = view.container.querySelector("#cat-url");
+    assert.ok(loadedSection && urlInput);
+    // Loaded catalog appears before the custom URL input (document order).
+    const order = [...view.container.querySelectorAll('[data-testid="mcp-loaded-catalog"], #cat-url')];
+    assert.deepEqual(order, [loadedSection, urlInput]);
+    // ABIL-05/ABIL-10: catalog heading wraps long URLs and sort select uses w-fit so Clear is never clipped.
+    const heading = loadedSection.querySelector("h3");
+    assert.match(heading.className, /\[overflow-wrap:anywhere\]/);
+  });
+
+  test("loaded catalog with multiple servers sizes Sort select with w-fit so Clear stays inside row", async () => {
+    serve((url) => {
+      if (url === "/api/mcp/catalog/suggested") return Promise.resolve(SUGGESTED);
+      if (url.startsWith("/api/mcp/catalog?")) {
+        return Promise.resolve({
+          catalog_name: "Official MCP Registry",
+          servers: [
+            { name: "alpha", type: "remote", url: "https://alpha.example/mcp" },
+            { name: "beta", type: "remote", url: "https://beta.example/mcp" },
+          ],
+          skipped: 0,
+        });
+      }
+      return Promise.resolve({});
+    });
+    view = await mount();
+    await flush(view);
+    await click(view, button(view.container, "Official"));
+    await flush(view);
+    const loadedSection = view.container.querySelector('[data-testid="mcp-loaded-catalog"]');
+    const sortTrigger = loadedSection.querySelector('[aria-label="Sort"]');
+    assert.ok(sortTrigger, "renders Sort trigger when >1 servers");
+    assert.match(sortTrigger.className, /\bw-fit\b/, "Sort trigger uses w-fit instead of w-full");
+    assert.doesNotMatch(sortTrigger.className, /\bw-full\b/, "Sort trigger drops w-full so Clear is not pushed out");
+    assert.ok(button(loadedSection, "Clear"), "Clear button renders beside Sort");
   });
 });

@@ -83,6 +83,7 @@ function watchSocket(socket: WebSocket | undefined) {
 export function TranscriptReadStatus({ sessionId }: { sessionId: string | null }) {
   const status = useSessionStore(s => sessionId ? s.transcriptReadStatus[sessionId] : undefined);
   const pageError = useSessionHistory(s => sessionId ? !!s.pages[sessionId]?.error : false);
+  const pageLoading = useSessionHistory(s => sessionId ? !!s.pages[sessionId]?.loading : false);
   const done = useTranscriptReadSettled(sessionId);
   const failed = status === 'error' || status === 'disconnected';
   const retrying = sessionId && !done ? (failed ? 'load' : pageError ? 'page' : null) : null;
@@ -91,7 +92,8 @@ export function TranscriptReadStatus({ sessionId }: { sessionId: string | null }
     if (!sessionId) return;
     if (status === 'ready') unsettle(sessionId);
     if (!retrying) {
-      if (status === 'ready' || status === undefined) failures.delete(sessionId);
+      // Starting a page read clears its error: only its answer ends the count.
+      if (status === undefined || (status === 'ready' && !pageLoading)) failures.delete(sessionId);
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -111,6 +113,6 @@ export function TranscriptReadStatus({ sessionId }: { sessionId: string | null }
     };
     schedule();
     return () => { if (timer) clearTimeout(timer); };
-  }, [sessionId, retrying, status]);
+  }, [sessionId, retrying, status, pageLoading]);
   return null;
 }

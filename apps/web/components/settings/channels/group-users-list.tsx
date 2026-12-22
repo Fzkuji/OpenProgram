@@ -4,6 +4,7 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { useState } from "react";
 
 import styles from "./channels.module.css";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PlusIcon } from "@/components/animated-icons";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -69,7 +70,7 @@ export function GroupUsersList({ access, onChange }: Props) {
             )}
           </div>
         </div>
-        <Button variant="default" onClick={() => setAddOpen(true)} type="button">
+        <Button variant="elevated" onClick={() => setAddOpen(true)} type="button">
           <PlusIcon size={16} aria-hidden />{text("Add person", "添加")}
         </Button>
       </div>
@@ -84,43 +85,45 @@ export function GroupUsersList({ access, onChange }: Props) {
           )}
         </div>
       ) : (
-        <table className={styles.rowTable}>
-          <thead>
-            <tr>
-              <th>{text("Bot account", "Bot 账号")}</th>
-              <th>{text("Person", "人员")}</th>
-              <th>{text("Access", "权限")}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(({ account, user, level }) => {
-              const key = `${accountKey(account)}:${user.user_id}`;
-              return (
-                <tr key={key}>
-                  <td>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
-                  <td>{user.display && user.display !== user.user_id ? `${user.display} · ` : ""}<code>{user.user_id}</code></td>
-                  <td>
-                    <span className={level === "full" ? styles.badgeOk : styles.badgeMuted}>
-                      {level === "full" ? text("full access", "完全访问") : text("chat only", "只能聊天")}
-                    </span>
-                  </td>
-                  <td>
-                    <Button
-                      variant="destructive" size="xs"
-                      disabled={busyKey !== null}
-                      onClick={() => remove(account, user.user_id)}
-                      aria-label={text(`Remove ${user.user_id}`, `移除 ${user.user_id}`)}
-                      type="button"
-                    >
-                      {busyKey === key ? text("Removing...", "移除中...") : text("Remove", "移除")}
-                    </Button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className={styles.rowTable}>
+            <thead>
+              <tr>
+                <th>{text("Bot account", "Bot 账号")}</th>
+                <th>{text("Person", "人员")}</th>
+                <th>{text("Access", "权限")}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ account, user, level }) => {
+                const key = `${accountKey(account)}:${user.user_id}`;
+                return (
+                  <tr key={key}>
+                    <td>{PLATFORM_LABEL[account.channel] || account.channel} · <code>{account.account_id}</code></td>
+                    <td>{user.display && user.display !== user.user_id ? `${user.display} · ` : ""}<code>{user.user_id}</code></td>
+                    <td>
+                      <Badge variant={level === "full" ? "success" : "secondary"} dot={level === "full"}>
+                        {level === "full" ? text("full access", "完全访问") : text("chat only", "只能聊天")}
+                      </Badge>
+                    </td>
+                    <td>
+                      <Button
+                        variant="destructive" size="xs"
+                        disabled={busyKey !== null}
+                        onClick={() => remove(account, user.user_id)}
+                        aria-label={text(`Remove ${user.user_id}`, `移除 ${user.user_id}`)}
+                        type="button"
+                      >
+                        {busyKey === key ? text("Removing...", "移除中...") : text("Remove", "移除")}
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {addOpen && (

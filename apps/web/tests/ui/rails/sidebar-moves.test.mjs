@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
+import { readFileSync } from 'node:fs';
 import { Moves } from '../../../lib/motion/moves.ts';
-import { columnsFor } from '../../../components/sidebar/use-wide-list.ts';
+import { WIDE_LIST_PX, columnsFor, fieldPinnedCapFor, lineLayoutFor, lineRoomFor } from '../../../components/sidebar/use-wide-list.ts';
 
 const VIEW = [0, 0, 300, 600];
 const box = (key, rect, inner = '', more = '') => `<div data-flip="${key}" data-rect="${rect}" ${more}>${inner}</div>`;
@@ -89,35 +90,98 @@ test('a thing drawn anew under the same key is the same thing', async () => {
   assert.equal(view.ghosts(), null, 'no copy of it fades out');
 });
 
-test('a row that becomes a square starts from the row\'s mark', async () => {
-  const view = sidebar(box('chat:a', '0,0,300,30', '', 'data-flip-mark="17"'));
-  await view.change((list) => { list.innerHTML = box('chat:a', '100,200,12,12'); });
-  // The mark is at 17,15 and the square's middle at 106,206.
-  assert.deepEqual(moved(view, 'chat:a'), ['-89px -191px']);
+test('a row that becomes a square morphs directly from the row\'s mark without fading in', async () => {
+  const view = sidebar(box('chat:a', '0,0,300,30', '<span data-flip-point=""><i data-flip-glyph="dot"></i></span>', 'data-flip-mark="17"'));
+  await view.change((list) => { list.innerHTML = box('chat:a', '100,200,11,11', '', 'data-square="a"'); });
+  // The mark is at 17,15 and the square's middle at 105.5,205.5.
+  assert.deepEqual(moved(view, 'chat:a'), ['-88.5px -190.5px']);
+  const morph = view.calls.find((call) => call.key === 'chat:a' && call.frames[0].translate);
+  assert.equal(morph.frames[0].borderRadius, '5.5px', 'starts as a circle matching the dot');
+  assert.equal(morph.frames[1].borderRadius, '3px', 'ends as a rounded square');
+  assert.equal(view.calls.some((call) => call.key === 'chat:a' && 'opacity' in call.frames[0]), false, 'square stays at full opacity');
+  // The leaving row ghost hides its dot glyph so only the row words fade out.
+  const ghostGlyph = view.ghosts().querySelector('[data-flip-glyph="dot"]');
+  assert.equal(ghostGlyph.style.visibility, 'hidden');
 });
 
-test('a square that becomes a row goes to the row\'s mark alone; the words fade in where they stand', async () => {
-  const view = sidebar(box('chat:a', '100,200,12,12'));
-  await view.change((list) => { list.innerHTML = box('chat:a', '0,0,300,30', '<b data-flip-point=""></b>', 'data-flip-mark="17"'); });
-  assert.deepEqual(moved(view, 'chat:a'), [], 'the row does not travel');
-  const copy = view.ghosts().firstElementChild;
-  const way = view.calls.find((call) => call.el === copy && call.frames[0].translate);
-  assert.equal(way.frames[1].translate, '-89px -191px', 'the square does, to the mark');
-  assert.deepEqual(view.calls.filter((call) => call.el.localName === 'b').map((call) => call.frames.map(({ opacity }) => opacity)), [[0, 0, 1]], 'which shows as it arrives');
-  // Back again half way: from where the square is, and the copy is gone.
+test('a square that becomes a row morphs directly into the row\'s glyph; visible siblings fade in and hidden actions stay hidden', async () => {
+  const view = sidebar(box('chat:a', '100,200,11,11', '', 'data-square="a"'));
+  globalThis.getComputedStyle = (el) => ({
+    contentVisibility: 'visible',
+    position: 'static',
+    opacity: el?.dataset?.hidden === '1' ? '0' : '1',
+    width: el?.dataset?.flipGlyph === 'dot' ? '8px' : '11px',
+    height: el?.dataset?.flipGlyph === 'dot' ? '8px' : '11px',
+    borderRadius: el?.hasAttribute?.('data-square') ? '3px' : '4px',
+    backgroundColor: el?.hasAttribute?.('data-square') ? 'rgb(140, 140, 148)' : 'rgb(120, 120, 128)',
+  });
+  await view.change((list) => {
+    list.innerHTML = box(
+      'chat:a',
+      '0,0,300,30',
+      '<span data-flip-point=""><span data-flip-glyph="dot"></span></span><span class="title">Title</span><button data-hidden="1"></button>',
+      'data-flip-mark="17"',
+    );
+  });
+  assert.deepEqual(moved(view, 'chat:a'), [], 'the row itself does not travel');
+  assert.equal(view.ghosts(), null, 'no ghost square fades out');
+  const glyph = view.find('chat:a').querySelector('[data-flip-glyph="dot"]');
+  const morph = view.calls.find((call) => call.el === glyph && call.frames[0].translate);
+  assert.equal(morph.frames[0].translate, '88.5px 190.5px', 'starts centered on the square');
+  assert.equal(morph.frames[1].translate, '0px 0px', 'lands centered in the row mark');
+  assert.equal(morph.frames[0].scale, '1.375 1.375', 'starts at square size (11/8)');
+  assert.equal(morph.frames[1].borderRadius, '4px', 'ends as an 8px circle');
+  assert.equal(view.calls.some((call) => call.el === glyph && 'opacity' in call.frames[0]), false, 'glyph never fades out or in');
+  const title = view.find('chat:a').querySelector('.title');
+  const hiddenBtn = view.find('chat:a').querySelector('[data-hidden="1"]');
+  assert.ok(view.calls.some((call) => call.el === title && call.frames[0].opacity === 0), 'row title fades in');
+  assert.equal(view.calls.some((call) => call.el === hiddenBtn), false, 'hover-only hidden action button is not faded to 1');
+  const point = view.find('chat:a').querySelector('[data-flip-point]');
+  assert.equal(point.getAttribute('data-flip-guide-enter'), '');
+  // Back again half way: starts from the dot's exact mid-flight position.
   view.clock.progress = 0.5;
   view.calls.length = 0;
-  await view.change((list) => { list.innerHTML = box('chat:a', '100,200,12,12'); });
-  assert.deepEqual(moved(view, 'chat:a'), ['-44.5px -95.5px']);
-  assert.equal(copy.isConnected, false);
+  await view.change((list) => { list.innerHTML = box('chat:a', '100,200,11,11', '', 'data-square="a"'); });
+  assert.deepEqual(moved(view, 'chat:a'), ['-44.25px -95.25px']);
 });
 
 test('a row that becomes a square leaves its words, which fade where they stood', async () => {
-  const view = sidebar(box('chat:a', '0,0,300,30', '', 'data-flip-mark="17"'));
-  await view.change((list) => { list.innerHTML = box('chat:a', '100,200,12,12'); });
+  const view = sidebar(box('chat:a', '0,0,300,30', '<span data-flip-point=""><i data-flip-glyph="dot"></i></span>', 'data-flip-mark="17"'));
+  await view.change((list) => { list.innerHTML = box('chat:a', '100,200,11,11', '', 'data-square="a"'); });
   const copy = view.ghosts().firstElementChild;
   assert.deepEqual([copy.style.left, copy.style.top, copy.style.width], ['0px', '0px', '300px']);
   assert.deepEqual(view.calls.filter((call) => call.el === copy).map((call) => call.frames[1]), [{ translate: '0px 0px' }, { opacity: 0 }]);
+});
+
+test('a growing project card clips its expanding edges with overflow:clip and counter-translate', async () => {
+  const cardSq = box(
+    'project:p',
+    '0,0,200,120',
+    box('card:p', '0,0,200,120', '', 'data-flip-size="scale"')
+      + '<div class="hdr">p</div>'
+      + box('in:p', '8,38,184,74', '<div class="squares">' + box('chat:a', '16,42,11,11', '', 'data-square="a"') + '</div>', 'data-flip-wipe=""'),
+  );
+  const view = sidebar(cardSq);
+  await view.change((list) => {
+    list.innerHTML = box(
+      'project:p',
+      '0,0,300,200',
+      box('card:p', '0,0,300,200', '', 'data-flip-size="scale"')
+        + '<div class="hdr">p</div>'
+        + box('in:p', '8,38,284,130', '<div class="kids">' + box('chat:a', '8,38,284,30', '<span data-flip-point=""><i data-flip-glyph="dot"></i></span>', 'data-flip-mark="16"') + '</div>', 'data-flip-wipe=""')
+        + box('more:p', '8,170,284,22', '<button>Show more</button>', 'data-flip-wipe=""'),
+    );
+  });
+  const card = view.find('project:p');
+  assert.equal(card.style.overflowX, 'clip');
+  assert.equal(card.style.overflowY, 'clip');
+  assert.deepEqual(moved(view, 'project:p'), ['-100px -80px'], 'card clips from old size to new size');
+  assert.deepEqual(moved(view, 'card:p'), ['100px 80px'], 'card background counter-translates back to origin');
+  assert.equal(view.find('in:p').style.overflowX, 'clip', 'row body preserves 8px right padding while widening');
+  await view.end();
+  assert.equal(card.style.overflowX, '');
+  assert.equal(card.style.overflowY, '');
+  assert.equal(view.find('in:p').style.overflowX, '');
 });
 
 test('only what is new fades in, and only what is gone fades out, where it stood', async () => {
@@ -189,13 +253,43 @@ test('nothing is animated where nothing can be seen to move', async () => {
   assert.equal(reduced.calls.length, 0, 'the system asks for less motion');
 });
 
-test('a wide list has as many columns as whole cards fit', () => {
-  assert.deepEqual([300, 519, 520, 673, 674, 896].map(columnsFor), [0, 0, 2, 2, 3, 4]);
-  // Each card keeps its smallest width beside the 8px gaps and the frame's 16px.
-  for (let width = 520; width < 1200; width += 1) {
+test('a wide list starts at 1.5x default sidebar width (400px list) and adds columns as 214px cards fit', () => {
+  assert.equal(WIDE_LIST_PX, 400);
+  assert.deepEqual([300, 399, 400, 520, 673, 674, 896].map(columnsFor), [0, 0, 2, 2, 2, 3, 4]);
+  // At 400px+ two columns keep at least 188px per card; 3+ columns keep at least 214px per card.
+  for (let width = 400; width < 1200; width += 1) {
     const columns = columnsFor(width);
-    assert.ok((width - 16 - 8 * (columns - 1)) / columns >= 214, `${width}px`);
+    const minCard = columns === 2 ? 188 : 214;
+    assert.ok((width - 16 - 8 * (columns - 1)) / columns >= minCard, `${width}px`);
   }
+});
+
+test('wide nav line keeps Search bounded, collapses it to a button before hiding pinned items, and preserves DOM order', () => {
+  // Spacious wide line: Search is a field.
+  assert.equal(lineLayoutFor(608, 1).searchField, true);
+  // Tight boundary (5 pinned -> 11*32 + 8 + 120 = 480px): 480 stays field, 479 collapses to button.
+  assert.equal(fieldPinnedCapFor(480), 5);
+  assert.equal(lineLayoutFor(480, 5).searchField, true);
+  assert.equal(lineLayoutFor(479, 5).searchField, false);
+  // Once Search collapses to a 30px button at 479px, all 5 pinned items still fit without overflow.
+  assert.ok(lineLayoutFor(479, 5).pinnedRoom >= 5);
+  // At 400px (narrowest wide sidebar), Search-as-button leaves room for 5 pinned slots before `...`.
+  assert.equal(lineRoomFor(400), 5);
+  assert.equal(lineLayoutFor(400, 2).searchField, true);
+  assert.equal(lineLayoutFor(400, 3).searchField, false);
+
+  // CSS enforces natural DOM order (no order overrides), bounded Search width (180px),
+  // and uniform 8px card-edge insets on header, navLine (+ button), and toolbar.
+  const css = readFileSync(new URL('../../../components/sidebar/sidebar.module.css', import.meta.url), 'utf8');
+  const navLineSection = css.slice(css.indexOf('.navLine {'), css.indexOf('/* Closing:'));
+  assert.equal(/\border\s*:/.test(navLineSection), false, 'navLine relies on natural DOM order');
+  assert.match(navLineSection, /padding:\s*8px 8px 2px/);
+  assert.doesNotMatch(navLineSection, /#navNewChat[\s\S]*margin-left:\s*-/);
+  assert.match(navLineSection, /#navSearch\[data-search-field\][\s\S]*flex:\s*0 1 180px/);
+  assert.match(navLineSection, /\.rail-row:not\(\[data-search-field\]\)/);
+  assert.doesNotMatch(css, /\.wideRail\s*:global\(\.rail-wordmark\)/);
+  assert.doesNotMatch(css, /\.wideRail:not\(:global\(\.collapsed\)\)\s*:global\(\.rail-header\)/);
+  assert.doesNotMatch(css, /\.list\[data-wide-list="true"\]\s*\.toolbar\s*\{[^}]*padding-right:\s*4px/);
 });
 
 test('the highlight goes to the opened chat by its place alone, and lands on it', async () => {

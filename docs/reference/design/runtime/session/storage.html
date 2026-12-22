@@ -46,7 +46,8 @@
 </table>
 <ul>
 <li>One writer per file: the Worker writes <code translate="no">main.jsonl</code>, any other process its own file under <code translate="no">agents/</code>.</li>
-<li>Reading folds every file in timestamp order and skips a line whose <code translate="no">crc</code> fails, which only a stopped writer's last line can be.</li>
+<li>Reading folds every file in timestamp order and skips a line whose <code translate="no">crc</code> fails. The lines after it are read as usual, and the Worker's log names the file and the byte. A stopped writer's cut-off last line is the usual case; a disk fault can damage any line.</li>
+<li>When a skipped line held a message, the message after it continues from the nearest earlier one, and the chat draws one line there: part of this conversation could not be read. A checkpoint that ends at a damaged line is not used.</li>
 <li>A process keeps its fold and reads what was appended since. It refolds from the start if a known file was replaced or shrank, or a new line sorts before what it has.</li>
 <li>A reply's trace (<code translate="no">metadata.extra</code>) is worked out once, when the fold is handed out: from the last line that stored it whole (compressed when large) and the <code translate="no">node.stream</code> lines after it. A version a later line replaced is never decompressed or parsed.</li>
 <li>A read for a fold hands a replaced version back without its trace, so the copies of one growing trace are not held together. Log files are read a line at a time.</li>
@@ -76,8 +77,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Role</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">~/.openprogram/active/&lt;session&gt;</code></th><td>Marks unfinished runs; folded at startup. Others fold when first asked for: startup reads no conversation, and a conversation is read the first time it is opened. Deleting a conversation removes its marker, and startup drops one that names a deleted conversation</td></tr>
-<tr><th scope="row"><code translate="no">run_index.jsonl</code></th><td>Execution → session</td></tr>
+<tr><th scope="row"><code translate="no">~/.openprogram/active/&lt;session&gt;</code></th><td>Marks unfinished runs and <a href="../execution/control.html#owed-endings">endings not yet applied</a> to the conversation; folded at startup. Others fold when first asked for: startup reads no conversation, and a conversation is read the first time it is opened. Deleting a conversation removes its marker, and startup drops one that names a deleted conversation</td></tr>
+<tr><th scope="row"><code translate="no">run_index.jsonl</code></th><td>Execution → session. Looking up an execution by its id alone opens only the conversation named here; an id missing from the file is looked up in every conversation</td></tr>
 <tr><th scope="row"><code translate="no">revisions.jsonl</code></th><td>Workflow versions and approvals, and global budgets</td></tr>
 <tr><th scope="row">Idle session</th><td>Leaves memory an hour after its last change, returns from its log</td></tr>
 <tr><th scope="row">Function subprocess</th><td>Reads tables only. Steps go to its log under <code translate="no">functions/</code>; run-state changes (sub-agent start, Auto review verdict, pause, question) go to its parent via <code translate="no">runtime/execution/worker_calls.py</code></td></tr>
@@ -175,6 +176,24 @@
 <li>Channel files stay in <code translate="no">&lt;state&gt;/channels/*/accounts/*/attachments</code>, separately readable by the attachment path policy.</li>
 <li>Only the exact shape <code translate="no">&lt;project&gt;/.openprogram/sessions/&lt;session_id&gt;/workdir/attachments/&lt;relative&gt;</code> may be rebased to that session's current directory (attachment UI, file reader, <code translate="no">send_file</code>). The result must stay under an allowed root, with no <code translate="no">..</code> or symlink escape. Other old paths are never remapped.</li>
 </ul>
+
+<h2 id="reads-without-messages">Reads without the messages</h2>
+<p>Reading a conversation's messages costs its whole log and keeps tens of megabytes in memory. What needs only its fields or its folder does not open it.</p>
+<table class="stack">
+<thead><tr><th scope="col">Asked for</th><th scope="col">Read from</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">get_session</code>, <code translate="no">branch_entries</code>, <code translate="no">get_branch_meta</code>, <code translate="no">merged_heads</code></th><td>The conversation in memory when there is one; else <code translate="no">meta.patch</code> lines only, as <code translate="no">get_session_meta</code>. Nothing is kept in memory.</td></tr>
+<tr><th scope="row"><code translate="no">session_workdir</code>, context commits</th><td>The folder.</td></tr>
+<tr><th scope="row"><code translate="no">has_nodes</code>, <code translate="no">is_created</code>, whether a project can still be chosen</th><td>The log is searched for the bytes <code translate="no">"node.</code>. None: no message. A match is confirmed by the fold.</td></tr>
+</tbody>
+</table>
+<p><code translate="no">get_session</code> opens a conversation that is not in memory in three cases:</p>
+<ul>
+<li>A rewind did not finish: an intent under <code translate="no">.file-recovery/&lt;id&gt;/intents</code> is <code translate="no">prepared</code> or <code translate="no">applying</code>. Opening replays it first. "None" is remembered by the directory's modification time; a turn's own history journals do not count.</li>
+<li>The stored HEAD is a call without a predecessor, which resolves to the reply that made it. <code translate="no">SessionLog.last_put</code> finds HEAD's line from the end of the log; the answer is kept until HEAD moves.</li>
+<li>The line of the stored HEAD is damaged or missing, a later line deleted that message, or it is more than 8 MB from the end of its file, as after hours of streaming. The answer in the last case is kept too.</li>
+</ul>
+<p><code translate="no">tests/contracts/core/test_conversation_read_boundary.py</code> holds the boundary. Every public <code translate="no">SessionStore</code> method is declared metadata, content or write; metadata methods and the sidebar, project, import and search lists run with <code translate="no">list_history</code> raising; no loop over conversations reaches a content method unless its function is listed there with a reason. A pass that does read many enters <code translate="no">passing_through</code>, so none stays in memory.</p>
 
 <h2 id="interface">Interface</h2>
 <pre translate="no" tabindex="0"><code>class SessionStore:

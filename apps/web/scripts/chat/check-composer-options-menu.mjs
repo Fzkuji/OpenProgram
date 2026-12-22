@@ -57,7 +57,7 @@ assert.doesNotMatch(
 // Tools switch and no Access preset submenu.
 assert.doesNotMatch(controls, /DropdownMenuSub\b|toggleTools|switchProfile|toolProfiles/,
   "the options menu must not offer a per-chat Tools switch or Access preset");
-assert.match(controls, /<DropdownMenuContent[\s\S]*?z-\[200\]/, "The options menu keeps its z-index of 200");
+assert.match(controls, /<DropdownMenuContent[\s\S]*?z-\(--z-popover\)/, "The options menu uses the shared --z-popover layer");
 assert.doesNotMatch(controls, /menuPosition/, "The options menu must not use composer-local fixed positioning");
 
 console.log("composer options menu check passed");

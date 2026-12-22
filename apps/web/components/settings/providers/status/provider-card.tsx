@@ -9,10 +9,11 @@
  *  not and when that changes. A row opens the provider's page; a danger
  *  cell fixes what it names (sign in, replace the key, top up). */
 import { memo, useState } from "react";
-import { Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { MENU_ITEM_STATES, MENU_PANEL, itemCls } from "@/components/ui/menu/menu-styles";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -138,25 +139,48 @@ export const CompanyCard = memo(function CompanyCard({ group, now, onOpen, onAdd
   const { text } = useTranslation();
   const [unfolded, setUnfolded] = useState(false);
   const rows = cardRows(group, now, text);
-  const { shown, hidden } = unfolded ? { shown: rows, hidden: [] } : shownRows(rows);
+  const { shown, hidden } = shownRows(rows);
   const model = group.ways.find((p) => p.default_model)?.default_model ?? "";
   return (
-    <Card size="sm" className={styles.card} data-family={group.family} data-provider={group.ways.length === 1 ? group.ways[0].id : undefined}>
+    <Card size="sm" className={cn(styles.card, "rounded-2xl")} data-family={group.family} data-provider={group.ways.length === 1 ? group.ways[0].id : undefined}>
       <div className="flex min-w-0 items-center gap-2 pr-3 pb-1 pl-4">
         <ProviderIcon id={companyIcon(group)} size={20} />
         <span className={styles.cardTitle} data-slot="card-title">{group.label}</span>
         {model ? <span className={styles.cardModel}>{model}</span> : null}
         <AddButton group={group} onAdd={onAddCredential} />
       </div>
-      <div className={cn(styles.credRows, "flex min-w-0 flex-col gap-2 px-3 pb-3")}>
+      <div className={cn(styles.credRows, "flex min-w-0 flex-col gap-2 px-2 pb-2")}>
         {shown.map((row) => <CredentialRow key={row.key} row={row} now={now} onOpen={onOpen} />)}
-        {hidden.length ? (
-          <Button variant="ghost" className={cn(styles.credRow, "grid h-auto font-normal whitespace-normal")} data-folded onClick={() => setUnfolded(true)}>
-            <span className={styles.rowWho}>
-              <span className={styles.rowTop}>{text(`${hidden.length} more`, `还有 ${hidden.length} 个`)}</span>
-              <span className={styles.rowSub}>{foldedSummary(hidden)}</span>
-            </span>
-          </Button>
+        {hidden.length > 0 ? (
+          <>
+            <MotionDrawer open={unfolded} innerClassName="flex min-w-0 flex-col gap-2">
+              {hidden.map((row) => <CredentialRow key={row.key} row={row} now={now} onOpen={onOpen} />)}
+            </MotionDrawer>
+            <Button
+              type="button"
+              variant="ghost"
+              aria-expanded={unfolded}
+              className={cn(styles.credRow, "grid h-auto font-normal whitespace-normal")}
+              data-folded={!unfolded ? "" : undefined}
+              onClick={() => setUnfolded((open) => !open)}
+            >
+              <span className={styles.rowWho}>
+                <span className={styles.rowTop}>
+                  <MorphLabel
+                    text={unfolded
+                      ? text("Show fewer", "收起")
+                      : text(`${hidden.length} more`, `还有 ${hidden.length} 个`)}
+                  />
+                </span>
+                {!unfolded ? <span className={styles.rowSub}>{foldedSummary(hidden)}</span> : null}
+              </span>
+              <ChevronRight
+                size={14}
+                aria-hidden="true"
+                className={cn("op-disclosure-chev col-start-3 justify-self-end text-text-muted", unfolded && "rotate-90")}
+              />
+            </Button>
+          </>
         ) : null}
       </div>
     </Card>

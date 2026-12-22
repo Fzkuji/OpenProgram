@@ -380,7 +380,8 @@ class ApplicationService:
             record = default_store().get_execution(run_id)
             if record and record.status not in TERMINAL_EXECUTION_STATUSES:
                 if record.current_attempt_id:
-                    self.control.recover_owner_loss(run_id)
+                    # No restart continues an application run.
+                    self.control.recover_owner_loss(run_id, continuable=False)
                 else:
                     self.transition(run_id, Status.CANCELLED if record.status == Status.CANCELLING else Status.INTERRUPTED)
                 with state.connect() as db:

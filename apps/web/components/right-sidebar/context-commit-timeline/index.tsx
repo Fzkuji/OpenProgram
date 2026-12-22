@@ -28,6 +28,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { getSocket } from "@/lib/runtime-bridge/state";
 
@@ -46,6 +47,7 @@ const COMMIT_FRAME_HEAD = /^\{\s*"type"\s*:\s*"context_commit/;
 const refusedDetails = new Set<string>();
 
 export function ContextCommitTimeline() {
+  const { text } = useTranslation();
   const sessionId = useSessionStore((s) => s.currentSessionId);
   // Subscribe so this component re-runs the auto-refresh effect both
   // when the active turn completes (runningTask falls from set → null)
@@ -238,7 +240,7 @@ export function ContextCommitTimeline() {
         style={{ cursor: "default", marginTop: 16 }}
       >
         <span className="sidebar-section-title">
-          Context{commits.length ? ` (${commits.length})` : ""}
+          {text("Context", "上下文")}{commits.length ? ` (${commits.length})` : ""}
         </span>
         <span
           className="sidebar-section-hint"
@@ -252,18 +254,18 @@ export function ContextCommitTimeline() {
           tabIndex={0}
           onKeyDown={activateOnKey(onRefreshClick)}
         >
-          {phase === "loading" ? "…" : phase === "done" ? "Done!" : "Refresh"}
+          {phase === "loading" ? "…" : phase === "done" ? text("Done!", "已完成") : text("Refresh", "刷新")}
         </span>
       </div>
       <div style={{ flex: 1, overflowY: "auto" }}>
         {!sessionId && (
           <div style={{ padding: 14, color: "var(--text-muted)" }}>
-            No active session.
+            {text("No active session.", "当前没有活动会话。")}
           </div>
         )}
         {sessionId && readSession === sessionId && commits.length === 0 && (
           <div style={{ padding: 14, color: "var(--text-muted)" }}>
-            No commits yet.
+            {text("No commits yet.", "暂无上下文提交记录。")}
           </div>
         )}
         {groupCommits(commits).map((g) => (

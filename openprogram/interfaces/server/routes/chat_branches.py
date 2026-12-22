@@ -85,9 +85,32 @@ def is_checkout_target(node) -> bool:
     return getattr(node, "caller", None) in (None, "", "ROOT")
 
 
+def _refused(refusal: dict) -> dict:
+    """A refusal of the run slot or of a repeated request, as a fork result."""
+    return {"__error__": (refusal["error"], 409),
+            **{key: refusal[key] for key in ("code", "kind", "execution_id") if refusal.get(key)}}
+
+
+def _deleted_fork(session_id: str) -> dict:
+    from openprogram.interfaces.server import server as _srv
+
+    _srv._remove_deleted_session_files(session_id)
+    return {"__error__": ("This conversation was deleted.", 410), "code": "session_deleted"}
+
+
+def _fork_response(result: dict) -> JSONResponse:
+    """The answer to ``/api/chat/retry`` and ``/api/chat/edit``."""
+    if "__error__" not in result:
+        return JSONResponse(content=result)
+    msg, status = result["__error__"]
+    return JSONResponse(status_code=status, content={
+        "error": msg,
+        **{key: result[key] for key in ("code", "kind", "execution_id") if result.get(key)}})
+
+
 def _fork_user_turn_and_run(
     session_id: str, pivot_id: str, new_content: str | None,
-    attachments: list[dict] | None = None,
+    attachments: list[dict] | None = None, client_request_id: str | None = None,
 ) -> dict:
     """Shared engine for retry / edit.
 
@@ -103,8 +126,16 @@ def _fork_user_turn_and_run(
     Returns a dict that the caller JSON-encodes. Errors are signalled
     via the ``__error__`` key so the caller can produce the right
     status code without raising.
+
+    A request repeated with its ``client_request_id`` starts nothing: it is
+    answered with the execution the first one admitted.
     """
     from openprogram.interfaces.server import server as _srv  # lazy — avoids circular import
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
+
+    repeated = repeated_send(session_id, client_request_id)
+    if repeated:
+        return _refused(repeated)
 
     # Reject while the selected branch runs. The UI also greys the
     # buttons, but defense in depth: forking mid-run would orphan the
@@ -150,10 +181,14 @@ def _fork_user_turn_and_run(
     # and persistence both remain inside this ownership window.
     refusal = _srv.reserve_operation(
         session_id, "edit" if new_content is not None else "retry", new_msg_id,
+        key=f"send:{client_request_id}" if client_request_id else None, on_repeat="refuse",
     )
     if refusal is not None:
-        return {"__error__": (refusal["error"], 409), "code": refusal.get("code"),
-                "kind": refusal.get("kind")}
+        return _refused(refusal)
+    if _srv._session_deleted(session_id):
+        # Deleted after its messages were read: nothing is forked in it.
+        _srv._release_run_reservation(session_id, new_msg_id)
+        return _deleted_fork(session_id)
 
     # Retry/edit uses the same durable Agent admission as WS chat. The
     # forked message id is transport/DAG provenance only; execution_id is
@@ -221,13 +256,27 @@ def _fork_user_turn_and_run(
             user_message_id=new_msg_id,
             assistant_message_id=f"{new_msg_id}_reply",
             config_snapshot_ref=f"session:{session_id}",
+            client_request_id=client_request_id,
         )
     except Exception as exc:
         _srv._release_run_reservation(session_id, new_msg_id)
+        if getattr(exc, "code", None) == "request_admitted":
+            # The first attempt was admitted after the look above.
+            return _refused(repeated_send(session_id, client_request_id))
         return {"__error__": (f"retry admission failed: {type(exc).__name__}: {exc}", 500)}
+
+    if _srv._session_deleted(session_id):
+        # The deletion listed the work to stop before this was admitted.
+        try:
+            adapter.fail_admission(admission, reason_code="cancel.session")
+        finally:
+            _srv._release_run_reservation(session_id, new_msg_id)
+        return _deleted_fork(session_id)
 
     try:
         if new_content is not None or has_assistant_child:
+            if client_request_id:
+                new_user["client_request_id"] = client_request_id
             _srv._append_msg(conv, new_user, strict=True)
         _srv._save_session(session_id)
     except BaseException as exc:
@@ -328,6 +377,19 @@ def _fork_user_turn_and_run(
     }
 
 
+async def _fork_once(body: dict, session_id: str, pivot_id: str, **fork: Any) -> JSONResponse:
+    """Run a retry or an edit off the event loop, a repeat of it after its first attempt."""
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import one_attempt_at_a_time
+    from openprogram.interfaces.server.websocket_actions.chat.turn_request import client_request_id_of
+
+    request_id = client_request_id_of(body)
+    if request_id:
+        fork["client_request_id"] = request_id
+    async with one_attempt_at_a_time(session_id, request_id):
+        result = await run_in_threadpool(_fork_user_turn_and_run, session_id, pivot_id, **fork)
+    return _fork_response(result)
+
+
 @router.post("/api/chat/retry")
 async def post_chat_retry(request: Request = None, body: dict = None):
     """Retry the user turn at or above ``msg_id``.
@@ -352,14 +414,7 @@ async def post_chat_retry(request: Request = None, body: dict = None):
     if tenant_err is not None:
         return tenant_err
     # Same blocking store and admission work as edit; keep it off the loop.
-    result = await run_in_threadpool(
-        _fork_user_turn_and_run, session_id, pivot_id, new_content=None,
-    )
-    if "__error__" in result:
-        msg, code = result["__error__"]
-        return JSONResponse(content={"error": msg, **{key: result[key] for key in ("code", "kind")
-                                                      if result.get(key)}}, status_code=code)
-    return JSONResponse(content=result)
+    return await _fork_once(body, session_id, pivot_id, new_content=None)
 
 
 REWIND_MODES = ("code_and_conversation", "conversation", "code")
@@ -631,14 +686,8 @@ async def post_chat_edit(request: Request = None, body: dict = None):
         return JSONResponse(content={"error": "Message content or attachments required"}, status_code=400)
     # File persistence and admission perform blocking disk IO. Keep the event
     # loop available for other sessions while the reservation owns this edit.
-    result = await run_in_threadpool(
-        _fork_user_turn_and_run, session_id, pivot_id,
-        new_content=new_content, attachments=attachments,
-    )
-    if "__error__" in result:
-        msg, code = result["__error__"]
-        return JSONResponse(content={"error": msg}, status_code=code)
-    return JSONResponse(content=result)
+    return await _fork_once(body, session_id, pivot_id,
+                            new_content=new_content, attachments=attachments)
 
 
 @router.post("/api/chat/checkout")

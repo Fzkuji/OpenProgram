@@ -270,6 +270,7 @@
 }
 
 .treeSearchPanel {
+  container-type: inline-size;
   width: 100%;
   min-width: 0;
   height: 0;
@@ -287,30 +288,47 @@
   transform: translateY(0);
   pointer-events: auto;
 }
+.treeSearchBox {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: var(--ui-button-h);
+  padding: 0 4px 0 9px;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-button-radius);
+  background: var(--bg-input);
+  box-sizing: border-box;
+}
+.treeSearchBox:focus-within {
+  border-color: color-mix(in srgb, var(--accent-blue) 65%, var(--border));
+}
 .treeSearchLeading {
-  position: absolute;
-  left: 9px;
-  z-index: 1;
+  flex-shrink: 0;
   width: 14px;
   height: 14px;
   color: var(--text-secondary);
   pointer-events: none;
 }
 .treeSearchInput {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
-  height: var(--ui-button-h);
-  padding: 0 128px 0 30px;
-  border: 1px solid var(--border);
-  border-radius: var(--ui-button-radius);
+  height: 100%;
+  padding: 0 2px;
+  border: 0;
   outline: none;
   color: var(--text-primary);
-  background: var(--bg-input);
+  background: transparent;
   font-size: var(--right-panel-text-size, var(--fs-sm));
 }
-.treeSearchInput:focus {
-  border-color: color-mix(in srgb, var(--accent-blue) 65%, var(--border));
-}
 .treeSearchInput::placeholder { color: var(--text-secondary); }
+@container (max-width: 260px) {
+  .treeSearchPanel [data-search-toggle-label] {
+    display: none;
+  }
+}
 .treeSearchCount {
   min-width: 38px;
   padding: 0 3px;
@@ -466,7 +484,7 @@
 .fileCrumbList { flex: 1 1 0; flex-wrap: nowrap; min-width: 0; overflow: hidden; font-size: var(--right-panel-text-size, var(--fs-base)); }
 .fileCrumbList > li { min-width: 0; flex-shrink: 0; }
 .fileCrumbList > li:last-child { flex: 0 1 auto; }
-.fileCrumbRoot { max-width: 40%; }
+.fileCrumbRoot:not(:only-child) { max-width: 40%; }
 .fileCrumbList button { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: transparent; border: 0; font: inherit; cursor: pointer; border-radius: var(--radius-xs); }
 .fileCrumbMore:hover { color: var(--foreground); }
 .fileCrumbMenu { width: max-content; min-width: 140px; max-width: min(300px, calc(100vw - 24px)); }

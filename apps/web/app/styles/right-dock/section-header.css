@@ -18,10 +18,14 @@
   margin-left: auto;
   font-size: var(--right-panel-meta-size, var(--fs-xs));
   color: var(--text-muted);
-  opacity: 0;
-  transition: opacity var(--motion-medium) var(--ease-standard);
+  opacity: 0.65;
+  transition: opacity var(--motion-medium) var(--ease-standard), color var(--motion-medium) var(--ease-standard);
 }
-.sidebar-section-header:hover .sidebar-section-hint { opacity: 0.75; }
+.sidebar-section-header:hover .sidebar-section-hint,
+.sidebar-section-hint:focus-visible {
+  opacity: 1;
+  color: var(--text-primary);
+}
 .sidebar-section-header.is-collapsed .sidebar-section-hint,
 .is-collapsed > .sidebar-section-header .sidebar-section-hint {
   opacity: 0.75;

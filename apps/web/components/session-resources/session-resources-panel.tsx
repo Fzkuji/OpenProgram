@@ -47,6 +47,8 @@ import { useResourceSelection } from "@/lib/framework/resource-selection";
 import { pruneWebResourceThumbnails, refreshWebResourceThumbnail, useWebResourceThumbnails, watchWebResourceThumbnails } from "@/lib/browser/web-tab/web-resource-thumbnails";
 import styles from "./session-resources.module.css";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 
 function retryRecoverablePage(row: SessionResource, tabs: { id: string }[]): void {
   if (row.status !== "unknown" && row.status !== "restore_failed") return;
@@ -252,6 +254,16 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
     {sessionId && loaded && groups.length > 0 && <div className="-mb-1 flex justify-end pt-1"><AddResourceMenu sessionId={sessionId} /></div>}
     <div className={`${styles.list} flex-1 overflow-y-auto min-h-0`}>
       {!sessionId && <p className={styles.empty}>{text("Select a session to view its resources.", "选择会话以查看其资源。")}</p>}
+      {sessionId && !loaded && (
+        <DelayedLoading
+          loading
+          delayMs={180}
+          rows={3}
+          compact
+          className="px-2 pt-1"
+          label={text("Loading resources…", "正在加载资源…")}
+        />
+      )}
       {sessionId && loaded && groups.length === 0 && <AddResourceMenu sessionId={sessionId} variant="empty" />}
       {groups.map(group => {
         const open = loaded && collapsed[group.key] !== true;
@@ -274,7 +286,8 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
             <small className={styles.groupCount}>{group.rows.length}</small>
           </span> : undefined}
         />
-        {open && group.rows.map(row => {
+        <MotionDrawer open={open}>
+        {group.rows.map(row => {
           const Icon = icons[row.kind as keyof typeof icons] || Box;
           const tab = previewTabId(row) ? tabs.find(item => item.id === previewTabId(row)) : undefined;
           const operating = resourceIsOperating(row);
@@ -364,6 +377,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
               }}><X size={14} /></Button>}
           </div>;
         })}
+        </MotionDrawer>
       </div>;
       })}
 

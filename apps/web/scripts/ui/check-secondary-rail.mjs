@@ -11,10 +11,20 @@ const read = (path) => readFileSync(new URL(path, root), "utf8");
 const rail = read("components/ui/secondary-rail.tsx");
 const railCss = read("components/ui/secondary-rail.module.css");
 
-// Rows are the main sidebar's rows, built from the shared kit.
+// Rows are the main sidebar's rows, built from the shared kit with a single
+// sliding <ActivePill> selection surface (no double-gray hover box).
+assert.match(railCss, /\.rail\s*\{[^}]*isolation:\s*isolate/s, "SecondaryRail must isolate its ActivePill stacking context");
 assert.match(railCss, /\.item\s*\{[^}]*composes:\s*ui-list-item from global/s);
-assert.match(railCss, /\.item\.active\s*\{[^}]*background:\s*var\(--bg-hover\)/s);
-for (const part of ["@/components/ui/search-input", "@/components/ui/badge", "@/components/ui/separator", "@/components/ui/tooltip", "GROUP_LABEL"]) {
+assert.match(railCss, /\.item\s*\{[^}]*position:\s*relative/s, "RailItem must be position: relative to host ActivePill");
+assert.match(railCss, /\.rail\s+:global\(\[data-active-pill\]\)\s*\{[^}]*z-index:\s*1/s, "ActivePill must sit at z-index: 1 behind row content");
+assert.match(railCss, /\.item\s*>\s*:not\(:global\(\[data-active-pill\]\)\)\s*\{[^}]*z-index:\s*2/s, "RailItem content must sit at z-index: 2 above ActivePill");
+assert.match(railCss, /\.rail\s+\.item:hover[\s\S]*?background:\s*transparent;\s*color:\s*var\(--text-bright\)/, "Hovering an unselected RailItem must brighten text instead of drawing a second gray box");
+assert.match(railCss, /\.rail\s+\.item\.active[\s\S]*?background:\s*transparent;\s*color:\s*var\(--text-bright\)/, "Active RailItem delegates its fill to ActivePill without painting a duplicate background");
+assert.doesNotMatch(railCss, /\.item(?:\.active|:hover)[^}]*background:\s*var\(--bg-hover\)/s, "RailItem must not paint --bg-hover directly; ActivePill owns the selection fill");
+assert.doesNotMatch(railCss, /\.rail\[data-collapsible\]\s+\.text\s*\{[^}]*flex:\s*none/s, "Collapsible rail must not hard-lock .text width and clip .trailing icons");
+assert.match(rail, /<ActivePill\s+layoutId=\{`secondary-rail-\$\{[^}]+\}`\}\s+className="bg-bg-hover"\s*\/>/, "Active RailItem must render shared <ActivePill layoutId=`secondary-rail-...` className=\"bg-bg-hover\" />");
+assert.match(rail, /<LayoutGroup\s+id=\{`secondary-rail-\$\{[^}]+\}`\}>/, "SecondaryRail must scope ActivePill motion in a LayoutGroup");
+for (const part of ["@/components/ui/active-pill", "@/components/ui/search-input", "@/components/ui/badge", "@/components/ui/separator", "@/components/ui/tooltip", "GROUP_LABEL"]) {
   assert.ok(rail.includes(part), `SecondaryRail must build on ${part}`);
 }
 assert.doesNotMatch(rail, /\btitle=\{/, "Collapsed rows use HoverTip, never a native title");

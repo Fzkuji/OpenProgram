@@ -373,12 +373,17 @@ def _projects_changed(project_id: str | None = None) -> None:
 FROZEN_ERROR = "project is frozen after the first turn"
 
 
+def _has_turns(db, session_id: str) -> bool:
+    # A new chat holds no node, and its log need not be read to say so.
+    return db.has_nodes(session_id) and bool(db.get_messages(session_id, limit=1))
+
+
 def session_has_turns(session_id: str) -> bool:
     """True once the session has recorded at least one conversational
     node — the moment its main project freezes."""
     try:
         from openprogram.runtime.context.session_database import default_db
-        return bool(default_db().get_messages(session_id, limit=1))
+        return _has_turns(default_db(), session_id)
     except Exception:
         return False
 
@@ -395,7 +400,7 @@ def _binding_is_frozen(session_id: str, project_id: str) -> bool:
     try:
         from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.project import project_store as _projects
-        if not default_db().get_messages(session_id, limit=1):
+        if not _has_turns(default_db(), session_id):
             return False
         current = _projects.project_for_session(session_id)
         if current is None:

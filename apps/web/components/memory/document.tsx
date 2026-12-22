@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorPanel } from "./parts";
 import { Button } from "@/components/ui/button";
-import { memoryDraft } from "./data/autosave";
+import { memoryDraft, parseMemoryOrigins } from "./data/autosave";
 import { UnifiedDiff } from "@/components/chat/messages/turn-files/unified-diff";
 import { useTranslation } from "@/lib/i18n";
 import styles from "./memory-page.module.css";
@@ -21,8 +21,10 @@ async function readHistory(response: Response): Promise<HistoryReply> {
   if (!response.ok) throw new Error(errorDetailText(data.error, `HTTP ${response.status}`));
   return data;
 }
-export function MemoryDocument({ path, url, title, badge, meta, onDelete, onPreviewClick, onSaved, onRemovedChange, onGone }: {
+export function MemoryDocument({ path, url, title, badge, meta, leading, scrollToBlockId, onDelete, onPreviewClick, onSaved, onRemovedChange, onGone }: {
   path: string; url: string; title: string; badge?: React.ReactNode; meta: string[];
+  leading?: React.ReactNode;
+  scrollToBlockId?: string | null;
   /** ``removed``: a save already removed the file, so nothing is left to delete on the server. */
   onDelete?: (target: { removed: boolean }) => void | Promise<void>; onPreviewClick?: (e: React.MouseEvent) => void;
   onSaved?: () => void;
@@ -44,17 +46,17 @@ export function MemoryDocument({ path, url, title, badge, meta, onDelete, onPrev
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [latest, setLatest] = useState<string | null>(null);
-  const [origins, setOrigins] = useState<TopicOrigins | null>(null);
-  // Where the saved file and its paragraphs came from, read again after
-  // every save, since a save makes a person's paragraphs the file's own.
+  // Initial origins come from `draft.load()` in the same GET that loads the
+  // document. Only re-fetch origins after an actual save or restore lands.
   useEffect(() => {
+    if (state.saveCount === 0) return;
     let active = true;
     fetch(url)
       .then(async response => (response.ok ? await response.json() as FileReply : null))
-      .then(data => { if (active) setOrigins(data && (data.origin || data.paragraphs) ? { origin: data.origin, paragraphs: data.paragraphs } as TopicOrigins : null); })
-      .catch(() => { if (active) setOrigins(null); });
+      .then(data => { if (active) draft.publish({ origins: parseMemoryOrigins(data) }); })
+      .catch(() => { /* keep existing origins if refresh fails */ });
     return () => { active = false; };
-  }, [url, state.base]);
+  }, [url, draft, state.saveCount]);
   useEffect(() => {
     const listener = () => setState(draft.state);
     draft.listeners.add(listener);
@@ -137,12 +139,20 @@ export function MemoryDocument({ path, url, title, badge, meta, onDelete, onPrev
       draft.redoStack = [];
       draft.editVersion++;
       const restored = data.content ?? "";
-      draft.publish({ content: restored, base: restored, error: "", warning: typeof data.warning === "string" ? data.warning : "" });
+      const nextOrigins = parseMemoryOrigins(data);
+      draft.publish({
+        content: restored,
+        base: restored,
+        error: "",
+        warning: typeof data.warning === "string" ? data.warning : "",
+        ...(nextOrigins ? { origins: nextOrigins } : {}),
+        saveCount: draft.state.saveCount + 1,
+      });
       draft.persist();
       setMode("preview");
     } catch (error) { setError(String(error)); } finally { setRestoring(false); draft.publish({ restoring: false }); }
   }
-  const tools = <Button type="button" variant="elevated" aria-pressed={mode === "history"} onClick={() => { setLatest(null); setMode("history"); }}>{text("History", "历史")}</Button>;
+  const tools = <Button type="button" variant="elevated" size="sm" aria-pressed={mode === "history"} onClick={() => { setLatest(null); setMode("history"); }}>{text("History", "历史")}</Button>;
   const notices = <>
     {state.error && <div role="alert" className={styles.editorNotice}>
       {state.error} <Button type="button" variant="link" size="xs" className="ml-[10px]" onClick={() => draft.retry()}>{text("Retry", "重试")}</Button>{" "}
@@ -151,7 +161,7 @@ export function MemoryDocument({ path, url, title, badge, meta, onDelete, onPrev
     {state.warning && <div role="alert" className={styles.editorNotice}>{state.warning}</div>}
   </>;
   return <>
-    <EditorPanel title={title} badge={badge} meta={meta} origins={origins}
+    <EditorPanel title={title} badge={badge} meta={meta} origins={state.origins} leading={leading} scrollToBlockId={scrollToBlockId}
       state={{ content: state.content, viewMode: mode }}
       onChange={content => draft.edit(content)} onViewMode={setMode} readOnly={restoring || state.restoring}
       onKeyDown={event => {
@@ -163,7 +173,7 @@ export function MemoryDocument({ path, url, title, badge, meta, onDelete, onPrev
       onPreviewClick={onPreviewClick} tools={tools} notices={notices} loading={!state.loaded}
       detail={mode === "history" ? <div className={`${styles.historyPanel} flex flex-1 min-h-0 overflow-hidden`}>
         <div className={styles.revisionList}>
-          {entries.map(entry => <button key={entry.revision} aria-pressed={revision === entry.revision && latest === null} className={styles.revisionRow} onClick={() => { setLatest(null); setRevision(entry.revision); }}>
+          {entries.map(entry => <button type="button" key={entry.revision} aria-pressed={revision === entry.revision && latest === null} className={styles.revisionRow} onClick={() => { setLatest(null); setRevision(entry.revision); }}>
             <time>{new Date(entry.timestamp).toLocaleString(locale)}</time>
             <span>{entry.message}</span><code>{entry.revision.slice(0, 8)}</code>
           </button>)}

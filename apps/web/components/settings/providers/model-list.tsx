@@ -148,17 +148,17 @@ export function ModelList({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <div className="overflow-x-auto">
+      <div className={cn(styles.modelsWrap, "overflow-x-auto")}>
         <table className={styles.models}>
           <thead>
             <tr>
               <th aria-label={text("On", "启用")} />
               <th>{text("Model", "模型")}</th>
-              <th className={styles.num}>{text("Context", "上下文")}</th>
+              <th className={cn(styles.num, styles.modelColSecondary)}>{text("Context", "上下文")}</th>
               <th className={styles.num}>{text("In / Out / Cache $/M", "输入 / 输出 / 缓存 $/M")}</th>
               <th>{text("Can", "能力")}</th>
-              <th className={styles.num}>{text("30 days", "30 天")}</th>
-              <th aria-label={text("Default", "默认")} />
+              <th className={cn(styles.num, styles.modelColSecondary)}>{text("30 days", "30 天")}</th>
+              <th className={styles.modelColDefault} aria-label={text("Default", "默认")} />
             </tr>
           </thead>
           <tbody>
@@ -177,7 +177,7 @@ export function ModelList({
                     {hasUpstreams && <Button variant="ghost" size="icon-xs" aria-label={text(`Set upstream for ${m.id}`, `设置 ${m.id} 的上游`)}
                       onClick={() => setEditingUpstream(m.id)}><MoreHorizontal /></Button>}
                   </td>
-                  <td className={styles.num}>{fmtContext(m.context_window) || "—"}</td>
+                  <td className={cn(styles.num, styles.modelColSecondary)}>{fmtContext(m.context_window) || "—"}</td>
                   <td className={styles.num}>
                     {m.input_cost == null && m.output_cost == null ? "—"
                       : `${fmtPrice(m.input_cost)} / ${fmtPrice(m.output_cost)} / ${fmtPrice(m.cache_read_cost)}`}
@@ -187,14 +187,14 @@ export function ModelList({
                       {caps.map((c) => <HoverTip key={c.label} label={c.label}><span className={styles.on} aria-label={c.label} role="img">{c.icon}</span></HoverTip>)}
                     </span>
                   </td>
-                  <td className={cn(styles.num, included && spend?.[m.id] ? styles.secondary : undefined)} data-spend>
+                  <td className={cn(styles.num, styles.modelColSecondary, included && spend?.[m.id] ? styles.secondary : undefined)} data-spend>
                     {!spend?.[m.id] ? "—" : included ? (
                       <HoverTip label={text(`${fmtUsd(spend[m.id])} at API prices`, `按 API 价约 ${fmtUsd(spend[m.id])}`)}>
                         <span tabIndex={0}>{text("Included", "套餐内")}</span>
                       </HoverTip>
                     ) : fmtUsd(spend[m.id])}
                   </td>
-                  <td>
+                  <td className={styles.modelColDefault}>
                     <HoverTip label={isDefault ? text("Default model", "默认模型") : text("Make default", "设为默认")}>
                       <Button variant="ghost" size="icon-xs" className={cn("text-text-muted", isDefault && "text-(--accent-fill) [&_svg]:fill-current")} aria-pressed={isDefault}
                         aria-label={isDefault ? text(`${m.id} is the default`, `${m.id} 是默认模型`) : text(`Make ${m.id} the default`, `将 ${m.id} 设为默认`)}

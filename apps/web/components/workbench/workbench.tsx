@@ -23,7 +23,23 @@ import {
   type CanvasDoc, type CanvasEdge, type CanvasNode, type CanvasSide, type Corner, type NewNode, type Point, type Rect,
 } from "@/lib/workbench/json-canvas";
 import { BoxSelect, BringToFront, Check, Link2, ZoomIn, ZoomOut, MousePointerClick, PenLine, Scan, SquareArrowOutUpRight, StickyNote, Trash2, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import styles from "./workbench.module.css";
+
+/** Clamp the floating selection action bar within the canvas horizontal bounds
+ *  so nodes selected near the right edge never get clipped by `.root { overflow: hidden }`. */
+export function clampSelectionBarLeft(
+  rawLeft: number,
+  containerWidth: number,
+  barWidth: number,
+  pad = 8,
+): number {
+  if (containerWidth <= 0) return Math.max(pad, rawLeft);
+  const maxLeft = Math.max(pad, containerWidth - barWidth - pad);
+  return Math.min(Math.max(pad, rawLeft), maxLeft);
+}
 
 export type WorkbenchText = (en: string, zh: string) => string;
 
@@ -542,11 +558,12 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
       )}
 
       {selection && !busy && editing === null && (
-        <div className="dag-select-bar" role="toolbar" aria-label={text("Selection", "所选")} data-chrome style={{
-          left: Math.max(8, v.x + selection.x * v.zoom),
-          // Above the selected card's title bar, which sits above the card.
-          top: Math.max(8, v.y + selection.y * v.zoom - 44 - (single && !isGroupNode(single) && !isTextNode(single) ? header * 1.15 * v.zoom : 0)),
-        }}>
+        <SelectionActionBar
+          rawLeft={v.x + selection.x * v.zoom}
+          top={Math.max(8, v.y + selection.y * v.zoom - 44 - (single && !isGroupNode(single) && !isTextNode(single) ? header * 1.15 * v.zoom : 0))}
+          containerWidth={size.width}
+          ariaLabel={text("Selection", "所选")}
+        >
           <span className="dag-select-count">{text(`${selected.size} selected`, `已选 ${selected.size}`)}</span>
           <span className="dag-select-sep" aria-hidden="true" />
           {single && !isGroupNode(single) && !isTextNode(single) && onOpenNode && (
@@ -597,7 +614,7 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
             data-tip={text("Clear selection", "取消选择")} data-tip-keys="Esc" onClick={() => setSelected(new Set())}>
             <X size={14} strokeWidth={2} aria-hidden="true" />
           </button>
-        </div>
+        </SelectionActionBar>
       )}
 
       <div className="dag-tool-rail" style={{ right: 16, top: 16 }} role="toolbar" aria-orientation="vertical"
@@ -687,6 +704,48 @@ function Edge({ edge, byId, selected }: { edge: CanvasEdge; byId: Map<string, Ca
   );
 }
 
+function SelectionActionBar({
+  rawLeft,
+  top,
+  containerWidth,
+  ariaLabel,
+  children,
+}: {
+  rawLeft: number;
+  top: number;
+  containerWidth: number;
+  ariaLabel: string;
+  children: ReactNode;
+}) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const [barWidth, setBarWidth] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const measure = () => setBarWidth(el.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [children]);
+
+  const left = clampSelectionBarLeft(rawLeft, containerWidth, barWidth);
+  return (
+    <div
+      ref={barRef}
+      className="dag-select-bar"
+      role="toolbar"
+      aria-label={ariaLabel}
+      data-chrome
+      style={{ left, top }}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** A link card's address, typed in place (Electron has no window.prompt). */
 function LinkButton({ text, onAdd }: { text: WorkbenchText; onAdd: (url: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -695,27 +754,41 @@ function LinkButton({ text, onAdd }: { text: WorkbenchText; onAdd: (url: string)
   const valid = /^https?:\/\/\S+\.\S+$/i.test(url) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/\S*)?$/i.test(url);
   const submit = () => { if (!valid) return; onAdd(url); setOpen(false); setValue("https://"); };
   return (
-    <span className="relative inline-flex">
-      <button type="button" className="dag-tool-btn" aria-expanded={open} aria-pressed={open} aria-label={text("Link", "链接")}
-        data-tip={open ? undefined : text("Web link\nOr paste one on the board", "网页链接\n也可以直接粘贴到工作台")} data-tip-side="right"
-        onClick={() => setOpen((shown) => !shown)}>
-        <Link2 size={16} strokeWidth={2} aria-hidden="true" />
-      </button>
-      {open && (
-        <span className={`${styles.inputPanel} flex gap-1`}>
-          <input
-            autoFocus
-            value={value}
-            aria-label={text("Link address", "链接地址")}
-            onChange={(event) => setValue(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") submit();
-              if (event.key === "Escape") setOpen(false);
-            }}
-          />
-          <button type="button" className={styles.panelButton} disabled={!valid} onClick={submit}>{text("Add", "放入")}</button>
-        </span>
-      )}
-    </span>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="dag-tool-btn"
+          aria-expanded={open}
+          aria-pressed={open}
+          aria-label={text("Link", "链接")}
+          data-tip={open ? undefined : text("Web link\nOr paste one on the board", "网页链接\n也可以直接粘贴到工作台")}
+          data-tip-side="right"
+        >
+          <Link2 size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      {/* Concentric radii: rounded-xl (12px) = p-1 (4px) + rounded-md (8px) Input/Button. */}
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={12}
+        className="flex w-[min(360px,calc(100vw-24px))] flex-row items-center gap-1.5 rounded-xl p-1"
+      >
+        <Input
+          autoFocus
+          value={value}
+          aria-label={text("Link address", "链接地址")}
+          className="h-(--ui-button-h-sm) min-w-0 flex-1 bg-bg-input text-fs-sm"
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") submit();
+          }}
+        />
+        <Button type="button" variant="default" size="sm" disabled={!valid} onClick={submit}>
+          {text("Add", "放入")}
+        </Button>
+      </PopoverContent>
+    </Popover>
   );
 }

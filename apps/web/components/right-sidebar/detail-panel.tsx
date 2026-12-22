@@ -112,7 +112,7 @@ function DetailBlock({
 }
 
 export function DetailPanel() {
-  const { t } = useTranslation();
+  const { t, text } = useTranslation();
   const node = useSessionStore((state) => state.detailNode);
 
   if (!node) {
@@ -129,11 +129,19 @@ export function DetailPanel() {
 
   const statusIcon =
     node.status === "success" ? "✓" : node.status === "error" ? "✗" : "●";
+  const statusLabels: Record<string, string> = {
+    success: text("Success", "成功"),
+    error: text("Error", "错误"),
+    running: text("Running", "运行中"),
+    pending: text("Pending", "等待中"),
+    cancelled: text("Cancelled", "已取消"),
+  };
+  const statusLabel = statusLabels[node.status] ?? node.status;
   const duration =
     node.duration_ms && node.duration_ms > 0
       ? `${Math.round(node.duration_ms)}ms`
       : node.status === "running"
-        ? "running..."
+        ? text("running…", "运行中…")
         : null;
   const filteredParams = node.params
     ? Object.fromEntries(
@@ -151,22 +159,22 @@ export function DetailPanel() {
           transport-level status here would contradict it. */}
       {guiView ? <GuiToolDetail node={node} view={guiView} /> : (
         <div className="detail-section">
-          <div className="detail-section-title">Status</div>
+          <div className="detail-section-title">{text("Status", "状态")}</div>
           <div className={`detail-badge ${node.status}`}>
-            {statusIcon} {node.status}
+            {statusIcon} {statusLabel}
             {duration ? <> &middot; {duration}</> : null}
           </div>
         </div>
       )}
 
       <div className="detail-section" data-internal>
-        <div className="detail-section-title">Path</div>
+        <div className="detail-section-title">{text("Path", "路径")}</div>
         <div className="detail-field-value">{node.path}</div>
       </div>
 
-      <DetailBlock title="Prompt / Docstring" value={node.prompt || null} />
+      <DetailBlock title={text("Prompt / Docstring", "提示词 / 说明")} value={node.prompt || null} />
       <DetailBlock
-        title="Parameters"
+        title={text("Parameters", "参数")}
         value={
           filteredParams && Object.keys(filteredParams).length > 0
             ? filteredParams
@@ -174,14 +182,14 @@ export function DetailPanel() {
         }
       />
       {node.node_type !== "exec" ? (
-        <DetailBlock title="Output" value={node.output ?? null} />
+        <DetailBlock title={text("Output", "输出")} value={node.output ?? null} />
       ) : null}
-      <DetailBlock title="Error" value={node.error || null} danger />
+      <DetailBlock title={text("Error", "错误")} value={node.error || null} danger />
 
       {node.node_type === "exec" ? (
         <>
           <DetailBlock
-            title="LLM Input"
+            title={text("LLM Input", "模型输入")}
             value={
               node.params?._content != null
                 ? String(node.params._content)
@@ -189,7 +197,7 @@ export function DetailPanel() {
             }
           />
           <div className="detail-section">
-            <div className="detail-section-title">Content</div>
+            <div className="detail-section-title">{text("Content", "内容")}</div>
             <LlmNodeContent
               nodeId={node.path}
               treeRoot={node.tree_root as TNode | undefined}
@@ -201,15 +209,15 @@ export function DetailPanel() {
       ) : null}
 
       <DetailBlock
-        title={`Attempts (${node.attempts?.length || 0})`}
+        title={text(`Attempts (${node.attempts?.length || 0})`, `尝试次数（${node.attempts?.length || 0}）`)}
         value={node.attempts && node.attempts.length > 0 ? node.attempts : null}
       />
 
       <div className="detail-section" data-internal>
-        <div className="detail-section-title">Render / Compress</div>
+        <div className="detail-section-title">{text("Render / Compress", "渲染 / 压缩")}</div>
         <div className="detail-field-value">
-          render: {node.render || "summary"} | compress:{" "}
-          {node.compress ? "true" : "false"}
+          {text("render", "渲染")}: {node.render || text("summary", "摘要")} | {text("compress", "压缩")}:{" "}
+          {node.compress ? text("true", "是") : text("false", "否")}
         </div>
       </div>
     </div>

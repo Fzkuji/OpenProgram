@@ -4,20 +4,25 @@
  * Memory page subcomponents — tab button, tree group rows,
  * editor panel, loading skeleton, empty state, placeholder.
  */
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
+import { ChevronRight, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { HoverTip } from "@/components/ui/tooltip";
 
 import { SolarIcon } from "@/components/solar-icons";
 import { RailBadge, RailCount, RailItem } from "@/components/ui/secondary-rail";
 import { parseFrontmatter, renderMarkdown } from "./markdown/markdown";
 import { markOrigins, type TopicOrigins } from "./markdown/origin-marks";
 import { Badge } from "@/components/ui/badge";
-import { formatDate } from "./markdown/format";
+import { countTextLines, formatDate } from "./markdown/format";
 import { DocIcon } from "./icons";
 import { useTranslation } from "@/lib/i18n";
-import { type AnimatedNavIconHandle, ClockIcon, FileTextIcon, XIcon } from "@/components/animated-icons";
+import { ClockIcon, FileTextIcon } from "@/components/animated-icons";
 import { ManageEmptyState } from "@/components/ui/manage-page";
+import { cn } from "@/lib/utils";
 import type { EditorState, TopicPage } from "./data/types";
 import type { TopicFolder } from "./markdown/format";
 import styles from "./memory-page.module.css";
@@ -53,19 +58,9 @@ export function TopicTreeFolder({ folder, depth, expanded, onToggle, selected, o
   const isRoot = !folder.path;
   const isExpanded = isRoot || expanded.has(folder.path) || Boolean(forceOpen);
   const inner = isRoot ? depth : depth + 1;
-  return (
-    <>
-      {!isRoot && (
-        <RailItem
-          icon={<FolderGlyph open={isExpanded} />}
-          label={folder.name}
-          depth={depth}
-          trailing={<RailCount>{folder.count}</RailCount>}
-          aria-expanded={isExpanded}
-          onClick={() => onToggle(folder.path)}
-        />
-      )}
-      {isExpanded && folder.folders.map((child) => (
+  const children = (
+    <div className="flex flex-col gap-px">
+      {folder.folders.map((child) => (
         <TopicTreeFolder
           key={child.path}
           folder={child}
@@ -77,7 +72,7 @@ export function TopicTreeFolder({ folder, depth, expanded, onToggle, selected, o
           forceOpen={forceOpen}
         />
       ))}
-      {isExpanded && folder.pages.map((page) => (
+      {folder.pages.map((page) => (
         <RailItem
           key={page.path}
           depth={inner}
@@ -90,13 +85,38 @@ export function TopicTreeFolder({ folder, depth, expanded, onToggle, selected, o
           onClick={() => onSelect(page)}
         />
       ))}
+    </div>
+  );
+  if (isRoot) return children;
+  return (
+    <>
+      <RailItem
+        icon={<FolderGlyph open={isExpanded} />}
+        label={folder.name}
+        depth={depth}
+        trailing={(
+          <>
+            <RailCount>{folder.count}</RailCount>
+            <ChevronRight
+              size={12}
+              aria-hidden="true"
+              className={cn("text-text-muted op-disclosure-chev", isExpanded && "rotate-90")}
+            />
+          </>
+        )}
+        aria-expanded={isExpanded}
+        onClick={() => onToggle(folder.path)}
+      />
+      <MotionDrawer open={isExpanded}>{children}</MotionDrawer>
     </>
   );
 }
 
-export function EditorPanel({ title, badge, meta, state, onChange, onViewMode, onDelete, onPreviewClick, tools, notices, detail, loading, onKeyDown, readOnly, origins }: {
+export function EditorPanel({ title, badge, meta, leading, scrollToBlockId, state, onChange, onViewMode, onDelete, onPreviewClick, tools, notices, detail, loading, onKeyDown, readOnly, origins }: {
   title: string;
   badge?: React.ReactNode;
+  leading?: React.ReactNode;
+  scrollToBlockId?: string | null;
   /** Where the file and its paragraphs came from; marks the preview. */
   origins?: TopicOrigins | null;
   meta: string[];
@@ -113,22 +133,37 @@ export function EditorPanel({ title, badge, meta, state, onChange, onViewMode, o
   onPreviewClick?: (e: React.MouseEvent) => void;
 }) {
   const { text } = useTranslation();
-  const delIconRef = useRef<AnimatedNavIconHandle>(null);
+  const previewContainerRef = useRef<HTMLDivElement>(null);
   const { frontmatter, body } = parseFrontmatter(state.content);
-  const lines = state.content.split("\n").length;
+  const lines = countTextLines(state.content);
   const words = state.content.trim() ? state.content.trim().split(/\s+/).length : 0;
   const previewHtml = state.viewMode === "preview"
     ? markOrigins(renderMarkdown(body), origins, text("Added by you", "你添加的"))
     : "";
 
+  useEffect(() => {
+    if (!scrollToBlockId || loading || state.viewMode !== "preview") return;
+    const container = previewContainerRef.current;
+    if (!container) return;
+    const target = Array.from(container.querySelectorAll<HTMLElement>("[id]")).find(
+      (el) => el.id === scrollToBlockId,
+    );
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [scrollToBlockId, loading, state.viewMode, previewHtml]);
+
   return (
     <div className={styles.editor}>
       <div className={styles.editorHeader}>
         <div className={styles.editorHeaderLeft}>
-          <DocIcon className={styles.fileIcon} />
-          <div className="min-w-0 flex flex-col gap-[5px]">
+          {leading}
+          <DocIcon className={styles.fileIcon} size={14} />
+          <div className="min-w-0 flex flex-1 flex-col gap-[5px]">
             <div className="min-w-0 flex items-center gap-[8px]">
-              <span className={styles.editorTitle}>{title}</span>
+              <HoverTip label={title}>
+                <span className={styles.editorTitle}>{title}</span>
+              </HoverTip>
               {badge}
               {origins?.origin === "outside" && (
                 <Badge variant="secondary" data-origin="outside">
@@ -142,26 +177,30 @@ export function EditorPanel({ title, badge, meta, state, onChange, onViewMode, o
           </div>
         </div>
         <div className={styles.editorActions}>
-          <ToggleGroup type="single" variant="segmented" className="max-[720px]:flex-[1_1_150px]"
+          <ToggleGroup type="single" variant="segmented" size="sm"
             value={state.viewMode === "history" ? "" : state.viewMode}
             onValueChange={(value: string) => { if (value) onViewMode(value as EditorState["viewMode"]); }}>
-            <ToggleGroupItem value="edit" className="max-[720px]:flex-1">{text("Edit", "编辑")}</ToggleGroupItem>
-            <ToggleGroupItem value="preview" className="max-[720px]:flex-1">{text("Preview", "预览")}</ToggleGroupItem>
+            <ToggleGroupItem value="edit">{text("Edit", "编辑")}</ToggleGroupItem>
+            <ToggleGroupItem value="preview">{text("Preview", "预览")}</ToggleGroupItem>
           </ToggleGroup>
           {tools}
           {onDelete && (
-            <Button variant="ghost" size="icon-xs" className="text-destructive" onClick={onDelete}
-              aria-label={text("Delete topic", "删除主题")}
-              onMouseEnter={() => delIconRef.current?.startAnimation?.()}
-              onMouseLeave={() => delIconRef.current?.stopAnimation?.()}
-            >
-              <XIcon ref={delIconRef} size={14} />
-            </Button>
+            <HoverTip label={text("Delete topic", "删除主题")}>
+              <Button type="button" variant="ghost" size="icon-sm" className="text-destructive" onClick={onDelete}
+                aria-label={text("Delete topic", "删除主题")}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </Button>
+            </HoverTip>
           )}
         </div>
       </div>
       {notices}
-      {loading ? null : detail || (state.viewMode === "edit" ? (
+      {loading ? (
+        <div className="flex min-h-0 flex-1 flex-col p-6">
+          <DelayedLoading loading rows={5} />
+        </div>
+      ) : detail || (state.viewMode === "edit" ? (
         <textarea
           className={styles.textarea}
           aria-label={text("Memory source", "记忆源文本")}
@@ -173,7 +212,7 @@ export function EditorPanel({ title, badge, meta, state, onChange, onViewMode, o
           placeholder={text("Empty...", "空内容...")}
         />
       ) : (
-        <div className="flex-1 overflow-y-auto min-h-0" onClick={onPreviewClick}>
+        <div ref={previewContainerRef} className="flex-1 overflow-y-auto min-h-0" onClick={onPreviewClick}>
           {Object.keys(frontmatter).length > 0 && (
             <div className={styles.frontmatter}>
               {Object.entries(frontmatter).map(([k, v]) => (
@@ -191,11 +230,13 @@ export function EditorPanel({ title, badge, meta, state, onChange, onViewMode, o
           )}
         </div>
       ))}
-      <div className={styles.editorFooter}>
-        <span>{localeTextCount(lines, text("line", "行"), text("lines", "行"))}</span>
-        <span>{localeTextCount(words, text("word", "词"), text("words", "词"))}</span>
-        <span>{localeTextCount(state.content.length, text("char", "字符"), text("chars", "字符"))}</span>
-      </div>
+      {!loading && (
+        <div className={styles.editorFooter}>
+          <span>{localeTextCount(lines, text("line", "行"), text("lines", "行"))}</span>
+          <span>{localeTextCount(words, text("word", "词"), text("words", "词"))}</span>
+          <span>{localeTextCount(state.content.length, text("char", "字符"), text("chars", "字符"))}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -204,9 +245,6 @@ function localeTextCount(count: number, singular: string, plural: string): strin
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-// Both empty treatments use the app-wide ManageEmptyState anatomy: compact
-// in a rail (EmptyState); inside the right pane's framed card, matching the
-// Topics emptyPanel, for Placeholder.
 function emptyIcon(icon: "doc" | "clock") {
   return icon === "doc" ? <FileTextIcon size={20} /> : <ClockIcon size={20} />;
 }
@@ -216,9 +254,5 @@ export function EmptyState({ icon, text, sub }: { icon: "doc" | "clock"; text: s
 }
 
 export function Placeholder({ icon, text }: { icon: "doc" | "clock"; text: string }) {
-  return (
-    <div className={styles.placeholder}>
-      <ManageEmptyState icon={emptyIcon(icon)} title={text} />
-    </div>
-  );
+  return <ManageEmptyState icon={emptyIcon(icon)} title={text} />;
 }

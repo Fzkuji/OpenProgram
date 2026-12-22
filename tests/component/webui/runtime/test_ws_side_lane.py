@@ -317,3 +317,98 @@ def test_read_only_probes_and_per_session_lanes_do_not_block_other_sessions(monk
 
     asyncio.run(exercise())
     assert events == ["slow started", "fast answered", "slow answered"]
+
+
+def test_searches_and_glances_do_not_hold_a_chat_a_stop_or_a_ping(monkeypatch):
+    slow = ("search_messages", "search_session", "get_session_glance", "list_security_audit_events",
+            "get_security_posture", "computer_use_apps", "list_ssh_hosts",
+            "load_sub_agent_transcript", "get_full_tool_output")
+    handled: list[str] = []
+
+    async def exercise():
+        gate = asyncio.Event()
+        done = asyncio.Event()
+
+        async def read(ws, cmd):
+            await gate.wait()
+            handled.append(cmd["action"])
+            if len(handled) == len(slow) + 2:
+                done.set()
+
+        async def ordered(ws, cmd):
+            handled.append(cmd["action"])
+            if cmd["action"] == "execution.cancel":
+                gate.set()
+
+        for action in slow:
+            monkeypatch.setitem(server.WS_ACTIONS, action, read)
+        monkeypatch.setitem(server.WS_ACTIONS, "chat", ordered)
+        monkeypatch.setitem(server.WS_ACTIONS, "execution.cancel", ordered)
+        ws = _WS([*(_read(action, session_id="s") for action in slow),
+                  {"action": "chat", "session_id": "s"}], done)
+        ws.frames += ["ping", json.dumps({"action": "execution.cancel", "session_id": "s"})]
+        await asyncio.wait_for(websocket_dispatch._websocket_handler(ws), 10)
+        return ws.sent
+
+    sent = asyncio.run(exercise())
+    assert handled[:2] == ["chat", "execution.cancel"]
+    assert sorted(handled[2:]) == sorted(slow)
+    assert {"type": "pong"} in sent
+
+
+def test_a_newer_query_of_one_search_field_replaces_the_one_still_waiting(monkeypatch):
+    """One search runs at a time. A waiting query is skipped only for a newer
+    one of its own field, and its reply says so instead of "no results"."""
+    from openprogram.interfaces.server.websocket_actions.session import listing
+
+    searched: list[str] = []
+
+    async def exercise():
+        done = asyncio.Event()
+        first_started = asyncio.Event()
+        all_read = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        class _DB:
+            def get_session(self, session_id):
+                return None
+
+            def search_messages(self, query, **kwargs):
+                loop.call_soon_threadsafe(first_started.set)
+                # The first query is still running when the others arrive.
+                asyncio.run_coroutine_threadsafe(all_read.wait(), loop).result(5)
+                searched.append(query)
+                return []
+
+        monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", _DB)
+        monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: "")
+        ws = _WS([
+            _read("search_messages", query="a", search_scope="palette"),
+            _read("search_messages", query="ab", search_scope="palette"),
+            _read("search_messages", query="history", search_scope="page"),
+            _read("search_messages", query="next page"),
+            _read("search_messages", query="abc", search_scope="palette"),
+        ], done)
+        receive, send = ws.receive_text, ws.send_text
+
+        async def receive_text():
+            if len(ws.frames) == 4:
+                await first_started.wait()
+            if not ws.frames:
+                all_read.set()
+            return await receive()
+
+        async def send_text(text):
+            await send(text)
+            frame = json.loads(text)
+            if frame["type"] == "search_results" and frame["data"]["query"] == "abc":
+                done.set()
+
+        ws.receive_text, ws.send_text = receive_text, send_text
+        await asyncio.wait_for(websocket_dispatch._websocket_handler(ws), 10)
+        return [frame["data"] for frame in ws.sent if frame["type"] == "search_results"]
+
+    replies = asyncio.run(exercise())
+    assert searched == ["a", "history", "next page", "abc"]
+    assert [(reply["query"], reply.get("superseded", False)) for reply in replies] == [
+        ("a", False), ("ab", True), ("history", False), ("next page", False), ("abc", False)]

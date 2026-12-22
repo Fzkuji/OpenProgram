@@ -75,6 +75,8 @@ export function shownRows(view: ConversationView, group: ConversationGroup, cap:
 
 export interface ProjectBodyProps {
   project: SidebarProject;
+  /** Distinct group key when this project also has a pinned-only card in Pinned. */
+  groupKey?: string;
   rows: readonly ConvSummary[];
   /** Rows of the list above this project's. */
   start: number;
@@ -96,17 +98,21 @@ export interface ProjectBodyProps {
   parent?: string;
   /** The state that speaks for the project's chats. */
   state?: ActivityState;
+  /** Running and needs-you counts among the project's chats. */
+  running?: number;
+  attention?: number;
   /** The chats as squares instead of rows. */
   squares?: boolean;
   actions: ProjectActions;
 }
 
 const ProjectGroupBody = memo(function ProjectGroupBody({
-  project, parent, rows, start, expanded, hidden, unloaded, pending = 0, canFold, footer, headerOffset, underMachine, state, squares, actions,
+  project, groupKey, parent, rows, start, expanded, hidden, unloaded, pending = 0, canFold, footer, headerOffset, underMachine, state, running, attention, squares, actions,
 }: ProjectBodyProps) {
   const { text } = useTranslation();
   const { id } = project;
-  const header = actions.headerProps(id);
+  const key = groupKey ?? id;
+  const header = actions.headerProps(key);
   const remaining = hidden + unloaded - pending;
   return (
     <>
@@ -121,17 +127,19 @@ const ProjectGroupBody = memo(function ProjectGroupBody({
           logoUrl={project.logo_url}
           dragProps={headerOffset
             ? { ...header, style: { ...header.style, transform: `translateY(${headerOffset}px)` } } : header}
-          onMove={(direction) => actions.move(id, direction)}
+          onMove={(direction) => actions.move(key, direction)}
           reorderHint={text("Drag to reorder; Alt+Up/Down to move", "拖动排序；Alt+上下方向键移动")}
           name={project.name}
           parent={parent}
           path={project.path}
           machineId={underMachine || project.is_default ? undefined : project.machine_id}
           collapsed={!expanded}
-          onToggle={() => actions.toggle(id)}
+          onToggle={() => actions.toggle(key)}
           onNewSession={() => actions.newSession(id)}
           newSessionTitle={text("New session in this project", "在此项目新建会话")}
           count={rows.length + hidden + unloaded}
+          running={running}
+          attention={attention}
           state={state}
         />}
       </ProjectMenu>
@@ -139,22 +147,22 @@ const ProjectGroupBody = memo(function ProjectGroupBody({
           .convMarker in the module CSS). What it opens or folds moves with
           the rest of the list (moves.tsx). */}
       {expanded && rows.length > 0 ? (
-        <div data-flip={`in:${id}`} data-flip-wipe="">
-          {squares ? <ProjectSquares rows={rows} pending={pending} /> : <RowRun rows={rows} start={start} className={styles.projectKids} />}
+        <div data-flip={`in:${key}`} data-flip-wipe="">
+          {squares ? <ProjectSquares rows={rows} pending={pending} /> : <RowRun rows={rows} start={start} className={`${styles.projectKids} relative overflow-visible`} />}
         </div>
       ) : null}
       {/* Beside the chats, not among them: they are uncovered down to it. */}
       {expanded && rows.length > 0 && footer ? (
         <div
-          data-project-more={id}
-          data-flip={`more:${id}`}
+          data-project-more={key}
+          data-flip={`more:${key}`}
           data-flip-wipe=""
-          className={`${styles.more} flex items-center justify-between py-[4px] text-fs-xs text-text-muted`}
+          className={`${styles.more} flex items-center justify-between py-[4px] pl-[35px] pr-[8px] text-fs-xs text-text-muted`}
         >
           {remaining > 0 ? (
             <button
               type="button"
-              onClick={() => actions.showMore(id, hidden === 0 && unloaded > 0)}
+              onClick={() => actions.showMore(key, hidden === 0 && unloaded > 0)}
               className="text-left hover:text-text-primary transition-colors cursor-pointer"
             >
               {text(`Show ${remaining} more…`, `显示其余 ${remaining} 个…`)}
@@ -163,7 +171,7 @@ const ProjectGroupBody = memo(function ProjectGroupBody({
           {canFold ? (
             <button
               type="button"
-              onClick={() => actions.showLess(id)}
+              onClick={() => actions.showLess(key)}
               className="hover:text-text-primary transition-colors cursor-pointer"
             >
               {text("Show less", "收起")}
@@ -195,11 +203,14 @@ export interface ProjectGroupProps extends ProjectBodyProps {
  * One project of the list: its header and chats. The box renders when its
  * place does; what is in it, only when that changed.
  */
+const itemKey = (item: Pick<ProjectBodyProps, "project" | "groupKey">): string => item.groupKey ?? item.project.id;
+
 const ProjectGroup = memo(function ProjectGroup({ offset, offsetX, dropSide, dragging, dropGrow, wide, skip, ...body }: ProjectGroupProps) {
+  const key = itemKey(body);
   return (
-    <div data-project-id={body.project.id} data-flip={`project:${body.project.id}`}
+    <div data-project-id={key} data-flip={`project:${key}`}
       // In a wide sidebar's columns each project is a card.
-      className={`${styles.projectGroup} flex flex-col gap-px`
+      className={`${styles.projectGroup} relative flex flex-col gap-px`
         // Every card of a wide list is in the page; one out of view costs no layout or paint.
         // Painting is clipped to the card then, so not while a drag draws past it.
         + (skip ? " wide:[content-visibility:auto]" : "")}
@@ -212,23 +223,21 @@ const ProjectGroup = memo(function ProjectGroup({ offset, offsetX, dropSide, dra
       data-drop-side={dropSide}
       data-drop-target={dropGrow ? true : undefined}
     >
-      {wide ? <i aria-hidden="true" data-flip={`card:${body.project.id}`} data-flip-size="scale" className={styles.card} /> : null}
+      {wide ? <i aria-hidden="true" data-flip={`card:${key}`} data-flip-size="scale" className={styles.card} /> : null}
       <ProjectGroupBody {...body} />
     </div>
   );
 });
 
-/** How high a card is: its header, rows, footer and the card's own inset. It
- *  stands for a card out of view, so it has to be right: the cards under it
- *  would move as it comes into view. */
+/** How high a card is: its header (30px + 2*8px card pad = 46px), rows, footer and inset. */
 const cardHeight = ({ rows, expanded, footer }: ProjectBodyProps): number =>
-  38 + (expanded && rows.length ? rows.length * 31 + (footer ? 25 : 0) : 0);
+  46 + (expanded && rows.length ? rows.length * 31 + (footer ? 25 : 0) : 0);
 /** About as many squares as stand side by side in a card, and the height of a line of them. */
 const SQUARES_IN_LINE = 15;
 const SQUARES_LINE_PX = 14;
 /** What a card's column reckons with. */
 const columnHeight = (item: ProjectGroupProps): number => 8 + (item.squares && item.expanded
-  ? 38 + Math.ceil((item.rows.length + (item.pending ?? 0)) / SQUARES_IN_LINE) * SQUARES_LINE_PX + 10 + (item.footer ? 25 : 0)
+  ? 46 + Math.ceil((item.rows.length + (item.pending ?? 0)) / SQUARES_IN_LINE) * SQUARES_LINE_PX + 10 + (item.footer ? 25 : 0)
   : cardHeight(item));
 
 const heightOf = ({ rows, expanded, footer }: ProjectGroupProps, metrics: Metrics): number =>
@@ -236,7 +245,7 @@ const heightOf = ({ rows, expanded, footer }: ProjectGroupProps, metrics: Metric
 
 /** Where the projects of a run are: their order and what of each is open. */
 const shapeOf = (items: readonly ProjectGroupProps[]): string =>
-  items.map(({ project, rows, expanded, footer }) => `${project.id}:${expanded ? rows.length : -1}:${footer ? 1 : 0}`).join(" ");
+  items.map((item) => `${itemKey(item)}:${item.expanded ? item.rows.length : -1}:${item.footer ? 1 : 0}`).join(" ");
 
 /** The card of the chats that are in no project here, among the projects' of its columns. */
 const LOOSE_CHATS = "chats";
@@ -259,7 +268,7 @@ export function ProjectRun({ items, name, filter, chats }: {
       let end = run.getBoundingClientRect().top;
       for (const item of items) {
         tops.push(end);
-        end += (drawn.get(item.project.id)?.getBoundingClientRect().height ?? heightOf(item, metrics)) + GAP;
+        end += (drawn.get(itemKey(item))?.getBoundingClientRect().height ?? heightOf(item, metrics)) + GAP;
       }
       tops.push(end);
       return (top, bottom) => {
@@ -271,26 +280,44 @@ export function ProjectRun({ items, name, filter, chats }: {
       };
     },
     shapeOf(items));
-  const draw = (item: ProjectGroupProps) => <ProjectGroup key={item.project.id} {...item} />;
+  const draw = (item: ProjectGroupProps) => <ProjectGroup key={itemKey(item)} {...item} />;
   const kept = () => {
     const ids = new Set([shown.focused, ...keep.map((id) => view.groupOf(id))]);
-    return items.flatMap((item, index) => (item.dragging || ids.has(item.project.id) ? [index] : []));
+    return items.flatMap((item, index) => (item.dragging || ids.has(itemKey(item)) ? [index] : []));
   };
   const loose = chats ? (
-    <div key="chats" className={`${styles.projectGroup} ${styles.looseChats}`} data-flip="project:chats" data-loose-chats={items.length}>
+    <div key="chats" className={`${styles.projectGroup} ${styles.looseChats} relative`} data-flip="project:chats" data-loose-chats={items.length}>
       {columns ? <i aria-hidden="true" data-flip="card:pinned" data-flip-size="scale" className={styles.card} /> : null}
       <RowRun rows={chats.rows} start={chats.start} />
     </div>
   ) : null;
+  if (columns && !windowed && items.length > 0 && items[0].squares) {
+    // Compact squares cards have similar heights: lay them out in a strict
+    // row-aligned CSS Grid so top edges stay level and columns never leave
+    // single-column voids when switching from list view.
+    const orderedIds = [...(chats ? [LOOSE_CHATS] : []), ...items.map(itemKey)];
+    projectColumns().recordGrid(layoutName(name, columns, filter ? `${filter}&d=sq` : "d=sq"), columns, orderedIds);
+    return (
+      <div
+        ref={element}
+        className="grid items-stretch gap-[8px]"
+        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        data-project-columns="grid"
+      >
+        {loose}
+        {items.map(draw)}
+      </div>
+    );
+  }
   if (columns && !windowed) {
-    // Dragged wide, the sidebar lays a section's projects out in columns, each
-    // still a header over its chats and each in a column of its own choosing.
-    const byId = new Map(items.map((item) => [item.project.id, item]));
+    // Dragged wide in list mode, lay a section's projects out in balanced
+    // masonry columns so tall and short projects pack cleanly without row voids.
+    const byId = new Map(items.map((item) => [itemKey(item), item]));
     const stacks = projectColumns().arrange(layoutName(name, columns, filter), columns,
       [...(chats ? [{ id: LOOSE_CHATS, height: 16 + chats.rows.length * 31, column: 0 }] : []),
-        ...items.map((item) => ({ id: item.project.id, height: columnHeight(item) }))]);
+        ...items.map((item) => ({ id: itemKey(item), height: columnHeight(item) }))]);
     return (
-      <div ref={element} className="flex items-start gap-[8px]" data-project-columns="">
+      <div ref={element} className="flex items-start gap-[8px]" data-project-columns="stack">
         {stacks.map((ids, column) => (
           <div key={column} className="flex min-w-0 flex-1 basis-0 flex-col">{ids.map((id) => id === LOOSE_CHATS ? loose : draw(byId.get(id)!))}</div>
         ))}
@@ -305,7 +332,7 @@ export function ProjectRun({ items, name, filter, chats }: {
       {windowed ? drawRun(items.length, shown, kept(), (index) => draw(items[index]), (from, to) => {
         const { header, row } = shown.metrics;
         const projects = items.slice(from, to).map((item): UndrawnProject => ({
-          id: item.project.id, height: heightOf(item, shown.metrics), header, row, rows: item.expanded ? item.rows : [],
+          id: itemKey(item), height: heightOf(item, shown.metrics), header, row, rows: item.expanded ? item.rows : [],
         }));
         return (
           <div

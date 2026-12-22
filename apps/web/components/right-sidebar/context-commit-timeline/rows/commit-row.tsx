@@ -2,6 +2,7 @@
  *  strip in bg-hover tint, with a roll-down popout below (grid-rows
  *  0fr↔1fr transition smoothly pushes following rows). */
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { useTranslation } from "@/lib/i18n";
 import styles from "../styles.module.css";
 import { CommitMetaContent } from "../commit-meta";
 import { ItemList } from "./item-list";
@@ -15,6 +16,7 @@ export function CommitRow(props: {
   detail?: CommitDetail;
   onToggle: () => void;
 }) {
+  const { text } = useTranslation();
   const { meta, switcher, open, detail, onToggle } = props;
   const counts = meta.state_counts || {};
   return (
@@ -44,7 +46,7 @@ export function CommitRow(props: {
             <ItemList items={detail.items} />
           )}
           {detail && detail.items && detail.items.length === 0 && !detail.error && (
-            <div className={styles.empty}>(empty)</div>
+            <div className={styles.empty}>{text("(empty)", "（空）")}</div>
           )}
         </div>
       </MotionDrawer>

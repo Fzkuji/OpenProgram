@@ -125,7 +125,7 @@ def record_operated_window(
     frame = frame if isinstance(frame, bytes) and len(frame) <= _MAX_FRAME_BYTES else None
     with _lock:
         previous = _latest.get(session_id) or {}
-        same_window = previous.get("window_id") == window["window_id"]
+        same_window = all(previous.get(key) == window[key] for key in ("window_id", "pid", "app_name"))
         title = window.get("window_title") or (previous.get("window_title") if same_window else None)
         entry = {
             **window,

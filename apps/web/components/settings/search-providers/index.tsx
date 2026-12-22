@@ -6,9 +6,11 @@
  * split into one file per subcomponent for maintainability.
  */
 import { useCallback, useMemo, useState } from "react";
+import { LayoutGroup } from "framer-motion";
 
 import { SettingsPage } from "../settings-ui";
 import styles from "../providers/provider-pane.module.css";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { SearchInput } from "@/components/ui/search-input";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { invalidate, refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
@@ -93,69 +95,78 @@ export function SearchProvidersSection() {
         "选择由哪个后端处理 web_search 调用。多数需要 API key；DuckDuckGo 不需要，其他后端都没有结果时用它。",
       )}
       bodyClassName="gap-0 overflow-hidden p-0"
+      wide
     >
       {error && <p role="alert">{error}</p>}
-        {data ? <div className={styles.providersLayout}>
-          <div className={styles.providersSidebar}>
-            <div className="p-[0_0_8px]">
-              <div className="flex items-center w-full min-w-0">
-                <div className="w-full min-w-0">
-                  <SearchInput
-                    placeholder={text("Search backends...", "搜索后端...")}
-                    value={search}
-                    onChange={setSearch}
-                  />
+      {data ? (
+        <div className={`${styles.providersLayoutWrap} h-full min-h-0`}>
+          <div className={styles.providersLayout}>
+            <div className={styles.providersSidebar}>
+              <div className="p-[0_0_8px]">
+                <div className="flex items-center w-full min-w-0">
+                  <div className="w-full min-w-0">
+                    <SearchInput
+                      placeholder={text("Search backends...", "搜索后端...")}
+                      value={search}
+                      onChange={setSearch}
+                    />
+                  </div>
                 </div>
               </div>
+              <LayoutGroup id="search-providers">
+                <div className={`${styles.providerListItems} flex flex-col gap-[1px]`}>
+                  {active.length > 0 && (
+                    <>
+                      <div className={styles.providersGroupLabel}>{text("Available", "可用")}</div>
+                      {active.map((p) => (
+                        <SearchProviderItem
+                          key={p.id}
+                          p={p}
+                          active={selectedId === p.id}
+                          onSelect={() => setSelectedId(p.id)}
+                        />
+                      ))}
+                    </>
+                  )}
+                  {inactive.length > 0 && (
+                    <>
+                      <div className={styles.providersGroupLabel}>{text("Not configured", "未配置")}</div>
+                      {inactive.map((p) => (
+                        <SearchProviderItem
+                          key={p.id}
+                          p={p}
+                          active={selectedId === p.id}
+                          onSelect={() => setSelectedId(p.id)}
+                        />
+                      ))}
+                    </>
+                  )}
+                </div>
+              </LayoutGroup>
             </div>
-            <div className={`${styles.providerListItems} flex flex-col gap-[1px]`}>
-              {active.length > 0 && (
-                <>
-                  <div className={styles.providersGroupLabel}>{text("Available", "可用")}</div>
-                  {active.map((p) => (
-                    <SearchProviderItem
-                      key={p.id}
-                      p={p}
-                      active={selectedId === p.id}
-                      onSelect={() => setSelectedId(p.id)}
-                    />
-                  ))}
-                </>
-              )}
-              {inactive.length > 0 && (
-                <>
-                  <div className={styles.providersGroupLabel}>{text("Not configured", "未配置")}</div>
-                  {inactive.map((p) => (
-                    <SearchProviderItem
-                      key={p.id}
-                      p={p}
-                      active={selectedId === p.id}
-                      onSelect={() => setSelectedId(p.id)}
-                    />
-                  ))}
-                </>
-              )}
-            </div>
-          </div>
 
-          <div className={styles.detail}>
-            {selected ? (
-              <SearchProviderDetail
-                provider={selected}
-                defaultId={defaultId}
-                saving={saving}
-                onSetDefault={setDefault}
-                onChanged={load}
-              />
-            ) : (
-              <div className={`${styles.detailSurface} flex flex-col gap-[16px] min-w-0 p-[16px_20px_20px]`}>
-                <div className={styles.detailEmpty}>
-                  {text("Select a search backend on the left", "选择左侧搜索后端")}
+            <div className={styles.detail}>
+              {selected ? (
+                <SearchProviderDetail
+                  provider={selected}
+                  defaultId={defaultId}
+                  saving={saving}
+                  onSetDefault={setDefault}
+                  onChanged={load}
+                />
+              ) : (
+                <div className={`${styles.detailSurface} flex flex-col gap-[16px] min-w-0 p-[16px_20px_20px]`}>
+                  <div className={styles.detailEmpty}>
+                    {text("Select a search backend on the left", "选择左侧搜索后端")}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
-        </div> : null}
+        </div>
+      ) : (
+        <DelayedLoading delayMs={180} rows={4} className="p-6" />
+      )}
     </SettingsPage>
   );
 }

@@ -155,11 +155,18 @@ class FinalizationOperations:
 
 
     def _recover_owner_loss(self, attempt: AttemptRecord) -> None:
+        """Report that the turn's runner is gone without an outcome.
+
+        That is the process ending under it, so the next Worker may continue
+        the turn; a runner that fails while the Worker goes on reports its
+        failure through ``_finish_attempt``.
+        """
         try:
             self._control_service().recover_owner_loss(
                 attempt.execution_id,
                 attempt_id=attempt.attempt_id,
                 generation=attempt.generation,
+                continuable=True,
             )
         except Exception:
             return

@@ -15,10 +15,17 @@
 <tr><th scope="row">4</th><td><code translate="no">loop_runner.run_loop_blocking</code></td><td>Agent loop, with reactive compaction retry on overflow</td></tr>
 <tr><th scope="row">5</th><td><code translate="no">persistence.persist_assistant_message</code></td><td>Assistant message</td></tr>
 <tr><th scope="row">6</th><td><code translate="no">finalize.finalize_turn</code></td><td>Head and token bookkeeping, commit, eviction</td></tr>
-<tr><th scope="row">7</th><td><code translate="no">_process_turn_once</code></td><td>Final result event and <code translate="no">TurnResult</code></td></tr>
+<tr><th scope="row">7</th><td><code translate="no">completion.complete_turn</code></td><td>Final result event and <code translate="no">TurnResult</code></td></tr>
 <tr><th scope="row">error</th><td><code translate="no">error_path.handle_turn_error</code></td><td>Folds the error into the placeholder or writes an error node; classifies; returns an error <code translate="no">TurnResult</code></td></tr>
 </tbody>
 </table>
+
+<p>After Stop, the composer is editable while queued input waits for the server to release the turn. If the clear event is missing, a waiting queue asks for the run state after a short delay. This check never resends a message. Reconnection and the existing deadline still cover a missing response.</p>
+<h2 id="completion">Completion and background work</h2>
+<p>Initial and resumed turns share one completion path. The assistant row, branch head and file snapshots must be settled before a result can release the conversation. A suspended turn keeps its original owner. A stop hook that continues a turn flushes the result once and keeps the reservation for its successor.</p>
+<p>A stream that returns a partial reply after a stop still offers it to memory. An interruption raised as an exception saves partial output without scheduling a write. Failure records its error before draining the inbox.</p>
+<p>The writer takes the originating context after finalization succeeds. The queue holds up to 128 pending offers. At most four sessions can run concurrently. Each session runs in order and yields to waiting sessions between offers.</p>
+<p>The idle scan can recover outstanding rows after overload or shutdown. Title and topic model calls run separately from the writer. Project snapshots stay synchronous so later edits cannot be attributed to an earlier turn.</p>
 
 <details>
 <summary>Modules</summary>

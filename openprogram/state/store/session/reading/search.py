@@ -61,10 +61,10 @@ def _scan_session_dirs(
 
     hits: list[dict[str, Any]] = []
     for sid in sessions:
-        sess = store.get_session(sid) or {}
-        if agent_id is not None and sess.get("agent_id") != agent_id:
-            continue
         with store.passing_through(sid):
+            sess = store.get_session(sid) or {}
+            if agent_id is not None and sess.get("agent_id") != agent_id:
+                continue
             matched = _shown_matches(store, sid, matcher)
         for node in matched:
             node["session_title"] = sess.get("title") or ""

@@ -1,14 +1,21 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Markdown } from "@/lib/format-utils/markdown";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CAPSULE_GROOVE, CAPSULE_OPTION, CAPSULE_SCROLLER, CHOSEN_OPTION } from "@/components/ui/capsule";
+import { ManagePage, ManagePageHeader } from "@/components/ui/manage-page";
+import { SlidingThumb } from "@/components/ui/sliding-thumb";
+import { Textarea } from "@/components/ui/textarea";
+import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { SkillDetail } from "@/lib/abilities/skills-store";
 import { useTranslation, type Locale } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
+import mdStyles from "@/components/files/preview/markdown-preview.module.css";
 import styles from "./skills-page.module.css";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { confirmAction } from "@/components/ui/confirm-dialog";
@@ -162,16 +169,17 @@ export function SkillDetailPage({ name }: { name: string }) {
     return () => { cancelled = true; };
   }, [openFile, detail]);
 
+  const backLink = (
+    <Button asChild variant="ghost" size="default">
+      <Link href="/skills">← {t("nav.skills")}</Link>
+    </Button>
+  );
+
   if (!detail) {
     return (
-      <div className="main min-w-0 overflow-hidden">
-        <div className={`${styles.view} h-full flex flex-col overflow-visible`}>
-          <div className={styles.topbar}>
-            <Button asChild variant="ghost"><Link href="/skills">← {t("nav.skills")}</Link></Button>
-            <span className={styles.title}>{name}</span>
-          </div>
-        </div>
-      </div>
+      <ManagePage>
+        <ManagePageHeader title={name} railToggle={backLink} />
+      </ManagePage>
     );
   }
 
@@ -239,23 +247,28 @@ export function SkillDetailPage({ name }: { name: string }) {
     }
   };
 
+  const tabOrder: Tab[] = ["skill", "files", "versions"];
+  const moveTab = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % tabOrder.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + tabOrder.length) % tabOrder.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabOrder.length - 1;
+    else return;
+    event.preventDefault();
+    setTab(tabOrder[next]);
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("button[role=tab]")[next]?.focus();
+  };
+
   return (
-    <div className="main min-w-0 overflow-hidden">
-      <div className={`${styles.view} h-full flex flex-col overflow-visible`}>
-        <div className={styles.topbar}>
-          <Button asChild variant="ghost"><Link href="/skills">← {t("nav.skills")}</Link></Button>
-          <span className={styles.title}>{detail.name}</span>
-          {detail.version && (
-            <span className="rounded-xs border border-border bg-bg-tertiary px-2 py-[1px] text-fs-2xs uppercase tracking-wide text-text-secondary">
-              v{detail.version}
-            </span>
-          )}
-          <span className="rounded-xs border border-border bg-bg-tertiary px-2 py-[1px] text-fs-2xs uppercase tracking-wide text-text-secondary">
-            {detail.source}
-          </span>
-          <div className="flex items-center gap-[10px] ml-[auto] pb-[2px]">
+    <ManagePage>
+      <ManagePageHeader
+        title={detail.name}
+        railToggle={backLink}
+        toolbar={
+          <>
             {!editing && (
-              <Button size="xs" onClick={() => {
+              <Button size="default" onClick={() => {
                 // Preload the composer with the slash command — the
                 // backend expands `/skill X ...` into the SKILL.md
                 // preamble at send time. Land on the current chat
@@ -265,187 +278,209 @@ export function SkillDetailPage({ name }: { name: string }) {
               }}>{text("Use in chat", "在对话中使用")} →</Button>
             )}
             {canEdit && !editing && (
-              <Button size="xs" onClick={startEdit}>{text("Edit", "编辑")}</Button>
+              <Button variant="elevated" size="default" onClick={startEdit}>{text("Edit", "编辑")}</Button>
             )}
             {editing && (
               <>
-                <Button variant="elevated" size="xs" onClick={() => setEditing(false)} disabled={saving}>{t("sidebar.cancel")}</Button>
-                <Button size="xs" onClick={saveEdit} disabled={saving}>{saving ? text("Saving...", "保存中...") : text("Save", "保存")}</Button>
+                <Button variant="elevated" size="default" onClick={() => setEditing(false)} disabled={saving}>{t("sidebar.cancel")}</Button>
+                <Button size="default" onClick={saveEdit} disabled={saving}>{saving ? text("Saving...", "保存中...") : text("Save", "保存")}</Button>
               </>
             )}
             {canDelete && !editing && (
-              <Button variant="destructive" size="xs" onClick={doDelete}>{t("sidebar.delete")}</Button>
+              <Button variant="destructive" size="default" onClick={doDelete}>{t("sidebar.delete")}</Button>
             )}
+          </>
+        }
+      />
+
+      <div className={styles.bodyDetail}>
+        {/* main column */}
+        <div className="min-w-0 overflow-y-auto px-6 pt-4 pb-6 max-[760px]:overflow-visible max-[760px]:px-4">
+          <div className="mb-3 flex flex-wrap items-center gap-1.5">
+            {detail.version && (
+              <Badge variant="outline">v{detail.version}</Badge>
+            )}
+            <Badge variant="outline">{detail.source}</Badge>
+            <Badge variant={detail.enabled ? "success" : "muted"} dot>
+              {detail.enabled ? text("Enabled", "已启用") : text("Disabled", "已禁用")}
+            </Badge>
           </div>
-        </div>
+          {detail.description && (
+            <p className="mb-4 text-fs-sm text-text-secondary">{detail.description}</p>
+          )}
 
-        <div className={`${styles.body} ${styles.bodyDetail}`}>
-          {/* main column */}
-          <div className="min-w-0 overflow-y-auto p-[16px_24px_24px]">
-            {detail.description && (
-              <p className="text-fs-xs text-text-secondary mb-4">{detail.description}</p>
-            )}
-
-            {/* install command card */}
-            <div className="mb-4 rounded-md border border-border">
-              <div className="flex items-center justify-between border-b border-border px-3 py-2 bg-bg-secondary">
-                <span className="text-fs-2xs font-semibold uppercase tracking-wide text-text-secondary">{text("Install", "安装")}</span>
-                <button
-                  onClick={doCopy}
-                  className="text-fs-2xs text-text-secondary hover:text-nav-color-hover"
-                >
-                  {copied ? text("Copied", "已复制") : text("Copy", "复制")}
-                </button>
-              </div>
-              <pre className="px-3 py-2 text-fs-2xs font-mono text-text-bright overflow-x-auto">
-                {installCmd}
-              </pre>
+          {/* install command card */}
+          <div className="mb-4 overflow-hidden rounded-xl border border-border">
+            <div className="flex items-center justify-between border-b border-border bg-bg-secondary px-3 py-1.5">
+              <span className="text-fs-2xs font-semibold uppercase tracking-wide text-text-secondary">{text("Install", "安装")}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={doCopy}
+                className="text-text-secondary hover:text-text-bright"
+              >
+                {copied ? text("Copied", "已复制") : text("Copy", "复制")}
+              </Button>
             </div>
+            <pre className="overflow-x-auto px-3 py-2 font-mono text-fs-2xs text-text-bright">
+              {installCmd}
+            </pre>
+          </div>
 
-            {/* tabs: SKILL.md / Files / Versions */}
-            <div className="mb-3 flex gap-1 border-b border-border">
-              {(["skill", "files", "versions"] as Tab[]).map((t) => (
+          {/* tabs: SKILL.md / Files / Versions */}
+          <div className={cn(CAPSULE_SCROLLER, "mb-4")}>
+            <div className={CAPSULE_GROOVE} role="tablist" aria-label={text("Skill detail sections", "技能详情分区")}>
+              {tabOrder.map((tabId, index) => (
                 <button
-                  key={t}
-                  onClick={() => setTab(t)}
-                  className={
-                    "border-b-2 px-3 py-2 text-fs-xs " +
-                    (t === tab
-                      ? "border-primary text-nav-color-hover"
-                      : "border-transparent text-text-secondary hover:text-nav-color-hover")
-                  }
+                  key={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={tabId === tab}
+                  tabIndex={tabId === tab ? 0 : -1}
+                  onClick={() => setTab(tabId)}
+                  onKeyDown={(event) => moveTab(event, index)}
+                  className={CAPSULE_OPTION}
                 >
-                  {t === "skill"
-                    ? "SKILL.md"
-                    : t === "files"
-                      ? `${text("Files", "文件")} (${detail.resources.length})`
-                      : text("Versions", "版本")}
+                  <span>
+                    {tabId === "skill"
+                      ? "SKILL.md"
+                      : tabId === "files"
+                        ? text("Files", "文件")
+                        : text("Versions", "版本")}
+                  </span>
+                  {tabId === "files" && (
+                    <span className="text-text-muted">{detail.resources.length}</span>
+                  )}
                 </button>
               ))}
+              <SlidingThumb selector={CHOSEN_OPTION} />
             </div>
-
-            {tab === "skill" && (
-              editing ? (
-                <textarea
-                  value={editText}
-                  onChange={(e) => setEditText(e.target.value)}
-                  spellCheck={false}
-                  className="w-full min-h-[60vh] rounded-md border border-border bg-bg-input p-3 text-fs-2xs font-mono text-text-primary outline-none focus:border-accent-blue"
-                />
-              ) : (
-                <div className="prose prose-invert max-w-none text-fs-xs">
-                  <Markdown source={detail.body} escapeRawHtml />
-                </div>
-              )
-            )}
-            {tab === "files" && (
-              <div className="flex gap-4 min-h-[40vh]">
-                <ul className="w-[260px] shrink-0 space-y-1 text-fs-2xs">
-                  {["SKILL.md", ...detail.resources].map((file) => (
-                    <li key={file}>
-                      <FileButton name={file} active={openFile === file} onOpen={setOpenFile} />
-                    </li>
-                  ))}
-                  {detail.resources.length === 0 && (
-                    <li className="text-text-secondary px-2 py-1">{text("(no companion files)", "（没有附属文件）")}</li>
-                  )}
-                </ul>
-                <div className="flex-1 min-w-0 rounded-md border border-border bg-bg-input p-3 overflow-auto">
-                  {!openFile && (
-                    <div className="text-fs-2xs text-text-secondary">{text("Select a file to preview.", "选择一个文件进行预览。")}</div>
-                  )}
-                  {openFile && fileError && (
-                    <div className="text-fs-2xs text-accent-red">{fileError}</div>
-                  )}
-                  {openFile && fileContent !== null && (
-                    <pre className="whitespace-pre-wrap text-fs-2xs font-mono text-text-primary">{fileContent}</pre>
-                  )}
-                </div>
-              </div>
-            )}
-            {tab === "versions" && (
-              <div className="text-fs-2xs text-text-secondary">
-                {detail.version
-                  ? text(
-                      `Current: v${detail.version}. Version history requires the registry to be a ClawHub source.`,
-                      `当前：v${detail.version}。版本历史需要注册表来源为 ClawHub。`,
-                    )
-                  : text(
-                      "Version history is only available for remote registries (ClawHub). This skill ships without a version field.",
-                      "版本历史仅适用于远程注册表（ClawHub）。这个技能没有版本字段。",
-                    )}
-              </div>
-            )}
           </div>
 
-          {/* right sidebar with metadata */}
-          <aside className="border-l border-border bg-bg-secondary/40 overflow-y-auto p-4 text-fs-xs">
-            <SideField label={text("Source", "来源")}>
-              <span>{detail.source}</span>
-            </SideField>
-
-            {detail.category && (
-              <SideField label={text("Category", "分类")}>{detail.category}</SideField>
-            )}
-
-            {namespace && (
-              <SideField label={text("Namespace", "命名空间")}>
-                <span>{namespace}/</span>
-              </SideField>
-            )}
-
-            {detail.version && (
-              <SideField label={text("Current version", "当前版本")}>v{detail.version}</SideField>
-            )}
-
-            <SideField label={text("Path", "路径")}>
-              <span className="text-fs-2xs break-all">{detail.path}</span>
-            </SideField>
-
-            <SideField label={text("Aliases", "别名")}>
-              {detail.aliases && detail.aliases.length > 0
-                ? detail.aliases.join(", ")
-                : <span className="text-text-secondary">{text("none", "无")}</span>}
-            </SideField>
-
-            <SideField label={text("Allowed tools", "允许的工具")}>
-              {detail.allowed_tools && detail.allowed_tools.length > 0
-                ? detail.allowed_tools.join(", ")
-                : <span className="text-text-secondary">{text("unrestricted", "不限制")}</span>}
-            </SideField>
-
-            <SideField label={text("Resources", "资源")}>
-              {detail.resources.length > 0
+          {tab === "skill" && (
+            editing ? (
+              <Textarea
+                value={editText}
+                onChange={(e) => setEditText(e.target.value)}
+                spellCheck={false}
+                className="min-h-[60vh] font-mono text-fs-xs"
+              />
+            ) : (
+              <div className={cn(mdStyles.document, mdStyles.compact)}>
+                <Markdown source={detail.body} escapeRawHtml />
+              </div>
+            )
+          )}
+          {tab === "files" && (
+            <div className="flex min-h-[40vh] gap-4 max-[760px]:flex-col">
+              <ul className="w-[260px] shrink-0 space-y-1 text-fs-2xs max-[760px]:w-full">
+                {["SKILL.md", ...detail.resources].map((file) => (
+                  <li key={file}>
+                    <FileButton name={file} active={openFile === file} onOpen={setOpenFile} />
+                  </li>
+                ))}
+                {detail.resources.length === 0 && (
+                  <li className="px-2 py-1 text-text-secondary">{text("(no companion files)", "（没有附属文件）")}</li>
+                )}
+              </ul>
+              <div className="min-w-0 flex-1 overflow-auto rounded-md border border-border bg-bg-input p-3">
+                {!openFile && (
+                  <div className="text-fs-2xs text-text-secondary">{text("Select a file to preview.", "选择一个文件进行预览。")}</div>
+                )}
+                {openFile && fileError && (
+                  <div className="text-fs-2xs text-accent-red">{fileError}</div>
+                )}
+                {openFile && fileContent !== null && (
+                  <pre className="whitespace-pre-wrap font-mono text-fs-2xs text-text-primary">{fileContent}</pre>
+                )}
+              </div>
+            </div>
+          )}
+          {tab === "versions" && (
+            <div className="text-fs-xs text-text-secondary">
+              {detail.version
                 ? text(
-                    `${detail.resources.length} file${detail.resources.length === 1 ? "" : "s"}`,
-                    `${detail.resources.length} 个文件`,
+                    `Current: v${detail.version}. Version history requires the registry to be a ClawHub source.`,
+                    `当前：v${detail.version}。版本历史需要注册表来源为 ClawHub。`,
                   )
-                : <span className="text-text-secondary">{text("SKILL.md only", "仅 SKILL.md")}</span>}
-            </SideField>
-
-            <SideField label={text("Enabled", "已启用")}>
-              {detail.enabled ? text("yes", "是") : text("no", "否")}
-            </SideField>
-
-            {traceRefused ? null : <SideField label={text("Invocations", "调用次数")}>
-              {trace === null ? null : trace.length === 0 ? (
-                <span className="text-text-secondary">{text("never invoked", "从未调用")}</span>
-              ) : (
-                <>
-                  <div className="text-fs-xs">
-                    {trace.length}
-                    {trace.length === 100 ? "+" : ""} {text(trace.length === 1 ? "call" : "calls", "次调用")}
-                  </div>
-                  <div className="mt-1 text-fs-2xs text-text-secondary">
-                    {text("last", "最近")}: {relTime(trace[0].ts * 1000, locale)}
-                  </div>
-                </>
-              )}
-            </SideField>}
-          </aside>
+                : text(
+                    "Version history is only available for remote registries (ClawHub). This skill ships without a version field.",
+                    "版本历史仅适用于远程注册表（ClawHub）。这个技能没有版本字段。",
+                  )}
+            </div>
+          )}
         </div>
+
+        {/* right sidebar with metadata */}
+        <aside className="overflow-y-auto border-l border-border bg-bg-secondary/40 p-4 text-fs-xs max-[760px]:overflow-visible max-[760px]:border-t max-[760px]:border-l-0">
+          <SideField label={text("Source", "来源")}>
+            <span>{detail.source}</span>
+          </SideField>
+
+          {detail.category && (
+            <SideField label={text("Category", "分类")}>{detail.category}</SideField>
+          )}
+
+          {namespace && (
+            <SideField label={text("Namespace", "命名空间")}>
+              <span>{namespace}/</span>
+            </SideField>
+          )}
+
+          {detail.version && (
+            <SideField label={text("Current version", "当前版本")}>v{detail.version}</SideField>
+          )}
+
+          <SideField label={text("Path", "路径")}>
+            <HoverTip label={detail.path}>
+              <span className="block truncate font-mono text-fs-2xs">{detail.path}</span>
+            </HoverTip>
+          </SideField>
+
+          <SideField label={text("Aliases", "别名")}>
+            {detail.aliases && detail.aliases.length > 0
+              ? detail.aliases.join(", ")
+              : <span className="text-text-secondary">{text("none", "无")}</span>}
+          </SideField>
+
+          <SideField label={text("Allowed tools", "允许的工具")}>
+            {detail.allowed_tools && detail.allowed_tools.length > 0
+              ? detail.allowed_tools.join(", ")
+              : <span className="text-text-secondary">{text("unrestricted", "不限制")}</span>}
+          </SideField>
+
+          <SideField label={text("Resources", "资源")}>
+            {detail.resources.length > 0
+              ? text(
+                  `${detail.resources.length} file${detail.resources.length === 1 ? "" : "s"}`,
+                  `${detail.resources.length} 个文件`,
+                )
+              : <span className="text-text-secondary">{text("SKILL.md only", "仅 SKILL.md")}</span>}
+          </SideField>
+
+          <SideField label={text("Enabled", "已启用")}>
+            {detail.enabled ? text("yes", "是") : text("no", "否")}
+          </SideField>
+
+          {traceRefused ? null : <SideField label={text("Invocations", "调用次数")}>
+            {trace === null ? null : trace.length === 0 ? (
+              <span className="text-text-secondary">{text("never invoked", "从未调用")}</span>
+            ) : (
+              <>
+                <div className="text-fs-xs">
+                  {trace.length}
+                  {trace.length === 100 ? "+" : ""} {text(trace.length === 1 ? "call" : "calls", "次调用")}
+                </div>
+                <div className="mt-1 text-fs-2xs text-text-secondary">
+                  {text("last", "最近")}: {relTime(trace[0].ts * 1000, locale)}
+                </div>
+              </>
+            )}
+          </SideField>}
+        </aside>
       </div>
-    </div>
+    </ManagePage>
   );
 }
 

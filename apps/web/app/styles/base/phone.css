@@ -20,7 +20,7 @@
 }
 
 @media (max-width: 760px) {
-  .phone-only { display: flex !important; }
+  html:not([data-menu-overlay]) .phone-only { display: flex !important; }
 
   /* --- Corners that follow the screen's ------------------------------ */
   /* Whatever floats over the page keeps an even gap to the screen's edge
@@ -66,20 +66,27 @@
     padding-bottom: max(0px, env(safe-area-inset-bottom) - var(--phone-edge-gap));
   }
   /* The larger corner needs more room inside it: the content and the
-     close button move in from the curve. */
-  [data-slot="dialog-content"] {
+     close button move in from the curve. CommandDialog stays edge-to-edge
+     so the command palette keeps its compact shell inset on phones.
+     Desktop menu overlays (html[data-menu-overlay]) stay unaffected. */
+  html:not([data-menu-overlay]) :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
     max-width: calc(100% - 2 * var(--phone-dialog-gap));
-    padding: 22px;
-  }
-  [data-slot="dialog-content"] > [data-slot="dialog-close"] {
-    top: 12px;
-    right: 12px;
-  }
-  :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
     --phone-dialog-radius: max(12px, var(--phone-screen-radius) - var(--phone-dialog-gap));
     border-radius: var(--phone-dialog-radius);
   }
-  [data-slot="alert-dialog-footer"] {
+  html:not([data-menu-overlay]) [data-slot="dialog-content"]:not([data-command-dialog]):not([data-slot="command-dialog"]),
+  html:not([data-menu-overlay]) [data-slot="alert-dialog-content"] {
+    padding: 22px;
+  }
+  html:not([data-menu-overlay]) [data-slot="dialog-content"] > [data-slot="dialog-close"] {
+    top: 12px;
+    right: 12px;
+  }
+  html:not([data-menu-overlay]) [data-slot="dialog-content"]:not([data-command-dialog]):not([data-slot="command-dialog"]) [data-slot="dialog-footer"],
+  html:not([data-menu-overlay]) [data-slot="alert-dialog-content"] [data-slot="alert-dialog-footer"] {
+    margin-inline: -22px;
+    margin-bottom: -22px;
+    padding-inline: 22px;
     border-bottom-left-radius: var(--phone-dialog-radius);
     border-bottom-right-radius: var(--phone-dialog-radius);
   }
@@ -183,8 +190,11 @@
 
   /* --- Menus: touch rows ------------------------------------------- */
   /* Rows a finger can hit and type at the phone's reading size; no
-     keyboard letters, a phone has no keyboard to press them on. */
-  :is([role="menu"], [role="listbox"])[data-state] {
+     keyboard letters, a phone has no keyboard to press them on.
+     Desktop Electron /menu-overlay/* windows (tagged with [data-menu-overlay])
+     are intentionally narrow (<=760px) and must keep desktop row metrics,
+     shortcut tags, and input typography. */
+  html:not([data-menu-overlay]) :is([role="menu"], [role="listbox"])[data-state]:not([data-menu-overlay] *) {
     border-radius: 22px;
     padding: 6px;
     min-width: 220px;
@@ -192,15 +202,14 @@
        the screen below the bar has room for it. */
     max-height: calc(var(--phone-viewport-h, 100dvh) - 112px);
   }
-  :is([role="menu"], [role="listbox"])[data-state] :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"]) {
+  html:not([data-menu-overlay]) :is([role="menu"], [role="listbox"])[data-state]:not([data-menu-overlay] *) :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"]) {
     min-height: 40px;
     padding-left: 12px;
     padding-right: 12px;
     border-radius: 14px;
     font-size: 16px;
   }
-  [data-slot="menu-key"],
-  .menu-shortcut { display: none; }
+  html:not([data-menu-overlay]) :is([data-slot="menu-key"], .menu-shortcut):not([data-menu-overlay] *) { display: none; }
 
   /* --- Messages: the phone's own bubbles ------------------------------ */
   .message.user .message-content {
@@ -315,8 +324,9 @@
      does not have. */
   .msg-rail-anchor { display: none; }
 
-  /* Focusing a field under 16px makes iOS zoom the page. */
-  body :is(textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]) {
+  /* Focusing a field under 16px makes iOS zoom the page. Desktop Electron
+     menu overlays keep their compact desktop input typography. */
+  html:not([data-menu-overlay]) body :is(textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]):not([data-menu-overlay] *) {
     font-size: max(16px, 1em);
   }
 }

@@ -21,8 +21,12 @@
  *                         one without (a row's state mark, a square). That
  *                         point alone travels: the words beside it fade where
  *                         they stand.
- *   data-flip-point       in one with a mark, what is drawn there: it appears
- *                         as the other form arrives.
+ *   data-flip-point       in one with a mark, the marker slot whose inner
+ *                         `[data-flip-glyph]` (dot or ring) morphs directly
+ *                         into and out of the square form.
+ *   data-flip-glyph       inside `data-flip-point`, the actual dot ("dot") or
+ *                         spinner ring ("ring") that changes shape with the
+ *                         square instead of cross-fading.
  *   data-flip-carry       travels as a copy over the list, from one clipped
  *                         part to another; "over": over everything, from one
  *                         fading part to another; "row": so too, from its left
@@ -76,6 +80,14 @@ export interface MovesConfig {
   context: string;
 }
 
+interface MarkStyle {
+  w: number;
+  h: number;
+  radius: number;
+  bg: string;
+  isRing: boolean;
+}
+
 interface Seen {
   key: string;
   el: HTMLElement;
@@ -89,6 +101,8 @@ interface Seen {
   opacity: number;
   /** Its mark is still on its way: how far from its place in it. */
   mark?: { x: number; y: number };
+  /** Visual geometry/color of a row's mark or a square, captured while connected. */
+  markStyle?: MarkStyle | null;
   /** Its parent's classes: a leaving element is still styled by them. */
   host: string;
 }
@@ -148,9 +162,9 @@ export class Moves {
     const seen = going && (!this.course!.only || only) ? going : this.look(root, only);
     if (going && seen !== going) {
       // Only some of what is wanted now was on its way; a copy is not found where its original stands.
-      for (const [key, { rect, opacity, shown, mark }] of going) {
+      for (const [key, { rect, opacity, shown, mark, markStyle }] of going) {
         const one = seen.get(key);
-        if (one) seen.set(key, { ...one, rect, opacity, shown, mark });
+        if (one) seen.set(key, { ...one, rect, opacity, shown, mark, markStyle: markStyle ?? one.markStyle });
       }
     }
     this.before = { ways, seen, context: root.querySelector(`[${this.config.context}]`)?.getAttribute(this.config.context) ?? null, only };
@@ -216,6 +230,7 @@ export class Moves {
   private look(root: HTMLElement, only?: string, was?: Map<string, Seen>): Map<string, Seen> {
     const seen = new Map<string, Seen>();
     const at = new Map<Element, Seen>();
+    const styleCache = new Map<string, MarkStyle | null>();
     const skip = [`[${GHOSTS}]`, this.config.skip(root)].filter(Boolean).join(", ");
     const scroller = root.querySelector(this.config.view);
     const whole = root.getBoundingClientRect();
@@ -230,10 +245,12 @@ export class Moves {
       if (rect.width < 2 || rect.height < 2) continue;
       const inView = !!scroller?.contains(el);
       const clip = inView ? view : whole;
+      const shown = !unseen && rect.bottom > clip.top && rect.top < clip.bottom;
       const one: Seen = {
         key: el.dataset.flip!, el, rect, within, unseen, inView,
-        shown: !unseen && rect.bottom > clip.top && rect.top < clip.bottom,
+        shown,
         opacity: this.faded(el),
+        markStyle: shown ? readMarkStyle(el, styleCache) : null,
         host: el.parentElement?.className ?? "",
       };
       at.set(el, one);
@@ -285,9 +302,13 @@ export class Moves {
     for (const one of now.values()) {
       const old = was.get(one.key);
       if (!old?.within || !one.within || old.within.key !== one.within.key || old.unseen || one.unseen) continue;
-      if (Math.abs(old.rect.left - old.within.rect.left - one.rect.left + one.within.rect.left) > 1
+      const remarked = (old.el.dataset.flipMark === undefined) !== (one.el.dataset.flipMark === undefined);
+      if (remarked
+        || Math.abs(old.rect.left - old.within.rect.left - one.rect.left + one.within.rect.left) > 1
         || Math.abs(old.rect.top - old.within.rect.top - one.rect.top + one.within.rect.top) > 1) shuffled.add(one.within.key);
     }
+    /** Counter-translate owed to direct keyed children of a growing clipped card. */
+    const childLift = new Map<HTMLElement, { x: number; y: number }>();
 
     for (const one of now.values()) {
       const old = was.get(one.key);
@@ -303,9 +324,14 @@ export class Moves {
         // Its own place was not measured on one side, and it is in the same thing on both: goes with that.
         enter = remarked ? 0 : old.opacity;
       } else if (old && remarked && marked !== undefined) {
-        // A square that becomes a row's mark goes there by itself: words that went along would cross each other.
-        enter = 0;
-        if (old.shown && one.shown) comes = { x: mid(old.rect).x - rect.left - Number(marked), y: mid(old.rect).y - mid(rect).y };
+        // A square that becomes a row's mark morphs directly into the row's glyph:
+        // keep the row wrapper at opacity 1 and fade only its non-marker siblings.
+        if (old.shown && one.shown) {
+          comes = { x: mid(old.rect).x - rect.left - Number(marked), y: mid(old.rect).y - mid(rect).y };
+          enter = 1;
+        } else {
+          enter = 0;
+        }
       } else if (old && !(el.dataset.flipRemount !== undefined && old.el === el)) {
         const from = remarked ? { x: old.rect.left + Number(old.el.dataset.flipMark) + (old.mark?.x ?? 0), y: mid(old.rect).y + (old.mark?.y ?? 0) } : { x: old.rect.left, y: old.rect.top };
         const to = remarked ? mid(rect) : { x: rect.left, y: rect.top };
@@ -315,7 +341,8 @@ export class Moves {
           return Math.max(-most, Math.min(most, value));
         };
         at = { x: from.x - to.x, y: far(from.y - to.y), enter: up.enter };
-        enter = remarked ? 0 : old.opacity;
+        // A row's dot morphing into a square stays continuously visible (no fade-in pop).
+        enter = remarked && !(old.shown && one.shown) ? 0 : old.opacity;
       } else if (!old) {
         enter = 0;
         const above = one.within && last.get(one.within.key);
@@ -352,14 +379,20 @@ export class Moves {
       const way = this.way(prior, { x: at.x - up.x, y: at.y - up.y, w: wider, h: taller }, pace, false);
       ways.set(one.key, way);
       if (comes) {
-        const mark = way.mark = comes;
+        // Store the dot's travel relative to its moving row so mid-flight reversal is exact.
+        const dx = comes.x - up.x;
+        const dy = comes.y - up.y;
+        way.mark = { x: dx, y: dy };
         // It has its own size from the start.
         way.w = way.h = 0;
-        starts.push(() => {
-          way.clock = this.fly([old!], root, before, now, { x: -mark.x, y: -mark.y }, true);
-          const point = el.querySelector("[data-flip-point]");
-          if (point) this.animate(point, [{ opacity: 0 }, { opacity: 0, offset: 0.5 }, { opacity: 1 }], { easing: "linear" });
-        });
+        starts.push(() => this.morphSquareToMark(one, old!, way, dx, dy));
+        opened.add(el);
+        continue;
+      }
+      if (old && remarked && marked === undefined && old.shown && one.shown) {
+        starts.push(() => this.morphMarkToSquare(one, old, way));
+        opened.add(el);
+        continue;
       }
       const section = el.dataset.flipWipe !== undefined && !crossed.has(one.key) && !shuffled.has(one.key) ? one.within : null;
       if (section) {
@@ -373,8 +406,37 @@ export class Moves {
           continue;
         }
       }
-      if (Math.abs(way.x) > 0.5 || Math.abs(way.y) > 0.5) {
-        starts.push(() => this.follow(el, [{ translate: `${way.x}px ${way.y}px` }, { translate: "0px 0px" }], way));
+      // When a wide project/loose-chat card grows horizontally or vertically without an
+      // inner data-flip-wipe, clip its expanding edges with overflow:clip + counter-translate
+      // so newly revealed list text and icons never extend outside the card box.
+      const lift = childLift.get(el);
+      const hasCard = !!old && !lifted.has(el) && !crossed.has(one.key)
+        && [...el.children].some((child) => (child as HTMLElement).dataset?.flip?.startsWith("card:"));
+      const inChild = hasCard
+        ? [...el.children].find((child) => (child as HTMLElement).dataset?.flip?.startsWith("in:")) as HTMLElement | undefined
+        : undefined;
+      const inWiped = !!inChild && inChild.dataset.flipWipe !== undefined
+        && !crossed.has(inChild.dataset.flip!) && !shuffled.has(inChild.dataset.flip!);
+      const growW = hasCard && way.w < -0.5 ? -way.w : 0;
+      const growH = hasCard && !inWiped && way.h < -0.5 ? -way.h : 0;
+      if (growW > 0.5 || growH > 0.5) {
+        const directChildren = [...el.children] as HTMLElement[];
+        for (const child of directChildren) {
+          const childKey = child.dataset?.flip;
+          if (!childKey) continue;
+          if (growW > 0.5 && (childKey.startsWith("in:") || childKey.startsWith("more:"))) {
+            if (growH > 0.5) childLift.set(child, { x: 0, y: growH });
+          } else {
+            childLift.set(child, { x: growW, y: growH });
+          }
+        }
+        starts.push(() => this.clipCardGrowth(el, way, growW, growH, directChildren, now));
+      } else {
+        const tx = way.x + (lift?.x ?? 0);
+        const ty = way.y + (lift?.y ?? 0);
+        if (Math.abs(tx) > 0.5 || Math.abs(ty) > 0.5) {
+          starts.push(() => this.follow(el, [{ translate: `${tx}px ${ty}px` }, { translate: "0px 0px" }], way));
+        }
       }
       if (enter < 1 && !up.enter && !(one.within && uncovered.has(one.within))) {
         // New around something that was there before: that does not fade in with it.
@@ -408,9 +470,9 @@ export class Moves {
 
     const covered = new Map<Seen, Seen[]>();
     /** What fades, by what it goes with and what styles it: one copy for all of those. */
-    const fading = new Map<string, { gone: Seen[]; by: { x: number; y: number } }>();
+    const fading = new Map<string, { gone: Seen[]; by: { x: number; y: number }; hideGlyph: boolean }>();
     for (const old of was.values()) {
-      // A row that becomes a square leaves its words.
+      // A row that becomes a square leaves its words (its dot/ring morphs into the square).
       const left = old.el.dataset.flipMark !== undefined && now.get(old.key)?.el.dataset.flipMark === undefined;
       if (!old.shown || (now.has(old.key) && !left)) continue;
       // Goes with what it is in, or is still there and only out of view.
@@ -427,12 +489,12 @@ export class Moves {
         covered.set(held, [...covered.get(held) ?? [], old]);
         continue;
       }
-      const group = [home ? old.within!.key : "", old.inView, old.host].join("\n");
+      const group = [home ? old.within!.key : "", old.inView, old.host, left ? "mark" : ""].join("\n");
       const others = fading.get(group);
       if (others) others.gone.push(old);
-      else fading.set(group, { gone: [old], by: { x: -(along?.x ?? 0), y: -(along?.y ?? 0) } });
+      else fading.set(group, { gone: [old], by: { x: -(along?.x ?? 0), y: -(along?.y ?? 0) }, hideGlyph: left });
     }
-    for (const { gone, by } of fading.values()) starts.push(() => this.fly(gone, root, before, now, by, false));
+    for (const { gone, by, hideGlyph } of fading.values()) starts.push(() => this.fly(gone, root, before, now, by, false, hideGlyph));
 
     for (const [held, gone] of covered) {
       const stays = now.get(held.key);
@@ -566,11 +628,140 @@ export class Moves {
     return box;
   }
 
+  /** A row's dot/ring morphs directly into the square: opacity stays 1 throughout. */
+  private morphMarkToSquare(one: Seen, old: Seen, way: Way): void {
+    const { el, rect } = one;
+    const fromS = old.markStyle;
+    const toS = one.markStyle;
+    const fromW = fromS?.w ?? 8;
+    const fromH = fromS?.h ?? 8;
+    const sx = fromW / rect.width;
+    const sy = fromH / rect.height;
+    const startR = rect.width / 2;
+    const endR = toS?.radius ?? 3;
+    const prevZ = el.style.zIndex;
+    el.style.zIndex = "6";
+    this.undo.push(() => { el.style.zIndex = prevZ; });
+
+    if (fromS?.isRing && fromS.bg) {
+      const targetBg = toS?.bg || fromS.bg;
+      this.follow(el, [
+        { translate: `${way.x}px ${way.y}px`, scale: `${sx} ${sy}`, borderRadius: `${startR}px`, backgroundColor: "transparent", boxShadow: `inset 0 0 0 2.2px ${fromS.bg}` },
+        { backgroundColor: "transparent", boxShadow: `inset 0 0 0 ${rect.width / 2}px ${targetBg}`, offset: 0.45 },
+        { translate: "0px 0px", scale: "1 1", borderRadius: `${endR}px`, backgroundColor: targetBg, boxShadow: `inset 0 0 0 ${rect.width / 2}px ${targetBg}` },
+      ], way);
+      return;
+    }
+
+    const startFrame: Keyframe = { translate: `${way.x}px ${way.y}px`, scale: `${sx} ${sy}`, borderRadius: `${startR}px` };
+    const endFrame: Keyframe = { translate: "0px 0px", scale: "1 1", borderRadius: `${endR}px` };
+    if (fromS?.bg && toS?.bg) {
+      startFrame.backgroundColor = fromS.bg;
+      endFrame.backgroundColor = toS.bg;
+    }
+    this.follow(el, [startFrame, endFrame], way);
+  }
+
+  /** A square morphs directly into the row's dot/ring while row text fades in around it. */
+  private morphSquareToMark(one: Seen, old: Seen, way: Way, dx: number, dy: number): void {
+    const { el } = one;
+    const point = el.querySelector<HTMLElement>("[data-flip-point]");
+    // Fade only visible non-marker siblings (skip hover-only ⋯ action buttons at opacity 0).
+    for (const child of el.children) {
+      if (child === point) continue;
+      const op = parseFloat(getComputedStyle(child).opacity);
+      if (!Number.isNaN(op) && op < 0.01) continue;
+      const fade = this.animate(child, [{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS * 1.5, easing: "ease-out" });
+      this.entering.set(child, fade);
+      void fade.finished.then(() => this.entering.delete(child), () => {});
+    }
+    if (!point) return;
+    const glyph = findGlyph(el);
+    if (!glyph) return;
+
+    const prevZ = point.style.zIndex;
+    point.setAttribute("data-flip-guide-enter", "");
+    point.style.zIndex = "6";
+    this.undo.push(() => {
+      point.removeAttribute("data-flip-guide-enter");
+      point.style.zIndex = prevZ;
+    });
+
+    const fromS = old.markStyle;
+    const toS = one.markStyle;
+    const fromW = fromS?.w ?? old.rect.width;
+    const fromH = fromS?.h ?? old.rect.height;
+    const toW = toS?.w ?? 8;
+    const toH = toS?.h ?? 8;
+    const sx = fromW / toW;
+    const sy = fromH / toH;
+    const startR = (fromS?.radius ?? 3) / sx;
+    const endR = toW / 2;
+
+    if (toS?.isRing && fromS?.bg) {
+      const targetBg = toS.bg || fromS.bg;
+      this.follow(glyph, [
+        { translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}`, opacity: 0 },
+        { opacity: 1, offset: 0.55 },
+        { translate: "0px 0px", scale: "1 1", opacity: 1 },
+      ], way);
+      const shell = document.createElement("span");
+      shell.setAttribute("aria-hidden", "true");
+      shell.style.cssText = `position:absolute;left:50%;top:50%;width:${toW}px;height:${toH}px;margin-left:${-toW / 2}px;margin-top:${-toH / 2}px;pointer-events:none;box-sizing:border-box;`;
+      point.append(shell);
+      const shellAnim = this.follow(shell, [
+        { translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}`, borderRadius: `${startR}px`, boxShadow: `inset 0 0 0 ${toW / 2}px ${fromS.bg}`, opacity: 1 },
+        { borderRadius: `${endR}px`, boxShadow: `inset 0 0 0 2.2px ${targetBg}`, opacity: 1, offset: 0.55 },
+        { translate: "0px 0px", scale: "1 1", borderRadius: `${endR}px`, boxShadow: `inset 0 0 0 2px ${targetBg}`, opacity: 0 },
+      ], way);
+      const removeShell = () => shell.remove();
+      this.undo.push(removeShell);
+      void shellAnim.finished.then(removeShell, removeShell);
+      return;
+    }
+
+    const startFrame: Keyframe = { translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}`, borderRadius: `${startR}px` };
+    const endFrame: Keyframe = { translate: "0px 0px", scale: "1 1", borderRadius: `${endR}px` };
+    if (fromS?.bg && toS?.bg) {
+      startFrame.backgroundColor = fromS.bg;
+      endFrame.backgroundColor = toS.bg;
+    }
+    this.follow(glyph, [startFrame, endFrame], way);
+  }
+
+  /** Clips a growing card with GPU-composited overflow:clip + counter-translate
+   *  on its growing axes only (so a card shrinking on the other axis is never cut).
+   *  Row/footer bodies also clip horizontally so the card's 8px right padding holds. */
+  private clipCardGrowth(el: HTMLElement, way: Way, growW: number, growH: number, children: HTMLElement[], now: Map<string, Seen>): void {
+    const prevX = el.style.overflowX;
+    const prevY = el.style.overflowY;
+    if (growW > 0.5) el.style.overflowX = "clip";
+    if (growH > 0.5) el.style.overflowY = "clip";
+    this.undo.push(() => { el.style.overflowX = prevX; el.style.overflowY = prevY; });
+    this.follow(el, [{ translate: `${way.x - growW}px ${way.y - growH}px` }, { translate: "0px 0px" }], way);
+    for (const child of children) {
+      const childKey = child.dataset?.flip;
+      if (growW > 0.5 && childKey && (childKey.startsWith("in:") || childKey.startsWith("more:"))) {
+        const cPrevX = child.style.overflowX;
+        child.style.overflowX = "clip";
+        this.undo.push(() => { child.style.overflowX = cPrevX; });
+        for (const inner of child.children) {
+          this.follow(inner, [{ translate: `${growW}px 0px` }, { translate: "0px 0px" }], way);
+        }
+        if (!now.has(childKey) && growH > 0.5) {
+          this.follow(child, [{ translate: `0px ${growH}px` }, { translate: "0px 0px" }], way);
+        }
+      } else if (!childKey || !now.has(childKey)) {
+        this.follow(child, [{ translate: `${growW}px ${growH}px` }, { translate: "0px 0px" }], way);
+      }
+    }
+  }
+
   /** What is gone from the page, all of it out of one thing: fades on its way. */
-  private fly(gone: Seen[], root: HTMLElement, before: Picture, now: Map<string, Seen>, by: { x: number; y: number }, travels: boolean): Animation {
+  private fly(gone: Seen[], root: HTMLElement, before: Picture, now: Map<string, Seen>, by: { x: number; y: number }, travels: boolean, hideGlyph = false): Animation {
     const [old] = gone;
     const layer = this.layer(root, old.inView, before);
-    const box = gone.length > 1 ? this.copy(together(gone, old.rect, now), old.rect, "", layer) : this.copy(double(old.el, now), old.rect, old.host, layer);
+    const box = gone.length > 1 ? this.copy(together(gone, old.rect, now, hideGlyph), old.rect, "", layer) : this.copy(double(old.el, now, hideGlyph), old.rect, old.host, layer);
     // What fades ends by itself: a change meanwhile does not cut it off. What travels is taken up by that.
     const way = box.animate([{ translate: "0px 0px" }, { translate: `${by.x}px ${by.y}px` }], { ...this.pace, fill: "forwards" });
     const fade = box.animate(travels ? [{ opacity: old.opacity }, { opacity: 1, offset: 0.5 }, { opacity: 0 }] : [{ opacity: old.opacity }, { opacity: 0 }],
@@ -608,20 +799,63 @@ export class Moves {
 
 const mid = (rect: DOMRect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
 const size = (rect: DOMRect, by = { w: 0, h: 0 }) => ({ width: `${rect.width + by.w}px`, height: `${rect.height + by.h}px` });
+/** The leaf dot/ring element inside a row's `[data-flip-point]` slot. */
+function findGlyph(el: HTMLElement): HTMLElement | null {
+  const point = el.querySelector<HTMLElement>("[data-flip-point]");
+  if (!point) return null;
+  return point.querySelector<HTMLElement>("[data-flip-glyph], [data-turning]")
+    ?? (point.firstElementChild?.firstElementChild as HTMLElement | null)
+    ?? point;
+}
+
+/** Captures visual size, radius and fill of a row mark or a square while mounted. */
+function readMarkStyle(el: HTMLElement, cache: Map<string, MarkStyle | null>): MarkStyle | null {
+  if (el.dataset.flipMark !== undefined) {
+    const point = el.querySelector<HTMLElement>("[data-flip-point]");
+    const state = point?.dataset.marker ?? "idle";
+    const key = `row:${state}`;
+    if (cache.has(key)) return cache.get(key)!;
+    const glyph = findGlyph(el);
+    if (!glyph) { cache.set(key, null); return null; }
+    const cs = getComputedStyle(glyph);
+    const isRing = state === "working" || glyph.dataset.flipGlyph === "ring";
+    const w = parseFloat(cs.width) || (isRing ? 12 : 8);
+    const h = parseFloat(cs.height) || (isRing ? 12 : 8);
+    const info: MarkStyle = { w, h, radius: w / 2, bg: (isRing ? cs.color : cs.backgroundColor) || "", isRing };
+    cache.set(key, info);
+    return info;
+  }
+  if (el.hasAttribute("data-square")) {
+    const key = `sq:${el.dataset.state ?? "idle"}:${el.hasAttribute("aria-current") ? "1" : "0"}`;
+    if (cache.has(key)) return cache.get(key)!;
+    const cs = getComputedStyle(el);
+    const w = parseFloat(cs.width) || 11;
+    const h = parseFloat(cs.height) || 11;
+    const info: MarkStyle = { w, h, radius: parseFloat(cs.borderRadius) || 3, bg: cs.backgroundColor || "", isRing: false };
+    cache.set(key, info);
+    return info;
+  }
+  return null;
+}
+
 /** An element to draw in its place: itself, when it is out of the page, or a
  *  copy that takes no id from it. What it held and is `still` in the page goes its own way. */
-function double(el: HTMLElement, still?: Map<string, Seen>): HTMLElement {
+function double(el: HTMLElement, still?: Map<string, Seen>, hideGlyph = false): HTMLElement {
   const node = el.isConnected ? el.cloneNode(true) as HTMLElement : el;
   if (node !== el) for (const one of [node, ...node.querySelectorAll("[id]")]) one.removeAttribute("id");
   if (still) for (const one of node.querySelectorAll<HTMLElement>("[data-flip]")) if (still.has(one.dataset.flip!)) one.style.visibility = "hidden";
+  if (hideGlyph) {
+    const glyph = findGlyph(node);
+    if (glyph) glyph.style.visibility = "hidden";
+  }
   return node;
 }
 /** Several in one box, side by side as they were in what held them: some of their styles ask which is the last. */
-function together(all: Seen[], from: DOMRect, still: Map<string, Seen>): HTMLElement {
+function together(all: Seen[], from: DOMRect, still: Map<string, Seen>, hideGlyph = false): HTMLElement {
   const box = document.createElement("div");
   box.className = all[0].host;
   for (const { el, rect } of all) {
-    const part = double(el, still);
+    const part = double(el, still, hideGlyph);
     part.style.cssText += `;position:absolute;margin:0;left:${rect.left - from.left}px;top:${rect.top - from.top}px;width:${rect.width}px;height:${rect.height}px`;
     box.append(part);
   }

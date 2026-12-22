@@ -128,7 +128,16 @@ export function useChatSubmit({
       background: bound !== null,
     };
     if (isRunning || openDecisionFor(owner) || !socketOpen()) {
-      return Boolean(enqueueMessage(owner, { text, ...settings, injecting: false }));
+      const queuedId = enqueueMessage(owner, { text, ...settings, injecting: false });
+      if (queuedId) {
+        noteTakeLatest({
+          sessionId: owner,
+          scrollerKey: defaultScrollerKey(owner, bound !== null),
+          turnSeed: `queue:${queuedId}`,
+          reason: "send",
+        });
+      }
+      return Boolean(queuedId);
     }
     return sendChatMessage({ text, sessionId: owner, ...settings });
   }, [activeChatKey, currentSessionId, thinking, webSearchEnabled, fastEnabled, fastSupported, bound, isRunning]);
@@ -201,6 +210,7 @@ export function useChatSubmit({
           sessionId: submitOwnerKey,
           scrollerKey: defaultScrollerKey(submitOwnerKey, bound !== null),
           turnSeed: `slash:${Date.now()}`,
+          reason: "send",
         });
       }
       setComposerInputFor(submitOwnerKey, "");
@@ -234,6 +244,14 @@ export function useChatSubmit({
       setHistoryIndex(-1);
       const sent = await sendWaitAnswer(waiting, "execution.wait.decline", reply, translateText,
         (id) => useSessionStore.getState().dequeueDecision(id));
+      if (sent) {
+        noteTakeLatest({
+          sessionId: submitOwnerKey,
+          scrollerKey: defaultScrollerKey(submitOwnerKey, bound !== null),
+          turnSeed: `wait:${Date.now()}`,
+          reason: "send",
+        });
+      }
       // Not delivered: the text goes back into the box, never lost, unless
       // something newer was typed there meanwhile. It goes back as typed,
       // paste chips included, while their content is still kept.
@@ -310,6 +328,7 @@ export function useChatSubmit({
           sessionId: submitOwnerKey,
           scrollerKey: defaultScrollerKey(submitOwnerKey, bound !== null),
           turnSeed: `queue:${queuedId}`,
+          reason: "send",
         });
         // Text typed while the mentions resolved stays in the box.
         if (draftOf(submitOwnerKey) === input) setComposerInputFor(submitOwnerKey, "");

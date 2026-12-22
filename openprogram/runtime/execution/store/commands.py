@@ -535,12 +535,19 @@ class CommandsOperations:
         now = time.time()
         terminal_at = now if target in TERMINAL_EXECUTION_STATUSES else None
         new_version = expected_version + 1
+        # An owner that leaves a turn for reconciliation has ended it as well.
+        ends = target in TERMINAL_EXECUTION_STATUSES or (
+            target is ExecutionStatus.RECONCILIATION_REQUIRED and clear_owner
+        )
         changes: dict[str, Any] = {
             "status": target.value,
             "status_version": new_version,
             "reason_code": reason_code,
             "updated_at": now,
             "terminal_at": terminal_at,
+            # Written with the ending itself, so a process that dies right
+            # after this commit leaves the next one something to finish.
+            "ending_owed": new_version if ends else None,
         }
         if clear_owner:
             changes.update(current_attempt_id=None, owner_lease_json="{}")
@@ -549,9 +556,7 @@ class CommandsOperations:
         )
         if updated != 1:
             raise ExecutionConflict("stale_version", "execution changed concurrently")
-        if target in TERMINAL_EXECUTION_STATUSES or (
-            target is ExecutionStatus.RECONCILIATION_REQUIRED and clear_owner
-        ):
+        if ends:
             # Admission and owner closure share this transaction. A steer
             # arriving after the last safe point must get a definitive receipt,
             # including when unresolved effects end the attempt for reconciliation.
@@ -594,6 +599,37 @@ class CommandsOperations:
             created_at=now,
         )
         return record
+
+
+    def ending_owed(self, execution_id: str) -> int | None:
+        """The version of this execution's ending while its effects on the
+        conversation are still to be applied (``event_effects.settle_ending``)."""
+        self.tables.ensure_execution(execution_id)
+        row = self._connect().get("executions", execution_id)
+        return None if row is None else row["ending_owed"]
+
+
+    def list_owed_endings(self, *, session_id: str | None = None) -> list[ExecutionRecord]:
+        """Loaded executions whose ending is still owed, oldest first.
+
+        A conversation with one keeps its active marker, so the process that
+        owns the run tables has it loaded from its start."""
+        rows = self._connect().rows(
+            "executions", where=lambda row: row["ending_owed"] is not None, order=("updated_at", "execution_id"),
+            **({} if session_id is None else {"session_id": session_id}),
+        )
+        return [self._record(row) for row in rows]
+
+
+    def clear_ending_owed(self, execution_id: str, version: int) -> bool:
+        """Record that the ending written as ``version`` has been applied.
+
+        Not a change of the run: no new version and no event. A later ending
+        of the same execution stays owed."""
+        with self._transaction() as connection:
+            return connection.update(
+                "executions", {"ending_owed": None}, execution_id=execution_id, ending_owed=version,
+            ) == 1
 
 
     def _transition_command(

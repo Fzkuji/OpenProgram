@@ -92,7 +92,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 9px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   border: 1px solid var(--lp-field-border);
   background: var(--lp-field);
   color: var(--lp-field-text);
@@ -196,9 +196,13 @@
   letter-spacing: 0.01em;
   color: var(--lp-label);
   text-shadow: var(--lp-label-shadow);
-  white-space: nowrap;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
   text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 /* Edit mode: icons wobble in two phases so neighbours move apart. */

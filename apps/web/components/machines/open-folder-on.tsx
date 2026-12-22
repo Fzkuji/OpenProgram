@@ -97,16 +97,18 @@ export function MachineChoiceRows({
       {environmentMachines(items).map((machine) => {
         const offline = machine.id !== LOCAL_ID && !machineOnline(machine);
         return (
-          <div
+          <button
             key={machine.id}
-            className={cn(itemCls(false), offline && "pointer-events-none opacity-50")}
+            type="button"
+            disabled={offline}
             aria-disabled={offline || undefined}
+            className={cn(itemCls(false), "w-full border-0 bg-transparent text-left", offline && "pointer-events-none opacity-50")}
             data-machine-choice={machine.id}
             onClick={() => { if (!offline) onPick(machine); }}
           >
-            {machine.id === LOCAL_ID ? null : <MachineIcon machine={machine} />}
+            <MachineIcon machine={machine} />
             <span className="flex-1 truncate">{machineName(machine)}</span>
-          </div>
+          </button>
         );
       })}
       <div className={MENU_SEPARATOR} />

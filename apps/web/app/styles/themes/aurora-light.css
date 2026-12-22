@@ -30,15 +30,15 @@
   --accent-fill: #0f766e;
   --accent-orange-hover: #115e59;
   --tabrow-tint: 0%; /* plain tab strip; vivid themes tint it with the accent */
-  --accent-green: #4f8a6b;
-  --accent-red: #b7475b;
-  --accent-yellow: #8a6b1f;
+  --accent-green: #256844;
+  --accent-red: #a32e44;
+  --accent-yellow: #7a5208;
   --accent-purple: #7c3aed;
   --accent-cyan: #087f8c;
   --primary-foreground: #ffffff;
-  --success-soft: #4f8063;
-  --warning-soft: #9a762b;
-  --danger-soft: #aa4658;
+  --success-soft: #205f3d;
+  --warning-soft: #754e06;
+  --danger-soft: #a32e44;
   --stream-tool: #087f8c;
   --stream-info: var(--text-secondary);
   --selection-bg: color-mix(in srgb, var(--accent-purple) 22%, transparent);

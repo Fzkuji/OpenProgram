@@ -102,7 +102,7 @@ RecoveryTurnStarter = Callable[[Any, Any, Any], "str | None"]
 PermissionWaitReconciler = Callable[..., Awaitable[None]]
 JobRunnerLookup = Callable[[Any], Any]
 TurnRequestFields = Callable[[], frozenset[str]]
-TerminalSettler = Callable[[Any, Any], None]
+TerminalSettler = Callable[[Any, Any], "bool | None"]
 OwnerlessRunCloser = Callable[[Any, Any], None]
 
 
@@ -128,8 +128,9 @@ _SLOTS = {
         # (execution store) -> the live JobRunner bound to it, or None
         _Slot("job_runner", "openprogram.runtime.jobs", False),
         _Slot("live_owner_signals", "openprogram.runtime.conversation", False),
-        # (execution store, terminal execution) -> None; settles the chat
-        # Goal that owned the execution (usage, next turn)
+        # (execution store, terminal execution) -> False when the next Worker
+        # is to do it again; settles the chat Goal that owned the execution
+        # (usage, next turn)
         _Slot("terminal_settler", "openprogram.runtime.conversation", False),
         # (execution store, execution ended with no turn running) -> None
         _Slot("ownerless_run_closer", "openprogram.runtime.conversation", False),
@@ -223,11 +224,11 @@ def live_owner_signals() -> LiveOwnerSignals | None:
     return registered("live_owner_signals")
 
 
-def settle_terminal(executions: Any, execution: Any) -> None:
-    """Run the engine's settlement for an execution that reached a terminal status."""
+def settle_terminal(executions: Any, execution: Any) -> bool:
+    """Run the engine's settlement for an execution that reached a terminal
+    status. False when it has to run again after a restart."""
     settler: TerminalSettler | None = registered("terminal_settler")
-    if settler is not None:
-        settler(executions, execution)
+    return settler is None or settler(executions, execution) is not False
 
 
 def close_ownerless_run(executions: Any, execution: Any) -> None:

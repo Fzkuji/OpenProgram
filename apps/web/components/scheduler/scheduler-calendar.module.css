@@ -61,6 +61,26 @@
   font-family: inherit;
 }
 
+/* Keep dark theme header field labels consistent with light theme. */
+.calendar :global(.is-dark .sx__date-input-label),
+.calendar :global(.is-dark .sx__view-selection-label) {
+  display: block;
+}
+
 .calendar :global(.op-scheduler-run) {
   cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar :global(.op-scheduler-run .sx__month-grid-event-time) {
+  flex-shrink: 0;
+}
+
+.calendar :global(.op-scheduler-run .sx__month-grid-event-title) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

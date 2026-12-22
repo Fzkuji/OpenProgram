@@ -34,14 +34,14 @@
   --accent-orange-hover: #2563eb;
   --tabrow-tint: 0%; /* plain tab strip; vivid themes tint it with the accent */
   --accent-green: #6e9b76;
-  --accent-red: #c24e42;
+  --accent-red: #ff9689;
   --accent-yellow: #d4a346;
   --accent-purple: #a371f7;
   --accent-cyan: #3bc9db;
   --primary-foreground: #ffffff;
-  --success-soft: #82a98a;
+  --success-soft: #92c29b;
   --warning-soft: #ddb25f;
-  --danger-soft: #d06a5f;
+  --danger-soft: #ff9689;
   --stream-tool: var(--accent-cyan);
   --stream-info: var(--accent-yellow);
 

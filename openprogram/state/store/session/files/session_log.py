@@ -69,6 +69,7 @@ def _json_dumps_bytes(value: Any) -> bytes:
         value, ensure_ascii=False, default=str, separators=(",", ":"),
     ).encode("utf-8")
 import os
+import re
 import threading
 import time
 import uuid
@@ -76,7 +77,7 @@ import zlib
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from openprogram.host._platform.filesystem import filesystem_path, remove_tree, replace_file
 
@@ -93,6 +94,8 @@ FOLD_CHECKPOINT = "fold.json"
 RECORDS_CHECKPOINT = "records.json"
 META_CHECKPOINT = "meta.json"
 META_PATCH_MARKER = b'"meta.patch"'
+#: Every line about a node names a type that starts with this.
+NODE_RECORD_MARKER = b'"node.'
 #: A fold writes a checkpoint once it read at least this much log past the
 #: last one, and at least as much as that checkpoint weighs, so checkpoints
 #: never cost more than twice the log they cover.
@@ -102,10 +105,16 @@ META_CHECKPOINT_MIN_BYTES = 16 * 1024
 _CHECKPOINT_VERSION = 1
 _CHECKPOINT_TAIL = 32
 
+#: How far from the end of a file ``last_put`` looks. A reply that streamed for
+#: hours can have hundreds of megabytes of patches after its own line.
+LAST_PUT_READ_BYTES = 8 * 1024 * 1024
+#: The time and type every line begins with, as ``encode_record`` writes them.
+_LINE_START_RE = re.compile(rb'\{"ts":(\d{1,20}),"type":"([^"]*)"')
+_NODE_ID_RE = re.compile(rb'"id":"([A-Za-z0-9_.:-]{1,80})"')
 _CRC_FIELD = ',"crc":"'
 _CRC_SUFFIX_LENGTH = len(_CRC_FIELD) + 8 + len('"}')
 _APPEND_FLAGS = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
-_META_CACHE_CAPACITY = 1024
+_META_CACHE_CAPACITY = 8192
 
 
 # Records
@@ -168,11 +177,12 @@ def _sets_trace(record: dict) -> bool:
 
 
 def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes, ...] | None = None,
-                  replaced_traces: bool = True) -> tuple[list[dict], int, bool]:
+                  replaced_traces: bool = True) -> tuple[list[dict], int, int]:
     """Whole records in ``path`` after byte ``start``.
 
-    Returns the records, the offset to continue from, and whether reading
-    stopped at a damaged line. Bytes after the last newline are a write still
+    Returns the records, the offset to continue from, and how many damaged
+    lines were passed over. Each line has its own CRC, so the lines after a
+    damaged one are read as usual. Bytes after the last newline are a write still
     in progress or cut short, and are never a record. ``containing`` skips,
     undecoded, every line without those bytes (any of them, for a tuple).
     A ``node.patch`` keeps a compressed ``extra_zlib`` as it is stored
@@ -191,7 +201,7 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
     markers = (containing,) if isinstance(containing, bytes) else containing
     records: list[dict] = []
     offset = start
-    damaged = False
+    damaged = 0
     traced: dict[str, int] = {}
     decoded = 0
     try:
@@ -200,17 +210,22 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
             for line in handle:
                 if not line.endswith(b"\n"):
                     break
+                line_start = offset
                 offset += len(line)
-                if damaged or (markers is not None and not any(marker in line for marker in markers)):
+                if markers is not None and not any(marker in line for marker in markers):
                     continue
                 decoded += 1
                 if (decoded & 255) == 0:
                     time.sleep(0)
                 record = decode_line(line[:-1])
                 if record is None:
-                    _log.error("session log %s is damaged after byte %d; reading stops there",
-                               path, start)
-                    damaged = True  # the lines after it are passed over, as before
+                    # A lost ``node.stream`` line leaves a hole in that reply's
+                    # text until its next whole patch, so the node is named.
+                    named = _NODE_ID_RE.search(line)
+                    _log.error("session log %s: the %d-byte line at byte %d is damaged and was skipped (node %s)",
+                               path, len(line), line_start,
+                               named.group(1).decode("ascii") if named else "unknown")
+                    damaged += 1
                     continue
                 if not replaced_traces and _sets_trace(record):
                     node_id = str(record["data"].get("id"))
@@ -220,13 +235,50 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
                     traced[node_id] = len(records)
                 records.append(record)
     except OSError:
-        return [], start, False
+        return [], start, 0
     return records, offset, damaged
 
 
 def read_log_file(path: Path, *, containing: bytes | None = None) -> list[dict]:
-    """Every whole record in ``path``, stopping at the first damaged line."""
+    """Every whole, undamaged record in ``path``."""
     return read_appended(path, containing=containing)[0]
+
+
+def _lines_backwards(path: Path, block: int = 64 * 1024) -> Iterator[bytes]:
+    """The whole lines of ``path``, last first, without their newline.
+
+    Bytes after the last newline are a write in progress and are left out.
+    """
+    with open(filesystem_path(path), "rb") as handle:
+        position = handle.seek(0, os.SEEK_END)
+        pieces: list[bytes] = []  # the line being put together, its end first
+        ended = False  # whether that line has its newline
+        while position > 0:
+            start = max(0, position - block)
+            handle.seek(start)
+            *before, last = handle.read(position - start).split(b"\n")
+            position = start
+            pieces.append(last)
+            if not before:
+                continue
+            if ended:
+                yield b"".join(reversed(pieces))
+            ended = True
+            yield from reversed(before[1:])
+            pieces = [before[0]]
+        if ended:
+            yield b"".join(reversed(pieces))
+
+
+def _holds_bytes(path: Path, wanted: bytes, block: int = 1024 * 1024) -> bool:
+    kept = b""
+    with open(filesystem_path(path), "rb") as handle:
+        while chunk := handle.read(block):
+            chunk = kept + chunk
+            if wanted in chunk:
+                return True
+            kept = chunk[1 - len(wanted):]
+    return False
 
 
 # Fold
@@ -407,7 +459,6 @@ def apply_record(state: FoldedSession, record: dict) -> None:
 class _LogPosition:
     offset: int = 0
     inode: int = 0
-    damaged: bool = False
 
 
 @dataclass
@@ -420,6 +471,8 @@ class _FoldProgress:
     #: Log bytes folded since the last checkpoint, and that checkpoint's size.
     uncovered: int = 0
     checkpoint_size: int = 0
+    #: Damaged lines among those folded.
+    skipped_lines: int = 0
 
 
 def fold_records(records: Iterable[dict]) -> FoldedSession:
@@ -455,7 +508,9 @@ def _checkpoint_positions(directory: Path, positions: dict[str, _LogPosition]) -
         tail = _tail_of(Path(key), position.offset)
         if tail is None:
             return None
-        stored[_log_name(directory, Path(key))] = [position.offset, position.inode, position.damaged, tail]
+        # The third field is the ``damaged`` flag of folds that stopped at a
+        # damaged line; it is never set now.
+        stored[_log_name(directory, Path(key))] = [position.offset, position.inode, False, tail]
     return stored
 
 
@@ -471,13 +526,15 @@ def _restored_positions(directory: Path, stored: Any) -> Optional[dict[str, _Log
             info = os.stat(filesystem_path(path))
         except (OSError, TypeError, ValueError):
             return None
+        if damaged:
+            return None  # What was folded ends at the damaged line.
         # The bytes decide, not the file id: a profile copied, restored or
         # synced gives every log a new one, and refolding them all is what
         # a start then did (14 s for a copied profile, before it answered).
         del inode
         if info.st_size < offset or _tail_of(path, offset) != tail:
             return None
-        positions[str(path)] = _LogPosition(offset=offset, inode=info.st_ino, damaged=bool(damaged))
+        positions[str(path)] = _LogPosition(offset=offset, inode=info.st_ino)
     return positions
 
 
@@ -524,7 +581,7 @@ def read_records_checkpoint(directory: Path) -> Optional[tuple[dict, dict[str, _
 
 
 def write_records_checkpoint(directory: Path, offsets: dict[str, int], inodes: dict[str, int],
-                             damaged: set[str], files: dict, run_rows: list) -> bool:
+                             files: dict, run_rows: list) -> bool:
     """Record the state files and run rows read up to ``offsets``.
 
     A fold writes this beside its own checkpoint, but only once a session
@@ -532,7 +589,7 @@ def write_records_checkpoint(directory: Path, offsets: dict[str, int], inodes: d
     after a long first read, so the next process starts where this one ended.
     """
     positions = _checkpoint_positions(directory, {
-        key: _LogPosition(offset=offset, inode=inodes.get(key, 0), damaged=key in damaged)
+        key: _LogPosition(offset=offset, inode=inodes.get(key, 0))
         for key, offset in offsets.items()})
     if positions is None:
         return False
@@ -676,6 +733,8 @@ class SessionLog:
         self._fold_progress = _FoldProgress()
         self._fold_lock = threading.Lock()
         self._initialized = False
+        #: Damaged lines the last fold passed over: nodes may be missing.
+        self.skipped_lines = 0
 
     # Layout
 
@@ -692,9 +751,14 @@ class SessionLog:
         """Per-session scratch workspace for agents with no project directory."""
         return self.path / "workdir"
 
+    def _native(self, name: str) -> str:
+        """A file of the session as text. Every read of a listed session asks for
+        these, and building a ``Path`` costs more than the ``stat`` it is for."""
+        return os.path.join(str(self.path), name)
+
     def _agent_files(self) -> list[Path]:
         try:
-            names = os.listdir(filesystem_path(self.agent_directory))
+            names = os.listdir(filesystem_path(self._native(AGENT_LOG_DIRECTORY)))
         except OSError:
             return []
         return [self.agent_directory / name for name in sorted(names)
@@ -706,7 +770,7 @@ class SessionLog:
         return self.agent_directory / _this_process_agent_log()
 
     def exists(self) -> bool:
-        return self.main_path.exists() or bool(self._agent_files())
+        return os.path.exists(filesystem_path(self._native(MAIN_LOG))) or bool(self._agent_files())
 
     def _ensure_init(self, target: Optional[Path] = None) -> None:
         """Create the session directory and this process's log file."""
@@ -721,12 +785,12 @@ class SessionLog:
 
     def stat_fingerprint(self) -> tuple:
         try:
-            main_size = os.stat(filesystem_path(self.main_path)).st_size
+            main_size = os.stat(filesystem_path(self._native(MAIN_LOG))).st_size
         except OSError:
             main_size = -1
         agent_count = agent_size = 0
         try:
-            with os.scandir(filesystem_path(self.agent_directory)) as entries:
+            with os.scandir(filesystem_path(self._native(AGENT_LOG_DIRECTORY))) as entries:
                 for entry in entries:
                     if entry.name.endswith(".jsonl"):
                         agent_count += 1
@@ -885,6 +949,24 @@ class SessionLog:
         records.sort(key=lambda record: record["ts"])
         return records
 
+    def wrote_node(self, node_ids: list[str]) -> bool:
+        """Whether one of these nodes was ever written, also when it was deleted since."""
+        markers = [node_id.encode() for node_id in node_ids]
+        for path in (self.main_path, *self._agent_files()):
+            try:
+                with open(filesystem_path(path), "rb") as handle:
+                    for line in handle:
+                        # Only the few lines that can match are decoded.
+                        if b'"type":"node.put"' not in line or not any(marker in line for marker in markers):
+                            continue
+                        record = decode_line(line.rstrip(b"\n")) or {}
+                        payload = (record.get("data") or {}).get("payload") or {}
+                        if record.get("type") == "node.put" and payload.get("id") in node_ids:
+                            return True
+            except FileNotFoundError:
+                continue
+        return False
+
     def read_run_rows(self) -> list[list[dict]]:
         """The run-state rows of every committed change, in written order."""
         from .session_state_file import read_run_rows
@@ -895,6 +977,7 @@ class SessionLog:
             fingerprint = self.stat_fingerprint()
             if self._folded is None or self._folded[0] != fingerprint:
                 self._folded = (fingerprint, self._catch_up())
+                self.skipped_lines = self._fold_progress.skipped_lines
             return self._folded
 
     def _catch_up(self) -> FoldedSession:
@@ -931,7 +1014,7 @@ class SessionLog:
         folded = FoldedSession(nodes=content.get("nodes") or {}, meta=content.get("meta") or {},
                                files=content.get("files") or {}, run_rows=content.get("run_rows") or [])
         return _FoldProgress(positions=positions, folded=folded, newest=int(content.get("newest") or 0),
-                             checkpoint_size=size)
+                             checkpoint_size=size, skipped_lines=int(content.get("skipped_lines") or 0))
 
     def _checkpoint(self, progress: _FoldProgress) -> None:
         """Record the fold so the next cold open reads it and the lines after it."""
@@ -941,7 +1024,7 @@ class SessionLog:
         folded = progress.folded
         common = {"version": _CHECKPOINT_VERSION, "positions": positions, "newest": progress.newest}
         size = _write_checkpoint(self.path, FOLD_CHECKPOINT, {
-            **common, "nodes": folded.nodes, "meta": folded.meta,
+            **common, "skipped_lines": progress.skipped_lines, "nodes": folded.nodes, "meta": folded.meta,
             "files": folded.files, "run_rows": folded.run_rows,
         })
         if size:
@@ -969,10 +1052,11 @@ class SessionLog:
             elif position.inode != info.st_ino or info.st_size < position.offset:
                 return None
             seen += 1
-            if position.damaged or info.st_size == position.offset:
+            if info.st_size == position.offset:
                 continue
-            found, position.offset, position.damaged = read_appended(
+            found, position.offset, skipped = read_appended(
                 path, position.offset, replaced_traces=False)
+            progress.skipped_lines += skipped
             records.extend(found)
         if seen < len(progress.positions):
             return None
@@ -987,22 +1071,24 @@ class SessionLog:
             while len(_meta_cache) > _META_CACHE_CAPACITY:
                 _meta_cache.popitem(last=False)
 
-    def _read_meta_fast(self) -> tuple[tuple, dict]:
-        """The fields, and the fingerprint they are at least as new as.
+    def _read_meta_fast(self, fingerprint: tuple) -> dict:
+        """The fields, at least as new as ``fingerprint``.
 
-        It is taken before the read: a record appended meanwhile changes the
+        That is taken before the read: a record appended meanwhile changes the
         size, so the next read looks again. Taken afterwards it would vouch
         for a record the read missed, and every later reader, a writer under
         the session lock too, would be handed the old fields as the current
         ones.
         """
-        fingerprint = self.stat_fingerprint()
         with self._fold_lock:
             folded = self._folded
             if folded is not None and folded[0] == fingerprint:
-                return fingerprint, _json_loads(_json_dumps_bytes(folded[1].meta))
+                return _json_loads(_json_dumps_bytes(folded[1].meta))
 
-        found = _read_checkpoint(self.path, META_CHECKPOINT)
+        main_size, agent_count, agent_size = fingerprint
+        # A log shorter than what makes a checkpoint worth writing is read as fast as one.
+        found = (_read_checkpoint(self.path, META_CHECKPOINT)
+                 if max(main_size, 0) + agent_size >= META_CHECKPOINT_MIN_BYTES else None)
         if found is not None:
             content, positions, _size = found
             meta: dict = dict(content.get("meta") or {})
@@ -1017,7 +1103,7 @@ class SessionLog:
         def _scan(scan_positions: dict[str, _LogPosition]) -> Optional[list[dict]]:
             records: list[dict] = []
             seen = 0
-            for path in (self.main_path, *self._agent_files()):
+            for path in (self.main_path, *(self._agent_files() if agent_count else ())):
                 try:
                     info = os.stat(filesystem_path(path))
                 except OSError:
@@ -1028,9 +1114,9 @@ class SessionLog:
                 elif position.inode != info.st_ino or info.st_size < position.offset:
                     return None
                 seen += 1
-                if position.damaged or info.st_size == position.offset:
+                if info.st_size == position.offset:
                     continue
-                found_records, position.offset, position.damaged = read_appended(
+                found_records, position.offset, _skipped = read_appended(
                     path, position.offset, containing=META_PATCH_MARKER,
                 )
                 for rec in found_records:
@@ -1067,7 +1153,7 @@ class SessionLog:
                     "newest": newest,
                     "meta": meta,
                 })
-        return fingerprint, meta
+        return meta
 
     def read_meta(self) -> dict:
         fingerprint = self.stat_fingerprint()
@@ -1075,14 +1161,78 @@ class SessionLog:
             cached = _meta_cache.get(str(self.path))
         if cached is not None and cached[0] == fingerprint:
             return _json_loads(cached[1])
-        fingerprint, meta = self._read_meta_fast()
-        self._remember_meta(fingerprint, meta)
+        meta = self._read_meta_fast(fingerprint)
+        # A folder moved meanwhile gave nothing, and it may come back unchanged.
+        if meta or self.exists():
+            self._remember_meta(fingerprint, meta)
         return meta
 
     def list_history(self) -> list[dict]:
         """Current node payloads in seq order."""
         _fingerprint, folded = self._fold()
         return sorted(folded.nodes.values(), key=node_sort_key)
+
+    def has_nodes(self) -> bool:
+        """Whether the session holds a message.
+
+        A log in which no line names a node record holds none, and is not
+        folded. A match is confirmed by the fold: the node may have been
+        deleted, or a state document may hold the same bytes.
+        """
+        for path in (self.main_path, *self._agent_files()):
+            try:
+                if _holds_bytes(path, NODE_RECORD_MARKER):
+                    return bool(self.list_history())
+            except OSError:
+                continue
+        return False
+
+    def last_put(self, node_id: str) -> Optional[dict]:
+        """The payload of the last ``node.put`` of ``node_id``, or None when
+        there is none, the node was deleted after it, or it is not within
+        ``LAST_PUT_READ_BYTES`` of the end of a file.
+
+        Read backwards from the end of each file, the one written last
+        first: a HEAD's line is usually near the end of its log. Fields
+        patched since are not applied.
+        """
+        def written_at(path: Path) -> int:
+            try:
+                return os.stat(filesystem_path(path)).st_mtime_ns
+            except OSError:
+                return 0
+
+        paths = [self.main_path, *self._agent_files()]
+        if len(paths) > 1:
+            paths.sort(key=written_at, reverse=True)
+        quoted = _json_dumps_bytes(node_id)
+        payload: Optional[dict] = None
+        found_at = 0
+        for path in paths:
+            read = 0
+            try:
+                for line in _lines_backwards(path):
+                    if read > LAST_PUT_READ_BYTES:
+                        return None
+                    read += len(line)
+                    start = _LINE_START_RE.match(line)
+                    if start is None:
+                        continue
+                    if int(start[1]) <= found_at:
+                        break  # A file is in time order: another one had a later line.
+                    if start[2] not in (b"node.put", b"node.delete") or quoted not in line:
+                        continue
+                    data = (decode_line(line) or {}).get("data") or {}
+                    put = data.get("payload") or {}
+                    if put.get("id") == node_id:
+                        payload, found_at = put, int(start[1])
+                        break
+                    if node_id in (data.get("ids") or ()):
+                        payload, found_at = None, int(start[1])
+                        break
+            except OSError:
+                continue
+        return payload
 
     def read_context_file(self, name: str) -> Optional[Any]:
         target = self.path / "context" / name

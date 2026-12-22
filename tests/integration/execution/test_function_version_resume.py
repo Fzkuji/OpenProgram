@@ -489,7 +489,7 @@ def test_owner_loss_never_reissues_unconfirmed_function_write(tmp_path):
         ):
             invoke(_uncertain_function, "unknown", (str(tmp_path),), {})
     recovered = service.recover_owner_loss(
-        active.execution_id, attempt_id=active.attempt_id, generation=active.generation
+        active.execution_id, attempt_id=active.attempt_id, generation=active.generation, continuable=True
     )
     assert recovered.execution.status.value == "reconciliation_required"
     assert (tmp_path / "effects").read_text().splitlines() == ["external-write"]

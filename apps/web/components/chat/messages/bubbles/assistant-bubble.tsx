@@ -10,10 +10,12 @@
  */
 import { RewindErrorActions, useRewindOffered } from "../../rewind/rewind-error-actions";
 import { isLastPrompt } from "@/lib/chat/rewind/rewind-logic";
-import { lazy, memo, Suspense, useMemo, type ComponentProps } from "react";
+import { lazy, memo, Suspense, useMemo, useState, type ComponentProps } from "react";
 import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
 import { ChevronDown, CircleAlert, Square } from "lucide-react";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { cn } from "@/lib/utils";
 
 import {
   selectRow,
@@ -652,10 +654,10 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
           )}
           {msg.status === "error" && !msg.goalVerification && !answered ? (() => {
             const details = (
-              <details className="turn-error-details">
-                <summary>{text("Error details", "错误详情")}<ChevronDown size={12} aria-hidden="true" /></summary>
-                <pre>{msg.errorDetail || msg.content || text("Request failed.", "请求失败。")}</pre>
-              </details>
+              <TurnErrorDetails
+                label={text("Error details", "错误详情")}
+                detail={msg.errorDetail || msg.content || text("Request failed.", "请求失败。")}
+              />
             );
             const rewind = embedded ? null : <RewindErrorActions msg={msg} sessionId={bubbleSessionId} />;
             const plain = (
@@ -742,6 +744,30 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
           <MessageActions msg={msg} sessionIdOverride={sessionIdOverride} />
         )}
       </div>}
+    </div>
+  );
+}
+
+function TurnErrorDetails({ label, detail }: { label: string; detail: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="turn-error-details">
+      <button
+        type="button"
+        className="turn-error-details-trigger"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{label}</span>
+        <ChevronDown
+          size={12}
+          className={cn("op-disclosure-chev", open && "rotate-180")}
+          aria-hidden="true"
+        />
+      </button>
+      <MotionDrawer open={open}>
+        <pre>{detail}</pre>
+      </MotionDrawer>
     </div>
   );
 }

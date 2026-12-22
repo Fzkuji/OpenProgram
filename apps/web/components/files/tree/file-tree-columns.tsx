@@ -3,9 +3,7 @@
 import { forwardRef } from "react";
 import { useTranslation } from "@/lib/i18n";
 
-import { fileColumnGrid, fileColumnsWidth } from "../explorer/pierre-tree-theme";
-
-const nameAndSizeGrid = "var(--op-files-name-width, 220px) 100px";
+import { fileColumnGrid, fileColumnsWidth, nameAndSizeGrid } from "../explorer/pierre-tree-theme";
 
 export function fileKind(path: string, type: "file" | "dir", text: (...variants: string[]) => string) {
   if (type === "dir") return text("Folder", "文件夹");
@@ -28,7 +26,7 @@ export const FileColumnsHeader = forwardRef<HTMLDivElement, { allColumns?: boole
       {[["name", text("Name", "名称")], ["size", text("Size", "大小")], ["mtime", text("Date Modified", "修改时间")], ["kind", text("Kind", "类型")]].slice(0, allColumns ? 4 : 2).map(([key, label]) => {
         const active = !!onSortChange && fields?.[0] === key;
         const content = <><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>{active ? <span aria-hidden="true" style={{ fontSize: "var(--fs-2xs)" }}>{fields?.[1] === "asc" ? "⌃" : "⌄"}</span> : null}</>;
-        const style = { display: "flex", alignItems: "center", justifyContent: key === "size" ? "flex-end" : "space-between", gap: 4, height: "100%", width: "100%", padding: `0 ${key === "size" && !allColumns ? 0 : 10}px 0 ${key === "name" ? 28 : 12}px`, boxSizing: "border-box" as const, textAlign: "left" as const };
+        const style = { display: "flex", alignItems: "center", justifyContent: key === "size" ? "flex-end" : "space-between", gap: 4, height: "100%", width: "100%", padding: `0 ${key === "size" && !allColumns ? 0 : 10}px 0 ${key === "name" ? 28 : key === "size" && !allColumns ? 6 : 12}px`, boxSizing: "border-box" as const, textAlign: "left" as const };
         return <div key={key} role="columnheader" aria-label={label} aria-sort={active ? fields?.[1] === "asc" ? "ascending" : "descending" : undefined} style={{ minWidth: 0, borderRight: key === (allColumns ? "kind" : "size") ? undefined : "1px solid var(--border)" }}>
           {sort && onSortChange ? <button type="button" className="hover:bg-bg-hover focus-visible:bg-bg-hover" onClick={() => change(key)} style={{ ...style, cursor: "pointer", color: active ? "var(--text-primary)" : "inherit", background: "transparent", border: 0, font: "inherit" }}>{content}</button> : <span style={style}>{content}</span>}
         </div>;

@@ -17,13 +17,15 @@ import {
   FieldTitle,
 } from "@/components/ui/field";
 
-/** A Settings tab: fixed title + description, scrolling body. */
+/** A Settings tab: fixed title + description + optional subnav, scrolling body. */
 export function SettingsPage({
   title,
   description,
   children,
   bodyClassName,
   actions,
+  subnav,
+  wide = false,
 }: {
   title: ReactNode;
   description?: ReactNode;
@@ -31,30 +33,59 @@ export function SettingsPage({
   bodyClassName?: string;
   /** Controls at the end of the title row. */
   actions?: ReactNode;
+  /** Optional secondary navigation (e.g. Tabs) rendered in the header outside <h2>. */
+  subnav?: ReactNode;
+  /** Opt out of the readable max-w-4xl column for wide multi-column/table pages. */
+  wide?: boolean;
 }) {
+  const resetsBodyPad = /\b(?:p|px)-0\b/.test(bodyClassName ?? "");
+  const lockedBodyScroll = /\boverflow-hidden\b/.test(bodyClassName ?? "");
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header data-settings-head="" className="flex shrink-0 flex-col gap-1 border-b px-7 pt-5 pb-4">
-        {actions ? (
-          <div className="flex flex-wrap items-center justify-between gap-3">
+      <header
+        data-settings-head=""
+        className="shrink-0 border-b px-7 pt-5 pb-4 max-[760px]:px-4"
+      >
+        <div className={cn("flex flex-col gap-1", !wide && "w-full max-w-4xl")}>
+          {actions ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-fs-title font-semibold text-text-primary">{title}</h2>
+              {actions}
+            </div>
+          ) : (
             <h2 className="text-fs-title font-semibold text-text-primary">{title}</h2>
-            {actions}
-          </div>
-        ) : (
-          <h2 className="text-fs-title font-semibold text-text-primary">{title}</h2>
-        )}
-        {description ? (
-          <p className="max-w-3xl text-fs-base text-text-muted">{description}</p>
-        ) : null}
+          )}
+          {description ? (
+            <p className="max-w-3xl text-fs-base text-text-muted">{description}</p>
+          ) : null}
+          {subnav ? (
+            <div data-settings-subnav="" className="mt-2 flex max-w-full items-center overflow-x-auto">
+              {subnav}
+            </div>
+          ) : null}
+        </div>
       </header>
       <div
         data-settings-body=""
         className={cn(
           "flex min-h-0 flex-1 flex-col gap-10 overflow-y-auto px-7 pt-6 pb-8",
+          !resetsBodyPad && "max-[760px]:px-4",
           bodyClassName
         )}
       >
-        {children}
+        {wide ? (
+          children
+        ) : (
+          <div
+            data-settings-content=""
+            className={cn(
+              "flex w-full max-w-4xl flex-col [gap:inherit]",
+              lockedBodyScroll ? "min-h-0 flex-1" : "grow shrink-0 basis-auto"
+            )}
+          >
+            {children}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -110,9 +141,13 @@ export function SettingsSection({
 
 /**
  * One setting: label (+ optional description) on the left, its control on
- * the right, centred on the row's height. Every select and text field is the same 10rem wide and every
- * button at least 8rem, so the controls of a page line up. `htmlFor` makes the label a real <label> for that control;
- * `stacked` puts a wide control (editor, grid, list) under the label.
+ * the right, centred on the row's height. Uncustomized default-width inputs
+ * (`.w-full`) and selects (`.w-full.max-w-48`) align to 12rem (`w-48`, 192px)
+ * so every row lines up while any explicit caller `w-*`, `max-w-*`, or compact
+ * `size="sm"` overrides cleanly without fighting specificity. Read-only values
+ * truncate inside `max-w-[70%]` without overflowing the pane. `htmlFor` makes
+ * the label a real <label> for that control; `stacked` puts a wide control
+ * (editor, grid, list) under the label.
  */
 export function SettingsRow({
   label,
@@ -137,7 +172,7 @@ export function SettingsRow({
   if (stacked) {
     return (
       <Field className={cn("py-4", className)}>
-        <FieldContent>
+        <FieldContent className="min-w-0">
           {heading}
           {description ? <FieldDescription>{description}</FieldDescription> : null}
         </FieldContent>
@@ -147,12 +182,15 @@ export function SettingsRow({
   }
   return (
     <Field orientation="horizontal" className={cn("py-4 data-with-content:items-center", className)}>
-      <FieldContent>
+      <FieldContent className="min-w-0">
         {heading}
         {description ? <FieldDescription>{description}</FieldDescription> : null}
       </FieldContent>
       {children != null ? (
-        <div className="flex min-w-0 shrink-0 items-center justify-end gap-2 [&>[data-slot=button]]:min-w-32 [&>[data-slot=input]]:w-40 [&>[data-slot=select-trigger]]:w-40">
+        <div
+          data-settings-control=""
+          className="flex min-w-0 max-w-[70%] items-center justify-end gap-2 [&>[data-slot=input].w-full]:w-48 [&>[data-slot=select-trigger].w-full.max-w-48]:w-48 [:where(&>[data-slot=button]:not([data-size^=icon]))]:min-w-32 [&>[data-slot=switch]]:shrink-0 [&>[data-slot=toggle-group]]:shrink-0"
+        >
           {children}
         </div>
       ) : null}

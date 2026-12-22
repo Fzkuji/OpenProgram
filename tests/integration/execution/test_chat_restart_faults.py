@@ -156,3 +156,71 @@ Path.write_text = slow_ready_write
         slow_write + '\nmode, folder, phase, has_goal = sys.argv[1:]',
     ))
     test_killed_chat_recovers_once_without_repeating_effects(tmp_path, True, 'before_dispatch')
+
+
+LOST_MESSAGE = r'''
+import json, sys, threading
+from pathlib import Path
+from types import SimpleNamespace
+from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import admitted_send
+from openprogram.runtime.agent.turns.request import TurnRequest
+from openprogram.runtime.context.session_database import default_db
+from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+from openprogram.runtime.execution import default_control_service, default_store
+from openprogram.runtime.execution.recovery.restart import reconcile
+from openprogram.runtime.permissions.authority import local_owner_authority
+from tests.support.waiting import wait_until
+
+mode, folder = sys.argv[1:]
+ready = Path(folder) / 'ready.json'
+store, control, chat = default_store(), default_control_service(), 'lost-message'
+if mode == 'start':
+    default_db().create_session(chat, 'main', work_dir=folder)
+    admission = CanonicalAgentAdapter().admit(
+        TurnRequest(chat, 'Do the work', 'main', 'web', user_msg_id='lost', user_already_persisted=True,
+                    model_override='no-such-provider/no-model'),
+        trusted_actor=local_owner_authority(), user_message_id='lost', assistant_message_id='lost_reply',
+        config_snapshot_ref='fault-test', client_request_id='req-1')
+    ready.with_suffix('.tmp').write_text(json.dumps(admission.execution_id))
+    ready.with_suffix('.tmp').replace(ready)
+    threading.Event().wait(25)
+else:
+    execution_id = json.loads(ready.read_text())
+    admitted = lambda: admitted_send(chat, 'req-1')
+    assert not default_db().message_exists(chat, 'lost')
+    assert (admitted()['code'], admitted()['execution_id']) == ('request_admitted', execution_id)
+    runner = SimpleNamespace(_execution_store=store, _execution_control=control)
+    for _ in range(2):
+        control.recover_startup()
+        assert admitted()['code'] == 'request_admitted'
+        reconcile(runner)
+        # No model answers here: the turn ends with that error, its message stored.
+        assert wait_until(lambda: store.get_execution(execution_id).terminal_at, timeout=15)
+    rows = [row for row in default_db().get_messages(chat) if row['role'] == 'user']
+    assert [(row['id'], row['content'], row['client_request_id']) for row in rows] == [('lost', 'Do the work', 'req-1')]
+    assert [item.execution_id for item in store.list_for_session(chat)] == [execution_id]
+    assert (admitted()['code'], admitted()['execution_id']) == ('request_admitted', execution_id)
+'''
+
+
+def test_killed_between_admission_and_the_message_keeps_the_message(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    program = tmp_path / "worker.py"
+    program.write_text(LOST_MESSAGE)
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "OPENPROGRAM_PROFILE": "",
+           "PYTHONPATH": str(Path(__file__).resolve().parents[3])}
+    worker = subprocess.Popen([sys.executable, str(program), "start", str(tmp_path)], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert wait_until(lambda: (tmp_path / "ready.json").exists() or worker.poll() is not None, timeout=15)
+        assert worker.poll() is None, worker.communicate(timeout=2)
+        worker.kill()
+        worker.communicate(timeout=5)
+        recovered = subprocess.run([sys.executable, str(program), "recover", str(tmp_path)], env=env,
+                                   capture_output=True, text=True, timeout=40)
+        assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+        worker.communicate(timeout=5)

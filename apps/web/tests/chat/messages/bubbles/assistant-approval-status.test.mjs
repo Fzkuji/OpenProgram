@@ -42,6 +42,8 @@ await build({
       a.path.includes('/task-block') ? 'export const TaskBlock=()=>null;' :
       a.path.includes('transcript-view-scope') ? 'export const useRowSessionId=(own)=>own??globalThis.approvalState.currentSessionId;' :
       a.path.includes('run-operation') ? 'export const operationStatusText=()=>null, isEmptyStreamingAssistant=()=>false;' :
+      a.path.includes('disclosure-motion') ? 'import {createElement} from "react"; export const MotionDrawer=({open,children})=>createElement("div",{"data-motion-drawer":String(!!open)},children);' :
+      a.path.includes('lib/utils') ? 'export const cn=(...xs)=>xs.filter(Boolean).join(" ");' :
       a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"}); export const OperationDivider=({label})=>createElement("div",{className:"compaction-live-bar"},label);' :
       'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
     }));
@@ -86,17 +88,19 @@ test('historical tool-schema errors render recovery copy while keeping diagnosti
     { id:'legacy', role:'assistant', rowKind:'assistant', status:'error', content:legacyDetail, errorDetail:legacyDetail },
   ]) {
     const html = renderToStaticMarkup(createElement(AssistantBubble,{msg,sessionIdOverride:'s1'}));
-    const detailsAt = html.indexOf('<details');
+    const detailsAt = html.indexOf('class="turn-error-details"');
     assert.ok(detailsAt > 0, html);
     assert.match(html.slice(0, detailsAt), /The model rejected the definition of Workflow’s path parameter before it could reply/);
     assert.doesNotMatch(html.slice(0, detailsAt), /API Error|Invalid schema for function/);
+    assert.match(html.slice(detailsAt), /aria-expanded="false"/);
+    assert.match(html.slice(detailsAt), /data-motion-drawer="false"/);
     assert.match(html.slice(detailsAt), /Invalid schema for function/);
   }
   const partial = "API Error: a 429 means the earlier request was throttled. I added backoff.";
   const msg = { id: "partial", role: "assistant", rowKind: "assistant", status: "error",
     content: partial, errorDetail: legacyDetail, blocks: [{ type: "text", text: partial }] };
   const html = renderToStaticMarkup(createElement(AssistantBubble, { msg, sessionIdOverride: "s1" }));
-  assert.ok(html.slice(0, html.indexOf("<details")).includes(partial));
+  assert.ok(html.slice(0, html.indexOf('class="turn-error-details"')).includes(partial));
 
 });
 

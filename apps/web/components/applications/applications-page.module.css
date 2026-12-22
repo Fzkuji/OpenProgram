@@ -1,6 +1,7 @@
 .notice { padding: 8px 24px; font-size: var(--fs-xs); color: var(--accent-green); border-bottom: 1px solid var(--border); }
 
-.application { display: flex; align-items: center; gap: 14px; padding: 14px 4px; border-top: 1px solid var(--border); }
+.application { display: flex; align-items: center; gap: 14px; padding: 12px 10px; border-top: 1px solid var(--border); border-radius: var(--ui-list-radius); transition: background var(--motion-fast) var(--ease-standard); }
+.application:hover { background: var(--bg-hover); }
 .application:first-child { border-top: 0; }
 .application[data-disabled] .appIcon,
 .application[data-disabled] .appMain { opacity: 0.5; }

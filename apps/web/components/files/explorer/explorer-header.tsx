@@ -122,6 +122,9 @@ export function ExplorerHeader({
     onQueryChange("");
     onSearchOpenChange(false);
   };
+  const filterLabel = text("Filter", "筛选");
+  const highlightLabel = text("Highlight", "高亮");
+  const fuzzyLabel = text("Fuzzy", "模糊");
 
   return (
     <div className={styles.treeHeader}>
@@ -195,7 +198,7 @@ export function ExplorerHeader({
         className={`${styles.treeSearchPanel} ${searchOpen ? styles.treeSearchPanelOpen : ""}`}
         aria-hidden={!searchOpen}
       >
-        <div className="relative w-full min-w-0 h-(--ui-button-h) flex items-center">
+        <div className={styles.treeSearchBox}>
           <Search className={styles.treeSearchLeading} aria-hidden="true" />
           <input
             ref={searchRef}
@@ -216,21 +219,40 @@ export function ExplorerHeader({
               }
             }}
           />
-          <div className="absolute right-[4px] flex items-center gap-[1px]">
-            <span className={styles.treeSearchCount} aria-live="polite">
-              {resultCount ? resultIndex + 1 : 0} / {resultCount}
-            </span>
-            <HoverTip label={text("Previous match", "上一个匹配项")}><Button variant="ghost" size="icon-xs" type="button" disabled={!resultCount} tabIndex={searchOpen ? 0 : -1} aria-label={text("Previous match", "上一个匹配项")} onClick={() => onMoveResult(-1)}><ChevronUp /></Button></HoverTip>
-            <HoverTip label={text("Next match", "下一个匹配项")}><Button variant="ghost" size="icon-xs" type="button" disabled={!resultCount} tabIndex={searchOpen ? 0 : -1} aria-label={text("Next match", "下一个匹配项")} onClick={() => onMoveResult(1)}><ChevronDown /></Button></HoverTip>
-            <HoverTip label={text("Clear", "清除")}><Button variant="ghost" size="icon-xs" type="button" disabled={!query} tabIndex={searchOpen ? 0 : -1} aria-label={text("Clear", "清除")} onClick={() => onQueryChange("")}><X /></Button></HoverTip>
+          <div className="flex shrink-0 items-center gap-[1px]">
+            {query ? (
+              <>
+                <span className={styles.treeSearchCount} aria-live="polite">
+                  {resultCount ? resultIndex + 1 : 0} / {resultCount}
+                </span>
+                <HoverTip label={text("Previous match", "上一个匹配项")}><Button variant="ghost" size="icon-xs" type="button" disabled={!resultCount} tabIndex={searchOpen ? 0 : -1} aria-label={text("Previous match", "上一个匹配项")} onClick={() => onMoveResult(-1)}><ChevronUp /></Button></HoverTip>
+                <HoverTip label={text("Next match", "下一个匹配项")}><Button variant="ghost" size="icon-xs" type="button" disabled={!resultCount} tabIndex={searchOpen ? 0 : -1} aria-label={text("Next match", "下一个匹配项")} onClick={() => onMoveResult(1)}><ChevronDown /></Button></HoverTip>
+              </>
+            ) : null}
+            <HoverTip label={text("Clear", "清除")}><Button className={query ? undefined : "hidden"} variant="ghost" size="icon-xs" type="button" disabled={!query} tabIndex={searchOpen ? 0 : -1} aria-label={text("Clear", "清除")} onClick={() => onQueryChange("")}><X /></Button></HoverTip>
           </div>
         </div>
         <div className="h-(--ui-button-h-sm) mt-[4px] flex items-center justify-between gap-[8px]">
           <div className="flex items-center gap-[2px]" role="group" aria-label={text("Search display mode", "搜索显示模式")}>
-            <Toggle size="sm" pressed={mode === "filter"} tabIndex={searchOpen ? 0 : -1} onPressedChange={() => onModeChange("filter")}><ListFilter />Filter</Toggle>
-            <Toggle size="sm" pressed={mode === "highlight"} tabIndex={searchOpen ? 0 : -1} onPressedChange={() => onModeChange("highlight")}><Highlighter />Highlight</Toggle>
+            <HoverTip label={filterLabel}>
+              <Toggle size="sm" pressed={mode === "filter"} tabIndex={searchOpen ? 0 : -1} aria-label={filterLabel} onPressedChange={() => onModeChange("filter")}>
+                <ListFilter aria-hidden="true" />
+                <span data-search-toggle-label="">{filterLabel}</span>
+              </Toggle>
+            </HoverTip>
+            <HoverTip label={highlightLabel}>
+              <Toggle size="sm" pressed={mode === "highlight"} tabIndex={searchOpen ? 0 : -1} aria-label={highlightLabel} onPressedChange={() => onModeChange("highlight")}>
+                <Highlighter aria-hidden="true" />
+                <span data-search-toggle-label="">{highlightLabel}</span>
+              </Toggle>
+            </HoverTip>
           </div>
-          <Toggle size="sm" pressed={fuzzy} tabIndex={searchOpen ? 0 : -1} onPressedChange={onFuzzyChange}><ScanSearch />Fuzzy</Toggle>
+          <HoverTip label={fuzzyLabel}>
+            <Toggle size="sm" pressed={fuzzy} tabIndex={searchOpen ? 0 : -1} aria-label={fuzzyLabel} onPressedChange={onFuzzyChange}>
+              <ScanSearch aria-hidden="true" />
+              <span data-search-toggle-label="">{fuzzyLabel}</span>
+            </Toggle>
+          </HoverTip>
         </div>
       </div>
       )}

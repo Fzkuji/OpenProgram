@@ -19,6 +19,7 @@ import { MoreHorizontal, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { SearchInput } from "@/components/ui/search-input";
+import { HoverTip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { MenuRow, type MenuGlyph } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, itemCls } from "@/components/ui/menu/menu-styles";
@@ -45,6 +46,7 @@ import { resetKeybindings, saveKeybindings } from "@/lib/keybindings/store";
 import { useKeybindings } from "@/lib/keybindings/use-keybindings";
 import { cn } from "@/lib/utils";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
+import { matchesShortcutQuery } from "./keyboard-search";
 
 /** The page lists the desktop App's actions in a browser too: the file is
  *  the same, and so are the conflicts. */
@@ -70,11 +72,12 @@ export function KeyboardSettings() {
   const label = (sequence: KeySequence) => formatSequence(sequence, platform);
 
   const actions = actionsFor(PAGE_SURFACES);
-  const needle = query.trim().toLowerCase();
-  const shown = (action: ActionDef) => !needle || [
-    action.title.en, action.title.zh, action.id,
-    ...(resolved.byAction[action.id] ?? []).map(label),
-  ].some((value) => value.toLowerCase().includes(needle));
+  const shown = (action: ActionDef) => matchesShortcutQuery(
+    action,
+    resolved.byAction[action.id] ?? [],
+    platform,
+    query,
+  );
   const groups = GROUPS
     .map((group) => ({ group, rows: actions.filter((a) => a.group === group.id && !a.reserved && shown(a)) }))
     .filter(({ rows }) => rows.length > 0);
@@ -110,9 +113,20 @@ export function KeyboardSettings() {
   return (
     <SettingsPage
       title={text("Keyboard shortcuts", "快捷键")}
-      description={text(
-        "Click a shortcut and press the keys you want; Esc cancels. Changes go to keybindings.json, which the terminal UI reads too.",
-        "点一个快捷键，再按下想用的键；Esc 取消。改动写进 keybindings.json，终端界面也读这个文件。",
+      description={(
+        <>
+          <span className="block">
+            {text(
+              "Click a shortcut and press the keys you want; Esc cancels. Changes go to keybindings.json, which the terminal UI reads too.",
+              "点一个快捷键，再按下想用的键；Esc 取消。改动写进 keybindings.json，终端界面也读这个文件。",
+            )}
+          </span>
+          {path ? (
+            <span className="mt-1 block text-fs-sm text-text-muted">
+              {text("Saved in", "保存在")} <code className="font-mono text-fs-xs">{path}</code>
+            </span>
+          ) : null}
+        </>
       )}
       actions={(
         <div className="flex items-center gap-2">
@@ -133,11 +147,6 @@ export function KeyboardSettings() {
         </div>
       )}
     >
-      {path ? (
-        <p className="-mt-4 text-fs-sm text-text-muted">
-          {text("Saved in", "保存在")} <code className="font-mono text-fs-xs">{path}</code>
-        </p>
-      ) : null}
       {groups.length === 0 ? (
         <p className="text-fs-base text-text-muted">{text("No shortcut matches.", "没有匹配的快捷键。")}</p>
       ) : groups.map(({ group, rows }) => (
@@ -256,31 +265,37 @@ function ShortcutControl({
         >
           {recording ? (
             pendingFirst ? (
-              <span className="inline-flex items-center gap-1"><Kbd>{label([pendingFirst])}</Kbd><span className="text-text-muted">…</span></span>
+              <span className="inline-flex items-center gap-1"><Kbd className="bg-transparent px-0 text-text-primary">{label([pendingFirst])}</Kbd><span className="text-text-muted">…</span></span>
             ) : (
               <span className="text-text-muted">{text("Press keys…", "按下快捷键…")}</span>
             )
           ) : shownKeys.length ? (
-            <span className="inline-flex flex-wrap items-center justify-center gap-1">
+            <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
               {shownKeys.map((sequence) => (
-                <Kbd key={label(sequence)} className={cn(invalid && "text-destructive")}>{label(sequence)}</Kbd>
+                <Kbd
+                  key={label(sequence)}
+                  className={cn("bg-transparent px-0 text-text-primary", invalid && "text-destructive")}
+                >
+                  {label(sequence)}
+                </Kbd>
               ))}
             </span>
           ) : (
             <span className="text-text-muted">{text("None", "无")}</span>
           )}
         </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={text("Reset to default", "恢复默认")}
-          data-tip={text("Reset to default", "恢复默认")}
-          className={cn(!overridden && "invisible")}
-          disabled={!overridden}
-          onClick={onReset}
-        >
-          <Undo2 />
-        </Button>
+        {overridden ? (
+          <HoverTip label={text("Reset to default", "恢复默认")}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={text("Reset to default", "恢复默认")}
+              onClick={onReset}
+            >
+              <Undo2 />
+            </Button>
+          </HoverTip>
+        ) : null}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label={text("More", "更多")}>

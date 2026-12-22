@@ -371,10 +371,13 @@ export function sendChatMessage({
   const optimisticMessageId = getPendingUserMessageId(sessionId ?? "");
   if (sessionId && optimisticMessageId && bubble) {
     appendLocalUserTurn(sessionId, optimisticMessageId, text, undefined, acceptedAt, "pending", textElements, requestId);
+  }
+  if (sessionId) {
     noteTakeLatest({
       sessionId,
       scrollerKey: scrollerKey ?? defaultScrollerKey(sessionId, background),
-      turnSeed: optimisticMessageId,
+      turnSeed: optimisticMessageId || `cmd:${requestId}`,
+      reason: "send",
     });
   }
   onSent?.();

@@ -475,9 +475,15 @@ class CanonicalAgentEntry:
                 return None
             raise
         started: list[Any] = []
+        causes: list[Exception] = []
 
         async def _start(attempt: Any, activation: Any) -> Any:
-            binding = await self.driver.activate(attempt, activation)
+            try:
+                binding = await self.driver.activate(attempt, activation)
+            except Exception as exc:
+                # The control service answers with an issue code only.
+                causes.append(exc)
+                raise
             started.append(getattr(binding, "handle", None))
             return binding
 
@@ -487,21 +493,11 @@ class CanonicalAgentEntry:
         if not delivered:
             if self._yields_to_control_intent(active.execution_id, active):
                 return None
-            # Activation failure is a durable owner loss. Let the control
-            # service release the exact lease and classify the execution;
-            # the public entry never writes lifecycle rows directly.
-            try:
-                self.control.recover_owner_loss(
-                    active.execution_id,
-                    attempt_id=active.attempt_id,
-                    generation=active.generation,
-                )
-            except Exception:
-                # AgentDriverError below is the failure the caller must see.
-                _log.warning("owner loss not recorded for execution %s", active.execution_id, exc_info=True)
+            cause = causes[0] if causes else None
+            self._end_unstarted(active, cause)
             raise AgentDriverError(
                 issue or "activation_failed", "canonical Agent activation failed"
-            )
+            ) from cause
         return CanonicalAgentActivation(
             admission=admission,
             attempt_id=active.attempt_id,
@@ -509,6 +505,44 @@ class CanonicalAgentEntry:
             status_version=running.status_version,
             handle=started[0] if started else None,
         )
+
+    def _end_unstarted(self, attempt: Any, cause: Exception | None) -> None:
+        """End the execution of a first attempt whose driver did not start.
+
+        The Worker goes on, so the turn ends as failed with its cause. Only
+        a Worker that is stopping leaves it to the next one, as an owner
+        loss. A failure that cannot be recorded is an owner loss too, one
+        that ends the turn.
+        """
+        from openprogram.runtime.conversation.run_control import is_worker_stopping
+
+        stopping = is_worker_stopping()
+        if not stopping:
+            try:
+                current = self.store.get_execution(attempt.execution_id)
+                self.control.finish_attempt(
+                    attempt_id=attempt.attempt_id,
+                    generation=attempt.generation,
+                    expected_execution_version=current.status_version,
+                    target=ExecutionStatus.FAILED,
+                    outcome="failed",
+                    reason_code="activation_failed",
+                    failure_text="The turn could not start"
+                                 + (f": {type(cause).__name__}: {cause}" if cause is not None else "."),
+                )
+                return
+            except Exception:
+                _log.warning("failed start not recorded for execution %s", attempt.execution_id, exc_info=True)
+        try:
+            self.control.recover_owner_loss(
+                attempt.execution_id,
+                attempt_id=attempt.attempt_id,
+                generation=attempt.generation,
+                continuable=stopping,
+            )
+        except Exception:
+            # The caller raises the activation failure itself.
+            _log.warning("owner loss not recorded for execution %s", attempt.execution_id, exc_info=True)
 
     async def _stopped_by_mark(self, execution_id: str) -> bool:
         """Apply the stop mark this execution's admission took, if any.
@@ -569,6 +603,7 @@ class CanonicalAgentEntry:
             attempt.execution_id,
             attempt_id=attempt.attempt_id,
             generation=attempt.generation,
+            continuable=False,
             never_bound=True,
         )
         return recovered.execution.status is ExecutionStatus.CANCELLED

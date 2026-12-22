@@ -57,6 +57,7 @@ function CommandDialog({
         <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       <DialogContent
+        data-command-dialog=""
         className={cn(
           "top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0 shadow-(--popover-shadow) transition-shadow hover:shadow-(--popover-shadow-hover) ring-(color:--popover-ring)",
           className
@@ -74,11 +75,11 @@ function CommandInput({
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input>) {
   return (
-    <div data-slot="command-input-wrapper" className="p-1 pb-0">
+    <div data-slot="command-input-wrapper">
       <div
         data-slot="input-group"
         role="group"
-        className="group/input-group relative flex h-(--ui-button-h-sm)! w-full min-w-0 cursor-text items-center gap-2 rounded-lg! border border-input/30 bg-input/30 pl-2 transition-colors outline-none"
+        className="group/input-group relative flex h-(--ui-button-h-sm)! w-full min-w-0 cursor-text items-center gap-2 rounded-md! border border-input/30 bg-input/30 pl-2 transition-colors outline-none"
         onMouseDown={(event) => {
           if (event.target instanceof Element && event.target.closest("input, button")) return
           const input = event.currentTarget.querySelector<HTMLInputElement>('[data-slot="command-input"]')
@@ -169,7 +170,7 @@ function CommandItem({
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "group/command-item relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-fs-base outline-hidden select-none in-data-[slot=dialog-content]:rounded-lg! data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-accent data-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-foreground",
+        "group/command-item relative flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-fs-base outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-accent data-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-foreground",
         className
       )}
       {...props}

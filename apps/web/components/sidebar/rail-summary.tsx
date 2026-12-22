@@ -14,13 +14,15 @@ import { machineAway, useMachineLoad } from "./use-machine-load";
 import styles from "./sidebar.module.css";
 
 /** What the closed sidebar still tells, under its links: how many chats need
- *  the user, and each computer with its connection and how many chats run
- *  there: this one and those that have chats, the same the open list shows. A
- *  figure is what runs; a computer has a dot only when it is not connected. A
- *  press opens the sidebar on just that: the bell on the chats that need the
- *  user. It is laid over the faded
- *  list, so neither moves the other, and stays mounted like the rail's
- *  other parts (styles/base/layout.css). */
+ *  the user, and each computer with its connection and running activity: this
+ *  one and those that have chats, the same the open list shows. A running
+ *  computer animates its own monochrome platform logo (no corner bubble); a
+ *  remote computer shows full ink when connected, a neutral spinner while
+ *  connecting, and a dimmed slashed glyph when not connected. Exact counts
+ *  remain in tooltips. A press opens the sidebar on just that: the bell on the
+ *  chats that need the user. It is laid over the faded list, so neither moves
+ *  the other, and stays mounted like the rail's other parts
+ *  (styles/base/layout.css). */
 export const RailSummary = memo(function RailSummary({ open, onOpen }: { open: boolean; onOpen: () => void }) {
   const { text } = useTranslation();
   const machines = useMachines((s) => s.items);
@@ -66,11 +68,20 @@ export const RailSummary = memo(function RailSummary({ open, onOpen }: { open: b
         {machines.filter((machine) => machine.enabled !== false && (machine.id === LOCAL_ID || used.has(machine.id))).map((machine) => {
           const local = machine.id === LOCAL_ID;
           const away = loaded && machineAway(machine);
+          const connecting = !local && loaded && machine.status?.state === "connecting";
           const running = load(machine.id).running;
           const name = local ? text("This computer", "这台电脑") : machine.name;
-          const state = away ? text("not connected", "未连接") : running ? text(`${running} running`, `${running} 个运行中`) : "";
+          const state = away
+            ? text("not connected", "未连接")
+            : connecting
+              ? text("connecting…", "连接中…")
+              : running
+                ? text(`${running} running`, `${running} 个运行中`)
+                : !local && loaded
+                  ? text("connected", "已连接")
+                  : "";
           return item(machine.id, `system:${machine.id}`, state ? `${name} · ${state}` : name, () => showMachine(machine.id),
-            <MachineIcon machine={local ? null : machine} size={20} quiet />, away ? 0 : running, "var(--status-working)");
+            <MachineIcon machine={local ? null : machine} size={20} running={!away && running > 0} quiet />, 0, "var(--status-working)");
         })}
       </div>
     </div>

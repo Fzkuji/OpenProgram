@@ -4,6 +4,7 @@
  *
  *  When a commit row belongs to a multi-attempt group, the caller
  *  passes a switcher element which is rendered next to the id. */
+import { useTranslation } from "@/lib/i18n";
 import type { CommitMeta as Meta, StateName } from "./types";
 import { fmtRelTime } from "./utils";
 import { StateBadge } from "./state-badge";
@@ -13,6 +14,7 @@ export function CommitMetaContent(props: {
   counts: Partial<Record<StateName, number>>;
   switcher?: React.ReactNode;
 }) {
+  const { text } = useTranslation();
   const { meta, counts, switcher } = props;
   return (
     <>
@@ -21,10 +23,10 @@ export function CommitMetaContent(props: {
           {meta.id.slice(0, 12)}
           {switcher}
         </span>
-        <span style={{ color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>{fmtRelTime(meta.created_at)}</span>
+        <span style={{ color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>{fmtRelTime(meta.created_at, text)}</span>
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>
-        <span>{meta.total_tokens.toLocaleString()} tok · {meta.item_count} items</span>
+        <span>{meta.total_tokens.toLocaleString()} {text("tok", "词元")} · {text(`${meta.item_count} items`, `${meta.item_count} 项`)}</span>
         <span>{meta.rules_version || ""}</span>
       </div>
       {meta.summary && (

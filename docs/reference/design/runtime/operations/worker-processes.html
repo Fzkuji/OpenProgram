@@ -1,6 +1,6 @@
 <title>Worker processes</title>
 <meta name="description" content="The process layout, data layout, protocol and start-up order of the Worker, taken from how mature agent harnesses and editors are built.">
-<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/web/lib/net/ws/ws-request.ts">
+<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/desktop/main/worker/worker-recovery-state.js apps/web/lib/net/ws/ws-request.ts">
 <h1>Worker processes</h1>
 
 <p>OpenProgram follows the shape that Codex, OpenCode, Cline, VS Code and Telegram share: a light process that answers windows, a separate process that runs agents, low-priority processes for heavy work, an append-only log with an index built from it, and paged reads everywhere.</p>
@@ -98,7 +98,7 @@
 <table>
 <thead><tr><th scope="col">Step</th><th scope="col">State</th></tr></thead>
 <tbody>
-<tr><th scope="row">Slow is not taken for broken</th><td>Done: the App waits while the Worker's process is alive, and a request waits while the socket is open</td></tr>
+<tr><th scope="row">Slow is not taken for broken</th><td>Done: while the Worker's process is alive, the App waits up to ten minutes for an answer and only then restarts it, once; after 20 s without one the wait page offers a restart button. A Worker that the App started itself and that has never answered is not restarted: after the same ten minutes the recovery page opens. With no live process, the restart comes after 12 s. A request waits while the socket is open</td></tr>
 <tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service, mesh and cryptography load on first use; on a Mac the Worker binds at 2.4 s instead of 4.7 s</td></tr>
 <tr><th scope="row">Stored token counts and the open-runs registry</th><td>In progress</td></tr>
 <tr><th scope="row">The index and paged reads</th><td>Next</td></tr>

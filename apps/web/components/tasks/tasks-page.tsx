@@ -6,8 +6,9 @@
  * left for the user; Scheduled lists the tasks, as a list or a calendar.
  */
 import { useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { ManagePage, ManagePageHeader } from "@/components/ui/manage-page";
+import { useRouter, useSearchParams } from "next/navigation";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { ManagePage, ManagePageHeader, managePageStyles as shared } from "@/components/ui/manage-page";
 import { ScheduledTasks } from "@/components/scheduler/scheduler-page";
 import { readTasks, TASKS_KEY } from "@/components/scheduler/scheduler-reads";
 import { isAbort, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read";
@@ -18,15 +19,21 @@ import { coerceTasksTab, openingTab, readRememberedTab, rememberTab, type TasksH
 
 export function TasksPage() {
   const { text } = useTranslation();
+  const router = useRouter();
   const asked = coerceTasksTab(useSearchParams()?.get("tab"));
   const inbox = usePendingInbox();
-  const [tab, setTab] = useState<TasksTab | null>(null);
+  const [tab, setTab] = useState<TasksTab | null>(() => asked);
   const [scheduledCount, setScheduledCount] = useState<number | undefined>(() => lastKept<unknown[]>(TASKS_KEY)?.length);
 
-  // The page opens once the inbox is known; a link naming a tab moves it later too.
+  // Sync only when the URL's `?tab=` query itself changes (links, redirects, browser history).
   useEffect(() => {
     if (asked) setTab(asked);
-    else if (inbox.loaded) setTab(current => current ?? openingTab(null, inbox.items.length, readRememberedTab()));
+  }, [asked]);
+
+  // Pick the opening tab once the inbox is known; never overrides a tab already chosen.
+  useEffect(() => {
+    if (asked || !inbox.loaded) return;
+    setTab((current) => current ?? openingTab(null, inbox.items.length, readRememberedTab()));
   }, [asked, inbox.loaded, inbox.items.length]);
 
   // The Scheduled tab's count while the Inbox is shown.
@@ -43,6 +50,7 @@ export function TasksPage() {
     if (!chosen) return;
     setTab(chosen);
     rememberTab(chosen);
+    if (asked !== chosen) router.replace(`/tasks?tab=${chosen}`, { scroll: false });
   }
 
   const header: TasksHeader = ({ toolbar, actions }) => (
@@ -62,5 +70,12 @@ export function TasksPage() {
 
   if (tab === "inbox") return <TasksInbox header={header} items={inbox.items} />;
   if (tab === "scheduled") return <ScheduledTasks header={header} onCountChange={setScheduledCount} />;
-  return <ManagePage>{header({})}</ManagePage>;
+  return (
+    <ManagePage>
+      {header({})}
+      <main className={shared.body}>
+        <DelayedLoading loading delayMs={300} rows={4} />
+      </main>
+    </ManagePage>
+  );
 }

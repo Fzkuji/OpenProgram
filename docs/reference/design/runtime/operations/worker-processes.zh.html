@@ -1,6 +1,6 @@
 <title>Worker 进程分工</title>
 <meta name="description" content="Worker 的进程划分、数据布局、协议和启动顺序，取自成熟的 Agent 框架和编辑器的做法。">
-<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/web/lib/net/ws/ws-request.ts">
+<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/desktop/main/worker/worker-recovery-state.js apps/web/lib/net/ws/ws-request.ts">
 <h1>Worker 进程分工</h1>
 
 <p>OpenProgram 采用 Codex、OpenCode、Cline、VS Code 和 Telegram 共有的结构：一个回应窗口的轻进程，一个单独跑 Agent 的进程，做重活的低优先级进程，一份只追加的日志加上由它生成的索引，以及处处分页读取。</p>
@@ -98,7 +98,7 @@
 <table>
 <thead><tr><th scope="col">步骤</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">慢不再被当成坏</th><td>已完成：Worker 进程活着，App 就等；连接没断，请求就等</td></tr>
+<tr><th scope="row">慢不再被当成坏</th><td>已完成：Worker 进程活着，App 最多等十分钟，仍无应答才重启它，且只重启一次；20 秒没有应答时，等待页会给出重启按钮。App 自己启动、从未应答过的 Worker 不会自动重启，同样等满十分钟后打开恢复页。进程已不在时，12 秒后重启。连接没断，请求就等</td></tr>
 <tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒</td></tr>
 <tr><th scope="row">存好的 token 数和未结束运行登记表</th><td>进行中</td></tr>
 <tr><th scope="row">索引和分页读取</th><td>下一步</td></tr>

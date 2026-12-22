@@ -57,7 +57,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">请求与回复</th><td>同样的 <code translate="no">load_session</code>，带 <code translate="no">history_before</code>、<code translate="no">history_after</code>、<code translate="no">history_around</code> 或 <code translate="no">history_latest</code>，值可以是任意行 id。25 轮或 512 KiB。正文从存储新鲜读取。回复 <code translate="no">session_history_page { id, turns, window, request_id, action }</code>。</td></tr>
+<tr><th scope="row">请求与回复</th><td>同样的 <code translate="no">load_session</code>，带 <code translate="no">history_before</code>、<code translate="no">history_after</code>、<code translate="no">history_around</code> 或 <code translate="no">history_latest</code>，值可以是任意行 id。最多 25 轮。前后翻页使用 128 KiB 的预算，以减少历史记录对控制消息的延迟。若上次翻页耗时少于 100 毫秒，同一连接、同一版本在两秒内沿同一方向继续请求相邻游标时可以使用 512 KiB。换向时恢复小页。直接定位仍可使用 512 KiB。每页至少能容纳一个完整回合。正文从存储新鲜读取。回复 <code translate="no">session_history_page { id, turns, window, request_id, action }</code>。</td></tr>
 <tr><th scope="row">游标</th><td>不再位于分支上的游标返回 <code translate="no">cursor_not_on_branch</code>，客户端做一次首次读取。读者在历史里所在的那一行同时作废，首次读取不会再请求它。只是前进的 head 不算不匹配。</td></tr>
 <tr><th scope="row">放置</th><td>客户端按 <code translate="no">window.start</code> 放置页，绝不放到末尾：既不相邻也不与已持有跨度重叠的页被丢弃。绘制前按消息 id 恢复。</td></tr>
 <tr id="window-limit"><th scope="row">窗口的上限</th><td>一个视图最多持有六页、每页 25 个回合，或者共 8 MB。超过之后，整页连同它的行从离读者较远的一端移出，所以页面为一个对话保留和绘制的东西始终是一样大。</td></tr>

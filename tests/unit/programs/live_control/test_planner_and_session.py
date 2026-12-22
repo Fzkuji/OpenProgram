@@ -230,7 +230,16 @@ def test_planner_inspect_crop_notes_mode_prompt_and_needs_replan():
         ring.push(jpeg=jpeg, width=640, height=400, scale=2.0)
         decider = ReplanDecider()
         gate = SafetyGate(decider, live=False)
-        executor = LiveExecutor(mode="background")
+
+        class ClickingExecutor(LiveExecutor):
+            """Background mode with the desktop click itself left out: it lands."""
+
+            async def execute(self, cmd, frame):
+                if cmd.verb == "click":
+                    return ExecResult(ok=True, via="ax+pid")
+                return await super().execute(cmd, frame)
+
+        executor = ClickingExecutor(mode="background")
 
         seen_turns: list[tuple[str, str, object]] = []
 

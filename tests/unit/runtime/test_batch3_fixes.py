@@ -36,7 +36,7 @@ def test_session_state_file_periodic_checkpoint_and_release_guard(tmp_path, monk
     writes = []
     monkeypatch.setattr(
         ssf, "write_records_checkpoint",
-        lambda d, o, i, dmg, f, rr: writes.append((dict(o), list(rr or []))),
+        lambda d, o, i, f, rr: writes.append((dict(o), list(rr or []))),
     )
     store.write_state_line(session_dir, "a.txt", "x" * 120)
     store.write_state_line(session_dir, "b.txt", "y" * 120)

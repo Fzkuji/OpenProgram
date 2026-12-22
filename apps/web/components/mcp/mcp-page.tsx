@@ -17,8 +17,10 @@ import { useTranslation } from "@/lib/i18n";
 import { PlugZapIcon, PlusIcon, SearchIcon } from "@/components/animated-icons";
 import { SearchInput } from "@/components/ui/search-input";
 import { ManageEmptyState, ManagePageHeader, ManageRow, ManageSubnav, managePageStyles as shared } from "@/components/ui/manage-page";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { jsonFetch, type HttpError } from "@/lib/net/fetch-client";
 import { useChanged } from "@/lib/net/ws/changes";
 import { isAbort, keep, lastKept, readKept, readUntilAnswered } from "@/lib/abilities/kept-read";
@@ -287,6 +289,14 @@ export function McpPage({
   const selectedServer = servers.find((s) => s.name === selected) || null;
   const readyCount = servers.filter((server) => server.ready).length;
   const issueCount = servers.filter((server) => server.enabled && !!server.error && server.error !== "disabled").length;
+  const stateLabelFor = (label: string) => text(label, {
+    ready: "就绪",
+    disabled: "已禁用",
+    error: "错误",
+    starting: "启动中",
+  }[label] || label);
+  const selectedState = selectedServer ? stateBadge(selectedServer) : null;
+  const isBusy = busy !== null;
 
   const shownServers = useMemo(() => {
     const q = filterValue.trim().toLowerCase();
@@ -368,12 +378,7 @@ export function McpPage({
             ) : (
               shownServers.map((s) => {
                 const state = stateBadge(s);
-                const stateLabel = text(state.label, {
-                  ready: "就绪",
-                  disabled: "已禁用",
-                  error: "错误",
-                  starting: "启动中",
-                }[state.label] || state.label);
+                const stateLabel = stateLabelFor(state.label);
                 const description = s.type === "local" ? (s.command || []).join(" ") : s.url;
                 return (
                   <ManageRow
@@ -382,8 +387,8 @@ export function McpPage({
                     name={s.name}
                     description={description || s.error || text("No endpoint details", "没有端点信息")}
                     meta={<>
-                      <span className={shared.badge}>{s.type}</span>
-                      <span className={`${shared.badge} ${s.ready ? shared.badgeGreen : s.error && s.error !== "disabled" ? shared.badgeRed : ""}`}>{stateLabel}</span>
+                      <Badge variant="outline">{s.type}</Badge>
+                      <Badge variant={state.variant} dot>{stateLabel}</Badge>
                     </>}
                     count={text(`${s.tool_count} ${s.tool_count === 1 ? "tool" : "tools"}`, `${s.tool_count} 个工具`)}
                     onClick={() => setSelected(s.name)}
@@ -403,18 +408,62 @@ export function McpPage({
         </div>
 
       <Dialog open={selectedServer !== null} onOpenChange={(open) => { if (!open) setSelected(null); }}>
-        <DialogContent className="max-h-[86vh] overflow-y-auto sm:max-w-[920px]">
-          <DialogHeader><DialogTitle className="sr-only">{selectedServer?.name || text("MCP server details", "MCP 服务器详情")}</DialogTitle></DialogHeader>
-          {selectedServer && <DetailView
-            server={selectedServer}
-            detail={detail}
-            busy={busy}
-            onRestart={() => void doRestart(selectedServer.name)}
-            onEnable={() => void doEnable(selectedServer.name)}
-            onDisable={() => void doDisable(selectedServer.name)}
-            onDelete={() => void doDelete(selectedServer.name)}
-            onEdit={() => { const target = selectedServer; setSelected(null); openEdit(target); }}
-          />}
+        <DialogContent className="flex max-h-[86vh] flex-col overflow-hidden sm:max-w-[920px]" aria-describedby={undefined}>
+          <DialogHeader className="pr-9">
+            <DialogTitle className="flex flex-wrap items-center gap-2.5 text-text-bright">
+              <PlugZapIcon size={20} className="shrink-0 text-text-secondary" aria-hidden />
+              <span className="min-w-0 truncate">
+                {selectedServer?.name || text("MCP server details", "MCP 服务器详情")}
+              </span>
+              {selectedState && (
+                <Badge variant={selectedState.variant} dot>
+                  {stateLabelFor(selectedState.label)}
+                </Badge>
+              )}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-0.5 pr-1">
+            {selectedServer && <DetailView
+              server={selectedServer}
+              detail={detail}
+              onRestart={() => void doRestart(selectedServer.name)}
+            />}
+          </div>
+          {selectedServer && (
+            <DialogFooter className="flex-wrap">
+              <Button
+                variant="destructive"
+                className="sm:mr-auto"
+                onClick={() => void doDelete(selectedServer.name)}
+                disabled={isBusy}
+              >
+                {busy === "delete" ? text("Deleting...", "删除中...") : t("sidebar.delete")}
+              </Button>
+              {selectedServer.enabled ? (
+                <Button variant="elevated" onClick={() => void doDisable(selectedServer.name)} disabled={isBusy}>
+                  {busy === "disable" ? text("Disabling...", "禁用中...") : text("Disable", "禁用")}
+                </Button>
+              ) : (
+                <Button variant="elevated" onClick={() => void doEnable(selectedServer.name)} disabled={isBusy}>
+                  {busy === "enable" ? text("Enabling...", "启用中...") : text("Enable", "启用")}
+                </Button>
+              )}
+              <Button
+                variant="elevated"
+                onClick={() => void doRestart(selectedServer.name)}
+                disabled={isBusy || !selectedServer.enabled}
+              >
+                {busy === "restart" ? text("Restarting...", "重启中...") : text("Restart", "重启")}
+              </Button>
+              <Button
+                variant="elevated"
+                onClick={() => { const target = selectedServer; setSelected(null); openEdit(target); }}
+                disabled={isBusy}
+              >
+                {text("Edit", "编辑")}
+              </Button>
+            </DialogFooter>
+          )}
         </DialogContent>
       </Dialog>
 

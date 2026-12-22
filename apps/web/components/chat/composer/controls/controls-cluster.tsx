@@ -181,13 +181,12 @@ export const ControlsCluster = memo(function ControlsCluster({
               {/* The same radix wrapper and MENU_PANEL frame as every other
                   dropdown; radix owns placement, flip, roving focus and
                   dismissal. 9 = 10px band gap − 1px 输入框外扩 ring（底部
-                  弹层统一）。z-[200] keeps the stacking the menu always had
-                  (above the composer's own layers). */}
+                  弹层统一）. */}
               <DropdownMenuContent
                 side="top"
                 align="start"
                 sideOffset={9}
-                className={cn(MENU_PANEL, "z-[200] max-w-[320px]")}
+                className={cn(MENU_PANEL, "z-(--z-popover) max-w-[320px]")}
               >
                 {/* Attach file — a plain action; selecting it closes the
                     menu. No shortcut hint — the app registers none. */}
@@ -384,7 +383,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                         setThinkingMenuOpen((v) => !v);
                       }}
                       // 常规宽度保持原有文字配色；最高档仍用紫色标识。
-                      style={thinking === "max" ? { color: "#8E6BD9" } : undefined}
+                      style={thinking === "max" ? { color: "var(--accent-purple)" } : undefined}
                     >
                       <SolarIcon
                         name="fire"
@@ -395,7 +394,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                         // Fast 开着时火苗变红；否则逐级颜色只在窄态（文字隐藏时）
                         // 显示，常规宽度跟随文字颜色。
                         style={{
-                          "--effort-color": thinking === "max" ? "#8E6BD9" : effortColor,
+                          "--effort-color": thinking === "max" ? "var(--accent-purple)" : effortColor,
                           ...(fastEnabled && fastSupported ? { color: "var(--accent-red)" } : {}),
                         } as React.CSSProperties}
                         aria-hidden="true"

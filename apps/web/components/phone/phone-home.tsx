@@ -11,7 +11,7 @@
  * (lib/projects/).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { Mic, Pin, SlidersHorizontal, SquarePen } from "lucide-react";
 import {
@@ -38,10 +38,11 @@ import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { activityState, type ActivityState } from "@/components/sidebar/sessions/activity";
 import { displayTitle, wsSend, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { useTranslation } from "@/lib/i18n";
-import { LOCAL_ID, projectMachineId } from "@/lib/machines/store";
+import { LOCAL_ID, projectMachineId, useMachines } from "@/lib/machines/store";
 import { haptic, mobileBridge } from "@/lib/mobile/bridge";
 import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { navigate } from "@/lib/nav/navigate";
+import { duplicateNamePrefixes } from "@/lib/projects/duplicate-names";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { useSessionStore } from "@/lib/session-store";
@@ -68,7 +69,7 @@ import { wsRequest } from "@/lib/net/ws/ws-request";
 type Row = { conv: LegacyConv; state: ActivityState | null };
 /** `registered`: `id` is a registry project's id, not a name from the
  *  chats before the registry answered. */
-type Group = { id: string; name: string; rows: Row[]; waiting: number; latest: number; registered: boolean; machine: string; pinned: boolean; icon?: string; logoUrl?: string };
+type Group = { id: string; name: string; displayName: string; rows: Row[]; waiting: number; latest: number; registered: boolean; machine: string; pinned: boolean; icon?: string; logoUrl?: string };
 
 const time = (conv: LegacyConv) => conv.updated_at || conv.created_at || 0;
 
@@ -136,6 +137,7 @@ function useGroups(): Group[] {
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const appActive = useAppActivity((s) => s.bySession);
   const projects = useProjects();
+  const machines = useMachines((s) => s.items);
   const view = useRecentsView();
   return useMemo(() => {
     // Pinned as in the sidebar; the default project, where a chat with no
@@ -143,12 +145,22 @@ function useGroups(): Group[] {
     const pinned = new Set(pinnedProjectIds(view, projects.find((project) => project.is_default)?.id));
     const convs = (conversations as readonly LegacyConv[]).filter((conv) => !conv.archived);
     const rank = (row: Row) => row.state === "needs_input" ? 0 : row.conv.pinned ? 1 : 2;
-    const toGroup = (id: string, name: string, items: LegacyConv[], registered: boolean, machine = LOCAL_ID, icon?: string, logoUrl?: string): Group => {
+    const toGroup = (
+      id: string,
+      name: string,
+      displayName: string,
+      items: LegacyConv[],
+      registered: boolean,
+      machine = LOCAL_ID,
+      icon?: string,
+      logoUrl?: string,
+    ): Group => {
       const rows = items.map((conv) => ({ conv, state: activityState(conv, !!runningTasks[conv.id] || !!appActive[conv.id]) }));
       rows.sort((a, b) => rank(a) - rank(b) || time(b.conv) - time(a.conv));
       return {
         id,
         name,
+        displayName,
         rows,
         waiting: rows.filter((row) => row.state === "needs_input").length,
         latest: Math.max(0, ...items.map(time)),
@@ -162,19 +174,35 @@ function useGroups(): Group[] {
     let groups: Group[];
     if (projects.length) {
       const byId = new Map(projects.map((project) => [project.id, project]));
+      const byMachine = new Map<string, ProjectGroupSource[]>();
+      for (const project of projects) {
+        const mid = projectMachineId(project);
+        const bucket = byMachine.get(mid);
+        if (bucket) bucket.push(project);
+        else byMachine.set(mid, [project]);
+      }
+      const prefixes = new Map<string, string>();
+      for (const bucket of byMachine.values()) {
+        for (const [id, prefix] of duplicateNamePrefixes(bucket)) prefixes.set(id, prefix);
+      }
       groups = projectGroups(projects, convs, [], { sort: "recency" })
         .map((g) => {
           const proj = byId.get(g.key);
-          return toGroup(g.key, g.name, g.items, true, projectMachineId(proj), proj?.icon, proj?.logo_url);
+          const machine = projectMachineId(proj);
+          const prefix = prefixes.get(g.key);
+          const machineLabel = machine !== LOCAL_ID ? machines.find((m) => m.id === machine)?.name : undefined;
+          const base = prefix ? `${prefix} / ${g.name}` : g.name;
+          const displayName = machineLabel ? `${base} · ${machineLabel}` : base;
+          return toGroup(g.key, g.name, displayName, g.items, true, machine, proj?.icon, proj?.logo_url);
         });
     } else {
       // Before the registry answers, the chats' own project names.
       const byName = new Map<string, LegacyConv[]>();
       for (const conv of convs) byName.set(conv.project || "", [...(byName.get(conv.project || "") ?? []), conv]);
-      groups = [...byName.entries()].map(([name, items]) => toGroup(name, name, items, false));
+      groups = [...byName.entries()].map(([name, items]) => toGroup(name, name, name, items, false));
     }
     return groups.sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || Number(b.pinned) - Number(a.pinned) || b.latest - a.latest);
-  }, [conversations, runningTasks, appActive, projects, view]);
+  }, [conversations, runningTasks, appActive, projects, machines, view]);
 }
 
 function stateWord(state: ActivityState | null, text: (en: string, zh: string) => string): string | null {
@@ -561,6 +589,8 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const trimmed = query.trim();
+  // Names this field, so its newer query replaces one still waiting on the server.
+  const searchScope = useId();
 
   useEffect(() => {
     if (trimmed.length < 2) return;
@@ -568,6 +598,7 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
     const timer = window.setTimeout(() => {
       void wsRequest<{ results?: ServerSearchHit[] }>("search_messages", {
         query: trimmed,
+        search_scope: searchScope,
         include_titles: true,
         include_archived: false,
         group_by_session: true,
@@ -590,7 +621,7 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [trimmed, projectId]);
+  }, [trimmed, projectId, searchScope]);
 
   return useMemo(() => {
     if (trimmed.length < 2 || state.query !== trimmed || state.projectId !== projectId) return [];
@@ -629,7 +660,7 @@ function mergeSearchRows(local: Row[], remote: Row[]): Row[] {
 }
 
 function PhoneProjects() {
-  const { text, locale } = useTranslation();
+  const { t, text, locale } = useTranslation();
   const all = useGroups();
   const socket = useSessionStore((s) => s.wsStatus);
   const [query, setQuery] = useState("");
@@ -655,7 +686,8 @@ function PhoneProjects() {
   }, [groups, q, serverHits, shown, linked]);
 
   const projectRow = (group: (typeof groups)[number]) => {
-    const name = group.name || text("Other", "其他");
+    const title = group.displayName || text("Other", "其他");
+    const baseName = group.name || title;
     return (
       <ListItem
         key={group.id}
@@ -663,19 +695,19 @@ function PhoneProjects() {
         noChevron
         className={group.pinned ? "phone-tg-pinned" : undefined}
         onClick={() => pushUrl(`/chats?project=${encodeURIComponent(group.id)}`)}
-        title={name}
+        title={title}
         after={chatTime(group.latest, locale)}
         badge={group.waiting || undefined}
         text={`${text(`${group.rows.length} ${group.rows.length === 1 ? "chat" : "chats"}`, `${group.rows.length} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
       >
-        <span slot="media" className="phone-project-icon" style={{ background: projectTone(name) }} aria-hidden="true">
+        <span slot="media" className="phone-project-icon" style={{ background: projectTone(baseName) }} aria-hidden="true">
           <ProjectIcon
             logoUrl={group.logoUrl}
             icon={group.icon}
             size={60}
             radius="lg"
             className="rounded-full"
-            fallback={[...name.trim()][0]?.toUpperCase() ?? "?"}
+            fallback={[...baseName.trim()][0]?.toUpperCase() ?? "?"}
           />
         </span>
         {group.pinned && !group.waiting ? <span slot="after" className="phone-tg-pin" aria-hidden="true"><Pin size={14} /></span> : null}
@@ -725,10 +757,13 @@ function PhoneProjects() {
           <BlockTitle>{text("Workspace", "工作区")}</BlockTitle>
           <List strong inset dividersIos>
             <ListItem link title={text("Tasks", "任务")} onClick={() => navigate("/tasks")} />
-            <ListItem link title={text("Agents", "智能体")} onClick={() => navigate("/agents")} />
+            <ListItem link title={t("nav.agents")} onClick={() => navigate("/agents")} />
             <ListItem link title={text("Programs & Skills", "程序与技能")} onClick={() => navigate("/programs")} />
             <ListItem link title={text("Applications", "应用")} onClick={() => navigate("/applications")} />
             <ListItem link title={text("Memory", "记忆")} onClick={() => navigate("/memory")} />
+            {!mobileBridge() ? (
+              <ListItem link title={t("user.settings")} onClick={() => navigate("/settings/general")} />
+            ) : null}
           </List>
         </>
       ) : null}
@@ -764,7 +799,7 @@ function PhoneProject({ projectId }: { projectId: string }) {
   const localRows = (group?.rows ?? []).filter((row) => matchesLocalQuery(row, q));
   const rows = q ? mergeSearchRows(localRows, serverHits) : localRows;
   const shown = q ? rows : rows.slice(0, limit);
-  const name = group?.name || text("Other", "其他");
+  const name = group?.displayName || text("Other", "其他");
   const project = useProjects().find((source) => group?.registered && source.id === group.id) as
     (ProjectGroupSource & { unarchived_session_count?: number }) | undefined;
   const searchAside = useSearchAside(rows.length > 0);

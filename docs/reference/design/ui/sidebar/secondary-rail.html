@@ -24,8 +24,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">State</th><th scope="col">Style</th></tr></thead>
 <tbody>
-<tr><th scope="row">Hover, keyboard focus</th><td><code translate="no">--bg-hover</code></td></tr>
-<tr><th scope="row">Selected</th><td><code translate="no">--bg-hover</code> with <code translate="no">--text-bright</code>; one selected colour for every rail</td></tr>
+<tr><th scope="row">Hover, keyboard focus</th><td>Text brightens to <code translate="no">--text-bright</code> with a transparent background (no second grey box competing with the selected pill)</td></tr>
+<tr><th scope="row">Selected</th><td>Shared sliding <code translate="no">&lt;ActivePill&gt;</code> (<code translate="no">--bg-hover</code> at <code translate="no">z-index: 1</code> behind row content at <code translate="no">z-index: 2</code>, scoped per rail via <code translate="no">isolation: isolate</code>) with <code translate="no">--text-bright</code></td></tr>
 <tr><th scope="row">"Add …" row</th><td><code translate="no">quiet</code>: muted text</td></tr>
 </tbody>
 </table>
@@ -83,4 +83,4 @@
 <p class="note">Nova <code translate="no">ui/button</code> variants only, no per-page overrides. Icon-only buttons name themselves with <code translate="no">aria-label</code> and show a <code translate="no">HoverTip</code>, never a native <code translate="no">title</code>. Page menus are <code translate="no">ui/dropdown-menu</code> styled with <code translate="no">menu-styles.ts</code>.</p>
 
 <h2 id="guard">Guard</h2>
-<p><code translate="no">apps/web/scripts/ui/check-secondary-rail.mjs</code>, run by <code translate="no">npm run check</code>, fails when a rail page stops using <code translate="no">SecondaryRail</code>, its stylesheet defines rail rows again, or a collapsible rail and its header toggle use different keys.</p>
+<p><code translate="no">apps/web/scripts/ui/check-secondary-rail.mjs</code>, run by <code translate="no">npm run check</code>, fails when a rail page stops using <code translate="no">SecondaryRail</code>, its stylesheet defines rail rows again, a collapsible rail and its header toggle use different keys, or <code translate="no">SecondaryRail</code> breaks its single-<code translate="no">ActivePill</code> hover or trailing-slot non-clipping contract.</p>

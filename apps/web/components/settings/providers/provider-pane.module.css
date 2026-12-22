@@ -9,6 +9,9 @@
    columns grow naturally and the page scrolls them up together.
    The provider list on the left is `position: sticky` so it stays
    in view while the user scans the long model list on the right. */
+.providersLayoutWrap {
+  container-type: inline-size;
+}
 .providersLayout {
   display: grid;
   /* Keep the familiar 287px list on wide pages. When the Settings content
@@ -26,6 +29,7 @@
   flex-direction: column;
   gap: 1px;
   padding: 8px;
+  isolation: isolate;
   /* Deep surface — matches the settings page-level background
      (.view + 2nd-level .nav) so the whole left half of the page
      reads as one continuous navigation column. Detail column on
@@ -41,10 +45,21 @@
   border-right: 1px solid var(--border);
   min-height: 0;
 }
-/* Narrow windows: a 42% list beside the detail leaves both columns a
-   sliver (truncated names, one-word lines). Stack the list above the
-   detail as its own scrolling band instead. */
+/* Narrow windows or narrow content panes (e.g. 900px viewport with side rails
+   open): a 42% list beside the detail leaves both columns cramped. Stack the
+   list above the detail as its own scrolling band instead. */
 @media (max-width: 760px) {
+  .providersLayout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .providersSidebar {
+    max-height: 38vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+}
+@container (max-width: 640px) {
   .providersLayout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -76,28 +91,31 @@
   box-sizing: border-box;
 }
 
-.providersGroupLabel { margin-top: 20px; }
-/* First group label sits directly under the sticky header — keep
-   the gap tight (8px) so the "Enabled" label visually attaches to
-   the search box above. Later group breaks ("Not enabled") get the
-   larger 20px margin from the rule above. */
-.providerListItems > .providersGroupLabel:first-child { margin-top: 8px; }
 .providersGroupLabel {
   font-size: var(--fs-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-weight: 500;
   color: var(--text-muted);
-  margin-top: 8px;
-  padding: 0 8px;
+  margin-top: 20px;
+  padding: 4px 8px;
+}
+/* First group label sits directly under the search box — keep the gap tight
+   (8px) while later group breaks ("Not configured") keep 20px separation. */
+.providerListItems > .providersGroupLabel:first-child { margin-top: 8px; }
+.providersSidebar :global([data-active-pill]) {
+  z-index: 1;
 }
 .providerItem {
   composes: ui-list-item from global;
+  position: relative;
   width: 100%;
   border: 0;
   background: transparent;
   text-align: left;
   font: inherit;
+}
+.providerItem > :not(:global([data-active-pill])) {
+  position: relative;
+  z-index: 2;
 }
 .providerItem.unconfiguredRow {
   opacity: 0.68;
@@ -107,8 +125,18 @@
 .providerItem.unconfiguredRow.active {
   opacity: 1;
 }
-.providerItem.active {
-  background: var(--bg-hover);
+.providersSidebar .providerItem:hover {
+  background: transparent;
+  color: var(--text-bright);
+}
+.providersSidebar .providerItem:hover .providerLabel,
+.providersSidebar .providerItem.active .providerLabel {
+  color: var(--text-bright);
+}
+.providersSidebar .providerItem.active,
+.providersSidebar .providerItem.active:hover {
+  background: transparent;
+  color: var(--text-bright);
 }
 .providerIcon {
   width: 20px;

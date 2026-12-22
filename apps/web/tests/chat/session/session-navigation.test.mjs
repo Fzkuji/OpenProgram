@@ -55,7 +55,7 @@ globalThis.localStorage = {
 globalThis.WebSocket = { OPEN: 1 };
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(window, "location", {
-  value: { pathname: "/chat" },
+  value: { pathname: "/chat", hash: "" },
   configurable: true,
 });
 window.matchMedia = () => ({
@@ -331,6 +331,7 @@ test("New chat reusing a draft leaves the old session at once; Stop then cancels
   const { setNavigate } = await import("../../../lib/nav/navigate.ts");
   const { stopSession } = await import("../../../components/chat/composer/submit/use-chat-submit.ts");
   const { resolveFnFormSessionId } = await import("../../../components/chat/composer/modes/fn-form/session-target.ts");
+  const { releaseStopHold } = await import("../../../lib/chat/send/send-queue.ts");
   const routed = [];
   setNavigate((path) => routed.push(path));
   try {
@@ -363,6 +364,8 @@ test("New chat reusing a draft leaves the old session at once; Stop then cancels
     const cancel = sent.find((frame) => frame.action === "execution.cancel");
     assert.ok(cancel, "Stop sends execution.cancel");
     assert.equal(cancel.execution_id, "exec-new");
+    // Ends the 35 s hold the stop put on the queue: its timer keeps the process alive.
+    releaseStopHold(target, false);
   } finally {
     setNavigate(null);
   }

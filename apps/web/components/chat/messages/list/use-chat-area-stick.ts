@@ -16,6 +16,8 @@ import {
   settleTakeLatest,
   snapToLatest,
   subscribeTakeLatest,
+  SEND_SCROLL_MS,
+  TURN_STAGE_TOP_MARGIN_PX,
   scrolledAwayFromLatest,
   CHAT_READER_SEEK_EVENT,
   COMPOSER_HOLD_VAR,
@@ -82,6 +84,8 @@ export function useChatAreaStick(
   const opRef = useRef<FollowOp | null>(null);
   // The column keeps room the composer gave back (COMPOSER_HOLD_VAR).
   const heldRef = useRef(false);
+  // Active ChatGPT/Claude-style top-anchored turn stage after a user send.
+  const turnStageActiveRef = useRef(false);
   const selfNoteRef = useRef(false);
   const [noteTick, setNoteTick] = useState(0);
   const [detached, setDetached] = useState(false);
@@ -128,6 +132,46 @@ export function useChatAreaStick(
   const columnOf = useCallback(() =>
     (columnRef ? columnRef.current : document.getElementById("chatMessages")), [columnRef]);
 
+  /** Reset the trailing turn-stage spacer height to 0 (session switch / unmount). */
+  const clearTurnStage = useCallback((column?: HTMLElement | null) => {
+    turnStageActiveRef.current = false;
+    const col = column ?? columnOf();
+    const stage = col?.querySelector<HTMLElement>("[data-turn-stage]");
+    if (stage && stage.style.height !== "0px") stage.style.height = "0px";
+  }, [columnOf]);
+
+  /** Size the trailing `[data-turn-stage]` spacer so the just-sent user bubble
+   *  sits cleanly near the top of `area` (`TURN_STAGE_TOP_MARGIN_PX`) while
+   *  leaving room below for the incoming assistant reply. Because the spacer
+   *  makes `latestScrollTop(area)` equal the top-anchored scrollTop, the area
+   *  stays at `remaining === 0` throughout streaming and hands off smoothly to
+   *  standard bottom-follow once the reply exceeds one viewport. */
+  const syncTurnStage = useCallback((area: HTMLElement, column?: HTMLElement | null) => {
+    if (!turnStageActiveRef.current) return;
+    const col = column ?? columnOf();
+    const stage = col?.querySelector<HTMLElement>("[data-turn-stage]");
+    if (!col || !stage || area.clientHeight <= 0) return;
+    const userRows = col.querySelectorAll<HTMLElement>(".message.user");
+    const userRow = userRows.length ? userRows[userRows.length - 1] : null;
+    if (!userRow) return;
+    const areaRect = area.getBoundingClientRect();
+    const userTop = userRow.getBoundingClientRect().top - areaRect.top + area.scrollTop;
+    // Brand-new short conversation already near the top needs no artificial stage room.
+    if (userTop <= TURN_STAGE_TOP_MARGIN_PX + 24) {
+      if (stage.style.height !== "0px") stage.style.height = "0px";
+      turnStageActiveRef.current = false;
+      return;
+    }
+    const stageTop = stage.getBoundingClientRect().top - areaRect.top + area.scrollTop;
+    const turnHeight = Math.max(0, stageTop - userTop);
+    const padBottom = parseFloat(getComputedStyle(col).paddingBottom) || 0;
+    const usable = Math.max(0, area.clientHeight - padBottom - TURN_STAGE_TOP_MARGIN_PX);
+    const needed = Math.max(0, Math.ceil(usable - turnHeight));
+    const next = `${needed}px`;
+    if (stage.style.height !== next) stage.style.height = next;
+    if (needed === 0) turnStageActiveRef.current = false;
+  }, [columnOf]);
+
   /** Give back room the column kept for a shorter composer. Only before
    *  the view moves anyway: a snap to the latest, a Jump. */
   const releaseHold = useCallback(() => {
@@ -163,6 +207,39 @@ export function useChatAreaStick(
     setDetached(!following);
     setShowJump((was) => jumpVisible(was, { following, hasNewer, remaining }));
   }, [atLatestWindow, opCurrent]);
+
+  /** Smoothly glide the view onto a newly sent message while dynamically
+   *  updating the turn stage each frame so incoming bubbles / composer shrink
+   *  are absorbed with zero final jump. */
+  const startSendGlide = useCallback((area: HTMLElement, epoch: number) => {
+    releaseHold();
+    turnStageActiveRef.current = true;
+    const col = columnOf();
+    syncTurnStage(area, col);
+    cancelJumpRef.current?.();
+    cancelJumpRef.current = null;
+    jumpingRef.current = true;
+    stuckRef.current = true;
+    const cancel = animateJumpToLatest(
+      area,
+      () => {
+        if (epoch !== interactionRef.current) return;
+        cancelJumpRef.current = null;
+        jumpingRef.current = false;
+        stuckRef.current = true;
+        scrollTopRef.current = area.scrollTop;
+        publish(area);
+      },
+      {
+        durationMs: SEND_SCROLL_MS,
+        getTarget: () => {
+          syncTurnStage(area, col);
+          return latestScrollTop(area);
+        },
+      },
+    );
+    if (jumpingRef.current) cancelJumpRef.current = cancel;
+  }, [columnOf, publish, releaseHold, syncTurnStage]);
 
   const stopJump = () => {
     const cancel = cancelJumpRef.current;
@@ -218,6 +295,9 @@ export function useChatAreaStick(
     const onReserveShrink = (event: Event) => {
       const host = event.target as Element | null;
       if (!host?.contains?.(area) || area.clientHeight <= 0) return;
+      // Clearing a multi-line draft right after Send shrinks the composer;
+      // never lock the transcript in place during a send glide or active stage.
+      if (jumpingRef.current || turnStageActiveRef.current) return;
       const pad = parseFloat(getComputedStyle(msgs).paddingBottom) || 0;
       msgs.style.setProperty(COMPOSER_HOLD_VAR, `${Math.ceil(pad)}px`);
       heldRef.current = true;
@@ -236,6 +316,9 @@ export function useChatAreaStick(
       const op = opRef.current;
       interactionRef.current += 1;
       pendingJumpRef.current = false;
+      // Keep the current spacer height so manual scroll-up never jolts the page,
+      // but stop adjusting it so the user fully owns the scroll position.
+      turnStageActiveRef.current = false;
       if (jumpingRef.current) {
         stopJump();
         stuckRef.current = false;
@@ -283,6 +366,7 @@ export function useChatAreaStick(
         return;
       }
       if (op && opCurrent(op) && op.nextResizeArmed && atLatestWindow()) {
+        if (turnStageActiveRef.current) syncTurnStage(area, msgs);
         applySnap(area);
         op.nextResizeArmed = false;
         if (op.kind === "send") {
@@ -295,6 +379,9 @@ export function useChatAreaStick(
         return;
       }
       const active = readerActive();
+      if (turnStageActiveRef.current && stuckRef.current && !active && atLatestWindow()) {
+        syncTurnStage(area, msgs);
+      }
       stuckRef.current = followAfterGrowth({
         following: stuckRef.current,
         latestWindow: atLatestWindow(),
@@ -367,7 +454,7 @@ export function useChatAreaStick(
       }
       const op = opRef.current;
       const sendWaiting = !!op && opCurrent(op) && op.nextResizeArmed;
-      if (column && reserveOnly && !sendWaiting && !jumpingRef.current && area.clientHeight > 0) keepPlace();
+      if (column && reserveOnly && !sendWaiting && !jumpingRef.current && !turnStageActiveRef.current && area.clientHeight > 0) keepPlace();
       else follow();
     });
     ro.observe(msgs, { box: "border-box" });
@@ -397,9 +484,10 @@ export function useChatAreaStick(
       document.removeEventListener(COMPOSER_RESERVE_SHRINK_EVENT, onReserveShrink);
       ro.disconnect();
       heldRef.current = false;
+      clearTurnStage(msgs);
       msgs.style.removeProperty(COMPOSER_HOLD_VAR);
     };
-  }, [paintRows, chatKey, sessionId, areaRef, columnRef, applySnap, atLatestWindow, markProgrammatic, opCurrent, publish, readerActive, setApplied]);
+  }, [paintRows, chatKey, sessionId, areaRef, columnRef, applySnap, atLatestWindow, clearTurnStage, markProgrammatic, opCurrent, publish, readerActive, setApplied, syncTurnStage]);
 
   useLayoutEffect(() => {
     const area = areaRef ? areaRef.current : document.getElementById("chatArea");
@@ -462,6 +550,7 @@ export function useChatAreaStick(
       pointerArmedRef.current = false;
     }
     if (arriving) {
+      clearTurnStage();
       stuckRef.current = true;
       setDetached(false);
       setShowJump(false);
@@ -487,6 +576,12 @@ export function useChatAreaStick(
     }
 
     if (takeLatest && note && sid && chatKey) {
+      const isUserSend = note.reason === "send";
+      if (isUserSend) {
+        // Explicit user send always overrides any recent reader scroll/pointer timer.
+        lastPointerRef.current = -Infinity;
+        pointerArmedRef.current = false;
+      }
       const jumpInFlight = pendingJumpRef.current || jumpingRef.current;
       const jumpOwnsThisNote = !!(
         jumpInFlight
@@ -502,7 +597,13 @@ export function useChatAreaStick(
         jumpingRef.current = false;
       }
       const epoch = interactionRef.current;
-      const needsLatest = !!(history?.after || history?.loading);
+      // Background 'older' prefetch prepends history above the current window
+      // while we are already on the latest page (`!history?.after`); it must
+      // never block an explicit send from gliding to the new message.
+      const needsLatest = !!(
+        history?.after
+        || (history?.loading && history.loadingDirection !== "older")
+      );
       const alreadyAwaiting = !!(
         opRef.current?.awaitingLatest
         && opCurrent(opRef.current)
@@ -565,7 +666,8 @@ export function useChatAreaStick(
             return;
           }
           stuckRef.current = true;
-          applySnap(live);
+          if (isUserSend) startSendGlide(live, epoch);
+          else applySnap(live);
           setApplied(chatKey, note.generation);
           settleTakeLatest(sid, chatKey, note.generation);
           setFollowLock(chatKey, false);
@@ -584,7 +686,8 @@ export function useChatAreaStick(
         })();
       } else {
         stuckRef.current = true;
-        applySnap(area);
+        if (isUserSend) startSendGlide(area, epoch);
+        else applySnap(area);
         setApplied(chatKey, note.generation);
         settleTakeLatest(sid, chatKey, note.generation);
         setFollowLock(chatKey, false);
@@ -605,6 +708,9 @@ export function useChatAreaStick(
       // Rows commit before ResizeObserver runs: a new row, or a page of
       // older ones above. That is growth, never the reader leaving.
       const active = readerActive();
+      if (turnStageActiveRef.current && stuckRef.current && !active && !hasNewer && atLatestWindow()) {
+        syncTurnStage(area);
+      }
       stuckRef.current = followAfterGrowth({
         following: stuckRef.current,
         latestWindow: !hasNewer && atLatestWindow(),
@@ -614,7 +720,7 @@ export function useChatAreaStick(
       if (stuckRef.current && !active) applySnap(area);
       publish(area);
     }
-  }, [chatKey, newTurnSeed, paintRows, hasNewer, historyLoading, sessionId, areaRef, noteTick, applySnap, appliedOf, atLatestWindow, opCurrent, publish, readerActive, setApplied]);
+  }, [chatKey, newTurnSeed, paintRows, hasNewer, historyLoading, sessionId, areaRef, noteTick, applySnap, appliedOf, atLatestWindow, clearTurnStage, opCurrent, publish, readerActive, setApplied, startSendGlide, syncTurnStage]);
 
   useEffect(() => {
     if (areaRef) return;
@@ -650,10 +756,14 @@ export function useChatAreaStick(
     const isCurrent = () => epoch === interactionRef.current && activeKeyRef.current === key;
     pendingJumpRef.current = true;
     const history = sid ? useSessionHistory.getState().pages[sid] : undefined;
-    if (key && (history?.after || history?.loading)) setFollowLock(key, true);
+    const needsLatest = !!(
+      history?.after
+      || (history?.loading && history.loadingDirection !== "older")
+    );
+    if (key && needsLatest) setFollowLock(key, true);
     try {
       if (sid) {
-        if (history?.after || history?.loading) {
+        if (needsLatest) {
           const loaded = await loadSessionHistoryWindow(sid, "latest", undefined, { isCurrent });
           if (!loaded) {
             if (isCurrent() && key) {

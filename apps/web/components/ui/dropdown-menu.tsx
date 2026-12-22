@@ -35,7 +35,7 @@ const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & { phoneDrop?: boolean }
->(({ className, align = "end", sideOffset = 4, hideWhenDetached = true, phoneDrop, onPointerDownOutside, onCloseAutoFocus, ...props }, ref) => {
+>(({ className, align = "end", sideOffset = 4, collisionPadding = 8, hideWhenDetached = true, phoneDrop, onPointerDownOutside, onCloseAutoFocus, ...props }, ref) => {
   const sheet = usePhoneSheet()
   const swipe = usePhoneSheetSwipe(sheet)
   return (
@@ -44,6 +44,7 @@ const DropdownMenuContent = React.forwardRef<
         ref={ref}
         align={align}
         sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
         hideWhenDetached={hideWhenDetached && !sheet}
         data-phone-sheet={sheet ? (phoneDrop ? "drop" : "") : undefined}
         {...(phoneDrop ? {} : swipe)}
@@ -95,7 +96,7 @@ const DropdownMenuSubContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.SubContent>
 // A submenu stands 4px off its parent panel (the offset is measured from
 // the row, inside the panel's p-1), and its first row lines up with that row.
->(({ className, sideOffset = 8, alignOffset = -4, hideWhenDetached = true, children, ...props }, ref) => {
+>(({ className, sideOffset = 8, alignOffset = -4, collisionPadding = 8, hideWhenDetached = true, children, ...props }, ref) => {
   const sheet = usePhoneSheet()
   const swipe = usePhoneSheetSwipe(sheet)
   return (
@@ -104,6 +105,7 @@ const DropdownMenuSubContent = React.forwardRef<
         ref={ref}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
+        collisionPadding={collisionPadding}
         hideWhenDetached={hideWhenDetached && !sheet}
         data-phone-sheet={sheet ? "" : undefined}
         data-phone-sub={sheet ? "" : undefined}

@@ -46,7 +46,8 @@
 </table>
 <ul>
 <li>每个文件一个写者：Worker 写 <code translate="no">main.jsonl</code>，其他进程写 <code translate="no">agents/</code> 下自己的文件。</li>
-<li>读取时按时间戳折叠所有文件，跳过 <code translate="no">crc</code> 失败的行，这只可能是已停止写者的最后一行。</li>
+<li>读取时按时间戳折叠所有文件，跳过 <code translate="no">crc</code> 失败的行。其后的行照常读取，Worker 的运行日志记下文件和字节位置。常见情况是已停止写者的不完整末行；磁盘故障可能损坏任意一行。</li>
+<li>被跳过的行如果是一条消息，它后面的消息接在最近的一条更早消息之后，对话在那里显示一行：这段对话有一部分无法读取。止于损坏行的检查点不再使用。</li>
 <li>进程保留折叠结果，只读新增内容。已知文件被替换或变短，或新行排在已折叠内容之前时，从头重新折叠。</li>
 <li>回复的轨迹（<code translate="no">metadata.extra</code>）在折叠结果交出时才算一次：从最后一次整份存它的那行（大的会压缩）加上之后的 <code translate="no">node.stream</code> 行算出。被后面的行替换掉的版本从不解压或解析。</li>
 <li>为折叠而读时，被替换掉的版本交回时不带轨迹，同一条不断变长的轨迹不会有多份同时留在内存里。日志文件逐行读。</li>
@@ -76,8 +77,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">~/.openprogram/active/&lt;session&gt;</code></th><td>标记有未完成运行，启动时折叠。其他 session 首次用到时折叠：启动时不读任何对话，对话在第一次打开时才读。删除对话时移除它的标记，启动时丢弃指向已删除对话的标记</td></tr>
-<tr><th scope="row"><code translate="no">run_index.jsonl</code></th><td>执行 → session</td></tr>
+<tr><th scope="row"><code translate="no">~/.openprogram/active/&lt;session&gt;</code></th><td>标记有未完成运行，或有<a href="../execution/control.zh.html#owed-endings">尚未应用到对话的结束</a>，启动时折叠。其他 session 首次用到时折叠：启动时不读任何对话，对话在第一次打开时才读。删除对话时移除它的标记，启动时丢弃指向已删除对话的标记</td></tr>
+<tr><th scope="row"><code translate="no">run_index.jsonl</code></th><td>执行 → session。只凭 id 查找执行时，只打开这里记录的对话；文件里没有的 id 才逐个对话查找</td></tr>
 <tr><th scope="row"><code translate="no">revisions.jsonl</code></th><td>Workflow 版本和审批，以及全局预算</td></tr>
 <tr><th scope="row">空闲 session</th><td>最后变更一小时后离开内存，需要时从日志恢复</td></tr>
 <tr><th scope="row">函数子进程</th><td>只读表。步骤写到 <code translate="no">functions/</code> 下自己的日志；运行状态变更（启动子 Agent、Auto 审查结论、暂停、提问）经 <code translate="no">runtime/execution/worker_calls.py</code> 交给父进程</td></tr>
@@ -175,6 +176,24 @@
 <li>Channel 文件留在 <code translate="no">&lt;state&gt;/channels/*/accounts/*/attachments</code>，由附件路径策略单独允许读取。</li>
 <li>只有 <code translate="no">&lt;project&gt;/.openprogram/sessions/&lt;session_id&gt;/workdir/attachments/&lt;relative&gt;</code> 这一确切形式可重定到该 session 的当前目录（附件 UI、文件读取、<code translate="no">send_file</code>）。结果必须在允许的根内，不能经 <code translate="no">..</code> 或符号链接逃逸。其他旧路径不重映射。</li>
 </ul>
+
+<h2 id="reads-without-messages">不读消息的读取</h2>
+<p>读一个会话的消息要读完整份日志，并在内存里留下几十 MB。只需要字段或目录的读取不打开会话。</p>
+<table class="stack">
+<thead><tr><th scope="col">要什么</th><th scope="col">从哪里读</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">get_session</code>、<code translate="no">branch_entries</code>、<code translate="no">get_branch_meta</code>、<code translate="no">merged_heads</code></th><td>会话已在内存里就用内存里的；否则只读 <code translate="no">meta.patch</code> 行，和 <code translate="no">get_session_meta</code> 一样。读完不在内存里保留。</td></tr>
+<tr><th scope="row"><code translate="no">session_workdir</code>、context commit</th><td>目录。</td></tr>
+<tr><th scope="row"><code translate="no">has_nodes</code>、<code translate="no">is_created</code>、项目是否还能选择</th><td>在日志里找字节 <code translate="no">"node.</code>。找不到就是没有消息；找到了再由折叠确认。</td></tr>
+</tbody>
+</table>
+<p>会话不在内存里时，<code translate="no">get_session</code> 在三种情况下打开它：</p>
+<ul>
+<li>有一次 rewind 没有完成：<code translate="no">.file-recovery/&lt;id&gt;/intents</code> 下有 intent 处于 <code translate="no">prepared</code> 或 <code translate="no">applying</code>。打开时先重放它。“没有”按目录的修改时间记住；每轮自己的历史日志不算。</li>
+<li>存下的 HEAD 是没有 predecessor 的调用，要换成发起它的回复。<code translate="no">SessionLog.last_put</code> 从日志末尾往前找 HEAD 那一行；结果记到 HEAD 移动为止。</li>
+<li>存下的 HEAD 那一行损坏或缺失，之后有一行删除了这条消息，或它距文件末尾超过 8 MB（例如流式输出了几个小时）。最后这种情况的结果也会记住。</li>
+</ul>
+<p><code translate="no">tests/contracts/core/test_conversation_read_boundary.py</code> 守住这条边界。<code translate="no">SessionStore</code> 的每个公开方法都声明为元数据、内容或写入；元数据方法以及侧栏、项目、导入、搜索列表在 <code translate="no">list_history</code> 会抛错的条件下运行；遍历会话的循环不能调用到内容方法，除非所在函数列在该文件里并写明理由。确实要读很多会话的遍历进入 <code translate="no">passing_through</code>，读完不留在内存里。</p>
 
 <h2 id="interface">接口</h2>
 <pre translate="no" tabindex="0"><code>class SessionStore:

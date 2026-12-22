@@ -329,6 +329,10 @@ TABLES: dict[str, Table] = {
             'created_at': None,
             'updated_at': None,
             'terminal_at': None,
+            # The status_version of an ending whose effects on the
+            # conversation are still to be applied (``settle_ending``).
+            # None: nothing is owed, as in every row written before the column.
+            'ending_owed': None,
         },
         key=('execution_id',),
         required=('run_id', 'session_id', 'revision_id', 'status', 'status_version', 'owner_lease_json', 'safe_point_json', 'capabilities_json', 'effect_summary_json', 'created_at', 'updated_at'),

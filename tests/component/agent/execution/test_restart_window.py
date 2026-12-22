@@ -156,7 +156,8 @@ def test_abandoned_safe_checkpoint_resumes_without_repeating_provider(
     recovered = []
     errors = []
     _after_first_decision(h, monkeypatch, lambda attempt: recovered.append(
-        h.control.recover_owner_loss(attempt.execution_id, attempt_id=attempt.attempt_id, generation=attempt.generation)
+        h.control.recover_owner_loss(attempt.execution_id, attempt_id=attempt.attempt_id,
+                                     generation=attempt.generation, continuable=True)
     ), errors)
     execution = _chat(h)
     _wait(lambda: bool(h.outcomes), detail=lambda: h.activation_errors)
@@ -316,6 +317,7 @@ def test_an_interrupted_tool_is_not_run_again(real_agent_chat):
             current.execution_id,
             attempt_id=current.current_attempt_id,
             generation=current.owner_lease["generation"],
+            continuable=True,
         )
         assert recovered.execution.reason_code == "restart_recoverable"
         assert not h.tools.calls.count("first") > 1
@@ -383,6 +385,7 @@ def test_second_interruption_before_first_new_effect(real_agent_chat):
                 attempt.execution_id,
                 attempt_id=attempt.attempt_id,
                 generation=attempt.generation,
+                continuable=True,
             )
         )
         raise RuntimeError("simulated process interruption before driver activation")

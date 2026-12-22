@@ -2,7 +2,9 @@
 
 import { ApiKey } from "../providers";
 import styles from "../providers/provider-pane.module.css";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { SearchConnectivity } from "./connectivity";
 import { SearchProviderGlyph } from "./glyph";
 import { SearchProviderSetup } from "./setup";
@@ -49,24 +51,13 @@ export function SearchProviderDetail({
           </div>
         </div>
         <div className={`${styles.detailHeaderActions} flex items-center shrink-0 gap-[12px]`}>
-          <span
-            className={
-              styles.providerDot +
-              " " +
-              (provider.available
-                ? styles.on
-                : provider.configured
-                  ? styles.off
-                  : styles.unconfigured)
-            }
-          />
-          <span className={styles.detailStatus}>
+          <Badge variant={provider.available ? "success" : "secondary"} dot>
             {provider.available
               ? text("Available", "可用")
               : provider.configured
                 ? text("Configured", "已配置")
                 : text("Not configured", "未配置")}
-          </span>
+          </Badge>
         </div>
       </div>
 
@@ -100,7 +91,7 @@ export function SearchProviderDetail({
       <Button
         type="button"
         variant="elevated"
-        className={isDefault ? "disabled:opacity-100" : undefined}
+        className={cn("self-start", isDefault && "disabled:opacity-100")}
         aria-pressed={isDefault}
         disabled={!provider.available || saving || isDefault}
         onClick={() => onSetDefault(provider.id)}

@@ -139,3 +139,87 @@ def test_the_agent_loop_ends_the_turn_with_the_notice(monkeypatch):
     assert isinstance(last, AssistantMessage) and last.stop_reason == "error"
     assert "same tool call 8 times" in last.error_message
     assert last.error_retryable is False
+
+
+def test_capture_processing_cycle_stops_after_release_despite_fresh_paths(monkeypatch):
+    monkeypatch.setenv("OPENPROGRAM_TOOL_CACHE", "0")
+    requests = []
+    completed = []
+
+    async def execute(call_id, args, _cancel, _on_update):
+        completed.append(call_id)
+        return AgentToolResult(content=[TextContent(text=f"fresh result {call_id}")])
+
+    tools = [AgentTool(name=name, label=name, description=name,
+                       parameters={"type": "object"}, execute=execute)
+             for name in ("computer_use", "bash")]
+
+    def stream_fn(_model, context, _options):
+        requests.append(1)
+        n = len(requests)
+        assert n < 12
+        action = "start_audio_recording" if n % 2 else "stop_audio_recording"
+        step = {"action": action} if n % 2 else {"actions": [{"action": f" {action} "}]}
+        calls = [("computer_use", {"type": "window", "app": "Browser", **step}),
+                 ("bash", {"command": f"process /private/clip-{n}"})]
+        asked = _asked(*(calls if n % 2 else calls[::-1]), round_no=n)
+
+        async def events():
+            yield EventStart(partial=asked)
+            yield EventDone(reason="toolUse", message=asked)
+        return events()
+
+    async def run():
+        stream = agent_loop(
+            [UserMessage(content="test", timestamp=1)],
+            AgentContext(tools=tools, memory_prefetch=""),
+            AgentLoopConfig(model=Model(id="stub", name="stub", api="completion", provider="fake",
+                                        base_url="https://example.invalid"),
+                            convert_to_llm=lambda messages: messages),
+            stream_fn=stream_fn,
+        )
+        async for _ in stream:
+            pass
+        return await stream.result()
+
+    messages = asyncio.run(asyncio.wait_for(run(), 10))
+    assert len(requests) == 8 and len(completed) == 16
+    assert "recording" in messages[-1].error_message
+    assert "/private/" not in messages[-1].error_message
+
+
+def test_capture_guard_resets_after_user_input_and_ignores_failed_stops():
+    guard = ToolLoopGuard()
+    for _ in range(2):
+        for n in range(4):
+            for action in ("start_audio_recording", "stop_audio_recording"):
+                asked = _asked(("computer_use", {"app": "Browser", "action": action}))
+                result = _results(asked, f"clip {n}")
+                if n == 0 and action.startswith("stop"):
+                    result[0].is_error = True
+                assert guard.observe(asked, result) is None
+            assert bool(guard.pop_warning()) == (n == 2)
+        guard.reset()
+
+
+def test_changing_operation_cycle_prompts_one_progress_check_without_blocking():
+    guard = ToolLoopGuard()
+    warnings = []
+    for n in range(24):
+        asked = _asked(("computer_use", {"action": "find" if n % 2 else "zoom", "x": n}),
+                       ("bash", {"command": f"inspect {n}"}), round_no=n)
+        assert guard.observe(asked, _results(asked, f"changed {n}")) is None
+        if warning := guard.pop_warning():
+            warnings.append(warning)
+    assert len(warnings) == 1
+    assert "progress" in warnings[0] and "inspect" not in warnings[0]
+
+
+def test_alternating_capture_sources_are_not_one_recurring_target():
+    guard = ToolLoopGuard()
+    for n in range(8):
+        app = "Music" if n % 2 else "Browser"
+        for step in ({"action": "start_audio_recording", "args": {"app": app}},
+                     {"actions": [{"action": "stop_audio_recording", "args": {"app": app}}]}):
+            asked = _asked(("computer_use", step))
+            assert guard.observe(asked, _results(asked, f"changed {n}")) is None

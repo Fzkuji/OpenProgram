@@ -655,17 +655,33 @@ def register(app):
         # Session creation, the run slot and the call's records all take the
         # conversation's lock (the slot waits up to the store's budget):
         # off the event loop, so a held conversation delays this call only.
-        result = await asyncio.to_thread(
-            run_agent_method_call,
-            name,
-            kwargs,
-            session_id,
-            **dispatch_options,
-        )
+        from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import one_attempt_at_a_time
+        async with one_attempt_at_a_time(session_id, request_id):
+            result = await asyncio.to_thread(
+                run_agent_method_call,
+                name,
+                kwargs,
+                session_id,
+                **dispatch_options,
+            )
         if "error" in result:
             return JSONResponse(status_code=result.pop("status_code", 400),
                                 content=result)
         return JSONResponse(content=result)
+
+
+_SESSION_DELETED = {
+    "error": "This conversation was deleted.", "code": "session_deleted", "status_code": 410,
+}
+
+
+def _repeated_call(refusal: dict, session_id: str) -> dict:
+    """The answer to a function run whose ``client_request_id`` was used before."""
+    return {
+        **{key: refusal[key] for key in ("error", "code", "kind", "execution_id") if refusal.get(key)},
+        "session_id": session_id,
+        "status_code": 409,
+    }
 
 
 def run_agent_method_call(
@@ -760,6 +776,12 @@ def run_agent_method_call(
         }
 
     kwargs = dict(kwargs or {})
+    if session_id and _s._session_deleted(session_id):
+        return dict(_SESSION_DELETED)
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
+    repeated = repeated_send(session_id, client_request_id)
+    if repeated:
+        return _repeated_call(repeated, session_id)
     conv = _s._get_or_create_session(session_id)
     session_id = conv["id"]
     if project_id:
@@ -801,6 +823,8 @@ def run_agent_method_call(
         key=f"send:{client_request_id}" if client_request_id else None,
     )
     if refusal is not None:
+        if refusal.get("code") == "request_admitted":
+            return _repeated_call(refusal, session_id)
         return {
             "error": refusal["error"],
             "code": refusal.get("code") or "run_active",
@@ -1033,12 +1057,22 @@ def run_agent_method_call(
         )
     except BaseException as exc:
         _s._release_run_reservation(session_id, msg_id)
+        if getattr(exc, "code", None) == "request_admitted":
+            # The first attempt was admitted after the look above.
+            return _repeated_call(repeated_send(session_id, client_request_id), session_id)
         return {
             "error": f"failed to persist the execution record: {type(exc).__name__}: {exc}",
             "code": "execution_record_failed",
             "status_code": 500,
         }
     execution_id = _admission.execution_id
+    if _s._session_deleted(session_id):
+        # The deletion listed the work to stop before this was admitted.
+        try:
+            _adapter.fail_admission(_admission, reason_code="cancel.session")
+        finally:
+            _s._release_run_reservation(session_id, msg_id)
+        return dict(_SESSION_DELETED)
 
     def _terminalize_pending_node(reason: str, detail: str = "") -> None:
         """Close the card of a run that ended without closing it.

@@ -58,6 +58,7 @@ const sidebarStubs = {
 };
 const rightStubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a";',
+  'framer-motion': 'import React,{forwardRef} from "react"; export const LayoutGroup=({children})=>React.createElement(React.Fragment,null,children); export const useReducedMotion=()=>false; export const animate=()=>({stop(){}}); export const motion={span:forwardRef(({layoutId,transition,...props},ref)=>React.createElement("span",{...props,ref}))};',
   '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr; export const translateText=(en)=>en; export const getLocale=()=>"en";',
   '@/lib/net/ws/ws-request': 'export const wsRequest=()=>new Promise(()=>{});',
   '../session-resources/session-resources-panel': 'import React from "react"; export const SessionResourcesPanel=({active})=>React.createElement("output",{"data-resources":"","data-active":String(active)});',
@@ -89,7 +90,7 @@ test.before(async () => {
   window.cancelAnimationFrame = (id) => { const i = frames.findIndex((f) => f.id === id); if (i >= 0) frames.splice(i, 1); };
   window.setTimeout = (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; };
   window.clearTimeout = (id) => { timers.delete(id); };
-  window.location = { pathname: '/s/a' };
+  window.location = { pathname: '/s/a', search: '', hash: '' };
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements, IS_REACT_ACT_ENVIRONMENT: true });
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };

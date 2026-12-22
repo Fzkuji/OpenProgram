@@ -20,6 +20,7 @@ import { ActivityKeyValue, ActivityPanelReact, ActivityRowStoreReact, createActi
 import { useActivityPageKeys } from "../pages/use-activity-page-keys";
 import { stepTitle } from "../pages/activity-run-wording";
 import { COLUMN_WIDTH, HEADER_HEIGHT, barColor, buildChart, buildWorkChart, chartWindow, closedRoom, columnsFor, focusOn, levelsOf, readableInput, forEachNode, opensInPlace, rootHeight, sizeChart, stepFocus, travelMs, type ChartAgent, type ChartNode, type ChartOptions, type ChartRoot, type LivePhase, type WorkAgent, type WorkTask } from "./agent-chart-model";
+import { decodeHtmlEntities } from "@/lib/format-utils/inline-text";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useConversationAgentShape } from "@/components/agents/agent-avatar";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
@@ -87,17 +88,17 @@ function BlockInsides({ node, context, onMeasure }: { node: ChartNode; context: 
   // Text here is for reading and copying, so a click in it leaves the block open.
   return <div ref={element} className={styles.insides} onClick={click => click.stopPropagation()}>
     {event?.kind === "subagent" ? <>
-      {event.brief.trim() ? <ActivityKeyValue label={text("Asked", "提问")} value={event.brief} /> : null}
-      {event.error?.trim() ? <ActivityKeyValue label={text("Error", "报错")} value={event.error} /> : null}
-      {event.result?.trim() ? <ActivityKeyValue label={text("Reply", "回复")} value={event.result} /> : null}
+      {event.brief.trim() ? <ActivityKeyValue label={text("Asked", "提问")} value={decodeHtmlEntities(event.brief)} /> : null}
+      {event.error?.trim() ? <ActivityKeyValue label={text("Error", "报错")} value={decodeHtmlEntities(event.error)} /> : null}
+      {event.result?.trim() ? <ActivityKeyValue label={text("Reply", "回复")} value={decodeHtmlEntities(event.result)} /> : null}
     </> : event?.kind === "step" ? <>
       {readableInput(event.input) ? <ActivityKeyValue label={text("Input", "输入")} value={readableInput(event.input)} mono /> : null}
       {event.result?.trim() ? <ActivityKeyValue label={event.failed ? text("Error", "报错") : text("Result", "结果")} value={event.result.trim()} mono /> : null}
       {!readableInput(event.input) && !event.result?.trim() ? <ActivityKeyValue label="" value={text("No input and no result.", "没有输入，也没有结果。")} /> : null}
     </> : event ? <EventDetail event={event} context={context} />
       : run ? <>
-        {run.asked_preview.trim() ? <ActivityKeyValue label={text("Asked", "提问")} value={run.asked_preview} /> : null}
-        {run.reply.trim() ? <ActivityKeyValue label={text("Reply", "回复")} value={run.reply} /> : null}
+        {run.asked_preview.trim() ? <ActivityKeyValue label={text("Asked", "提问")} value={decodeHtmlEntities(run.asked_preview)} /> : null}
+        {run.reply.trim() ? <ActivityKeyValue label={text("Reply", "回复")} value={decodeHtmlEntities(run.reply)} /> : null}
       </> : null}
   </div>;
 }
@@ -707,7 +708,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     const content = inner.current;
     const width = scroller?.clientWidth ?? 0;
     if (!scroller || !content || width <= 0) return false;
-    const columns = columnsFor(width, levels);
+    const columns = columnsFor(width, Math.max(1, levels - floorNow.current));
     const each = width / columns;
     if (columns === count.current && each === columnWidth.current && content.style.getPropertyValue("--chart-col")) return false;
     count.current = columns;
@@ -721,7 +722,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     stopTravel.current();
     moving.current = false;
     if (inner.current) inner.current.style.willChange = "";
-    const { first, last } = chartWindow(focus.current, count.current, levels);
+    const { first, last } = chartWindow(focus.current, count.current, levels, floorNow.current);
     setShift(-first * columnWidth.current);
     if (last !== drawn.current) place(last);
   }, [place, setShift, levels]);
@@ -733,10 +734,10 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     fit();
     // A chart that lost its deepest column shows the deepest one left.
     focus.current = Math.max(floor, Math.min(focus.current, levels - 1));
-    const { first, last } = chartWindow(focus.current, count.current, levels);
+    const { first, last } = chartWindow(focus.current, count.current, levels, floor);
     if (!moving.current) setShift(-first * columnWidth.current);
     if (drawn.current < 0) { parts.current = null; place(last); return; }
-    place(Math.min(drawn.current, levels - 1), null, GROW_MS, true);
+    place(moving.current ? Math.min(drawn.current, levels - 1) : last, null, GROW_MS, true);
   }, [roots, place, fit, setShift, applyExtras, levels, floor]);
 
   // A chart that left the document comes back where the reader was, and
@@ -787,7 +788,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     if (!content) return;
     stopTravel.current();
     focus.current = target;
-    const { first, last } = chartWindow(target, count.current, levels);
+    const { first, last } = chartWindow(target, count.current, levels, floorNow.current);
     const from = shift.current;
     const to = -first * columnWidth.current;
     // The heights change with the slide, in the same time on the same curve.
@@ -819,7 +820,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
     let home = 0;
     let start = 0;
     let pulled = 0;
-    const within = (next: number | null) => next !== null && chartWindow(next, count.current, levels).last >= floorNow.current ? next : null;
+    const within = (next: number | null) => next !== null && chartWindow(next, count.current, levels, floorNow.current).first >= floorNow.current ? next : null;
     const stopSwipe = observeSwipe(scroller, {
       begin: () => {
         // A swipe that starts while the track still moves carries on from where it is.
@@ -833,29 +834,30 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
       move: moved => {
         const each = columnWidth.current;
         const columns = count.current;
-        const homeX = -chartWindow(home, columns, levels).first * each;
-        const back = homeX > -0.5 && start > -0.5 && pull.current ? Math.max(0, -moved) : 0;
+        const homeX = -chartWindow(home, columns, levels, floorNow.current).first * each;
+        const minX = -floorNow.current * each;
+        const back = homeX >= minX - 0.5 && start >= minX - 0.5 && pull.current ? Math.max(0, -moved) : 0;
         if (back > 0 || pulled > 0) { pulled = back; onPull.move(back); }
-        if (back > 0) { setShift(0); return; }
+        if (back > 0) { setShift(minX); return; }
         // No column before the first one with something in it.
-        const behind = within(stepFocus(home, columns, -1, levels)) === null ? homeX : homeX + each;
+        const behind = within(stepFocus(home, columns, -1, levels, floorNow.current)) === null ? homeX : homeX + each;
         let x = Math.max(homeX - each, Math.min(behind, start - moved));
         // The column coming in from the right is laid out before it shows.
-        const ahead = x < homeX - 0.5 ? stepFocus(home, columns, 1, levels) : null;
-        const level = chartWindow(ahead ?? home, columns, levels).last;
+        const ahead = x < homeX - 0.5 ? stepFocus(home, columns, 1, levels, floorNow.current) : null;
+        const level = chartWindow(ahead ?? home, columns, levels, floorNow.current).last;
         if (level !== drawn.current) place(level, null, travelMs(each, each));
-        const far = -(levels - columns) * each;
-        if (x > 0) x = rubberBand(x);
+        const far = -Math.max(floorNow.current, levels - columns) * each;
+        if (x > minX) x = minX + rubberBand(x - minX);
         else if (x < far) x = far + rubberBand(x - far);
         setShift(x);
       },
       end: (moved, speed) => {
         if (pulled > 0) { const distance = pulled; pulled = 0; moving.current = false; content.style.willChange = ""; onPull.end(distance, -speed); return; }
-        const next = swipeTurns(moved, speed, SWIPE_TURNS) ? within(stepFocus(home, count.current, Math.sign(moved), levels)) : null;
+        const next = swipeTurns(moved, speed, SWIPE_TURNS) ? within(stepFocus(home, count.current, Math.sign(moved), levels, floorNow.current)) : null;
         travel(next ?? home, null);
       },
       notch: direction => {
-        const next = within(stepFocus(focus.current, count.current, direction, levels));
+        const next = within(stepFocus(focus.current, count.current, direction, levels, floorNow.current));
         if (next !== null) travel(next, null);
       },
     }, true);
@@ -865,8 +867,8 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
       if (scroller.scrollLeft) scroller.scrollLeft = 0;
       if (!column || moving.current) return;
       const depth = Number(column.dataset.chartColumn);
-      const { first, last } = chartWindow(focus.current, count.current, levels);
-      if (depth < first || depth > last) travel(focusOn(focus.current, count.current, depth, levels), null);
+      const { first, last } = chartWindow(focus.current, count.current, levels, floorNow.current);
+      if (depth >= floorNow.current && (depth < first || depth > last)) travel(focusOn(focus.current, count.current, depth, levels, floorNow.current), null);
     };
     scroller.addEventListener("scroll", onScroll);
     content.addEventListener("focusin", onFocusIn);
@@ -886,7 +888,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
   }, [box, place, reveal, fit, rest, travel, setShift, levels]);
 
   const open = useCallback((node: ChartNode) => {
-    if (node.kids?.length) { travel(focusOn(focus.current, count.current, node.depth + 1, levels), node); return; }
+    if (node.kids?.length) { travel(focusOn(focus.current, count.current, node.depth + 1, levels, floorNow.current), node); return; }
     if (!opensInPlace(node) || closing.current.has(node.id)) return;
     if (!store.has(node.id)) { store.toggle(node.id); return; }
     // Its details stay until the block has closed over them.
@@ -902,8 +904,8 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
   }, [travel, store, growTo, applyExtras, place, levels]);
   /** One column back. False when the first column is already in view. */
   const back = useCallback(() => {
-    const next = stepFocus(focus.current, count.current, -1, levels);
-    if (next === null || chartWindow(next, count.current, levels).last < floorNow.current) return false;
+    const next = stepFocus(focus.current, count.current, -1, levels, floorNow.current);
+    if (next === null || chartWindow(next, count.current, levels, floorNow.current).first < floorNow.current) return false;
     travel(next, null);
     return true;
   }, [travel, levels]);
@@ -938,8 +940,8 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
         {column.filter(node => !node.parent?.folds).map(block)}
         {depth > 0 ? nodes[depth - 1].filter(node => node.folds).map(node => <div key={node.id} className={`${styles.cell} absolute right-0 left-0 overflow-clip`} data-chart-cell={node.id}>{node.kids!.map(block)}</div>) : null}
         {others.map(root => {
-          if (root.kind === "gap") return <div key={root.id} className={`${styles.block} ${styles.gap}`} data-chart-root={root.id} data-small={depth >= 2 ? "1" : undefined}><span className={styles.day}>{root.day}</span><span className={styles.dash} /><span className={styles.line}>{depth === 0 ? root.idle : null}</span></div>;
-          if (depth > 0) return null;
+          if (root.kind === "gap") return <div key={root.id} className={`${styles.block} ${styles.gap}`} data-chart-root={root.id} data-small={depth >= 2 ? "1" : undefined}><span className={styles.day}>{root.day}</span><span className={styles.dash} /><span className={styles.line}>{depth === floor ? root.idle : null}</span></div>;
+          if (depth !== floor) return null;
           if (root.kind === "more") return <div key={root.id} className={styles.block} data-chart-root={root.id}><span /><span /><span className="flex h-9 items-center pl-1"><Button type="button" variant="ghost" className={styles.action} onClick={() => void showMore?.()}>{root.label}</Button></span></div>;
           return <div key={root.id} className={styles.block} data-chart-root={root.id} data-row-id={root.id} role="button" tabIndex={-1} onClick={onOpenNextWake}
             onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpenNextWake?.(); } }}>
@@ -949,7 +951,7 @@ function ChartView({ roots, names, context, box, executionOf, showMore, empty, o
           </div>;
         })}
       </div>)}
-      {empty ? <div className={styles.empty} style={{ position: "absolute", top: HEADER_HEIGHT, left: 0, width: "var(--chart-col)" }}>{empty}</div> : null}
+      {empty ? <div className={styles.empty} style={{ position: "absolute", top: HEADER_HEIGHT, left: floor ? `calc(${floor} * var(--chart-col, 256px))` : 0, width: "var(--chart-col)" }}>{empty}</div> : null}
     </div>
   </div></ActivityRowStoreReact.Provider></ActivityPanelReact.Provider>;
 }

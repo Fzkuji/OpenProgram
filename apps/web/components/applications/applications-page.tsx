@@ -18,16 +18,24 @@ import type { FunctionsMeta } from "@/lib/types";
 import { useTranslation } from "@/lib/i18n";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { Button } from "@/components/ui/button";
+import { HoverTip } from "@/components/ui/tooltip";
 import { Switch } from "@/components/ui/switch";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { SearchInput } from "@/components/ui/search-input";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { MenuIcon, MenuRow } from "@/components/ui/menu/menu-parts";
 import {
   ITEM_DESC, ITEM_TITLE, ITEM_TWO_LINE, MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls,
 } from "@/components/ui/menu/menu-styles";
-import { BoxesIcon, FolderOpenIcon, RefreshCwIcon } from "@/components/animated-icons";
-import { ManageEmptyState, ManagePage, ManagePageHeader, ManageSummary, managePageStyles as shared } from "@/components/ui/manage-page";
+import { BoxesIcon, FolderOpenIcon, PlusIcon, RefreshCwIcon, SearchIcon } from "@/components/animated-icons";
+import {
+  MANAGE_HEADER_SEARCH,
+  ManageEmptyState,
+  ManagePage,
+  ManagePageHeader,
+  ManageSubnav,
+  managePageStyles as shared,
+} from "@/components/ui/manage-page";
 import { retryDelay } from "@/lib/abilities/kept-read";
 import { useFolderPicker } from "@/components/ui/folder-picker";
 import { requestProgramSelection } from "@/components/programs/programs-selection";
@@ -53,6 +61,7 @@ export function ApplicationsPage() {
   const { applications: listed, builtin, loaded } = useApplicationList();
   const favorites = useFunctions((state) => state.meta.favorites || []);
   const [filter, setFilter] = useState<ApplicationFilter>("all");
+  const [query, setQuery] = useState("");
   const [installing, setInstalling] = useState(false);
   const [directory, setDirectory] = useState("");
   const [replace, setReplace] = useState(false);
@@ -92,7 +101,17 @@ export function ApplicationsPage() {
   }, []);
 
   const rows = useMemo(() => applicationRows(listed, builtin, locale === "zh"), [listed, builtin, locale]);
-  const shown = rows.filter(row => filter === "all" || (filter === "builtin") === row.builtin);
+  const builtinCount = useMemo(() => rows.filter(row => row.builtin).length, [rows]);
+  const installedCount = rows.length - builtinCount;
+  const shown = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (filter !== "all" && (filter === "builtin") !== row.builtin) return false;
+      if (!needle) return true;
+      return [row.title, row.id, row.description, row.source]
+        .some((value) => value.toLowerCase().includes(needle));
+    });
+  }, [rows, filter, query]);
   const enabledCount = rows.filter(row => row.enabled).length;
 
   async function change(action: () => Promise<unknown>, message: string) {
@@ -134,37 +153,65 @@ export function ApplicationsPage() {
   return <ManagePage>
     <ManagePageHeader
       title={text("Applications", "应用")}
-      toolbar={<>
-        {loaded && rows.length > 0 && <ManageSummary>{text(`${enabledCount} of ${rows.length} enabled`, `${enabledCount}/${rows.length} 个已启用`)}</ManageSummary>}
-        <ToggleGroup
-          type="single" variant="segmented"
-          value={filter}
-          onValueChange={value => { if (value) setFilter(value as ApplicationFilter); }}
-          aria-label={text("Show applications", "显示的应用")}
-        >
-          <ToggleGroupItem value="all">{text("All", "全部")}</ToggleGroupItem>
-          <ToggleGroupItem value="builtin">{text("Built in", "内置")}</ToggleGroupItem>
-          <ToggleGroupItem value="installed">{text("Installed", "已安装")}</ToggleGroupItem>
-        </ToggleGroup>
-      </>}
+      toolbar={(
+        <SearchInput
+          className={MANAGE_HEADER_SEARCH}
+          value={query}
+          onChange={setQuery}
+          placeholder={text("Search applications…", "搜索应用…")}
+          aria-label={text("Search applications", "搜索应用")}
+        />
+      )}
       actions={[
         { label: text("Refresh", "刷新"), onClick: () => void change(refresh, ""), icon: RefreshCwIcon, iconOnly: true, disabled: busy },
-        { label: text("Install…", "安装…"), onClick: () => openInstall(), primary: true, disabled: busy },
       ]}
+    />
+    <ManageSubnav
+      tabs={[
+        { id: "all", label: text("All", "全部"), count: loaded ? rows.length : undefined },
+        { id: "builtin", label: text("Built in", "内置"), count: loaded ? builtinCount : undefined },
+        { id: "installed", label: text("Installed", "已安装"), count: loaded ? installedCount : undefined },
+      ]}
+      activeTab={filter}
+      onTabChange={id => setFilter(id as ApplicationFilter)}
+      summary={loaded && rows.length > 0 ? text(`${enabledCount} of ${rows.length} enabled`, `${enabledCount}/${rows.length} 个已启用`) : undefined}
+      action={{
+        label: text("Install…", "安装…"),
+        onClick: () => openInstall(),
+        icon: PlusIcon,
+        primary: true,
+        disabled: busy,
+      }}
+      ariaLabel={text("Show applications", "显示的应用")}
+      panelId="applications-panel"
     />
     {error && <div role="alert" className={shared.errorBar}>{error}</div>}
     {notice && <div role="status" className={styles.notice}>{notice}</div>}
-    <div className={shared.body}>
+    <div
+      id="applications-panel"
+      role="tabpanel"
+      aria-labelledby={`applications-panel-tab-${filter}`}
+      className={shared.body}
+    >
       <div className="flex flex-col gap-[24px] w-full">
         {launcher.dialog}{folderPickerDialog}
         {/* Nothing until the first list arrives: an empty state then would be untrue. */}
         {!loaded ? null : shown.length === 0 ? (
-          <ManageEmptyState
-            compact
-            icon={<BoxesIcon size={20} />}
-            title={filter === "installed" ? text("No applications installed", "尚未安装应用") : text("No applications", "没有应用")}
-            description={text("Install one from a local folder with Install…. Tools are managed in Abilities.", "可通过“安装…”从本地文件夹安装。工具在能力页管理。")}
-          />
+          query.trim() ? (
+            <ManageEmptyState
+              compact
+              icon={<SearchIcon size={20} />}
+              title={text("No matching applications", "没有匹配的应用")}
+              description={text("Try a different search.", "换个关键词试试。")}
+            />
+          ) : (
+            <ManageEmptyState
+              compact
+              icon={<BoxesIcon size={20} />}
+              title={filter === "installed" ? text("No applications installed", "尚未安装应用") : text("No applications", "没有应用")}
+              description={text("Install one from a local folder with Install…. Tools are managed in Abilities.", "可通过“安装…”从本地文件夹安装。工具在能力页管理。")}
+            />
+          )
         ) : (
           <section className="flex flex-col" aria-label={text("Applications", "应用")}>
             {shown.map(row => {
@@ -185,43 +232,54 @@ export function ApplicationsPage() {
               </div>
               <div className={`${styles.appActions} flex items-center gap-[10px] flex-none`}>
                 {canOpenRow(row) && <Button variant="elevated" disabled={busy || !row.enabled} onClick={() => open(row)}>{text("Open", "打开")}</Button>}
-                {canPin && <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-pressed={pinned}
-                  aria-label={pinned ? text(`Unpin ${row.title} from sidebar`, `从侧栏取消固定${row.title}`) : text(`Pin ${row.title} to sidebar`, `将${row.title}固定到侧栏`)}
-                  data-tip={pinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")}
-                  className={pinned ? "text-primary" : "text-text-muted"}
-                  onClick={() => void togglePinnedKey(pinKey)}
-                >
-                  <Pin size={14} fill={pinned ? "currentColor" : "none"} aria-hidden />
-                </Button>}
+                {canPin ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-pressed={pinned}
+                    aria-label={pinned ? text(`Unpin ${row.title} from sidebar`, `从侧栏取消固定${row.title}`) : text(`Pin ${row.title} to sidebar`, `将${row.title}固定到侧栏`)}
+                    data-tip={pinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")}
+                    className={pinned ? "text-primary" : "text-text-muted"}
+                    onClick={() => void togglePinnedKey(pinKey)}
+                  >
+                    <Pin size={14} fill={pinned ? "currentColor" : "none"} aria-hidden />
+                  </Button>
+                ) : (
+                  <span className="inline-block size-(--ui-button-h-xs) shrink-0" aria-hidden="true" />
+                )}
                 <Switch checked={row.enabled} disabled={busy} aria-label={text(`Enable ${row.title}`, `启用${row.title}`)} onCheckedChange={checked => update(row, { enabled: checked })} />
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon-xs" aria-label={text(`More for ${row.title}`, `${row.title} 的更多操作`)}><MoreHorizontal aria-hidden /></Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent side="bottom" align="end" sideOffset={4} className={MENU_PANEL + " min-w-[200px]"}>
+                  <DropdownMenuContent side="bottom" align="end" sideOffset={4} className={MENU_PANEL + " min-w-[220px] max-w-[300px]"}>
                     {canPin && <DropdownMenuItem className={menuItem} onSelect={() => void togglePinnedKey(pinKey)}>
-                      <MenuRow label={pinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")} />
+                      <MenuRow glyph="pin" label={pinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")} />
                     </DropdownMenuItem>}
-                    <DropdownMenuItem className={menuItem} onSelect={() => showInAbilities(row)}><MenuRow label={text("Show in Abilities", "在能力中显示")} /></DropdownMenuItem>
+                    <DropdownMenuItem className={menuItem} onSelect={() => showInAbilities(row)}>
+                      <MenuRow glyph="layers" label={text("Show in Abilities", "在能力中显示")} />
+                    </DropdownMenuItem>
                     {row.definition && <DropdownMenuItem className={menuItem} disabled={busy} onSelect={() => update(row, { hidden: !row.definition?.hidden })}>
-                      <MenuRow label={row.definition.hidden ? text("Show in new tab", "在新标签页显示") : text("Hide from new tab", "从新标签页隐藏")} />
+                      <MenuRow glyph={row.definition.hidden ? "eye" : "eye-closed"} label={row.definition.hidden ? text("Show in new tab", "在新标签页显示") : text("Hide from new tab", "从新标签页隐藏")} />
                     </DropdownMenuItem>}
                     {exportable(row) && <DropdownMenuItem className={menuItem} disabled={busy} onSelect={() => setExporting(row)}>
-                      <MenuRow label={text("Export as an application of its own…", "导出为独立应用…")} />
+                      <MenuRow glyph="export" label={text("Export as an application of its own…", "导出为独立应用…")} />
                     </DropdownMenuItem>}
                     {!row.builtin && row.source && <DropdownMenuItem className={menuItem + " " + ITEM_TWO_LINE} disabled={busy} onSelect={() => { openInstall(row.source); setNotice(text("Review the source, then install to update.", "请审查来源，然后安装以完成更新。")); }}>
+                      <MenuIcon glyph="refresh" className="mt-0.5 self-start" />
                       <span className="min-w-0 flex-1 text-left">
                         <span className={ITEM_TITLE}>{text("Update from source", "从来源更新")}</span>
-                        <span className={ITEM_DESC + " break-all"}>{row.source}</span>
+                        <HoverTip label={row.source}>
+                          <span className={ITEM_DESC + " block truncate"}>{row.source}</span>
+                        </HoverTip>
                       </span>
                     </DropdownMenuItem>}
                     {!row.builtin && <>
                       <DropdownMenuSeparator className={MENU_SEPARATOR} />
-                      <DropdownMenuItem className={dangerItem} disabled={busy} onSelect={() => setUninstalling(row)}><MenuRow danger label={text("Uninstall", "卸载")} /></DropdownMenuItem>
+                      <DropdownMenuItem className={dangerItem} disabled={busy} onSelect={() => setUninstalling(row)}>
+                        <MenuRow glyph="trash-bin-minimalistic" danger label={text("Uninstall", "卸载")} />
+                      </DropdownMenuItem>
                     </>}
                   </DropdownMenuContent>
                 </DropdownMenu>

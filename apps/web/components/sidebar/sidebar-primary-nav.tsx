@@ -8,7 +8,9 @@ import type {
 } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { LayoutGroup } from "framer-motion";
 import { RefreshCw } from "lucide-react";
+import { ActivePill } from "@/components/ui/active-pill";
 import {
   type AnimatedNavIconHandle,
   type AnimatedNavIconProps,
@@ -25,12 +27,12 @@ import { usePendingInbox } from "@/lib/agents/pending-inbox";
 import { prefetchPage, prefetchPagesWhenIdle, type PrefetchPage } from "@/lib/abilities/page-prefetch";
 import { onStartupReady } from "@/lib/net/startup-ready";
 import {
-  sidebarNavActionClass,
+  SIDEBAR_ROW_ACTION_ICON,
   sidebarNavIconClass,
   sidebarNavItemClass,
   sidebarNavLabelClass,
+  sidebarProjectActionClass,
 } from "./nav-classes";
-import { MovesOn } from "./moves";
 import styles from "./sidebar.module.css";
 
 type NavIcon = ForwardRefExoticComponent<
@@ -45,6 +47,7 @@ function SidebarNavLink({
   icon: Icon,
   className = "",
   action,
+  trailingButton,
   badge,
   prefetch,
   onPick,
@@ -57,6 +60,8 @@ function SidebarNavLink({
   icon: NavIcon;
   className?: string;
   action?: ReactNode;
+  /** Interactive sibling button placed beside `<Link>` (never nested inside `<a>`). */
+  trailingButton?: ReactNode;
   /** A count on the icon's corner, where the row shows its icon alone. */
   badge?: string;
   /** The page whose first reads start when the pointer or focus arrives. */
@@ -67,7 +72,7 @@ function SidebarNavLink({
   line?: boolean;
 }) {
   const iconRef = useRef<AnimatedNavIconHandle>(null);
-  return (
+  const link = (
     <Link
       href={href}
       prefetch={false}
@@ -79,9 +84,9 @@ function SidebarNavLink({
       }}
       className={
         sidebarNavItemClass +
-        " rail-row relative isolate " +
+        " rail-row relative " +
         className +
-        (active ? " text-nav-color-hover" : "")
+        (active ? " " + styles.hasPill + " text-nav-color-hover" : "")
       }
       id={id}
       data-flip={`link:${id}`}
@@ -93,8 +98,7 @@ function SidebarNavLink({
       onFocus={() => { if (prefetch) void prefetchPage(prefetch); }}
       onMouseLeave={() => iconRef.current?.stopAnimation?.()}
     >
-      {active ? <i aria-hidden="true" data-flip="place" data-flip-size="" data-flip-carry="over"
-        className="pointer-events-none absolute -inset-px -z-1 rounded-(--ui-list-radius) bg-bg-hover" /> : null}
+      {active ? <ActivePill layoutId="sidebar-nav-active" className="bg-bg-hover" /> : null}
       <span className={sidebarNavIconClass}>
         <Icon ref={iconRef} size={20} aria-hidden="true" />
       </span>
@@ -109,8 +113,15 @@ function SidebarNavLink({
       ) : (
         <span className={sidebarNavLabelClass} data-flip={`label:${id}`}>{label}</span>
       )}
-      {badge ? <span aria-hidden="true" className={styles.navBadge}>{badge}</span> : null}
+      {badge ? <span aria-hidden="true" className={styles.navBadge + " hidden"}>{badge}</span> : null}
     </Link>
+  );
+  if (!trailingButton || line) return link;
+  return (
+    <div className="group/navrow relative flex items-center">
+      {link}
+      {trailingButton}
+    </div>
   );
 }
 
@@ -249,7 +260,7 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
       prefetch: "applications",
     },
     {
-      href: "/chats",
+      href: "/history",
       id: "navHistory",
       active: active === "history",
       label: t("nav.history"),
@@ -259,18 +270,19 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
   ];
 
   const refreshAction = (
-    <span
+    <button
+      type="button"
       className={
-        sidebarNavActionClass +
-        " inline-flex size-(--ui-button-h-xs) items-center justify-center rounded-xs" +
+        sidebarProjectActionClass +
+        " rail-open-only sidebar-nav-action absolute right-(--ui-list-action-inset) top-1/2 z-[3] -translate-y-1/2" +
+        " cursor-pointer bg-transparent text-nav-color opacity-0" +
         " [transition:background_0.15s,color_0.15s,opacity_0.15s]" +
-        " hover:bg-bg-hover hover:text-text-bright hover:!opacity-100" +
-        " active:bg-bg-tertiary" +
+        " group-hover/navrow:opacity-60 focus-visible:opacity-100 focus-visible:outline-none" +
+        " hover:text-text-bright hover:!opacity-100 active:bg-bg-tertiary" +
         (refreshing || refreshDone ? " !opacity-100" : "") +
         (refreshDone ? " !text-[color:var(--status-refresh-done)]" : "")
       }
       onClick={(event) => {
-        event.preventDefault();
         event.stopPropagation();
         doRefresh();
       }}
@@ -282,12 +294,12 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
       ) : (
         <RefreshCw
           ref={refreshSvgRef}
-          size={16}
+          size={SIDEBAR_ROW_ACTION_ICON}
           strokeWidth={2}
           className={refreshing ? "animate-spin-refresh" : ""}
         />
       )}
-    </span>
+    </button>
   );
 
   // A quiet number: how many Inbox items need the user; nothing at zero.
@@ -298,18 +310,20 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
   ) : undefined;
 
   return (
-    <div className="flex flex-col gap-px shrink-0 px-[8px] pt-px">
-      <MovesOn form={active} only="[data-flip='place']" />
-      {items.map((item) => (
-        <SidebarNavLink
-          line={line}
-          key={item.id}
-          {...item}
-          onPick={onPick}
-          badge={item.id === "navTasks" && inbox.length ? (inbox.length > 99 ? "99+" : String(inbox.length)) : undefined}
-          action={item.id === "navAbility" ? refreshAction : item.id === "navTasks" ? inboxCount : undefined}
-        />
-      ))}
-    </div>
+    <LayoutGroup id="sidebar-primary-nav">
+      <div className={styles.navGroup + " relative isolate flex flex-col gap-px shrink-0 px-[8px] pt-px"}>
+        {items.map((item) => (
+          <SidebarNavLink
+            line={line}
+            key={item.id}
+            {...item}
+            onPick={onPick}
+            badge={item.id === "navTasks" && inbox.length ? (inbox.length > 99 ? "99+" : String(inbox.length)) : undefined}
+            action={item.id === "navTasks" ? inboxCount : undefined}
+            trailingButton={item.id === "navAbility" ? refreshAction : undefined}
+          />
+        ))}
+      </div>
+    </LayoutGroup>
   );
 });

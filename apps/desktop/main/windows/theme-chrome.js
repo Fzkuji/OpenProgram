@@ -414,7 +414,7 @@ function recordThemeEvent(userDataPath, payload = {}) {
 }
 
 /** The reasons the App shows its waiting page instead of the UI. */
-const WAIT_PHASES = ["waiting", "updating", "port"];
+const WAIT_PHASES = ["waiting", "updating", "port", "silent"];
 
 function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (char) => (
@@ -460,13 +460,42 @@ function portPageBody(c, detail = {}) {
         ${how}`;
 }
 
+// The `silent` page in English and Chinese.
+const SILENT_TEXT = {
+  en: {
+    title: "OpenProgram isn't responding yet",
+    state: "The background process is running but hasn't answered. It may still be starting, or be busy.",
+    wait: "OpenProgram connects by itself as soon as it answers.",
+    cost: "Restarting the background process stops the replies in progress.",
+    restart: "Restart background process",
+  },
+  zh: {
+    title: "OpenProgram 暂时没有响应",
+    state: "后台进程正在运行，但没有应答。它可能还在启动，或者正忙。",
+    wait: "它一应答，OpenProgram 就会自动连上。",
+    cost: "重启后台进程会停止正在生成的回复。",
+    restart: "重启后台进程",
+  },
+};
+
+function silentPageBody(c, detail = {}) {
+  const text = SILENT_TEXT[detail.chinese ? "zh" : "en"];
+  return `<h2>${text.title}</h2>
+        <p>${text.state}</p>
+        <p>${text.wait}</p>
+        <p>${text.cost}</p>
+        <style>button:disabled{opacity:.5;cursor:default}</style>
+        <button type="button" onclick="this.disabled=true;window.openprogramDesktop.restartWorker().then((done)=>{this.disabled=done})" style="font:inherit;color:inherit;background:${c.surface};border:1px solid ${c.border};border-radius:8px;height:30px;padding:0 10px;font-size:14px;font-weight:500">${text.restart}</button>`;
+}
+
 /**
  * The page shown while the backend is unreachable. `waiting` is the plain
  * case (the worker is starting), an empty page in the App's background; `updating`
  * is shown while an installer holds the App install lock and is replacing
  * the App and its runtime, which the App must sit out; `port` says that a
  * port the user set is held by another program or account (`detail` names
- * the port, the holder and where the port was set).
+ * the port, the holder and where the port was set); `silent` says that the
+ * worker's process is alive but has not answered, and offers a restart.
  */
 function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {}) {
   const c = chrome || chromeForTheme("beige-dark");
@@ -479,9 +508,11 @@ function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {
       ? portPageBody(c, detail)
       // A backend start takes a moment: the window keeps the App's own
       // background until the UI replaces it, with no notice on top. One
-      // that does not come up is restarted, and an App on the managed
-      // shell offers its recovery page.
-      : "";
+      // that does not come up is restarted, one that stays silent gets the
+      // `silent` page, and an App on the managed shell offers its recovery page.
+      : shown === "silent"
+        ? silentPageBody(c, detail)
+        : "";
   // Restarting to update, the window shows the picture of the UI it had
   // (`detail.snapshot`, a data URL) until the new UI replaces it, fading out
   // after a few seconds if startup takes longer so it never looks like stuck UI.

@@ -147,6 +147,7 @@
 </table>
 
 <h2 id="when-writing-happens">When writing happens</h2>
+<p>After the reply is stored, a background worker checks the writing threshold. The next message can start while the writer runs. The idle scan recovers outstanding work after shutdown.</p>
 <table class="stack">
 <thead><tr><th scope="col">Trigger</th><th scope="col">Call</th><th scope="col">Effect</th></tr></thead>
 <tbody>

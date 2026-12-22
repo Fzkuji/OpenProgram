@@ -14,22 +14,29 @@
      side margin inside its 24px padding. */
   --chat-column-gutter: 56px;
 }
+/* Top edge fade under the split-pane drag handle so scrolled prose never
+   collides sharply with the centered ••• grip. */
+.peer-session-pane::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  background: linear-gradient(to bottom, var(--bg-primary), transparent);
+  pointer-events: none;
+  z-index: 4;
+}
 .peer-session-pane .chat-messages {
   max-width: 100%;
   /* The base rule's `flex: 1` pins the column to the scroller's height
      (the pane's .chat-area is display:flex), so content overflows the box
      and bottom padding can't extend the scroll range. Let it grow. */
   flex: none;
-  /* Bottom padding clears the composer, which is `position:absolute;
-     bottom:0` and floats OVER the scroll area (same as the main shell,
-     where `.chat-messages` reserves its measured height too). The pane measures its
-     composer and publishes the real height as --peer-composer-h; the
-     fallback covers the first frame before that lands. */
-  /* Side gutters: the composer's visible box starts 56px in (24px
-     inputArea padding + 32px stack inset), and the design keeps the
-     input WIDER than the transcript — so the text column insets past
-     it, 64px per side. */
-  padding: 12px 64px max(var(--peer-composer-h, 180px), var(--composer-hold, 0px)) 64px;
+  /* Top 28px safe clearance under the split-pane handle; horizontal padding
+     matches var(--chat-column-gutter) so messages align flush with the
+     composer column; bottom uses --peer-composer-h (composer height + 24px). */
+  padding: 28px var(--chat-column-gutter) max(var(--peer-composer-h, 180px), var(--composer-hold, 0px)) var(--chat-column-gutter);
   margin: 0 auto;
 }
 /* The composer floats OVER the transcript rather than taking a flex row —

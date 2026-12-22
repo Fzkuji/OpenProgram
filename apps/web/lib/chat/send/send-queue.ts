@@ -127,7 +127,8 @@ function parkedRow(row: QueuedMessage): boolean {
 }
 
 /** Sessions stopped by this window whose turn the server still holds. */
-const stopHolds = new Map<string, { executionId?: string; timer?: ReturnType<typeof setTimeout> }>();
+type StopHold = { executionId?: string; timer?: ReturnType<typeof setTimeout>; check?: ReturnType<typeof setTimeout> };
+const stopHolds = new Map<string, StopHold>();
 
 export const useSendQueue = create<SendQueueState>((set, get) => ({
   queues: {},
@@ -469,12 +470,13 @@ let holdsFollowReconnect = false;
 
 /** A socket that came back may have missed the running_task_clear: ask
  *  each held session's run state once. */
-function askHeldRunStates(): void {
+function askHeldRunStates(only?: { sessionId: string; hold: StopHold }): void {
   if (!stopHolds.size) return;
   void import("@/lib/runtime-bridge/state").then(({ getSocket }) => {
     const socket = getSocket();
     if (socket?.readyState !== WebSocket.OPEN) return;
-    for (const sessionId of stopHolds.keys()) {
+    for (const [sessionId, hold] of stopHolds) {
+      if (only && (only.sessionId !== sessionId || only.hold !== hold)) continue;
       socket.send(JSON.stringify({ action: "get_run_state", session_id: sessionId }));
     }
   }).catch(() => { /* the deadline still lets the queue go */ });
@@ -485,15 +487,21 @@ function askHeldRunStates(): void {
  *  `run_active`. Hold the drain for `sessionId` until the server says the
  *  session is idle: it broadcasts running_task_clear when the turn lets go
  *  (releaseStopHold), and a session load or run state answers through
- *  reconcileAfterSessionLoad. Nothing asks on a timer; a reconnect asks
- *  once, and a deadline lets the queue go if no answer ever comes. */
+ *  reconcileAfterSessionLoad. A waiting queue checks once for a lost clear.
+ *  Reconnection and the final deadline still cover a missing response. */
 export function holdDrainAfterStop(sessionId: string, executionId?: string): void {
   const prior = stopHolds.get(sessionId);
   if (prior?.timer !== undefined) clearTimeout(prior.timer);
-  const hold: { executionId?: string; timer?: ReturnType<typeof setTimeout> } = {
+  if (prior?.check !== undefined) clearTimeout(prior.check);
+  const hold: StopHold = {
     executionId: executionId || undefined,
   };
   stopHolds.set(sessionId, hold);
+  hold.check = setTimeout(() => {
+    if (stopHolds.get(sessionId) === hold && queueFor(sessionId).some(row => !parkedRow(row))) {
+      askHeldRunStates({ sessionId, hold });
+    }
+  }, 1500);
   hold.timer = setTimeout(() => {
     if (stopHolds.get(sessionId) === hold) releaseStopHold(sessionId);
   }, STOP_HOLD_MAX_MS);
@@ -506,10 +514,11 @@ export function holdDrainAfterStop(sessionId: string, executionId?: string): voi
 }
 
 /** The server released the stopped turn: let the queue go. */
-export function releaseStopHold(sessionId: string, drain = true): void {
+export function releaseStopHold(sessionId: string, drain = true, executionId?: string): void {
   const hold = stopHolds.get(sessionId);
-  if (!hold) return;
+  if (!hold || (executionId && hold.executionId && executionId !== hold.executionId)) return;
   if (hold.timer !== undefined) clearTimeout(hold.timer);
+  if (hold.check !== undefined) clearTimeout(hold.check);
   stopHolds.delete(sessionId);
   if (drain) queueMicrotask(() => useSendQueue.getState().drain(sessionId));
 }

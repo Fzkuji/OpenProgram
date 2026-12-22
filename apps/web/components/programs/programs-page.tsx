@@ -9,15 +9,18 @@ import {
   FileCode,
   GitBranch,
   Network,
+  Pin,
   RefreshCw,
-  Star,
   Wrench,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ManageEmptyState, ManagePageHeader, managePageStyles } from "@/components/ui/manage-page";
-import { SecondaryRail } from "@/components/ui/secondary-rail";
+import { RailSplit, RailToggle, SecondaryRail, showRailContent } from "@/components/ui/secondary-rail";
+import { isPhoneViewport } from "@/lib/layout/phone";
+import { cn } from "@/lib/utils";
 import {
   ExplorerHeader,
   type ExplorerSearchMode,
@@ -36,7 +39,7 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { sharedRead } from "@/lib/net/shared-get";
 import { useChanged } from "@/lib/net/ws/changes";
 import { useFunctions } from "@/lib/abilities/functions-store";
-import { setProgramsMetaCache, togglePinnedKey } from "@/lib/abilities/pinned-items";
+import { appPinKey, setProgramsMetaCache, togglePinnedKey } from "@/lib/abilities/pinned-items";
 import type { FunctionsMeta } from "@/lib/types";
 
 import {
@@ -79,6 +82,8 @@ import fileStyles from "@/components/files/files-panel.module.css";
 type ExplorerEntry = ProgramExplorerEntry;
 
 
+export const PROGRAMS_RAIL = "programs";
+
 const ROOT_LABEL = "openprogram/programs";
 const PROGRAM_TOPICS = ["programs", "applications"] as const;
 // Preserve the file-explorer view while navigating away and back.
@@ -91,12 +96,68 @@ let savedView: {
 
 
 function catalogLabel(
-  entry: { name: string; path: string },
+  entry: Pick<ExplorerEntry, "name" | "path" | "title" | "title_zh">,
   text: (en: string, zh: string) => string,
 ) {
   if (entry.path === "tools") return text("Tools", "工具");
   if (entry.path === "applications") return text("Applications", "应用");
+  if (entry.title || entry.title_zh) {
+    return text(entry.title || entry.name, entry.title_zh || entry.title || entry.name);
+  }
   return entry.name;
+}
+
+/** Sanitize a display title so Pierre never splits a segment on `/`. */
+function treeSegmentLabel(
+  entry: ExplorerEntry,
+  text: (en: string, zh: string) => string,
+): string {
+  const raw = catalogLabel(entry, text).replace(/\/+/g, " - ").trim();
+  return raw || entry.name;
+}
+
+/** Build a bijective mapping between real backend paths and localized display paths
+ *  so the Pierre tree shows readable titles (Tools/工具, Applications/应用, app titles)
+ *  while preserving real backend paths for API requests and selection state. */
+function buildDisplayTree(
+  directories: Record<string, ExplorerEntry[]>,
+  text: (en: string, zh: string) => string,
+) {
+  const rows: PierreTreeEntry[] = [];
+  const realToDisplay = new Map<string, string>();
+  const displayToReal = new Map<string, string>();
+  const visit = (dirPath: string, displayPrefix: string) => {
+    const used = new Set<string>();
+    for (const entry of directories[dirPath] || []) {
+      let segment = treeSegmentLabel(entry, text);
+      if (used.has(segment)) segment = `${segment} (${entry.name})`;
+      used.add(segment);
+      const displayPath = displayPrefix ? `${displayPrefix}/${segment}` : segment;
+      realToDisplay.set(entry.path, displayPath);
+      displayToReal.set(displayPath, entry.path);
+      rows.push({ path: displayPath, type: entry.kind === "folder" ? "dir" : "file", size: 0 });
+      if (entry.kind === "folder" && entry.path !== dirPath) visit(entry.path, displayPath);
+    }
+  };
+  visit("", "");
+  return { rows, realToDisplay, displayToReal };
+}
+
+/** Relative subpath for Graph nodes so sibling nodes show distinguishable segments
+ *  instead of all truncating to the same root prefix. */
+function graphNodeSubpath(nodePath: string, rootPath: string): string {
+  if (!nodePath || nodePath === rootPath) return nodePath;
+  if (rootPath && nodePath.startsWith(`${rootPath}/`)) {
+    return nodePath.slice(rootPath.length + 1);
+  }
+  const slash = rootPath.lastIndexOf("/");
+  if (slash > 0) {
+    const rootDir = rootPath.slice(0, slash);
+    if (nodePath.startsWith(`${rootDir}/`)) {
+      return nodePath.slice(rootDir.length + 1);
+    }
+  }
+  return nodePath;
 }
 
 function kindLabel(
@@ -125,20 +186,6 @@ function kindLabel(
 
 function usesApplicationIcon(entry: ProgramSourceEntry) {
   return entry.program_kind === "application" || entry.entity_kind === "harness";
-}
-
-/** Explorer entries as Pierre rows, parents before children: folders are
- *  directories, source files and callables are files. */
-function treeEntries(directories: Record<string, ExplorerEntry[]>): PierreTreeEntry[] {
-  const rows: PierreTreeEntry[] = [];
-  const visit = (path: string) => {
-    for (const entry of directories[path] || []) {
-      rows.push({ path: entry.path, type: entry.kind === "folder" ? "dir" : "file", size: 0 });
-      if (entry.kind === "folder" && entry.path !== path) visit(entry.path);
-    }
-  };
-  visit("");
-  return rows;
 }
 
 /** A row the detail pane opens: a file, or a folder that is a Program. */
@@ -298,12 +345,19 @@ export function ProgramsPage({
     return entries;
   }, [directories]);
   const selectedEntry = selected ? treeEntriesByPath.get(selected) : undefined;
-  const pierreEntries = useMemo(() => treeEntries(directories), [directories]);
+  const displayTree = useMemo(() => buildDisplayTree(directories, text), [directories, text]);
+  const pierreEntries = displayTree.rows;
   const treeSelection = treeClick && treeClick.selected === selected && treeEntriesByPath.has(treeClick.path)
     ? treeClick.path
     : selected && !treeEntriesByPath.has(selected)
       ? [...treeEntriesByPath.values()].find(entry => entry.logic_path === selected)?.path ?? null
       : selected;
+  const displayExpanded = useMemo(() => {
+    const next = new Set<string>();
+    for (const path of expanded) next.add(displayTree.realToDisplay.get(path) ?? path);
+    return next;
+  }, [expanded, displayTree.realToDisplay]);
+  const displaySelection = treeSelection ? (displayTree.realToDisplay.get(treeSelection) ?? treeSelection) : null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -397,7 +451,15 @@ export function ProgramsPage({
     permissions: "",
     open: () => { useCenterTabs.getState().openBuiltinTab("browser"); router.push("/chat"); },
   } : null;
-  const isFavorite = Boolean(invocationName) && (meta?.favorites || []).includes(invocationName);
+  const resolvedAppEnabled = detailEntry?.program_kind === "application"
+    ? (detailEntry.enabled !== undefined ? detailEntry.enabled : definition?.enabled)
+    : undefined;
+  const detailPinKey = invocationName || (
+    detailEntry?.program_kind === "application" && (definition || detailEntry.application_id || programWindow)
+      ? appPinKey(definition?.id || detailEntry.application_id || detailEntry.name)
+      : ""
+  );
+  const isPinned = Boolean(detailPinKey) && (meta?.favorites || []).includes(detailPinKey);
   const callTree = useMemo(() => logic ? buildCallTreeRows(logic, 256, callExpansion) : { rows: [], truncated: false }, [logic, callExpansion]);
   const graphLayout = useMemo(() => logic ? buildGraphLayout(logic) : null, [logic]);
   const searchMatches = useMemo(() => {
@@ -406,15 +468,24 @@ export function ProgramsPage({
       .filter((entry) =>
         matchingIndexes(entry.name, search, fuzzySearch)
         || matchingIndexes(catalogLabel(entry, text), search, fuzzySearch)
+        || Boolean(entry.title && matchingIndexes(entry.title, search, fuzzySearch))
+        || Boolean(entry.title_zh && matchingIndexes(entry.title_zh, search, fuzzySearch))
       )
       .sort((left, right) => left.path.localeCompare(right.path));
   }, [fuzzySearch, search, text, treeEntriesByPath]);
   const searchEntries = useMemo(
-    () => searchMatches.map((entry): PierreTreeEntry => ({ path: entry.path, type: entry.kind === "folder" ? "dir" : "file", size: 0 })),
-    [searchMatches],
+    () => searchMatches.map((entry): PierreTreeEntry => ({
+      path: displayTree.realToDisplay.get(entry.path) ?? entry.path,
+      type: entry.kind === "folder" ? "dir" : "file",
+      size: 0,
+    })),
+    [searchMatches, displayTree.realToDisplay],
   );
   const currentSearchPath = searchMatches.length
     ? searchMatches[searchMatchIndex % searchMatches.length].path
+    : null;
+  const currentSearchDisplayPath = currentSearchPath
+    ? (displayTree.realToDisplay.get(currentSearchPath) ?? currentSearchPath)
     : null;
 
   useEffect(() => {
@@ -422,19 +493,35 @@ export function ProgramsPage({
   }, [search, fuzzySearch, searchMode]);
 
   useEffect(() => {
+    if (!search.trim()) return;
+    const selectableMatches = searchMatches.filter(selectable);
+    if (selectableMatches.length === 1) {
+      const only = selectableMatches[0];
+      const next = only.logic_path || only.path;
+      setSelected((current) => (current === next ? current : next));
+    } else if (!selected && selectableMatches.length > 0) {
+      const first = selectableMatches[0];
+      setSelected(first.logic_path || first.path);
+    }
+  }, [search, searchMatches, selected]);
+
+  useEffect(() => {
     if (!currentSearchPath) return;
     const parents = parentPaths(currentSearchPath);
     setExpanded((previous) => new Set([...previous, ...parents]));
-    const timer = setTimeout(() => treeRef.current?.reveal(currentSearchPath));
+    const revealTarget = displayTree.realToDisplay.get(currentSearchPath) ?? currentSearchPath;
+    const timer = setTimeout(() => treeRef.current?.reveal(revealTarget));
     return () => clearTimeout(timer);
-  }, [currentSearchPath]);
+  }, [currentSearchPath, displayTree.realToDisplay]);
 
   useEffect(() => {
     const path = pendingReveal.current;
-    if (!path || !pierreEntries.some(entry => entry.path === path)) return;
-    const timer = setTimeout(() => { if (treeRef.current?.reveal(path)) pendingReveal.current = null; });
+    if (!path) return;
+    const revealTarget = displayTree.realToDisplay.get(path) ?? path;
+    if (!pierreEntries.some(entry => entry.path === revealTarget)) return;
+    const timer = setTimeout(() => { if (treeRef.current?.reveal(revealTarget)) pendingReveal.current = null; });
     return () => clearTimeout(timer);
-  }, [pierreEntries]);
+  }, [pierreEntries, displayTree.realToDisplay]);
 
   useEffect(() => {
     if (query === undefined) return;
@@ -463,17 +550,39 @@ export function ProgramsPage({
     }
   }
 
-  function changeExpanded(next: Set<string>) {
+  function changeExpanded(nextDisplay: Set<string>) {
+    const next = new Set<string>();
+    for (const path of nextDisplay) next.add(displayTree.displayToReal.get(path) ?? path);
     setExpanded(next);
     for (const path of next) if (!directories[path]) void loadOpenedDirectory(path);
   }
 
-  function selectRow(path: string) {
+  function selectRow(displayOrRealPath: string) {
+    const path = displayTree.displayToReal.get(displayOrRealPath) ?? displayOrRealPath;
     const entry = treeEntriesByPath.get(path);
     if (!entry) return;
-    const next = selectable(entry) ? entry.logic_path || entry.path : selected;
+    const canSelect = selectable(entry);
+    const next = canSelect ? entry.logic_path || entry.path : selected;
     setTreeClick({ path, selected: next });
     if (next !== selected) setSelected(next);
+    if (canSelect && isPhoneViewport()) showRailContent(PROGRAMS_RAIL);
+  }
+
+  async function navigateToGraphNode(node: { id: string; path: string }) {
+    const targetPath = node.path || node.id;
+    if (!targetPath || targetPath === selected) return;
+    const parents = parentPaths(targetPath);
+    if (parents.length > 0) {
+      setExpanded((previous) => new Set([...previous, ...parents]));
+      await Promise.all(parents.map(async (dir) => {
+        if (!directories[dir]) {
+          try { await loadDirectory(dir); } catch { /* ignore unloaded parent */ }
+        }
+      }));
+    }
+    setTreeClick({ path: targetPath, selected: targetPath });
+    setSelected(targetPath);
+    pendingReveal.current = targetPath;
   }
 
   function moveSearchResult(delta: number) {
@@ -482,14 +591,14 @@ export function ProgramsPage({
   }
 
   function renderTree() {
-    if (loadingTree) return null;
+    if (loadingTree) return <DelayedLoading loading className="p-3" rows={6} compact />;
     // Filtering shows the matches under their folders, as Files does.
     if (search.trim() && searchMode === "filter") {
       if (!searchMatches.length) return <div className={fileStyles.treeHint}>{text("No matches", "无匹配")}</div>;
-      return <PierreSearchTree ref={treeRef} columns={false} readOnly matches={searchEntries} currentPath={currentSearchPath}
+      return <PierreSearchTree ref={treeRef} columns={false} readOnly matches={searchEntries} currentPath={currentSearchDisplayPath}
         query={!fuzzySearch ? search : undefined} onSelect={selectRow} />;
     }
-    return <PierreFileTree ref={treeRef} columns={false} readOnly entries={pierreEntries} expanded={expanded} selected={treeSelection}
+    return <PierreFileTree ref={treeRef} columns={false} readOnly entries={pierreEntries} expanded={displayExpanded} selected={displaySelection}
       query={search.trim() && !fuzzySearch ? search : undefined}
       onExpandedChange={changeExpanded} onSelect={selectRow} />;
   }
@@ -499,9 +608,9 @@ export function ProgramsPage({
     setReloadToken((value) => value + 1);
   }
 
-  async function toggleFavorite() {
-    if (!invocationName) return;
-    await togglePinnedKey(invocationName);
+  async function togglePin() {
+    if (!detailPinKey) return;
+    await togglePinnedKey(detailPinKey);
   }
 
   async function setEnabled(entry: ExplorerEntry, enabled: boolean) {
@@ -524,20 +633,40 @@ export function ProgramsPage({
     <ProgramLoadState key={selectedEntry.path} entry={selectedEntry} />
   ) : null;
 
-  const renderCallLogic = (logic: LogicResponse) => <>
+  const renderCallLogic = (logic: LogicResponse, { hideHeading = false }: { hideHeading?: boolean } = {}) => <>
                 {logic.analysis_kind === "function_calls" ? <div className={styles.noCalls}>{text("Current source · possible function calls, not execution order · refreshes automatically. External libraries and object methods are not expanded.", "当前源码 · 展示可能的函数调用，不代表执行顺序 · 自动刷新。外部库与对象方法不展开。")}</div> : null}
                 {logic.analysis_complete === false ? <div className={styles.analysisWarning} role="status">{text("Incomplete analysis", "分析不完整")}: {logic.analysis_warnings?.join(", ")}</div> : null}
-                <div className={styles.logicToolbar}><div><strong>{text("Call logic", "调用逻辑")}</strong><small>{logic.analysis_kind === "function_calls" ? text("Source-derived function calls", "从当前源码识别的函数调用") : text("Static Program imports and Agentic Programming calls", "静态 Program import 与 Agentic Programming 调用")}</small></div><ToggleGroup type="single" variant="segmented" value={view} onValueChange={(value: string) => { if (value) setView(value as typeof view); }} aria-label={text("Call logic view", "调用逻辑视图")}><ToggleGroupItem value="tree"><GitBranch size={14} />Call tree</ToggleGroupItem><ToggleGroupItem value="graph"><Network size={14} />Graph</ToggleGroupItem></ToggleGroup></div>
+                <div className={styles.logicToolbar}>
+                  <div>
+                    {!hideHeading && <strong>{text("Call logic", "调用逻辑")}</strong>}
+                    <small>{logic.analysis_kind === "function_calls" ? text("Source-derived function calls", "从当前源码识别的函数调用") : text("Static Program imports and Agentic Programming calls", "静态 Program import 与 Agentic Programming 调用")}</small>
+                  </div>
+                  <ToggleGroup type="single" variant="segmented" value={view} onValueChange={(value: string) => { if (value) setView(value as typeof view); }} aria-label={text("Call logic view", "调用逻辑视图")}>
+                    <ToggleGroupItem value="tree"><GitBranch size={14} />{text("Call tree", "调用树")}</ToggleGroupItem>
+                    <ToggleGroupItem value="graph"><Network size={14} />{text("Graph", "调用图")}</ToggleGroupItem>
+                  </ToggleGroup>
+                </div>
                 {view === "tree" ? (
                   <div className={styles.callTree} data-testid="programs-call-tree">
                     {callTree.rows.map(({ key, node, depth, cycle, reference, ancestorContinuations, isLast, conditional, expandable, isExpanded }) => {
                       const Row = expandable ? "button" : "div";
+                      const relationLabel = conditional
+                        ? text("conditional", "条件调用")
+                        : cycle
+                          ? text("cycle", "循环调用")
+                          : reference
+                            ? text("reference", "重复引用")
+                            : depth === 0
+                              ? text("root", "入口")
+                              : depth === 1
+                                ? text("direct", "直接调用")
+                                : text("transitive", "间接调用");
                       return <Row key={key} type={expandable ? "button" : undefined} aria-expanded={expandable ? isExpanded : undefined} onClick={expandable ? () => setCallExpansion(current => new Map(current).set(node.id, !isExpanded)) : undefined} className={`${styles.callRow} ${expandable ? styles.callToggle : ""} ${depth === 0 ? styles.callRoot : ""} ${reference ? styles.callReference : ""}`} style={{ "--call-depth": depth } as CSSProperties} data-edge-target={depth ? node.id : undefined}>
                       {depth > 0 ? <span className={styles.callGuides} aria-hidden="true">
                         {ancestorContinuations.map((continues, index) => <i key={index} className={continues ? styles.callGuideActive : ""} />)}
                         <i className={isLast ? styles.callGuideLast : styles.callGuideBranch} />
                       </span> : null}
-                      <span className={styles.callIcon}>{expandable ? (isExpanded ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />) : usesApplicationIcon(node) ? <Boxes size={16} /> : node.program_kind ? <Wrench size={16} /> : <FileCode size={16} />}</span><span className={styles.callLabel}><strong>{node.name}</strong><small>{node.path}</small></span><em>{conditional ? text("conditional", "条件调用") : cycle ? "cycle" : reference ? "reference" : depth === 0 ? "root" : depth === 1 ? "direct" : "transitive"}</em>
+                      <span className={styles.callIcon}>{expandable ? (isExpanded ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />) : usesApplicationIcon(node) ? <Boxes size={16} /> : node.program_kind ? <Wrench size={16} /> : <FileCode size={16} />}</span><span className={styles.callLabel}><strong>{node.name}</strong><small>{node.path}</small></span><em>{relationLabel}</em>
                     </Row>;})}
                     {callTree.truncated ? <div className={styles.noCalls}>{text("Additional references are hidden.", "其余引用已隐藏。")}</div> : null}
                     {logic.nodes.length === 1 && logic.analysis_complete !== false ? <div className={styles.noCalls}>{text("This Program has no detected Program or Agentic Programming calls.", "未检测到这个 Program 对其他 Program 或 Agentic Programming 原语的调用。")}</div> : null}
@@ -561,18 +690,32 @@ export function ProgramsPage({
                           return <path key={`${source.id}->${target.id}`} className={skip ? styles.graphSkipEdge : undefined} data-edge={`${source.id}->${target.id}`} d={d} strokeDasharray={logic.edges.some((edge) => edge.source === source.id && edge.target === target.id && edge.kind === "conditional") ? "5 4" : undefined} markerEnd="url(#program-graph-arrow)" />;
                         })}
                       </svg>
-                      {graphLayout.nodes.map((node) => <div key={node.id} className={`${styles.graphNode} ${node.id === logic.root ? styles.graphRoot : ""}`} style={{ left: node.x, top: node.y }} data-graph-node={node.id}>
-                        <span className={styles.graphNodeIcon}>{usesApplicationIcon(node) ? <Boxes size={16} /> : node.program_kind ? <Wrench size={16} /> : <FileCode size={16} />}</span>
-                        <span><strong>{node.name}</strong><small>{node.path}</small></span>
-                      </div>)}
+                      {graphLayout.nodes.map((node) => {
+                        const isRoot = node.id === logic.root;
+                        const subpath = graphNodeSubpath(node.path, logic.root);
+                        return (
+                          <button
+                            key={node.id}
+                            type="button"
+                            className={cn(styles.graphNode, isRoot && styles.graphRoot, !isRoot && styles.graphNodeClickable)}
+                            style={{ left: node.x, top: node.y }}
+                            data-graph-node={node.id}
+                            title={node.path}
+                            onClick={() => { void navigateToGraphNode(node); }}
+                          >
+                            <span className={styles.graphNodeIcon}>{usesApplicationIcon(node) ? <Boxes size={16} /> : node.program_kind ? <Wrench size={16} /> : <FileCode size={16} />}</span>
+                            <span><strong>{node.name}</strong><small>{subpath}</small></span>
+                          </button>
+                        );
+                      })}
                     </div> : null}
                   </div>
                 )}
   </>;
 
   const workspace = (
-        <div className={styles.workspace}>
-          <SecondaryRail as="aside" label={text("Programs catalog", "Programs 目录")} className={styles.catalog} data-testid="programs-explorer">
+        <RailSplit railKey={PROGRAMS_RAIL} className={styles.workspace}>
+          <SecondaryRail railKey={PROGRAMS_RAIL} id="programs-rail" as="aside" label={text("Programs catalog", "Programs 目录")} className={styles.catalog} data-testid="programs-explorer">
             {/* Embedded: the hub header owns search + refresh, so the
                 48px explorer header would only repeat the refresh button. */}
             {!embedded && <ExplorerHeader
@@ -601,14 +744,18 @@ export function ProgramsPage({
           </SecondaryRail>
           <section className="min-w-0 min-h-0 relative overflow-auto">
             {error ? <div className={styles.loadState} role="alert">{error}</div> : null}
-            {loadingTree && !selected ? null : !selected ? (
+            {loadingTree && !selected ? (
+              <DelayedLoading loading className="mx-auto w-[min(100%,_1040px)] px-[30px] py-[24px]" rows={5} />
+            ) : !selected ? (
               <ManageEmptyState
                 compact
                 icon={<Network />}
                 title={text("No Programs found", "没有找到 Program")}
                 description={text("Install an application or add a Tool.", "安装一个应用，或添加 Tool。")}
               />
-            ) : loadingLogic || !logic || !selectedNode ? null : (
+            ) : loadingLogic || !logic || !selectedNode ? (
+              <DelayedLoading loading={loadingLogic} className="mx-auto w-[min(100%,_1040px)] px-[30px] py-[24px]" rows={4} />
+            ) : (
               <div className={`${styles.logicContent} w-[min(100%,_1040px)] m-[0_auto] p-[24px_30px_60px]`}>
                 <div className={styles.breadcrumb}>{selectedNode.path}</div>
                 {selectedNode.entity_kind === "harness" && <div className={styles.harnessNote}>
@@ -623,16 +770,18 @@ export function ProgramsPage({
                     path={selectedNode.path}
                     window={programWindow}
                     invocationName={invocationName}
-                    isFavorite={isFavorite}
-                    onFavorite={() => void toggleFavorite()}
+                    canPin={Boolean(detailPinKey)}
+                    isPinned={isPinned}
+                    onPin={() => void togglePin()}
                     onUse={useInChat}
-                    onEnabled={detailEntry.program_kind === "application" && detailEntry.enabled !== undefined
+                    enabled={resolvedAppEnabled}
+                    onEnabled={detailEntry.program_kind === "application" && resolvedAppEnabled !== undefined
                       ? (enabled) => void setEnabled(detailEntry, enabled)
                       : null}
                     busy={changing}
                     status={loadStateLine}
                     callLogicCount={callLogicSummary(logic, text)}
-                    callLogic={renderCallLogic(logic)}
+                    callLogic={renderCallLogic(logic, { hideHeading: true })}
                   />
                 ) : <>
                   <div className={styles.entityHeader}>
@@ -643,11 +792,12 @@ export function ProgramsPage({
                         <Button
                           variant="ghost"
                           size="icon"
-                          aria-label={isFavorite ? text("Unfavorite", "取消收藏") : text("Favorite", "收藏")}
-                          aria-pressed={isFavorite}
-                          onClick={() => void toggleFavorite()}
+                          aria-label={isPinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")}
+                          data-tip={isPinned ? text("Unpin from sidebar", "从侧栏取消固定") : text("Pin to sidebar", "固定到侧栏")}
+                          aria-pressed={isPinned}
+                          onClick={() => void togglePin()}
                         >
-                          <Star className={isFavorite ? styles.favoriteIconActive : styles.favoriteIcon} fill={isFavorite ? "currentColor" : "none"} />
+                          <Pin size={16} className={isPinned ? "text-primary" : "text-text-muted"} fill={isPinned ? "currentColor" : "none"} aria-hidden />
                         </Button>
                         <Button onClick={useInChat}>{text("Use", "使用")}</Button>
                       </div>
@@ -659,7 +809,7 @@ export function ProgramsPage({
               </div>
             )}
           </section>
-        </div>
+        </RailSplit>
   );
 
   if (embedded) return workspace;
@@ -667,7 +817,19 @@ export function ProgramsPage({
   return (
     <div className="main">
       <div className={managePageStyles.view}>
-        <ManagePageHeader title={t("nav.programs")} />
+        <ManagePageHeader
+          title={t("nav.programs")}
+          railToggle={(
+            <RailToggle
+              railKey={PROGRAMS_RAIL}
+              controls="programs-rail"
+              label={{
+                collapse: text("Collapse Programs", "收起程序目录"),
+                expand: text("Expand Programs", "展开程序目录"),
+              }}
+            />
+          )}
+        />
         {workspace}
       </div>
     </div>

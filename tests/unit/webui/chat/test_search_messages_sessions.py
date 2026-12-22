@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from openprogram.interfaces.server.websocket_actions.session import listing, search
 
 
@@ -268,3 +270,39 @@ def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch):
     res6 = sent[-1]["data"]["results"]
     assert res6[0]["session_id"] == "local_imported_1"
     assert res6[0]["match_kind"] == "link"
+
+
+def _search(ws_cmd: dict) -> dict:
+    sent: list[dict] = []
+
+    class _FakeWS:
+        async def send_text(self, text: str) -> None:
+            sent.append(json.loads(text))
+
+    asyncio.run(search.handle_search_messages(_FakeWS(), {
+        "action": "search_messages", "request_id": "r", "include_titles": True,
+        "include_archived": True, "group_by_session": True, **ws_cmd,
+    }))
+    return sent[-1]["data"]
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    from openprogram.runtime.context.session_database import SessionDB
+
+    db = SessionDB(tmp_path / "sessions.sqlite")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: "Home")
+    yield db
+    db.close()
+
+
+def test_grouped_search_opens_no_conversation(store):
+    for i in range(50):
+        store.create_session(f"s{i}", "main")
+        store.append_message(f"s{i}", {"id": f"m{i}", "role": "user", "content": "zircon", "timestamp": float(i)})
+    _search({"query": "zircon"})
+    with store._lock:
+        store._sessions.clear()
+    assert len(_search({"query": "zircon"})["results"]) == 50
+    assert not store._sessions

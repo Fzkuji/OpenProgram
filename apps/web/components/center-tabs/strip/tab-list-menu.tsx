@@ -184,16 +184,35 @@ function BrowserTabListPopover({
   const { text } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const [query, setQuery] = useState("");
-  const [highlighted, setHighlighted] = useState(0);
+  // Start unhighlighted so opening the list does not paint a sticky grey selection
+  // over the first row; highlight activates on search typing, pointer hover, or arrow keys.
+  const [highlighted, setHighlighted] = useState(-1);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
 
   const needle = query.trim().toLowerCase();
   const filtered = useMemo(
     () => (needle ? rows.filter((row) => row.label.toLowerCase().includes(needle)) : rows),
     [needle, rows],
   );
-  const safeHighlighted = filtered.length === 0 ? 0 : Math.min(highlighted, filtered.length - 1);
+  const safeHighlighted = highlighted < 0 || filtered.length === 0 ? -1 : Math.min(highlighted, filtered.length - 1);
+
+  const updateScrollFade = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    setHasMoreBelow(el.scrollTop + el.clientHeight < el.scrollHeight - 2);
+  }, []);
+
+  useEffect(() => {
+    updateScrollFade();
+    const el = listRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateScrollFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateScrollFade, filtered.length]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -213,20 +232,20 @@ function BrowserTabListPopover({
       } else if (event.key === "ArrowDown" && filtered.length > 0) {
         event.preventDefault();
         setHighlighted((prev) => {
-          const clamped = Math.min(prev, filtered.length - 1);
-          const next = (clamped + 1) % filtered.length;
+          const next = prev < 0 ? 0 : (Math.min(prev, filtered.length - 1) + 1) % filtered.length;
           rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
           return next;
         });
       } else if (event.key === "ArrowUp" && filtered.length > 0) {
         event.preventDefault();
         setHighlighted((prev) => {
-          const clamped = Math.min(prev, filtered.length - 1);
-          const next = (clamped - 1 + filtered.length) % filtered.length;
+          const next = prev < 0
+            ? filtered.length - 1
+            : (Math.min(prev, filtered.length - 1) - 1 + filtered.length) % filtered.length;
           rowRefs.current[next]?.scrollIntoView?.({ block: "nearest" });
           return next;
         });
-      } else if (event.key === "Enter" && filtered[safeHighlighted]) {
+      } else if (event.key === "Enter" && safeHighlighted >= 0 && filtered[safeHighlighted]) {
         event.preventDefault();
         onSelect(filtered[safeHighlighted]);
       }
@@ -257,7 +276,11 @@ function BrowserTabListPopover({
           ref={inputRef}
           type="text"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            setQuery(next);
+            setHighlighted(next.trim() ? 0 : -1);
+          }}
           placeholder={searchPlaceholder}
           aria-label={searchPlaceholder}
           className="min-w-0 flex-1 bg-transparent text-fs-sm text-text-bright placeholder:text-text-muted outline-none"
@@ -269,6 +292,7 @@ function BrowserTabListPopover({
             className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-text-muted hover:text-text-bright"
             onClick={() => {
               setQuery("");
+              setHighlighted(-1);
               inputRef.current?.focus();
             }}
           >
@@ -276,57 +300,71 @@ function BrowserTabListPopover({
           </button>
         ) : null}
       </div>
-      <div className="max-h-[340px] overflow-y-auto">
-        {filtered.length === 0 ? (
-          <div className={MENU_NOTE} style={{ padding: "12px 8px", textAlign: "center" }}>
-            {text("No matching tabs", "没有匹配的标签页")}
-          </div>
-        ) : (
-          filtered.map((row, index) => (
-            <div key={row.key}>
-              {!needle && row.sectionTitle ? (
-                <div className={GROUP_LABEL}>{row.sectionTitle}</div>
-              ) : null}
-              <div
-                ref={(node) => { rowRefs.current[index] = node; }}
-                role="menuitemradio"
-                aria-checked={row.active}
-                tabIndex={-1}
-                className={cn(itemCls(index === safeHighlighted), styles.tabListRow)}
-                onMouseEnter={() => setHighlighted(index)}
-                onClick={() => onSelect(row)}
-              >
-                <span className="inline-flex w-[16px] shrink-0 items-center justify-center">
-                  <CompoundMemberIcon tab={row.canonicalTab} animate={false} />
-                </span>
-                <span className="min-w-0 flex-1 truncate">{row.label}</span>
-                {row.isGroup ? (
-                  <span className={MENU_TAG}>
-                    {text(`${row.splitCount} panes`, `分屏 ${row.splitCount}`)}
-                  </span>
-                ) : null}
-                {row.active ? (
-                  <Check size={14} className={CHECK_SLOT} aria-hidden="true" />
-                ) : (
-                  <span className={CHECK_SLOT_PAD} aria-hidden="true" />
-                )}
-                <button
-                  type="button"
-                  aria-label={`${closeLabel}: ${row.label}`}
-                  title={closeLabel}
-                  className={styles.tabListRowClose}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCloseRow(row);
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
+      <div className="relative min-h-0">
+        <div
+          ref={listRef}
+          onScroll={updateScrollFade}
+          onMouseLeave={() => { if (!needle) setHighlighted(-1); }}
+          className="max-h-[340px] overflow-y-auto"
+        >
+          {filtered.length === 0 ? (
+            <div className={MENU_NOTE} style={{ padding: "12px 8px", textAlign: "center" }}>
+              {text("No matching tabs", "没有匹配的标签页")}
             </div>
-          ))
-        )}
+          ) : (
+            filtered.map((row, index) => (
+              <div key={row.key}>
+                {!needle && row.sectionTitle ? (
+                  <div className={GROUP_LABEL}>{row.sectionTitle}</div>
+                ) : null}
+                <div
+                  ref={(node) => { rowRefs.current[index] = node; }}
+                  role="menuitemradio"
+                  aria-checked={row.active}
+                  data-highlighted={index === safeHighlighted ? "true" : undefined}
+                  tabIndex={-1}
+                  className={cn(itemCls(index === safeHighlighted), styles.tabListRow)}
+                  onMouseEnter={() => setHighlighted(index)}
+                  onClick={() => onSelect(row)}
+                >
+                  <span className="inline-flex w-[16px] shrink-0 items-center justify-center">
+                    <CompoundMemberIcon tab={row.canonicalTab} animate={false} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{row.label}</span>
+                  {row.isGroup ? (
+                    <span className={MENU_TAG}>
+                      {text(`${row.splitCount} panes`, `分屏 ${row.splitCount}`)}
+                    </span>
+                  ) : null}
+                  {row.active ? (
+                    <Check size={14} className={CHECK_SLOT} aria-hidden="true" />
+                  ) : (
+                    <span className={CHECK_SLOT_PAD} aria-hidden="true" />
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`${closeLabel}: ${row.label}`}
+                    title={closeLabel}
+                    className={styles.tabListRowClose}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onCloseRow(row);
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+        {hasMoreBelow ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-popover to-transparent"
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -356,10 +394,12 @@ export const TabListMenu = memo(function TabListMenu({
   const isDesktopOpen = desktopOpen && entries.length > 0;
   const open = mainMenu ? isDesktopOpen : browserOpen;
 
+  // Always subscribe to overflow updates (not only while open) so the toggle's
+  // aria-label, title, and hidden-tab badge stay live as tabs overflow/recover.
   useEffect(() => {
-    if (!open || !subscribeOverflow) return;
+    if (!subscribeOverflow) return;
     return subscribeOverflow(() => setOverflowVersion((value) => value + 1));
-  }, [open, subscribeOverflow]);
+  }, [subscribeOverflow]);
 
   const currentOverflowIds = useCallback(
     () => overflowEntryIds ?? getOverflowEntryIds?.() ?? EMPTY_OVERFLOW,
@@ -457,9 +497,10 @@ export const TabListMenu = memo(function TabListMenu({
     mainMenu.updateItems?.(buildOverlayItems());
   }, [buildOverlayItems, desktopOpen, entries.length, mainMenu, overflowVersion]);
 
+  void overflowVersion;
   const activeOverflowIds = currentOverflowIds();
   const hiddenCount = activeOverflowIds.size;
-  const label = overflowEntryIds && hiddenCount > 0
+  const label = hiddenCount > 0
     ? text(`Search tabs (${hiddenCount} hidden)`, `搜索标签页（${hiddenCount} 个已折叠）`)
     : text("Search tabs", "搜索标签页");
 

@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ArrowUpRight, ChevronUp, Mic, MicOff, Pause, Play, SendHorizontal, Square, X } from "lucide-react";
+import { ArrowUpRight, ChevronUp, Mic, MicOff, Play, SendHorizontal, Square, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -821,6 +821,25 @@ function LiveControlHud() {
     }
   }, [snapshot, text]);
 
+  const stopCurrentRun = useCallback(async () => {
+    stopMic();
+    const id = sessionIdRef.current;
+    if (!id) return;
+    try {
+      const next = await jsonFetch<LiveControlSnapshot>(
+        `/api/live-control/sessions/${encodeURIComponent(id)}/pause`,
+        { method: "POST" },
+      );
+      setSnapshot(next);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : text("Could not stop the current run.", "无法停止当前任务。"),
+      );
+    }
+  }, [stopMic, text]);
+
   const stopAndClose = useCallback(async () => {
     stopMic();
     const id = sessionIdRef.current;
@@ -837,7 +856,23 @@ function LiveControlHud() {
 
   const activeConfirm = snapshot?.pending_confirmations[0] ?? null;
   const recentSteps = snapshot?.steps.slice(-3) ?? [];
-  const stateLabel = snapshot?.state ?? "idle";
+  const stateKey = micOn && speaking ? "listening" : (snapshot?.state ?? "idle");
+  const isActiveRun =
+    stateKey === "listening"
+    || stateKey === "thinking"
+    || stateKey === "working"
+    || stateKey === "confirming";
+  const isPaused = stateKey === "paused";
+  const stateText =
+    stateKey === "idle" ? text("Ready", "就绪")
+    : stateKey === "listening" ? text("Listening", "聆听中")
+    : stateKey === "thinking" ? text("Thinking", "思考中")
+    : stateKey === "working" ? text("Working", "执行中")
+    : stateKey === "confirming" ? text("Confirm", "待确认")
+    : stateKey === "paused" ? text("Paused", "已暂停")
+    : stateKey === "stopped" ? text("Stopped", "已停止")
+    : stateKey === "error" ? text("Error", "出错")
+    : stateKey;
   const currentMode = snapshot?.mode ?? DEFAULT_LIVE_CONTROL_MODE;
   const showNeedsDrive = Boolean(needsDrive && currentMode === "background");
   const missingCapabilityLabel = missingPermission?.capability === "screen_recording"
@@ -875,20 +910,21 @@ function LiveControlHud() {
         className={cn(
           POPOVER_SURFACE,
           styles.hud,
-          "w-[560px] rounded-2xl px-3 py-2.5 flex flex-col gap-2 pointer-events-auto",
+          // Concentric outer/inner radii: rounded-2xl (16px) = p-2 (8px) + rounded-md (8px) inner cards.
+          "w-[560px] rounded-2xl p-2 flex flex-col gap-2 pointer-events-auto",
         )}
       >
         <div className="flex items-center gap-1.5">
           <span
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-fs-2xs font-semibold bg-bg-secondary text-text-primary whitespace-nowrap"
+            className="inline-flex shrink-0 items-center gap-1.5 px-2 py-0.5 rounded-full text-fs-2xs font-semibold bg-bg-secondary text-text-primary whitespace-nowrap"
             data-testid="live-control-state"
           >
-            <span className={styles.dot} data-state={micOn && speaking ? "listening" : stateLabel} />
-            {micOn && speaking ? text("Listening", "聆听中") : stateLabel}
+            <span className={styles.dot} data-state={stateKey} />
+            {stateText}
           </span>
 
           <form
-            className="flex-1 min-w-0 flex items-center"
+            className="flex-1 min-w-[240px] flex items-center"
             onSubmit={(e) => {
               e.preventDefault();
               void sendUtterance(inputText);
@@ -896,7 +932,7 @@ function LiveControlHud() {
             }}
           >
             <Input
-              className="h-(--ui-button-h-sm) bg-bg-input text-fs-sm"
+              className="h-(--ui-button-h-sm) w-full bg-bg-input text-fs-sm"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               placeholder={text("Tell Live Control what to do…", "输入或说出要执行的操作…")}
@@ -915,27 +951,6 @@ function LiveControlHud() {
             {micOn ? <Mic size={14} /> : <MicOff size={14} />}
           </Button>
 
-          <ToggleGroup
-            type="single"
-            variant="segmented"
-            size="sm"
-            value={currentMode}
-            onValueChange={(value) => {
-              if (value && value !== currentMode) void switchMode(value as LiveControlMode);
-            }}
-            aria-label={text("Control mode", "控制模式")}
-          >
-            <ToggleGroupItem value="dry-run" className="px-2 text-fs-xs">
-              {text("Guide", "指导")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="background" className="px-2 text-fs-xs">
-              {text("Bg", "后台")}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="drive" className="px-2 text-fs-xs">
-              {text("Drive", "接管")}
-            </ToggleGroupItem>
-          </ToggleGroup>
-
           <Button
             type="button"
             variant="elevated"
@@ -947,27 +962,31 @@ function LiveControlHud() {
             <SendHorizontal size={14} />
           </Button>
 
-          <Button
-            type="button"
-            variant="elevated"
-            size="icon-sm"
-            onClick={() => void togglePause()}
-            aria-label={snapshot?.state === "paused" ? text("Resume", "继续") : text("Pause", "暂停")}
-            title={snapshot?.state === "paused" ? text("Resume", "继续") : text("Pause", "暂停")}
-          >
-            {snapshot?.state === "paused" ? <Play size={14} /> : <Pause size={14} />}
-          </Button>
+          {isPaused ? (
+            <Button
+              type="button"
+              variant="elevated"
+              size="icon-sm"
+              onClick={() => void togglePause()}
+              aria-label={text("Resume", "继续")}
+              title={text("Resume", "继续")}
+            >
+              <Play size={14} />
+            </Button>
+          ) : null}
 
-          <Button
-            type="button"
-            variant="destructive"
-            size="icon-sm"
-            onClick={() => void stopAndClose()}
-            aria-label={text("Stop session", "停止会话")}
-            title={text("Stop session", "停止会话")}
-          >
-            <Square size={12} />
-          </Button>
+          {isActiveRun ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="icon-sm"
+              onClick={() => void stopCurrentRun()}
+              aria-label={text("Stop current run", "停止当前任务")}
+              title={text("Stop current run", "停止当前任务")}
+            >
+              <Square size={12} />
+            </Button>
+          ) : null}
 
           <Button
             type="button"
@@ -983,7 +1002,7 @@ function LiveControlHud() {
 
         <MotionDrawer open={Boolean(missingPermission)}>
           {missingPermission ? (
-            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-fs-xs")}>
+            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
               <div className="min-w-0 flex-1">
                 <div className="font-semibold truncate">{missingCapabilityLabel}</div>
                 <div className="text-fs-2xs text-text-secondary truncate">{missingPermission.reason}</div>
@@ -1003,7 +1022,7 @@ function LiveControlHud() {
 
         <MotionDrawer open={showNeedsDrive}>
           {showNeedsDrive ? (
-            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-fs-xs")}>
+            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
               <div className="min-w-0 flex-1">
                 <div className="font-semibold truncate">
                   {text("This step requires taking over the mouse", "这一步需要接管鼠标")}
@@ -1025,7 +1044,7 @@ function LiveControlHud() {
         </MotionDrawer>
 
         <MotionDrawer open={drivePrompt}>
-          <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-fs-xs")}>
+          <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
             <div className="min-w-0 flex-1">
               <div className="font-semibold truncate">{text("Allow Drive mode?", "允许接管真实键鼠？")}</div>
               <div className="text-fs-2xs text-text-secondary">
@@ -1048,7 +1067,7 @@ function LiveControlHud() {
 
         <MotionDrawer open={Boolean(handoffCard && handoffCard.status !== "cancelled")}>
           {handoffCard && handoffCard.status !== "cancelled" ? (
-            <div className={cn(styles.confirmCard, "flex flex-col gap-1.5 px-2.5 py-2 rounded-lg text-fs-xs")}>
+            <div className={cn(styles.confirmCard, "flex flex-col gap-1.5 px-2.5 py-2 rounded-md text-fs-xs")}>
               {handoffCard.status === "draft" || handoffCard.status === "failed" ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
@@ -1146,7 +1165,7 @@ function LiveControlHud() {
 
         <MotionDrawer open={Boolean(activeConfirm)}>
           {activeConfirm ? (
-            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-fs-xs")}>
+            <div className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-mono font-semibold truncate">{activeConfirm.command}</span>
@@ -1174,7 +1193,28 @@ function LiveControlHud() {
         </MotionDrawer>
 
         <div className="flex items-center justify-between gap-2 text-fs-2xs text-text-secondary">
-          <span className={cn("truncate", errorMsg ? "text-destructive" : undefined)}>
+          <ToggleGroup
+            type="single"
+            variant="segmented"
+            size="xs"
+            value={currentMode}
+            onValueChange={(value) => {
+              if (value && value !== currentMode) void switchMode(value as LiveControlMode);
+            }}
+            aria-label={text("Control mode", "控制模式")}
+            className="shrink-0"
+          >
+            <ToggleGroupItem value="dry-run" className="px-2 text-fs-xs">
+              {text("Guide", "指导")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="background" className="px-2 text-fs-xs">
+              {text("Background", "后台")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="drive" className="px-2 text-fs-xs">
+              {text("Drive", "接管")}
+            </ToggleGroupItem>
+          </ToggleGroup>
+          <span className={cn("min-w-0 flex-1 truncate", errorMsg ? "text-destructive" : undefined)}>
             {errorMsg || snapshot?.spoken || text("Esc ×2 stops everything", "双击 Esc 立即终止")}
           </span>
           <span className="inline-flex items-center gap-2 shrink-0">

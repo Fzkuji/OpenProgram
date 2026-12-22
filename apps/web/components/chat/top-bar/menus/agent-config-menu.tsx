@@ -242,6 +242,7 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
           <button
             type="button"
             id={id}
+            data-control="agent"
             className={cn(
               buttonVariants({ variant: "elevated", size: "sm" }),
               "runtime-badge agent-badge",

@@ -104,6 +104,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
   font-size: var(--fs-base);
   font-weight: 600;
   color: var(--text-bright);

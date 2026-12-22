@@ -1,8 +1,9 @@
-/* The empty page a (shell) route shows while its chunk is on its way
-   (app/(shell)/loading.tsx): the page background, nothing on it. */
+/* The page a (shell) route shows while its chunk is on its way
+   (app/(shell)/loading.tsx): matches the center card's --bg-primary
+   surface and stays calm until DelayedLoading reveals skeleton rows. */
 
 .wrap {
   height: 100%;
   min-height: 0;
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
 }

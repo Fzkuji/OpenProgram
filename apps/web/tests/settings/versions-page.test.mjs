@@ -159,9 +159,15 @@ test("Go back asks the server and opens the conversation without a dialog", asyn
 
 test("an install without versions says so", async () => {
   const { view } = await mount({ managed: false, versions: [], unapplied: [] });
-  assert.ok(view.container.textContent.includes("This copy doesn't keep versions"));
-  assert.equal(view.container.querySelectorAll("button").length, 0);
-  await view.unmount?.();
+  try {
+    assert.ok(view.container.textContent.includes("This copy doesn't keep versions"));
+    const buttons = [...view.container.querySelectorAll("button")];
+    const nonCopyButtons = buttons.filter((b) => !/Copy/i.test(b.getAttribute("aria-label") ?? ""));
+    assert.equal(nonCopyButtons.length, 0);
+    assert.equal(buttons.length, 2, "CLI upgrade commands have copy buttons");
+  } finally {
+    await view.unmount?.();
+  }
 });
 
 test("both notices are the warning toast at one width, and only those are", () => {

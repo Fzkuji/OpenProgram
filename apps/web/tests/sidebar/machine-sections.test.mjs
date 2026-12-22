@@ -60,3 +60,39 @@ test('the sidebar can be dragged wide, and a wide one lays projects out in colum
   const list = read('components/sidebar/sessions/sessions-list.tsx');
   assert.match(list, /windowed = list\.size > WINDOW_MIN_ROWS && !\(wide && projectMode\)/);
 });
+
+test('machine icons reserve green for running sessions and animate monochrome logos in the collapsed rail', () => {
+  const icon = read('components/machines/machine-icon.tsx');
+  const logo = read('components/machines/system-logo.tsx');
+  const rail = read('components/sidebar/rail-summary.tsx');
+  const motion = read('app/styles/base/motion.css');
+  // Green and red status-dot tokens are reserved for session activity, never machine connection dots.
+  assert.doesNotMatch(icon, /--status-working|--status-failed/);
+  assert.match(icon, /const offline = state === "disconnected" \|\| state === "error";/);
+  assert.match(icon, /data-machine-offline=\{offline \? "" : undefined\}/);
+  assert.match(icon, /data-machine-running=\{activeRun \? "" : undefined\}/);
+  // Per-logo optically centered offline slashes + rounded Windows panes + 1:1 Ionicons Tux feet.
+  assert.match(logo, /maskUnits="userSpaceOnUse"/);
+  assert.match(logo, /windows: \[3\.0, 3\.0, 21\.0, 21\.0\]/);
+  assert.match(logo, /macos:\s+\[3\.5, 5\.5, 20\.5, 22\.5\]/);
+  assert.match(logo, /linux:\s+\[3\.7, 5\.7, 20\.7, 22\.7\]/);
+  assert.match(logo, /rx="1\.8" ry="1\.8"/);
+  assert.match(logo, /op-tux-foot-l/);
+  // Platform running keyframes live in global plain CSS (motion.css), not CSS modules.
+  assert.match(motion, /@keyframes opAppleLeafSway[\s\S]*rotate\(-12deg\)[\s\S]*rotate\(12deg\)/);
+  assert.match(motion, /@keyframes opWinPaneBreathe/);
+  assert.match(motion, /@keyframes opTuxFootLeft/);
+  assert.match(motion, /@keyframes opTuxFootRight/);
+  // Collapsed rail replaces machine running bubbles with logo animations while keeping counts in tooltips.
+  assert.match(rail, /running=\{!away && running > 0\}/);
+  assert.match(rail, /<MachineIcon[^>]+running=\{!away && running > 0\}[^>]*\/>, 0,/);
+  assert.match(rail, /text\("connected", "已连接"\)/);
+});
+
+test('sidebar scroller hides the overlay scrollbar and wide detail fold keeps its 8px right inset', () => {
+  const sidebar = read('components/sidebar/sidebar.tsx');
+  const css = read('components/sidebar/sidebar.module.css');
+  assert.match(sidebar, /data-scrollbar="none"[\s\S]{0,120}rail-scroll/);
+  assert.match(css, /\.detailFold \{[\s\S]*right: 8px;/);
+  assert.doesNotMatch(css, /\.detail\[data-wide-list="true"\] \.detailFold\s*\{\s*right:\s*0;/);
+});

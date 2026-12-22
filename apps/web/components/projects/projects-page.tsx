@@ -1,18 +1,21 @@
 "use client";
 
 /**
- * History, organised by project. Left rail: the projects, the System
- * project first (chats that belong to no project, and the personal memory
- * every project reads). Right: the selected project's Chats, Memory,
- * Settings (defaults + permission rules) and Info. Same-page switching,
- * no route change.
+ * History, organised by project. Left rail: the projects, grouped like the
+ * sidebar (Pinned → Active → Collapsible Hidden). Right: the selected
+ * project's Chats, Workbenches, Memory, Settings and Info. Same-page
+ * switching, synced to `?project=&tab=` URL parameters.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { FolderSearch, Sparkles } from "lucide-react";
+import { ChevronRight, FolderSearch, Sparkles } from "lucide-react";
 
 import shell from "./projects-shell.module.css";
 import { SearchInput } from "@/components/ui/search-input";
+import { CopyButton } from "@/components/ui/copy-button";
+import { HoverTip } from "@/components/ui/tooltip";
+import { DelayedLoading } from "@/components/ui/delayed-skeleton";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { MachineChoiceRows, useOpenFolderOn } from "@/components/machines/open-folder-on";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
@@ -22,8 +25,21 @@ import { ManageEmptyState, managePageStyles as shared } from "@/components/ui/ma
 import { isAbort, keep, lastKept, readUntilAnswered } from "@/lib/abilities/kept-read";
 import { HISTORY_PROJECTS_KEY, readHistoryProjects } from "@/lib/projects/history-projects";
 import { forgetProjectLists } from "@/lib/projects/list-projects";
-import { RailBadge, RailItem, RailSeparator, RailSplit, SecondaryRail } from "@/components/ui/secondary-rail";
+import { orderProjects } from "@/lib/projects/project-groups";
+import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
+import {
+  RailBadge,
+  RailCount,
+  RailGroupLabel,
+  RailItem,
+  RailSearch,
+  RailSeparator,
+  RailSplit,
+  SecondaryRail,
+  useRailOpen,
+} from "@/components/ui/secondary-rail";
 import { useTranslation } from "@/lib/i18n";
+import { isPhoneViewport } from "@/lib/layout/phone";
 import { SolarIcon } from "@/components/solar-icons";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
@@ -40,10 +56,19 @@ import { ChatsPage } from "@/components/chats/chats-page";
 import { MemoryPage } from "@/components/memory";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
+import { activityTs } from "@/lib/session-store/conversation-views";
 import { PermissionsSection } from "./permissions-section";
 import { ComputerUseAppsSection } from "./computer-use-apps-section";
 import { ProjectConfigSection } from "./project-config-section";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
+import {
+  buildHistoryUrl,
+  parseProjectTab,
+  type ProjectTab,
+} from "@/components/history/history-url";
+import { cn } from "@/lib/utils";
+
+export type { ProjectTab };
 
 interface Project extends EditableProject {
   id: string;
@@ -66,15 +91,11 @@ interface Project extends EditableProject {
 /** The History page's project rail; its header shows the toggle. */
 export const PROJECTS_RAIL = "projects";
 
-export type ProjectTab = "chats" | "workbenches" | "memory" | "settings" | "info";
 const PROJECT_TABS: ProjectTab[] = ["chats", "workbenches", "memory", "settings", "info"];
+
 /** Settings and Info scroll inside the panel, under fixed head and tabs, on
     the Settings page's blocks and the Chats tab's 24px edge. */
 const TAB_SCROLL = "flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto px-6 pt-5 pb-8 max-[760px]:px-4";
-
-function tabParam(value: string | null | undefined): ProjectTab | null {
-  return PROJECT_TABS.find((tab) => tab === value) ?? null;
-}
 
 function cls(...xs: (string | false | undefined)[]) {
   return xs.filter(Boolean).join(" ");
@@ -86,30 +107,44 @@ let lastSelectedProject: string | null = null;
 export function ProjectsPage({
   embedded,
   query: queryProp,
+  projectQuery: projectQueryProp,
   initialTab = "chats",
+  onTabChange,
+  onProjectChange,
 }: {
   embedded?: boolean;
   query?: string;
+  /** External project-rail search string (used on phone list mode). */
+  projectQuery?: string;
   initialTab?: ProjectTab;
+  onTabChange?: (tab: ProjectTab) => void;
+  onProjectChange?: (projectId: string | null) => void;
 } = {}) {
   const { text } = useTranslation();
   const params = useSearchParams();
   const requestedProject = params?.get("project");
-  const requestedTab = tabParam(params?.get("tab"));
+  const requestedTab = parseProjectTab(params?.get("tab"));
+  const recentsView = useRecentsView();
+  const [railOpen, toggleRail] = useRailOpen(PROJECTS_RAIL);
   // The kept list draws at once and is read again behind it.
   const [projects, setProjects] = useState<Project[]>(() => lastKept<Project[]>(HISTORY_PROJECTS_KEY) ?? []);
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     const kept = lastKept<Project[]>(HISTORY_PROJECTS_KEY);
     if (!kept) return null;
+    if (requestedProject && kept.some((p) => p.id === requestedProject)) return requestedProject;
     return kept.find((p) => p.id === lastSelectedProject)?.id ?? kept[0]?.id ?? null;
   });
   const [tab, setTab] = useState<ProjectTab>(requestedTab ?? initialTab);
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
+  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
+  const hasMoreSessions = useSessionStore((s) => s.hasMoreSessions);
   const [editing, setEditing] = useState(false);
   // Only the outcome of the person's own change; reads fail quietly.
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(() => lastKept(HISTORY_PROJECTS_KEY) !== undefined);
   const [localQuery, setLocalQuery] = useState("");
+  const [railSearch, setRailSearch] = useState("");
+  const [hiddenOpen, setHiddenOpen] = useState(false);
   const { pickFolder, openOn, dialogs } = useOpenFolderOn();
   const machines = useMachines((s) => s.items);
   const { capabilities: logoCaps } = useProjectLogoCapabilities();
@@ -118,9 +153,16 @@ export function ProjectsPage({
   const [logoNotice, setLogoNotice] = useState<string | null>(null);
   // A new project picks its machine first when there is more than this computer.
   const [choosingMachine, setChoosingMachine] = useState(false);
+  const autoCollapsedForMemoryRef = useRef(false);
+  const railOpenRef = useRef(railOpen);
+  railOpenRef.current = railOpen;
+  const toggleRailRef = useRef(toggleRail);
+  toggleRailRef.current = toggleRail;
+
   useEffect(() => { void ensureMachines(); }, []);
   const query = queryProp !== undefined ? queryProp : localQuery;
   const setQuery = setLocalQuery;
+  const activeProjectQuery = (projectQueryProp !== undefined ? projectQueryProp : railSearch).trim().toLowerCase();
 
   const show = useCallback((list: Project[]) => {
     keep(HISTORY_PROJECTS_KEY, list);
@@ -164,10 +206,47 @@ export function ProjectsPage({
   useEffect(() => { if (requestedProject) setSelectedId(requestedProject); }, [requestedProject]);
   useEffect(() => { setTab(requestedTab ?? initialTab); }, [requestedTab, initialTab]);
 
+  // Notify HistoryPage header of current tab and selected project.
+  useEffect(() => { onTabChange?.(tab); }, [tab, onTabChange]);
+  useEffect(() => { onProjectChange?.(selectedId); }, [selectedId, onProjectChange]);
+
+  // Sync `?project=&tab=` into the address bar so reloads & links preserve context.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!loaded && !selectedId) return;
+    const nextUrl = buildHistoryUrl(window.location.pathname, window.location.search, {
+      projectId: selectedId ?? undefined,
+      tab,
+    });
+    const currentUrl = window.location.pathname + window.location.search;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(window.history.state, "", nextUrl);
+    }
+  }, [loaded, selectedId, tab]);
+
+  // Auto-collapse `#projects-rail` below 1280px when Memory is open so
+  // Memory's tree + document never get squeezed into a sliver (HIST-01).
+  useEffect(() => {
+    if (typeof window === "undefined" || isPhoneViewport()) return;
+    const tightDesktop = window.matchMedia?.("(max-width: 1279px) and (min-width: 761px)").matches;
+    if (tab === "memory" && tightDesktop && railOpenRef.current) {
+      autoCollapsedForMemoryRef.current = true;
+      toggleRailRef.current();
+    } else if (tab !== "memory" && autoCollapsedForMemoryRef.current) {
+      autoCollapsedForMemoryRef.current = false;
+      if (!railOpenRef.current) toggleRailRef.current();
+    }
+  }, [tab]);
+
   const selected = useMemo(
     () => projects.find((p) => p.id === selectedId) || null,
     [projects, selectedId],
   );
+  // If a hidden project is selected (e.g. via URL), reveal the hidden drawer.
+  useEffect(() => {
+    if (selected?.hidden) setHiddenOpen(true);
+  }, [selected?.hidden]);
+
   const selectedProblem = locationProblem(selected);
   const selectedIsRemote = Boolean(selected?.machine_id && selected.machine_id !== LOCAL_ID);
   const localNamedProjects = useMemo(
@@ -244,15 +323,55 @@ export function ProjectsPage({
   const includeSelected = useCallback(
     (conv: ConvSummary) => projectOf(conv) === selectedId, [projectOf, selectedId],
   );
-  const chatCounts = useMemo(() => {
+  const { chatCounts, latestByProject } = useMemo(() => {
     const counts = new Map<string, number>();
+    const latest = new Map<string, number>();
     for (const conv of conversations) {
-      if (conv.archived) continue;
       const projectId = projectOf(conv);
-      if (projectId) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
+      if (!projectId) continue;
+      const ts = activityTs(conv);
+      if (ts > (latest.get(projectId) ?? 0)) latest.set(projectId, ts);
+      if (!conv.archived) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
     }
-    return counts;
+    return { chatCounts: counts, latestByProject: latest };
   }, [conversations, projectOf]);
+
+  // Use the server's `unarchived_session_count` until the full client session
+  // table is hydrated so the Chats tab & rail counts never jump (`53 → 77`).
+  const projectChatCount = useCallback((project: Project): number => {
+    const live = chatCounts.get(project.id) ?? 0;
+    if (archivedLoaded && !hasMoreSessions) return live;
+    if (typeof project.unarchived_session_count === "number") {
+      return Math.max(project.unarchived_session_count, live);
+    }
+    return Math.max(project.session_count ?? 0, live);
+  }, [chatCounts, archivedLoaded, hasMoreSessions]);
+
+  // Match the primary sidebar's mental model: Pinned → Active (by recency /
+  // shared projectOrder) → Collapsible Hidden projects drawer.
+  const { pinnedProjects, activeProjects, hiddenProjects } = useMemo(() => {
+    const pinnedIds = pinnedProjectIds(recentsView, systemId);
+    const pinnedSet = new Set(pinnedIds);
+    const matches = (p: Project) =>
+      !activeProjectQuery
+      || p.name.toLowerCase().includes(activeProjectQuery)
+      || p.path.toLowerCase().includes(activeProjectQuery);
+
+    const visible = projects.filter((p) => !p.hidden && matches(p));
+    const orderedVisible = orderProjects(visible, {
+      order: recentsView.projectOrder,
+      sort: recentsView.projectSort,
+      pinned: pinnedIds,
+      latest: (id) => latestByProject.get(id) ?? 0,
+    });
+    const pinned = orderedVisible.filter((p) => pinnedSet.has(p.id));
+    const active = orderedVisible.filter((p) => !pinnedSet.has(p.id));
+    const hidden = projects
+      .filter((p) => p.hidden && matches(p))
+      .sort((a, b) => (latestByProject.get(b.id) ?? 0) - (latestByProject.get(a.id) ?? 0) || a.name.localeCompare(b.name));
+
+    return { pinnedProjects: pinned, activeProjects: active, hiddenProjects: hidden };
+  }, [projects, recentsView, systemId, activeProjectQuery, latestByProject]);
 
   const label = useCallback((project: Project) => project.name, []);
 
@@ -323,8 +442,54 @@ export function ProjectsPage({
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("button[role=tab]")[next]?.focus();
   }
 
+  function renderProjectRow(p: Project) {
+    const unavailable = locationProblem(p) !== null;
+    const count = projectChatCount(p);
+    return (
+      <RailItem
+        key={p.id}
+        icon={
+          <ProjectIcon
+            logoUrl={p.logo_url}
+            icon={p.icon}
+            size={16}
+            open={p.id === selectedId}
+            fallback={<ProjectGlyph size={16} open={p.id === selectedId} />}
+          />
+        }
+        label={label(p)}
+        badge={p.hidden ? <RailBadge>{text("Hidden", "已隐藏")}</RailBadge> : undefined}
+        trailing={unavailable || count > 0 ? (
+          <>
+            {unavailable && (
+              <SolarIcon
+                name="danger-triangle"
+                size={14}
+                motionPreset="none"
+                className={styles.statusSlot}
+                role="img"
+                aria-label={text("Folder missing", "目录缺失")}
+              />
+            )}
+            {count > 0 && <RailCount>{count}</RailCount>}
+          </>
+        ) : undefined}
+        active={p.id === selectedId}
+        onClick={() => setSelectedId(p.id)}
+      />
+    );
+  }
+
+  const hiddenDrawerOpen = Boolean(activeProjectQuery) || hiddenOpen;
+  const railHasMatches = pinnedProjects.length > 0 || activeProjects.length > 0 || hiddenProjects.length > 0;
+  const storedLocation = selected
+    ? selectedIsRemote
+      ? `${findMachine(machines, selected.machine_id)?.name ?? selected.machine_id}: ${selected.path}`
+      : `OpenProgram data dir / projects / ${selected.id}`
+    : "";
+
   const view = (
-      <div className="h-full flex flex-col overflow-visible" style={embedded ? { flex: 1, minHeight: 0, height: "auto" } : undefined}>
+      <div className={cn("h-full flex flex-col overflow-visible", embedded && "flex-1 min-h-0 h-auto")}>
         {dialogs}
         {editing && selected && <ProjectEditor key={selected.id} project={selected} onClose={()=>setEditing(false)} onSaved={updated=>setProjects(items=>items.map(item=>item.id===updated.id?{...item,...updated}:item))}/>}
         {(!embedded || queryProp === undefined) && (
@@ -363,78 +528,106 @@ export function ProjectsPage({
 
         <RailSplit railKey={PROJECTS_RAIL}>
           <SecondaryRail railKey={PROJECTS_RAIL} id="projects-rail" label={text("Projects", "项目")}>
-            {projects.map((p) => {
-              const unavailable = locationProblem(p) !== null;
-              return (
-                <RailItem
-                  key={p.id}
-                  icon={
-                    <ProjectIcon
-                      logoUrl={p.logo_url}
-                      icon={p.icon}
-                      size={16}
-                      open={p.id === selectedId}
-                      fallback={<ProjectGlyph size={16} open={p.id === selectedId} />}
+            {projectQueryProp === undefined && (
+              <RailSearch
+                value={railSearch}
+                onChange={setRailSearch}
+                placeholder={text("Filter projects...", "筛选项目...")}
+                aria-label={text("Filter projects", "筛选项目")}
+              />
+            )}
+            {!loaded ? (
+              <DelayedLoading loading rows={6} compact className="px-2 py-1" />
+            ) : (
+              <>
+                {pinnedProjects.length > 0 && (
+                  <>
+                    <RailGroupLabel>{text("Pinned", "置顶")}</RailGroupLabel>
+                    {pinnedProjects.map(renderProjectRow)}
+                  </>
+                )}
+                {activeProjects.length > 0 && (
+                  <>
+                    {pinnedProjects.length > 0 && <RailGroupLabel>{text("Projects", "项目")}</RailGroupLabel>}
+                    {activeProjects.map(renderProjectRow)}
+                  </>
+                )}
+                {hiddenProjects.length > 0 && (
+                  <>
+                    <RailItem
+                      quiet
+                      icon={(
+                        <ChevronRight
+                          size={14}
+                          aria-hidden="true"
+                          className={cn("text-text-muted op-disclosure-chev", hiddenDrawerOpen && "rotate-90")}
+                        />
+                      )}
+                      label={text("Hidden projects", "已隐藏项目")}
+                      trailing={<RailCount>{hiddenProjects.length}</RailCount>}
+                      aria-expanded={hiddenDrawerOpen}
+                      onClick={() => setHiddenOpen((v) => !v)}
                     />
-                  }
-                  label={label(p)}
-                  badge={p.hidden ? <RailBadge>{text("Hidden", "已隐藏")}</RailBadge> : undefined}
-                  trailing={unavailable ? (
-                    <SolarIcon
-                      name="danger-triangle"
-                      size={14}
-                      motionPreset="none"
-                      className={styles.statusSlot}
-                      role="img"
-                      aria-label={text("Folder missing", "目录缺失")}
-                    />
-                  ) : undefined}
-                  active={p.id === selectedId}
-                  onClick={() => setSelectedId(p.id)}
-                />
-              );
-            })}
-            <RailSeparator />
-            <Popover open={choosingMachine} onOpenChange={setChoosingMachine}>
-              <PopoverAnchor asChild>
-                <div>
+                    <MotionDrawer open={hiddenDrawerOpen}>
+                      <div className="flex flex-col gap-px">
+                        {hiddenProjects.map(renderProjectRow)}
+                      </div>
+                    </MotionDrawer>
+                  </>
+                )}
+                {activeProjectQuery && !railHasMatches && (
+                  <ManageEmptyState
+                    compact
+                    dense
+                    title={text("No matching projects", "没有匹配的项目")}
+                    description={text("Try another project name or path.", "换一个项目名称或路径试试。")}
+                  />
+                )}
+                <RailSeparator />
+                <Popover open={choosingMachine} onOpenChange={setChoosingMachine}>
+                  <PopoverAnchor asChild>
+                    <div>
+                      <RailItem
+                        quiet
+                        icon={<SolarIcon name="add-folder" size={16} motionPreset="none" aria-hidden="true" />}
+                        label={text("Add project folder…", "添加项目文件夹…")}
+                        onClick={addProject}
+                      />
+                    </div>
+                  </PopoverAnchor>
+                  <PopoverContent side="right" align="start" sideOffset={8}
+                    className="w-auto border-0 bg-transparent p-0 shadow-none">
+                    <div className={MENU_PANEL}>
+                      <MachineChoiceRows onPick={(machine) => void addProjectOn(machine)}
+                        onAddMachine={() => setChoosingMachine(false)} />
+                    </div>
+                  </PopoverContent>
+                </Popover>
+                {embedded && queryProp !== undefined && logoCaps.available && localNamedProjects.length > 0 && (
                   <RailItem
                     quiet
-                    icon={<SolarIcon name="add-folder" size={16} motionPreset="none" aria-hidden="true" />}
-                    label={text("Add project folder…", "添加项目文件夹…")}
-                    onClick={addProject}
+                    icon={<Sparkles size={16} aria-hidden="true" />}
+                    label={generatingAll
+                      ? text("Generating logos…", "批量生成中…")
+                      : missingLogoCount > 0
+                        ? text(`Generate logos (${missingLogoCount})`, `一键生成 Logo (${missingLogoCount})`)
+                        : text("Regenerate all logos", "重新生成全部 Logo")}
+                    className={generatingAll || generatingId !== null ? "opacity-50 pointer-events-none" : undefined}
+                    onClick={() => {
+                      if (generatingAll || generatingId !== null) return;
+                      void generateAllLogos(missingLogoCount === 0);
+                    }}
                   />
-                </div>
-              </PopoverAnchor>
-              <PopoverContent side="right" align="start" sideOffset={8}
-                className="w-auto border-0 bg-transparent p-0 shadow-none">
-                <div className={MENU_PANEL}>
-                  <MachineChoiceRows onPick={(machine) => void addProjectOn(machine)}
-                    onAddMachine={() => setChoosingMachine(false)} />
-                </div>
-              </PopoverContent>
-            </Popover>
-            {embedded && queryProp !== undefined && logoCaps.available && localNamedProjects.length > 0 && (
-              <RailItem
-                quiet
-                icon={<Sparkles size={16} aria-hidden="true" />}
-                label={generatingAll
-                  ? text("Generating logos…", "批量生成中…")
-                  : missingLogoCount > 0
-                    ? text(`Generate logos (${missingLogoCount})`, `一键生成 Logo (${missingLogoCount})`)
-                    : text("Regenerate all logos", "重新生成全部 Logo")}
-                className={generatingAll || generatingId !== null ? "opacity-50 pointer-events-none" : undefined}
-                onClick={() => {
-                  if (generatingAll || generatingId !== null) return;
-                  void generateAllLogos(missingLogoCount === 0);
-                }}
-              />
+                )}
+              </>
             )}
           </SecondaryRail>
 
           {/* 右栏：选中项目的内容 */}
           <div className={cls(shell.content, styles.content, selected ? styles.contentFill : undefined)}>
-            {!selected && !loaded ? null : !selected ? (
+            {!selected && !loaded ? (
+              <DelayedLoading loading rows={5} className="max-w-2xl py-6" />
+            ) : !selected ? (
               <ManageEmptyState
                 compact
                 icon={<ProjectGlyph size={20} />}
@@ -444,54 +637,77 @@ export function ProjectsPage({
               />
             ) : (
               <>
-                <div className="flex items-center gap-[12px] m-[2px_0_8px]">
-                  <span className={styles.detailIcon} aria-hidden="true">
-                    <ProjectIcon logoUrl={selected.logo_url} icon={selected.icon} size={36} radius="md" fallback={<ProjectGlyph size={20} />} />
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <h2 className={styles.detailTitle}>{label(selected)}</h2>
-                    {selected.is_default ? (
-                      <span className={styles.detailNote}>
-                        {text("Chats outside any project, and the personal memory every project reads.", "不属于任何项目的会话，以及每个项目都会读的个人记忆。")}
-                      </span>
-                    ) : (
-                      <span className={styles.detailPath}>{selected.path}</span>
-                    )}
+                <div className="my-0.5 mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                  <div className="flex min-w-[200px] flex-1 items-center gap-3">
+                    <span className={styles.detailIcon} aria-hidden="true">
+                      <ProjectIcon logoUrl={selected.logo_url} icon={selected.icon} size={36} radius="md" fallback={<ProjectGlyph size={20} />} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <HoverTip label={label(selected)}>
+                        <h2 className={styles.detailTitle}>{label(selected)}</h2>
+                      </HoverTip>
+                      {selected.is_default ? (
+                        <span className={styles.detailNote}>
+                          {text("Chats outside any project, and the personal memory every project reads.", "不属于任何项目的会话，以及每个项目都会读的个人记忆。")}
+                        </span>
+                      ) : (
+                        <HoverTip label={selected.path}>
+                          <span className={styles.detailPath}>{selected.path}</span>
+                        </HoverTip>
+                      )}
+                    </div>
                   </div>
-                  {selected.hidden&&<Button variant="elevated" onClick={async()=>{try{const result=await wsRequest<{ok:boolean;error?:string}>("restore_project",{project_id:selected.id},"restore_project_result");if(!result?.ok)throw new Error(result?.error||text("Could not restore project", "无法恢复项目"));await refresh();window.dispatchEvent(new Event("project-changed"));}catch(err){setError(err instanceof Error?err.message:String(err));}}}>{text("Restore to sidebar", "恢复到侧边栏")}</Button>}
-                  {logoCaps.available && !selected.is_default && !selectedIsRemote && (
-                    <Button
-                      variant="elevated"
-                      disabled={generatingAll || generatingId === selected.id}
-                      onClick={() => void generateSingleLogo(selected)}
-                    >
-                      <Sparkles size={14} aria-hidden="true" />
-                      {generatingId === selected.id
-                        ? text("Generating…", "生成中…")
-                        : selected.logo_url
-                          ? text("Regenerate logo", "重新生成 Logo")
-                          : text("Generate logo", "AI 生成 Logo")}
-                    </Button>
+                  {(selected.hidden || (logoCaps.available && !selected.is_default && !selectedIsRemote) || !selected.is_default) && (
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {selected.hidden && (
+                        <Button variant="elevated" size="sm" onClick={async()=>{try{const result=await wsRequest<{ok:boolean;error?:string}>("restore_project",{project_id:selected.id},"restore_project_result");if(!result?.ok)throw new Error(result?.error||text("Could not restore project", "无法恢复项目"));await refresh();window.dispatchEvent(new Event("project-changed"));}catch(err){setError(err instanceof Error?err.message:String(err));}}}>
+                          {text("Restore to sidebar", "恢复到侧边栏")}
+                        </Button>
+                      )}
+                      {logoCaps.available && !selected.is_default && !selectedIsRemote && (
+                        <Button
+                          variant="elevated"
+                          size="sm"
+                          disabled={generatingAll || generatingId === selected.id}
+                          onClick={() => void generateSingleLogo(selected)}
+                        >
+                          <Sparkles size={14} aria-hidden="true" />
+                          {generatingId === selected.id
+                            ? text("Generating…", "生成中…")
+                            : selected.logo_url
+                              ? text("Regenerate logo", "重新生成 Logo")
+                              : text("Generate logo", "AI 生成 Logo")}
+                        </Button>
+                      )}
+                      {!selected.is_default && (
+                        <Button variant="elevated" size="sm" onClick={()=>setEditing(true)}>
+                          {text("Edit project", "编辑项目")}
+                        </Button>
+                      )}
+                    </div>
                   )}
-                  {!selected.is_default && <Button variant="elevated" onClick={()=>setEditing(true)}>{text("Edit project", "编辑项目")}</Button>}
                 </div>
                 {selectedProblem && (
-                  <div role="alert" className="my-2 flex flex-wrap items-center gap-2 text-fs-xs text-accent-orange">
-                    <SolarIcon name="danger-triangle" size={14} motionPreset="none" aria-hidden="true" />
-                    <span>{locationMessage(selectedProblem, selected, text)}</span>
-                    {canConfirmInPlace(selectedProblem) && (
-                      <Button variant="elevated" onClick={() => repairProject(() => confirmProjectFolder(selected))}>
-                        {text("Use the folder at this location", "就是这个位置的文件夹")}
+                  <div role="alert" className="my-2 flex flex-wrap items-center justify-between gap-2 text-fs-xs text-accent-orange">
+                    <div className="flex min-w-[180px] flex-1 items-start gap-2">
+                      <SolarIcon name="danger-triangle" size={14} motionPreset="none" className="mt-0.5 shrink-0" aria-hidden="true" />
+                      <span className="min-w-0 flex-1">{locationMessage(selectedProblem, selected, text)}</span>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {canConfirmInPlace(selectedProblem) && (
+                        <Button variant="elevated" size="sm" onClick={() => repairProject(() => confirmProjectFolder(selected))}>
+                          {text("Use the folder at this location", "就是这个位置的文件夹")}
+                        </Button>
+                      )}
+                      <Button variant="elevated" size="sm" onClick={() => locateProject(selected)}>
+                        <FolderSearch size={14} aria-hidden="true" />
+                        {text("Locate folder…", "定位文件夹…")}
                       </Button>
-                    )}
-                    <Button variant="elevated" onClick={() => locateProject(selected)}>
-                      <FolderSearch aria-hidden="true" />
-                      {text("Locate folder…", "定位文件夹…")}
-                    </Button>
+                    </div>
                   </div>
                 )}
 
-                <div className={cls(SECTION_BAR, "-mx-6 mt-2 max-[760px]:-mx-4 max-[760px]:px-4")}>
+                <div data-section-bar="" className={cls(SECTION_BAR, "-mx-6 mt-2 max-[760px]:-mx-4 max-[760px]:px-4")}>
                 <div className={SECTION_GROOVE} role="tablist" aria-label={text("Project sections", "项目分区")}>
                   {PROJECT_TABS.map((tk, index) => (
                     <button
@@ -507,7 +723,7 @@ export function ProjectsPage({
                       className={SECTION_OPTION}
                     >
                       {tk === "chats"
-                        ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{chatCounts.get(selected.id) ?? 0}</span></>
+                        ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{projectChatCount(selected)}</span></>
                         : tk === "workbenches"
                           ? text("Workbenches", "工作台")
                           : tk === "memory"
@@ -542,7 +758,21 @@ export function ProjectsPage({
                 )}
 
                 {tab === "workbenches" && (
-                  <ProjectWorkbenches key={selected.id} projectId={selected.id} query={query} />
+                  selectedProblem === "missing" ? (
+                    <ManageEmptyState
+                      icon={<SolarIcon name="danger-triangle" size={20} motionPreset="none" className="text-accent-orange" />}
+                      title={text("Project folder is missing", "项目文件夹已缺失")}
+                      description={locationMessage(selectedProblem, selected, text)}
+                      action={(
+                        <Button variant="elevated" size="sm" onClick={() => void locateProject(selected)}>
+                          <FolderSearch size={14} aria-hidden="true" />
+                          {text("Locate folder…", "定位文件夹…")}
+                        </Button>
+                      )}
+                    />
+                  ) : (
+                    <ProjectWorkbenches key={selected.id} projectId={selected.id} query={query} />
+                  )
                 )}
 
                 {tab === "memory" && (
@@ -570,21 +800,23 @@ export function ProjectsPage({
                           {selected.is_default ? text("System (global)", "系统（全局）") : text("Project folder", "项目文件夹")}
                         </span>
                       </SettingsRow>
-                      <SettingsRow label={selected.is_default ? text("Working folder", "工作目录") : text("Path", "路径")}><InfoCode>{selected.path}</InfoCode></SettingsRow>
+                      <SettingsRow label={selected.is_default ? text("Working folder", "工作目录") : text("Path", "路径")}>
+                        <InfoCode value={selected.path} copyLabel={text("Copy path", "复制路径")} />
+                      </SettingsRow>
                       <SettingsRow label={text("Stored in", "存放位置")}>
-                        <InfoCode>
-                          {selectedIsRemote
-                            ? `${findMachine(machines, selected.machine_id)?.name ?? selected.machine_id}: ${selected.path}`
-                            : `OpenProgram data dir / projects / ${selected.id}`}
-                        </InfoCode>
+                        <InfoCode value={storedLocation} copyLabel={text("Copy storage location", "复制存放位置")} />
                       </SettingsRow>
                       <SettingsRow label={text("Status", "状态")}>
                         <span className="text-fs-base text-text-muted">
                           {({ active: text("Active", "进行中"), paused: text("Paused", "已暂停"), done: text("Done", "已完成") } as Record<string, string>)[selected.status] ?? selected.status}
                         </span>
                       </SettingsRow>
-                      <SettingsRow label={text("Chats", "会话数")}><span className="text-fs-base text-text-muted">{chatCounts.get(selected.id) ?? 0}</span></SettingsRow>
-                      <SettingsRow label="ID"><InfoCode>{selected.id}</InfoCode></SettingsRow>
+                      <SettingsRow label={text("Chats", "会话数")}>
+                        <span className="text-fs-base text-text-muted">{projectChatCount(selected)}</span>
+                      </SettingsRow>
+                      <SettingsRow label="ID">
+                        <InfoCode value={selected.id} copyLabel={text("Copy ID", "复制 ID")} />
+                      </SettingsRow>
                     </SettingsSection>
                   </div>
                 )}
@@ -607,7 +839,14 @@ function ProjectGlyph({ size, open = false }: { size: number; open?: boolean }) 
   return <SolarIcon name={open ? "folder-open" : "folder"} size={size} motionPreset="none" className="text-[var(--folder-color)]" aria-hidden="true" />;
 }
 
-/** A read-only path or id on the Info tab. */
-function InfoCode({ children }: { children: React.ReactNode }) {
-  return <code className="min-w-0 truncate font-mono text-fs-xs text-text-muted">{children}</code>;
+/** A read-only path or id on the Info tab, with tooltip and one-click copy. */
+function InfoCode({ value, copyLabel }: { value: string; copyLabel: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <HoverTip label={value}>
+        <code className="min-w-0 truncate font-mono text-fs-xs text-text-muted">{value}</code>
+      </HoverTip>
+      <CopyButton value={value} label={copyLabel} className="shrink-0" />
+    </span>
+  );
 }

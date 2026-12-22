@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { SolarIcon } from "@/components/solar-icons";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -35,6 +36,8 @@ import {
   updateAllowAnyAppSetting,
   updatePairedDevicesSetting,
 } from "./devices/this-computer-dialog";
+import { SchemaSettings } from "./sections/schema-settings";
+import { SecurityPolicySection } from "./sections/security-policy-section";
 import { SettingsPage, SettingsRow, SettingsSection } from "./settings-ui";
 
 export function PermissionsSettings() {
@@ -142,8 +145,8 @@ export function PermissionsSettings() {
     <SettingsPage
       title={text("Permissions", "权限")}
       description={text(
-        "Manage system permissions OpenProgram uses on this computer. Grants stay tied to OpenProgram across updates and reinstalls.",
-        "管理 OpenProgram 在这台电脑上使用的系统权限。授权一次后，后续更新与重装都会保留。",
+        "Manage OS permissions on this computer, default execution permission mode, global security rules, and sandbox isolation.",
+        "管理这台电脑的系统权限、默认执行权限模式、全局安全策略与沙箱隔离。",
       )}
       actions={(
         <div className="flex flex-wrap items-center gap-2">
@@ -172,7 +175,7 @@ export function PermissionsSettings() {
     >
       {needsRestart ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-4 py-3 text-fs-sm"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent-yellow/30 bg-accent-yellow/10 px-4 py-3 text-fs-sm"
           role="status"
         >
           <span className="min-w-0 flex-1 text-text-primary">
@@ -192,7 +195,7 @@ export function PermissionsSettings() {
       {requestedRows.length > 0 ? (
         requestedReady ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-green-500/30 bg-green-500/10 px-4 py-3 text-fs-sm"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent-green/30 bg-accent-green/10 px-4 py-3 text-fs-sm"
             role="status"
           >
             <span className="inline-flex min-w-0 flex-1 items-center gap-2 text-text-primary">
@@ -211,7 +214,7 @@ export function PermissionsSettings() {
           </div>
         ) : (
           <div
-            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-500/30 bg-blue-500/10 px-4 py-3 text-fs-sm"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent-blue/30 bg-accent-blue/10 px-4 py-3 text-fs-sm"
             role="status"
           >
             <span className="min-w-0 flex-1 text-text-primary">
@@ -246,14 +249,11 @@ export function PermissionsSettings() {
           description={[platformLabel, identityValue].filter(Boolean).join(" · ") || undefined}
         >
           {readyState === true ? (
-            <span className="inline-flex items-center gap-1.5 text-fs-sm font-medium text-accent-green">
-              <SolarIcon name="check-circle" size={16} aria-hidden="true" />
-              {text("Ready", "已就绪")}
-            </span>
+            <Badge variant="success" dot>{text("Ready", "已就绪")}</Badge>
           ) : readyState === false ? (
-            <span className="text-fs-sm text-accent-yellow">
+            <Badge variant="warning" dot>
               {needsRestart ? text("Restart to apply", "需重启生效") : text("Needs attention", "需授权")}
-            </span>
+            </Badge>
           ) : (
             <span className="text-fs-sm text-text-muted">{text("Checking…", "检查中…")}</span>
           )}
@@ -286,23 +286,22 @@ export function PermissionsSettings() {
                   <span className="inline-flex flex-wrap items-center gap-2">
                     <span>{capabilityName(row, text)}</span>
                     {highlighted ? (
-                      <span className="rounded-xs bg-blue-500/15 px-1.5 py-0.5 text-fs-2xs font-medium text-blue-400">
+                      <Badge variant="accent">
                         {text("Requested", "当前需要")}
-                      </span>
+                      </Badge>
                     ) : null}
                   </span>
                 )}
                 description={descParts.length ? descParts.join(" — ") : undefined}
               >
                 {ready ? (
-                  <span className="inline-flex items-center gap-1 text-fs-sm text-accent-green" data-capability={row.id}>
-                    <SolarIcon name="check-circle" size={16} aria-hidden="true" />
+                  <Badge variant="success" dot data-capability={row.id}>
                     {text("On", "已打开")}
-                  </span>
+                  </Badge>
                 ) : row.restart_required ? (
-                  <span className="text-fs-sm text-accent-yellow" data-capability={row.id}>
+                  <Badge variant="warning" dot data-capability={row.id}>
                     {text("Restart to apply", "需重启生效")}
-                  </span>
+                  </Badge>
                 ) : row.request_mode === "native" ? (
                   <Button variant="elevated" data-capability={row.id} onClick={() => void turnOn(row)}>
                     {text("Turn on", "打开")}
@@ -364,6 +363,12 @@ export function PermissionsSettings() {
           />
         </SettingsRow>
       </SettingsSection>
+
+      <SchemaSettings group="Security" title={text("Default Permission Mode", "默认权限模式")} />
+
+      <SecurityPolicySection />
+
+      <SchemaSettings group="Sandbox" title={text("Sandbox & Isolation", "沙箱与隔离")} />
     </SettingsPage>
   );
 }

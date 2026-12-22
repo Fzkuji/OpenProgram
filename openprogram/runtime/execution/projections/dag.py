@@ -642,8 +642,17 @@ def _canonical_anchors(executions, session_id: str) -> dict[str, object]:
     return anchors
 
 
+def _failure_still_owed(executions, execution) -> bool:
+    """A failure ``event_effects.settle_ending`` is about to write with its
+    cause; closing the row here first would leave the cause out."""
+    return (execution.status.value == "failed"
+            and executions.ending_owed(execution.execution_id) is not None)
+
+
 def _repair_canonical_node(node, execution, shim) -> bool:
     """Project canonical lifecycle state over an obsolete restart marker."""
+    from ..event_effects import OPEN_ROW_STATUSES, row_status_of_ended
+
     canonical = getattr(getattr(execution, "status", None), "value", None)
     meta = node.metadata or {}
     synthetic_error = meta.get("error") == _RESTART_ERROR
@@ -655,12 +664,8 @@ def _repair_canonical_node(node, execution, shim) -> bool:
         "pausing": "running",
         "paused": "paused",
         "cancelling": "cancelling",
-        "reconciliation_required": "paused",
-        "completed": "completed",
-        "failed": "error",
-        "cancelled": "cancelled",
-    }.get(canonical)
-    if target is None:
+    }.get(canonical) or row_status_of_ended(canonical)
+    if target is None or target == "interrupted":
         # A real canonical interruption remains an interruption. It does not
         # authorize deleting the evidence written by the interruption path.
         return False
@@ -669,20 +674,18 @@ def _repair_canonical_node(node, execution, shim) -> bool:
             return False
         if meta.get("status") in {"completed", "error", "cancelled"}:
             return False
-    elif not synthetic_marker and not (
-        canonical == "cancelled" and meta.get("status") in {
-            "pending", "running", "paused", "cancelling",
-        }
-    ):
-        # Preserve real terminal results; a cancelled owner's unfinished
+    elif not synthetic_marker and meta.get("status") not in OPEN_ROW_STATUSES:
+        # Preserve real terminal results; an ended execution's unfinished
         # node still needs its final status even without a restart marker.
         return False
     patch = {}
     if meta.get("status") != target:
         patch["status"] = target
+    reason = getattr(execution, "reason_code", None)
     if synthetic_error:
         patch.update(error=None, error_type=None, interrupted_at=None)
-    reason = getattr(execution, "reason_code", None)
+    elif target == "error" and "status" in patch and not meta.get("error"):
+        patch["error"] = reason
     if target == "paused" and isinstance(reason, str) and reason and meta.get("pause_reason") != reason:
         patch["pause_reason"] = reason
     elif target != "paused" and meta.get("pause_reason"):
@@ -746,12 +749,12 @@ def reconcile_session_projection(session_id: str) -> int:
         if hasattr(store, "get_node"):
             for anchor_id, execution in anchors.items():
                 node = store.get_node(session_id, anchor_id)
-                if node is not None:
+                if node is not None and not _failure_still_owed(executions, execution):
                     fixed += int(_repair_canonical_node(node, execution, shim))
         else:
             for node in store.get_nodes(session_id):
                 execution = anchors.get(node.id)
-                if execution is not None:
+                if execution is not None and not _failure_still_owed(executions, execution):
                     fixed += int(_repair_canonical_node(node, execution, shim))
         canonical_paused = any(
             getattr(getattr(item, "status", None), "value", None)
@@ -920,6 +923,8 @@ def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
                     _log.warning("attach row %s not reconciled", node.id, exc_info=True)
                 canonical = canonical_anchors.get(node.id)
                 if canonical is not None:
+                    if _failure_still_owed(executions, canonical):
+                        continue
                     repaired = _repair_canonical_node(node, canonical, shim)
                     fixed += int(repaired)
                     canonical_status = getattr(

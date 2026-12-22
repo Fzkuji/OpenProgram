@@ -28,6 +28,13 @@ from .turn_request import _with_client_request_id
 from .turn_request import client_request_id_of
 from .turn_request import _parse_chat_command
 from .turn_request import _prepare_agent_and_environment
+from .turn_repeat import SESSION_DELETED
+from .turn_repeat import SESSION_DELETED_ERROR
+from .turn_repeat import SessionDeleted
+from .turn_repeat import admitted_send
+from .turn_repeat import one_attempt_at_a_time
+from .turn_repeat import refusal_before_open
+from .turn_repeat import send_refusal
 from .turn_skill import _expand_skill_command
 from .turn_skill import _is_skill_command
 from .turn_skill import _skill_model_text
@@ -42,7 +49,11 @@ _log = logging.getLogger(__name__)
 async def handle_chat(ws, cmd: dict):
     token = _client_request_id.set(client_request_id_of(cmd))
     try:
-        await _handle_chat(ws, cmd)
+        async with one_attempt_at_a_time(cmd.get("session_id"), client_request_id_of(cmd)):
+            await _handle_chat(ws, cmd)
+    except SessionDeleted:
+        await send_refusal(ws, cmd.get("session_id"),
+                           {"code": SESSION_DELETED, "error": SESSION_DELETED_ERROR})
     finally:
         _client_request_id.reset(token)
 
@@ -104,6 +115,10 @@ async def _handle_chat(ws, cmd: dict):
                 f"Turn rejected by collaborative steering lease ({lease_reason}).",
             )
             return
+    refusal = await run_for_conversation(req.session_id, refusal_before_open, req.session_id, cmd)
+    if refusal:
+        await send_refusal(ws, req.session_id, refusal)
+        return
     from openprogram.interfaces.server.branch_settings import check_branch
     from openprogram.state.store.session.branch_config import BranchConfigConflict
     try:
@@ -138,6 +153,7 @@ async def _handle_chat(ws, cmd: dict):
         return
     await _persist_turn_attachments(_s, req, msg_id)
     from openprogram.runtime.conversation.production_driver import AgentDriverError
+    from openprogram.runtime.execution.store import ExecutionConflict
     try:
         turn, user_msg = await run_for_conversation(req.session_id, 
             _admit_and_commit, _s, ws, req, conv, msg_id, run_cfg, effective_permission,
@@ -148,6 +164,14 @@ async def _handle_chat(ws, cmd: dict):
         # written and the reservation is already released (``_admit_turn``).
         await _send_chat_error(ws, req.session_id, refused.code, str(refused),
                                kind=refused.code)
+        return
+    except ExecutionConflict as conflict:
+        # The first attempt of this send was admitted after
+        # ``refusal_before_open`` looked for it: it outlasted the wait for it.
+        if conflict.code != "request_admitted":
+            raise
+        await send_refusal(ws, req.session_id, await run_for_conversation(
+            req.session_id, admitted_send, req.session_id, client_request_id_of(cmd)))
         return
     _broadcast_user_message(_s, ws, turn, user_msg)
     await _send_chat_ack(ws, req, turn, effective_permission)
@@ -161,6 +185,8 @@ async def _handle_chat(ws, cmd: dict):
 def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
                       run_cfg, effective_permission):
     """Admit the turn and commit its user message; ``(turn, user_msg)``."""
+    # Deleted while the attachments were stored: nothing is admitted in it.
+    _refuse_deleted(_s, req.session_id, msg_id)
     _backfill_title(req)
     parsed, local_authority, surface_context, release_surface = (
         _capture_turn_inputs(_s, ws, req, msg_id)
@@ -177,8 +203,28 @@ def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
         _s, req, conv, msg_id, run_cfg, effective_permission,
         parsed, local_authority, surface_context, release_surface,
     )
+    # The deletion marks the conversation before it lists the work to stop:
+    # a turn admitted after that list is ended here.
+    _refuse_deleted(_s, req.session_id, msg_id, turn)
     _commit_user_message(_s, req, turn, user_msg)
     return turn, user_msg
+
+
+def _refuse_deleted(_s, session_id: str, msg_id: str, turn: _AdmittedTurn | None = None) -> None:
+    """End the admitted ``turn``, give back the run slot and raise when the
+    conversation was deleted since ``refusal_before_open``."""
+    if not _s._session_deleted(session_id):
+        return
+    try:
+        if turn is not None:
+            turn.release_surface_bindings(turn.surface_context)
+            turn.adapter.fail_admission(turn.admission, reason_code="cancel.session")
+    finally:
+        _s._release_run_reservation(session_id, msg_id)
+    with _s._sessions_lock:
+        _s._sessions.pop(session_id, None)
+    _s._remove_deleted_session_files(session_id)
+    raise SessionDeleted(session_id)
 
 
 def _broadcast_user_message(_s, ws, turn: _AdmittedTurn, user_msg: dict) -> None:
@@ -376,10 +422,7 @@ async def _send_repeat_refusal(ws, _s, session_id: str, key: dict) -> bool:
     ) if key else None
     if refusal is None:
         return False
-    await _send_chat_error(
-        ws, session_id, "request_admitted", refusal["error"], display="chat",
-        **{name: refusal[name] for name in ("execution_id", "branch_id", "op_id") if name in refusal},
-    )
+    await send_refusal(ws, session_id, refusal)
     return True
 
 
@@ -415,6 +458,7 @@ async def _admit_skill_command(ws, _s, req: _ChatRequest, msg_id: str) -> bool:
 def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
     """Persist the session and its run settings; ``(run_cfg, permission)``."""
     session_id = req.session_id
+    _refuse_deleted(_s, session_id, msg_id)
     try:
         from openprogram.runtime.conversation.session_settings.session_config import (
             permission_from_config,

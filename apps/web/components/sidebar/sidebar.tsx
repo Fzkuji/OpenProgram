@@ -46,7 +46,7 @@ import { useModKeyHeld, useShortcut, useShortcutCaps } from "@/lib/keybindings/u
 import { NAV_LINKS, SidebarPrimaryNav } from "./sidebar-primary-nav";
 import { RailSummary } from "./rail-summary";
 import { MovesOn } from "./moves";
-import { useListColumns } from "./use-wide-list";
+import { useListColumns, useSearchField } from "./use-wide-list";
 import styles from "./sidebar.module.css";
 import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
 import { runtimeState } from "@/lib/runtime-bridge/state";
@@ -193,6 +193,7 @@ const SidebarTopActions = memo(function SidebarTopActions({ onNewChat, field }: 
         className={sidebarNavItemClass + " rail-row relative isolate"}
         id="navSearch"
         data-flip="link:navSearch"
+        data-search-field={field || undefined}
         onClick={() => openCommandPalette()}
         onMouseEnter={() => searchIconRef.current?.startAnimation?.()}
         onMouseLeave={() => searchIconRef.current?.stopAnimation?.()}
@@ -269,7 +270,10 @@ export const Sidebar = memo(function Sidebar() {
     onCollapse: () => changeOpen(() => false),
   });
   const columns = useListColumns();
+  const pinnedCount = usePinnedEntries().entries.length;
+  const hasSearchRoom = useSearchField(pinnedCount);
   const navLine = columns > 0 && open;
+  const searchField = navLine && hasSearchRoom;
   /** Wide, the links stand on that line, over the scroll area, until a close
    *  has settled: they leave it and come back to it in view. */
   const overList = columns > 0 && !closedSettled;
@@ -387,6 +391,7 @@ export const Sidebar = memo(function Sidebar() {
   return (
     <>
     <MovesOn form={String(columns)} />
+    <MovesOn form={String(hasSearchRoom)} only="[data-flip^='link:'], [data-flip^='program:'], [data-flip^='field:']" />
     {/* Wide, the line of links becomes a column; narrow, they move only with a scrolled list. */}
     <MovesOn form={String(open)} pace={RAIL_PACE}
       only={(columns > 0 ? "[data-flip^='link:'], [data-flip^='program:'], [data-flip^='field:'], " : "[data-flip='links'], ") + "[data-flip-carry='over']"} />
@@ -406,7 +411,6 @@ export const Sidebar = memo(function Sidebar() {
       // `.sidebar.collapsed` collapsed-state rules in styles/base/sidebar.css select.
       className={
         styles.side + " sidebar relative shrink-0 rail-shell " + (open ? "" : "collapsed")
-        + (columns > 0 ? " " + styles.wideRail : "")
       }
       style={railStyle}
       {...railShellProps}
@@ -456,7 +460,7 @@ export const Sidebar = memo(function Sidebar() {
       {/* Wide, the destinations join them on one line and stay in view; closing,
           they go from there to their places in the closed sidebar. */}
       <div className={navLine ? styles.navLine : overList ? styles.navClosing : "contents"} data-nav-line={navLine || undefined}>
-        <SidebarTopActions onNewChat={newChat} field={navLine} />
+        <SidebarTopActions onNewChat={newChat} field={searchField} />
         {overList ? <><SidebarPrimaryNav line={navLine} /><FavoritesList line={navLine} /></> : null}
       </div>
 
@@ -481,6 +485,7 @@ export const Sidebar = memo(function Sidebar() {
         <motion.div
           ref={navScrollerRef}
           layoutScroll
+          data-scrollbar="none"
           className="rail-scroll flex flex-1 min-h-0 flex-col overflow-y-auto overflow-x-hidden
           [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           onScroll={(e) => {
@@ -507,7 +512,7 @@ export const Sidebar = memo(function Sidebar() {
           >
             {/* No gap: each section header's own top padding spaces the
                 sections, so labels stay 16px below what precedes them. */}
-            <div id="convList" className={styles.list + " @container relative flex flex-col pb-[8px]"} data-wide-list={columns > 0}
+            <div id="convList" className={styles.list + " @container relative isolate flex flex-col px-[8px] pb-[8px]"} data-wide-list={columns > 0}
               style={{ "--list-columns": columns } as React.CSSProperties}>
               <SessionsList onNewChat={newChat} />
             </div>
@@ -515,7 +520,7 @@ export const Sidebar = memo(function Sidebar() {
           {/* Stands in for removed rows at the end; see useStableScrollEnd. */}
           <div ref={navSpacerRef} className="shrink-0" aria-hidden="true" />
           {/* As tall as the details that lie over the list's foot. */}
-          <div ref={detailRoomRef} className={styles.detailRoom} aria-hidden="true" />
+          <div ref={detailRoomRef} className={styles.detailRoom + " shrink-0 h-0"} aria-hidden="true" />
         </motion.div>
         <SessionDetail />
       </div>

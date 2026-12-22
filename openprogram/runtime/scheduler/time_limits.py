@@ -131,7 +131,8 @@ def _end_without_it(store: Any, execution: Any) -> None:
     if owned_by_another_process(lease) and process_owner_may_be_alive(lease):
         kill_process_tree(lease["process_owner"]["pid"])
     default_control_service().recover_owner_loss(
-        execution_id, attempt_id=execution.current_attempt_id, generation=lease.get("generation"))
+        execution_id, attempt_id=execution.current_attempt_id, generation=lease.get("generation"),
+        continuable=False)
     _stop_its_commands(execution.session_id, execution_id)
     # The stuck thread would otherwise count as a turn in progress for good.
     token = current_token(execution.session_id, execution_id=execution_id)
@@ -152,10 +153,13 @@ def _process_exited(store: Any, execution: Any) -> bool:
 def _end_exited(store: Any, execution: Any) -> bool:
     """End a run its process left unfinished; False when it had ended after all."""
     from openprogram.runtime.execution import default_control_service
+    from openprogram.runtime.execution.event_effects import settle_owed_endings
     from . import run_finish
 
-    # What the process wrote last may be its ending.
+    # What the process wrote last may be its ending, with the conversation
+    # still to be told.
     store.tables.take_up_other_process_turns(execution.session_id)
+    settle_owed_endings(store, session_id=execution.session_id)
     current = store.get_execution(execution.execution_id)
     if current is None or current.status in TERMINAL_EXECUTION_STATUSES or not _process_exited(store, current):
         return False
@@ -181,6 +185,7 @@ def end_runs_of_exited_processes(session_id: str | None = None) -> list[str]:
     a Worker restart is the next Worker's to continue."""
     from openprogram.runtime.conversation.run_control import is_worker_stopping
     from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.event_effects import settle_owed_endings
     from openprogram.state.store.session.files.session_log import is_main_writer
 
     if not is_main_writer() or is_worker_stopping():
@@ -190,6 +195,8 @@ def end_runs_of_exited_processes(session_id: str | None = None) -> list[str]:
         store.tables.ensure_session(session_id)
         # Loaded before the run started, the session does not show its turn yet.
         store.tables.take_up_other_process_turns(session_id)
+        # A process killed right after it recorded an ending did not apply it.
+        settle_owed_endings(store, session_id=session_id)
     ended: list[str] = []
     for execution in store.list_nonterminal(session_id=session_id):
         try:

@@ -567,7 +567,19 @@
   padding: 8px 10px;
   background: color-mix(in srgb, var(--accent-yellow) 5%, transparent);
 }
-.llm-nc-old summary { cursor: pointer; color: var(--accent-yellow); font-size: var(--fs-xs); }
+.llm-nc-old-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--accent-yellow);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  text-align: left;
+}
 .llm-nc-nested {
   margin-top: 8px;
   padding-left: 8px;

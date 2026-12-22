@@ -238,6 +238,9 @@ describe("Stop", () => {
     assert.deepEqual(texts(), [], "the queue waits for the server to confirm the stop before draining");
     assert.equal(useSessionStore.getState().runningTasks[A], undefined, "Stop frees the composer at once");
 
+    handleRunningTaskClear(A, { execution_id: "previous" });
+    await settle();
+    assert.deepEqual(texts(), [], "a different execution cannot release the stopped turn");
     handleRunningTaskClear(A);
     await settle();
     assert.deepEqual(texts(), ["send-after-stop"], "the confirmed stop releases the queued message once");

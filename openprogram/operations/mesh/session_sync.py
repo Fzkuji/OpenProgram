@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from openprogram.state.safeguards.dlp import get_dlp_engine
@@ -219,27 +220,32 @@ def export_local_sessions_to_mesh(
         sid = str(row.get("id") or "").strip()
         if not _is_safe_mesh_id(sid):
             continue
-        meta = ss.get_session(sid) or {}
-        if (
-            row.get("archived")
-            or meta.get("archived")
-            or str(row.get("status") or meta.get("status") or "") == "archived"
-        ):
-            continue
-        row_ws = str(meta.get("workspace_id") or row.get("workspace_id") or "default").strip() or "default"
-        if row_ws != "default" and not bool(meta.get("mesh_sync") or row.get("mesh_sync")):
-            continue
-        res = export_session_to_mesh(
-            sid,
-            mesh_store=st,
-            session_store=ss,
-            max_messages=max_messages_per_session,
-        )
+        # Every recent conversation is read whole here; none of them stays in memory for it.
+        with ss.passing_through(sid) if hasattr(ss, "passing_through") else nullcontext():
+            res = _export_listed_session(
+                ss, st, row, sid, max_messages=max_messages_per_session,
+            )
         exp = int(res.get("exported") or 0)
         if exp > 0:
             sessions_touched += 1
             messages_exported += exp
     return {"sessions": sessions_touched, "messages": messages_exported}
+
+
+def _export_listed_session(
+    ss: Any, st: MeshStateStore, row: dict[str, Any], sid: str, *, max_messages: int,
+) -> dict[str, Any]:
+    meta = ss.get_session(sid) or {}
+    if (
+        row.get("archived")
+        or meta.get("archived")
+        or str(row.get("status") or meta.get("status") or "") == "archived"
+    ):
+        return {}
+    row_ws = str(meta.get("workspace_id") or row.get("workspace_id") or "default").strip() or "default"
+    if row_ws != "default" and not bool(meta.get("mesh_sync") or row.get("mesh_sync")):
+        return {}
+    return export_session_to_mesh(sid, mesh_store=st, session_store=ss, max_messages=max_messages)
 
 
 def hydrate_mesh_session_into_store(

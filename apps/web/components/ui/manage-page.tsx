@@ -16,6 +16,7 @@ import type {
   KeyboardEvent,
   ReactNode,
   RefAttributes,
+  RefObject,
 } from "react";
 import { useEffect, useRef } from "react";
 
@@ -29,13 +30,62 @@ import { PageTitleContext } from "@/lib/layout/phone-route";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { isManageActionIcon } from "./manage-action-icon";
-import { CAPSULE_GROOVE, CAPSULE_OPTION, CHOSEN_OPTION, SECTION_BAR, SECTION_GROOVE, SECTION_OPTION } from "./capsule";
+import { CAPSULE_GROOVE, CAPSULE_OPTION, CAPSULE_SCROLLER, CHOSEN_OPTION, SECTION_BAR, SECTION_GROOVE, SECTION_OPTION } from "./capsule";
 import { SlidingThumb } from "./sliding-thumb";
 import { useSectionEnter } from "./section-slide";
 import { PhoneDrawerButton } from "@/components/layout/phone-drawer-button";
 import styles from "./manage-page.module.css";
 
 export { styles as managePageStyles };
+
+/** Unified header toolbar search width shared across all ManagePage surfaces. */
+export const MANAGE_HEADER_SEARCH =
+  "min-w-[96px] flex-1 min-[761px]:flex-none min-[761px]:min-w-[140px] min-[761px]:w-[clamp(150px,24vw,280px)] min-[761px]:max-w-[280px]";
+
+/** Find the horizontal scroll container that actually scrolls a tab row
+ *  (SECTION_BAR or ManageSubnav's scroller, not the w-fit groove inside it). */
+function findHorizontalScroller(el: HTMLElement): HTMLElement | null {
+  const marked = el.closest<HTMLElement>("[data-section-bar], [data-capsule-scroller]");
+  if (marked) return marked;
+  for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+    if (cur.scrollWidth > cur.clientWidth) {
+      const overflowX = typeof getComputedStyle === "function" ? getComputedStyle(cur).overflowX : "";
+      if (overflowX === "auto" || overflowX === "scroll") return cur;
+    }
+  }
+  return el.parentElement;
+}
+
+/** Tracks horizontal overflow on a scrollable capsule container and writes
+ *  `data-fade="left" | "right" | "both"` so edges fade only when clipped. */
+function useHorizontalOverflowFade(ref: RefObject<HTMLDivElement | null>, dep: string) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const sync = () => {
+      const overflow = el.scrollWidth - el.clientWidth;
+      if (overflow <= 1) {
+        delete el.dataset.fade;
+        return;
+      }
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft < overflow - 1;
+      if (left && right) el.dataset.fade = "both";
+      else if (left) el.dataset.fade = "left";
+      else if (right) el.dataset.fade = "right";
+      else delete el.dataset.fade;
+    };
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+    observer?.observe(el);
+    if (el.firstElementChild) observer?.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener("scroll", sync);
+      observer?.disconnect();
+    };
+  }, [ref, dep]);
+}
 
 export type ManageTabIcon = ForwardRefExoticComponent<
   AnimatedNavIconProps & RefAttributes<AnimatedNavIconHandle>
@@ -72,17 +122,18 @@ function ManageTabButton({
 }) {
   const iconRef = useRef<AnimatedNavIconHandle>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  // Narrow tab rows scroll horizontally; keep the selected tab visible. Only
-  // the row itself scrolls: scrollIntoView would also scroll the page, pulling
-  // a tab row low on the page into view whenever it mounts.
+  // Narrow tab rows scroll horizontally; center the selected tab inside its
+  // scrollable bar/scroller ancestor without scrolling the page vertically.
   useEffect(() => {
     const button = buttonRef.current;
-    const row = button?.parentElement;
-    if (!active || !button || !row || row.scrollWidth <= row.clientWidth) return;
+    if (!active || !button) return;
+    const scroller = findHorizontalScroller(button);
+    if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
     const b = button.getBoundingClientRect();
-    const r = row.getBoundingClientRect();
-    if (b.left < r.left) row.scrollLeft -= r.left - b.left;
-    else if (b.right > r.right) row.scrollLeft += b.right - r.right;
+    const s = scroller.getBoundingClientRect();
+    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+    const target = scroller.scrollLeft + (b.left - s.left) - (s.width - b.width) / 2;
+    scroller.scrollLeft = Math.max(0, Math.min(maxScroll, target));
   }, [active]);
   const Icon = tab.icon;
   return (
@@ -101,7 +152,7 @@ function ManageTabButton({
       className={secondary ? CAPSULE_OPTION : SECTION_OPTION}
     >
       {Icon ? (
-        <span className={cn(styles.tabIcon, "max-[760px]:hidden")} aria-hidden>
+        <span className="inline-flex size-4 shrink-0 items-center justify-center max-[760px]:hidden" aria-hidden>
           <Icon ref={iconRef} size={16} />
         </span>
       ) : null}
@@ -298,7 +349,7 @@ export function ManagePageHeader({
       </div>
       {/* The page's sections: a switch centred on the line under the header. */}
       {sectioned && tabs && (
-        <div ref={bar} className={SECTION_BAR}>
+        <div ref={bar} data-section-bar="" className={SECTION_BAR}>
           <div className={SECTION_GROOVE} role="tablist" aria-label={tabLabel}>
             {tabs.map((tb, index) => (
               <ManageTabButton
@@ -359,23 +410,34 @@ export function ManageSubnav({
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("button[role=tab]")[next]?.focus();
   }
 
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  useHorizontalOverflowFade(scrollerRef, activeTab);
+
   return (
     <div className={cn(styles.subnav, className)}>
-      <div className={CAPSULE_GROOVE} role="tablist" aria-label={ariaLabel}>
-        {tabs.map((tb, index) => (
-          <ManageTabButton
-            key={tb.id}
-            tab={tb}
-            active={activeTab === tb.id}
-            tabIndex={activeTab === tb.id ? 0 : -1}
-            onClick={() => onTabChange(tb.id)}
-            onKeyDown={(event) => moveTab(event, index)}
-            secondary
-            id={`${panelId}-tab-${tb.id}`}
-            ariaControls={panelId}
-          />
-        ))}
-        <SlidingThumb selector={CHOSEN_OPTION} />
+      <div
+        ref={scrollerRef}
+        data-capsule-scroller=""
+        role="tablist"
+        aria-label={ariaLabel}
+        className={cn(CAPSULE_SCROLLER, styles.subnavScroller)}
+      >
+        <div className={CAPSULE_GROOVE} role="presentation">
+          {tabs.map((tb, index) => (
+            <ManageTabButton
+              key={tb.id}
+              tab={tb}
+              active={activeTab === tb.id}
+              tabIndex={activeTab === tb.id ? 0 : -1}
+              onClick={() => onTabChange(tb.id)}
+              onKeyDown={(event) => moveTab(event, index)}
+              secondary
+              id={`${panelId}-tab-${tb.id}`}
+              ariaControls={panelId}
+            />
+          ))}
+          <SlidingThumb selector={CHOSEN_OPTION} />
+        </div>
       </div>
       {(summary !== undefined || action || end) && (
         <div className={styles.subnavEnd}>

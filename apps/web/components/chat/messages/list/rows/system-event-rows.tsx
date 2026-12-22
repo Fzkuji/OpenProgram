@@ -41,7 +41,9 @@ export function SystemEventRow({ msg }: { msg: ChatMsg }) {
   const { text } = useTranslation();
   const [open, setOpen] = useState(false);
   const panelId = useId();
-  const label = msg.content || "";
+  const label = msg.kind === "unreadable"
+    ? text("Part of this conversation could not be read", "这段对话有一部分无法读取")
+    : msg.content || "";
   const hm = formatEventTime(msg.timestamp);
   const isError = msg.status === "error";
   const isCompactionError = isError && msg.kind === "compaction";

@@ -16,7 +16,7 @@ from .legacy import (
 )
 from .status import is_open_status, stored_row_status
 
-_SYSTEM_EVENT_KINDS = {"compaction", "snip", "event"}
+_SYSTEM_EVENT_KINDS = {"compaction", "snip", "event", "unreadable"}
 _GOAL_SPAWN_LABELS = {"goal 判定", "goal 完善"}
 
 
@@ -364,6 +364,14 @@ def _row_kind(row: dict, by_id: dict, session_id: str | None, spawn_labels: dict
     return "silent" if row.get("goalVerification") or parent_label in _GOAL_SPAWN_LABELS else "assistant"
 
 
+def _unreadable_notice(row: dict) -> dict:
+    """The line drawn where damaged log lines left messages out (``SessionMemoryIndex.rebuild``)."""
+    return {
+        "id": f"{row['id']}_unreadable", "role": "system", "status": "done", "rowKind": "system_event",
+        "kind": "unreadable", "content": "Part of this conversation could not be read",
+    }
+
+
 def _no_id_key(row: dict, position: int) -> str:
     """A key for a row an old store wrote with no id, the same wherever it is read."""
     return f"hist_{row.get('role') or 'row'}_{row.get('timestamp') or row.get('created_at') or 0}_{position}"
@@ -440,4 +448,7 @@ def project_rows(
             if row.get("blocks"):
                 assign_block_ids(row["blocks"])
             assign_block_owners(row, session_id)
+    if any(row.get("unreadable_before") for row in rows):
+        out = [drawn for row in out for drawn in (
+            [_unreadable_notice(row), row] if raw_by_id.get(row["id"], {}).get("unreadable_before") else [row])]
     return out

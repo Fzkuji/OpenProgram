@@ -55,7 +55,7 @@ window.matchMedia = () => ({
   removeEventListener() {},
 });
 Object.defineProperty(window, "location", {
-  value: { pathname: "/chat" },
+  value: { pathname: "/chat", hash: "" },
   configurable: true,
 });
 globalThis.WebSocket = { OPEN: 1 };

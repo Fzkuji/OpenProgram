@@ -7,6 +7,10 @@
 // Options keep `role="tab"` + `aria-selected`, or `aria-pressed`, which is
 // what the thumb and the bright ink follow.
 
+/** Scrollable wrapper around a CAPSULE_GROOVE when narrow viewports overflow. */
+export const CAPSULE_SCROLLER =
+  "relative max-w-full overflow-x-auto"
+
 /** The groove of a view, filter or setting choice: 32px, its corner the
  *  option's 8px plus the 3px around it. */
 export const CAPSULE_GROOVE =
@@ -22,13 +26,15 @@ export const SECTION_GROOVE =
 
 /** One section in SECTION_GROOVE. */
 export const SECTION_OPTION =
-  "relative z-10 inline-flex h-(--ui-button-h) shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-transparent px-4 text-fs-base font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) hover:text-text-bright aria-selected:text-text-bright aria-pressed:text-text-bright"
+  "relative z-10 inline-flex h-(--ui-button-h) shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border-0 bg-transparent px-4 max-[760px]:px-3 text-fs-base font-medium whitespace-nowrap text-text-secondary outline-none transition-colors duration-(--motion-fast) hover:text-text-bright aria-selected:text-text-bright aria-pressed:text-text-bright"
 
 /** The row that carries a page's section switch: the switch centred on the
  *  line between the header above and the content below (the line is this
- *  row's background, so the row can scroll sideways when the window is narrow). */
+ *  row's background, so the row can scroll sideways when the window is narrow).
+ *  16px edge masks leave centered/unscrolled tabs opaque inside px-6 / px-4
+ *  while softly fading overflowing edges to signal horizontal scrollability. */
 export const SECTION_BAR =
-  "flex shrink-0 justify-center-safe overflow-x-auto px-6 py-px bg-[linear-gradient(to_bottom,transparent_calc(50%-0.5px),var(--border)_calc(50%-0.5px),var(--border)_calc(50%+0.5px),transparent_calc(50%+0.5px))]"
+  "flex shrink-0 justify-center-safe overflow-x-auto px-6 max-[760px]:px-4 py-px bg-[linear-gradient(to_bottom,transparent_calc(50%-0.5px),var(--border)_calc(50%-0.5px),var(--border)_calc(50%+0.5px),transparent_calc(50%+0.5px))] [-webkit-mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)] [mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
 
 /** What the thumb follows in a groove built from these classes. */
 export const CHOSEN_OPTION = '[aria-selected="true"], [aria-pressed="true"]'

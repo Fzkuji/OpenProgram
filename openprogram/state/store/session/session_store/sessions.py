@@ -3,6 +3,7 @@ from __future__ import annotations
 from openprogram.state.facts import execution as execution_facts
 
 from . import shared
+from .storage import is_session_id
 
 
 class SessionsOperations:
@@ -18,15 +19,7 @@ class SessionsOperations:
         peer_id: shared.Optional[str] = None,
         **other_fields: shared.Any,
     ) -> None:
-        if (
-            not isinstance(session_id, str)
-            or not session_id
-            or session_id in {".", ".."}
-            or ".." in session_id
-            or "/" in session_id
-            or "\\" in session_id
-            or "\x00" in session_id
-        ):
+        if not is_session_id(session_id):
             raise ValueError(f"invalid session_id: {session_id!r}")
         if shared.is_deleted(self.root_path, session_id) or self.is_created(session_id):
             return
@@ -174,7 +167,7 @@ class SessionsOperations:
             if current == target or target.exists() or not current.is_dir():
                 return
             session_log = shared.SessionLog(current)
-            if session_log.read_meta().get("id") or session_log.list_history():
+            if session_log.read_meta().get("id") or session_log.has_nodes():
                 return
             with self._lock:
                 self._sessions.pop(session_id, None)
@@ -212,7 +205,7 @@ class SessionsOperations:
                     raise ValueError(f"session deleted: {session_id}")
                 current = self._session_dir(session_id)
                 cur_proj = _projects.project_for_session(session_id)
-                has_history = current.is_dir() and bool(shared.SessionLog(current).list_history())
+                has_history = current.is_dir() and shared.SessionLog(current).has_nodes()
                 if has_history:
                     cur_pid = cur_proj.id if cur_proj is not None else None
                     if cur_pid is None:
@@ -391,7 +384,7 @@ class SessionsOperations:
         if idx is not None:
             return not bool(idx.nodes_by_id)
         if session_log is not None:
-            return not bool(session_log.list_history())
+            return not session_log.has_nodes()
         return True
 
     def is_created(self, session_id: str) -> bool:
@@ -406,7 +399,14 @@ class SessionsOperations:
             return False
         if meta.get("id"):
             return True
-        return bool(shared.SessionLog(self._session_dir(session_id)).list_history())
+        return shared.SessionLog(self._session_dir(session_id)).has_nodes()
+
+
+    def has_nodes(self, session_id: str) -> bool:
+        """Whether the session holds a message of any kind. One that holds
+        none is recognised without reading its log as a conversation."""
+        session_log = self._stored_log_once_moved(session_id)
+        return session_log is not None and session_log.has_nodes()
 
 
     def ensure_branch_config(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
@@ -642,19 +642,8 @@ class SessionsOperations:
         ``invalidate_cache``, which re-reads every history node. The
         in-memory index is neither consulted nor changed.
         """
-        if (
-            not isinstance(session_id, str)
-            or not session_id
-            or session_id in {".", ".."}
-            or "/" in session_id
-            or "\\" in session_id
-        ):
-            return None
-        session_dir = self._session_dir(session_id)
-        session_log = shared.SessionLog(session_dir)
-        if not session_log.exists():
-            return None
-        return session_log.read_meta()
+        session_log = self._stored_log(session_id)
+        return None if session_log is None else session_log.read_meta()
 
 
     @staticmethod
@@ -685,13 +674,7 @@ class SessionsOperations:
 
     def get_session_meta(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
         """Read session metadata without loading history or changing cache LRU order."""
-        if (
-            not isinstance(session_id, str)
-            or not session_id
-            or session_id in {".", ".."}
-            or "/" in session_id
-            or "\\" in session_id
-        ):
+        if not is_session_id(session_id):
             return None
         session_dir = self._session_dir(session_id)
         if session_dir.is_symlink():
@@ -714,11 +697,55 @@ class SessionsOperations:
         )
 
     def get_session(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
+        """The session's fields, or None for no session.
+
+        A conversation that is not in memory is answered from the fields in
+        its log and is not read in. It is opened only when the answer needs
+        its messages: an unfinished rewind is replayed first, and a stored
+        HEAD that is a call, or whose line is damaged or far from the end of
+        the log, resolves to the message a conversation continues from.
+        """
+        found = self._unopened_fields(session_id)
+        if found is not None:
+            session_log, meta = found
+            head_id = meta.get("head_id") or meta.get("last_node_id")
+            if not head_id or self._head_stands(session_id, session_log, head_id):
+                return self._meta_to_session(session_id, meta, head_id=head_id)
         pair = self._open(session_id)
         if pair is None:
             return None
         _session_log, idx = pair
+        if found is not None:
+            stored = idx.meta.get("head_id") or idx.meta.get("last_node_id")
+            if stored in idx.nodes_by_id:
+                self._remember_head(session_id, stored, on_call=idx.head_id != stored)
         return self._meta_to_session(session_id, dict(idx.meta), head_id=idx.head_id)
+
+
+    def _remember_head(self, session_id: str, head_id: str, *, on_call: bool) -> None:
+        with self._lock:
+            self._head_on_call[session_id] = (head_id, on_call)
+            self._head_on_call.move_to_end(session_id)
+            while len(self._head_on_call) > 8192:
+                self._head_on_call.popitem(last=False)
+
+
+    def _head_stands(self, session_id: str, session_log: shared.SessionLog, head_id: str) -> bool:
+        """Whether the stored HEAD is the conversation's HEAD as it is
+        (``SessionMemoryIndex._conversation_head``), without the messages.
+
+        A node keeps its place, so the answer is remembered until HEAD moves.
+        """
+        with self._lock:
+            known = self._head_on_call.get(session_id)
+        if known is None or known[0] != head_id:
+            node = session_log.last_put(head_id)
+            if node is None:
+                return False  # Damaged, not written yet, or too far back: the messages tell.
+            known = (head_id, node.get("role") == shared.ROLE_CODE
+                     and not node.get("predecessor") and bool(node.get("caller")))
+            self._remember_head(session_id, head_id, on_call=known[1])
+        return not known[1]
 
 
     def delete_session(self, session_id: str) -> None:

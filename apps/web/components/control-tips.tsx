@@ -21,7 +21,7 @@ import { Kbd } from "@/components/ui/kbd";
  *  and no element carries a native `title`. Every tip waits
  *  `HOVER_TIP_DELAY_MS` before showing (no instant carry across controls),
  *  so passing a pointer across controls never flashes tips. */
-const RAIL = ".sidebar.collapsed :is(.sidebar-nav-item, [data-rail-tip]), .sidebar .sidebar-toggle, [data-nav-line] .sidebar-nav-item";
+const RAIL = ".sidebar.collapsed :is(.sidebar-nav-item, [data-rail-tip]), .sidebar .sidebar-toggle, [data-nav-line] .sidebar-nav-item:not([data-search-field])";
 // An explicit `data-tip` opts any element in: a clickable row built from a
 // div, or a glyph-only mark (a capability icon, a status dot) whose meaning
 // is otherwise invisible.
@@ -30,6 +30,42 @@ const MARGIN = 8;
 
 type Side = "left" | "right" | "top" | "bottom";
 type Tip = { label: string; keys: string[]; x: number; y: number; side: Side };
+
+/** Compute horizontal & vertical nudges so a tooltip box stays inside the
+ *  viewport with at least `margin` px clearance on every edge. */
+export function clampTipToViewport(
+  rect: { left: number; right: number; top: number; bottom: number },
+  viewport: { width: number; height: number },
+  margin = MARGIN,
+): { dx: number; dy: number } {
+  const dx = rect.left < margin
+    ? margin - rect.left
+    : rect.right > viewport.width - margin
+      ? viewport.width - margin - rect.right
+      : 0;
+  const dy = rect.top < margin
+    ? margin - rect.top
+    : rect.bottom > viewport.height - margin
+      ? viewport.height - margin - rect.bottom
+      : 0;
+  return { dx, dy };
+}
+
+function findTipTarget(target: EventTarget | null): HTMLElement | null {
+  const element = target as Element | null;
+  if (!element || typeof element.closest !== "function") return null;
+  // A chat of the sidebar shows its details at the sidebar's foot (sidebar/sessions/session-detail.tsx).
+  if (element.closest("[data-conv-row], [data-square]")) return null;
+  return element.closest<HTMLElement>(RAIL) ?? element.closest<HTMLElement>(CONTROL) ?? null;
+}
+
+function isKeyboardFocusVisible(el: HTMLElement): boolean {
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
 
 function labelOf(el: HTMLElement): string {
   if (el.matches(RAIL)) {
@@ -88,9 +124,7 @@ export function ControlTips() {
     };
     const canHover = window.matchMedia("(hover: hover)");
     const over = (e: PointerEvent) => {
-      const target = e.target as Element | null;
-      // A chat of the sidebar shows its details at the sidebar's foot (sidebar/sessions/session-detail.tsx).
-      const el = target?.closest?.("[data-conv-row], [data-square]") ? null : target?.closest?.<HTMLElement>(RAIL) ?? target?.closest?.<HTMLElement>(CONTROL) ?? null;
+      const el = findTipTarget(e.target);
       if (el === current) return;
       hide();
       // A touch screen has no hover: WebKit also sends a mouse-typed over
@@ -102,12 +136,36 @@ export function ControlTips() {
       if (!el.matches(RAIL)) labelOf(el);
       timer = window.setTimeout(() => { if (current === el && el.isConnected) place(el); }, HOVER_TIP_DELAY_MS);
     };
+    const focusIn = (e: FocusEvent) => {
+      const el = findTipTarget(e.target);
+      if (!el) {
+        hide();
+        return;
+      }
+      if (!isKeyboardFocusVisible(el)) return;
+      if (el.getAttribute("aria-expanded") === "true") return;
+      if (el === current) return;
+      hide();
+      current = el;
+      if (!el.matches(RAIL)) labelOf(el);
+      place(el);
+    };
+    const focusOut = (e: FocusEvent) => {
+      const el = findTipTarget(e.target);
+      if (!el || el === current) hide();
+    };
+    const keyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") hide();
+    };
     // A press acts on the control: its name is no longer needed.
     const press = () => { if (current) { window.clearTimeout(timer); setTip(null); } };
     const leave = (e: PointerEvent) => { if (!e.relatedTarget) hide(); };
     document.addEventListener("pointerover", over);
     document.addEventListener("pointerdown", press, true);
     document.addEventListener("pointerout", leave);
+    document.addEventListener("focusin", focusIn);
+    document.addEventListener("focusout", focusOut);
+    document.addEventListener("keydown", keyDown);
     document.addEventListener("scroll", hide, true);
     window.addEventListener("blur", hide);
     return () => {
@@ -115,6 +173,9 @@ export function ControlTips() {
       document.removeEventListener("pointerover", over);
       document.removeEventListener("pointerdown", press, true);
       document.removeEventListener("pointerout", leave);
+      document.removeEventListener("focusin", focusIn);
+      document.removeEventListener("focusout", focusOut);
+      document.removeEventListener("keydown", keyDown);
       document.removeEventListener("scroll", hide, true);
       window.removeEventListener("blur", hide);
     };
@@ -126,15 +187,20 @@ export function ControlTips() {
   return createPortal(
     <div
       role="tooltip"
-      className="hover-tip rail-tip pointer-events-none fixed z-(--z-drag) w-max max-w-[min(360px,calc(100vw-16px))] whitespace-pre-line [overflow-wrap:anywhere] rounded-md px-3 py-1.5 text-fs-xs"
+      className="hover-tip rail-tip pointer-events-none fixed z-(--z-tooltip) w-max max-w-[min(320px,calc(100vw-16px))] whitespace-pre-line [overflow-wrap:anywhere] rounded-md px-3 py-1.5 text-fs-xs"
       data-side={tip.side}
       ref={node => {
-        // Keep a tip near the window edge inside the window.
+        // Keep a tip near any window edge (horizontal & vertical) inside the window.
         if (!node) return;
         node.style.marginLeft = "";
+        node.style.marginTop = "";
         const r = node.getBoundingClientRect();
-        const dx = r.left < MARGIN ? MARGIN - r.left : r.right > window.innerWidth - MARGIN ? window.innerWidth - MARGIN - r.right : 0;
+        const { dx, dy } = clampTipToViewport(r, {
+          width: window.innerWidth,
+          height: window.innerHeight,
+        });
         if (dx) node.style.marginLeft = `${dx}px`;
+        if (dy) node.style.marginTop = `${dy}px`;
       }}
       style={{ top: tip.y, left: tip.x, transform }}
     >
@@ -150,8 +216,8 @@ function TipWithKeys({ label, keys }: { label: string; keys: string[] }) {
     <>
       {label}
       <span className="ml-2 inline-flex translate-y-[-1px] items-center gap-1 align-middle">
-        {keys.map((key) => (
-          <Kbd key={key} className="bg-[color-mix(in_srgb,var(--text-on-tooltip)_20%,transparent)] text-[var(--text-on-tooltip)]">{key}</Kbd>
+        {keys.map((key, index) => (
+          <Kbd key={`${key}-${index}`} className="bg-[color-mix(in_srgb,var(--text-on-tooltip)_20%,transparent)] text-[var(--text-on-tooltip)]">{key}</Kbd>
         ))}
       </span>
     </>

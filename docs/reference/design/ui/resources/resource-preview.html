@@ -20,6 +20,8 @@
 <p class="note">Resources has no Pin control and no search field. Explicitly pinned or user-opened top pages remain ordinary views; migration does not close them.</p>
 
 <h2>Following</h2>
+<p>The preview controller resolves the focused branch and its available resources before rendering. A running terminal, application instance or matching native window takes priority over a page in a neighboring pane.</p>
+<p>The frame and dock use the same owner. A hidden branch reserves no space. Closing a page during an animation affects only the page, conversation and branch that started the close.</p>
 <dl class="pairs">
 <dt>Scope</dt><dd>At most one preview per App window. Preferences belong to the viewed conversation and branch, and resource selection never changes that branch.</dd>
 <dt>Trigger</dt><dd>Only host-admitted operation events in that branch, including observe. Opening a resource, status polling or a screenshot does not switch.</dd>
@@ -36,7 +38,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Kind</th><th scope="col">Moves the preview</th><th scope="col">Inside the preview</th><th scope="col">Open in tab</th></tr></thead>
 <tbody>
-<tr><th scope="row">Another app's window</th><td>A function result naming <code translate="no">window</code> (<code translate="no">window_id</code>, <code translate="no">pid</code>, <code translate="no">app_name</code>); a GUI step in an agentic subprocess is forwarded to the worker and attributed to the owning conversation</td><td>In the desktop App, the live window fitted to the preview, without moving or resizing it; pointer, wheel and keys go to the window where the platform allows (see <a href="../desktop/embedded-windows.html">Embedded windows</a>). Elsewhere, the screenshot the Agent last took, kept in memory per conversation and served at <code translate="no">/api/session/{id}/native-window/frame</code>.</td><td>A window tab holding that window; an existing tab for it is focused</td></tr>
+<tr><th scope="row">Another app's window</th><td>A function result naming <code translate="no">window</code> (<code translate="no">window_id</code>, <code translate="no">pid</code>, <code translate="no">app_name</code>); a GUI step in an agentic subprocess is forwarded to the worker and attributed to the owning conversation</td><td>In the desktop App, the live window fitted to the preview, without moving or resizing it; pointer, wheel and keys go to the window where the platform allows (see <a href="../desktop/embedded-windows.html">Embedded windows</a>). Elsewhere, the screenshot the Agent last took, kept in memory per conversation and served at <code translate="no">/api/session/{id}/native-window/frame</code> with the window ID and frame sequence. A different process or application cannot inherit the cached frame.</td><td>A window tab holding that window; an existing tab for it is focused</td></tr>
 <tr><th scope="row">Terminal</th><td>Starting to run or receiving input</td><td>The terminal's screen; typing goes to it while it runs</td><td>A terminal tab bound to that terminal; closing the tab leaves the terminal running</td></tr>
 <tr><th scope="row">Built-in application</th><td>An open, observe or act on an application instance (<code translate="no">application.used</code>)</td><td>The application instance itself, as in its tab</td><td>The application's tab for that instance</td></tr>
 </tbody>

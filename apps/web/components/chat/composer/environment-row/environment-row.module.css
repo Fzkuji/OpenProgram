@@ -29,11 +29,9 @@ button.surfaceChip {
   gap: 8px;
   /* overflow-x: auto also clips the y axis, and the row is exactly as
      tall as its pills, so the pills' drop shadow was cut off flat. The
-     6px padding is room for the shadow; the negative top margin, the
-     shortened bottom margin and the wider max-width give that room back
-     so the chips sit exactly where they did. */
-  max-width: min(calc(var(--chat-column-max) + 12px), calc(100% - 2 * var(--composer-column-gutter, var(--chat-column-gutter)) + 12px));
-  margin: -6px auto 4px;
+     6px padding is room for the shadow; the matching negative margins
+     and +12px width in environment-row.tsx give that room back so the
+     chips sit flush with the composer card at every viewport width. */
   padding: 6px;
   min-width: 0;
   overflow-x: auto;

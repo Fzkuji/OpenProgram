@@ -389,9 +389,9 @@ def test_a_click_near_the_left_edge_of_a_large_screenshot_is_checked_quickly(mon
     import time
     monkeypatch.setattr(tabs, "_quartz_pixels_around", lambda png, point, radius: None)
     image = _noise_png(1280, 800, 4)
-    began = time.perf_counter()
+    began = time.thread_time()          # its own work, not the wait for a busy machine
     assert tabs._same_around(image, image, (100.0, 780.0), 32)
-    assert time.perf_counter() - began < 1.5
+    assert time.thread_time() - began < 1.5
 
 
 def test_an_unreadable_screenshot_gives_no_pixels():

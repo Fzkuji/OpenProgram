@@ -9,12 +9,19 @@
   left: 0;
   right: 0;
   bottom: calc(var(--main-composer-height, 0px) + 12px);
+  width: min(var(--chat-column-max), calc(100% - 2 * var(--chat-column-gutter)));
+  margin-inline: auto;
   height: 0;
   z-index: 7;
   pointer-events: none;
   display: flex;
-  justify-content: center;
+  justify-content: flex-end;
   align-items: flex-end;
+}
+@media (max-width: 760px) {
+  .jump-latest-anchor {
+    width: calc(100% - 24px);
+  }
 }
 /* Effort card opens upward into this chip's slot. Hide it while the
    picker is open so the two don't stack. The pill marks its conversation

@@ -171,7 +171,7 @@ test("queue snapshots full paste before draft cleanup; drain survives paste GC",
   assert.equal(pasteStore.get(entry.id), undefined);
   assert.equal(queueFor("A")[0].text, `explain\n${content}`);
   assert.equal(host.frames.length, 0);
-  assert.deepEqual(host.notes, [{ sessionId: "A", scrollerKey: "A", turnSeed: `queue:${queueFor("A")[0].id}` }]);
+  assert.deepEqual(host.notes, [{ reason: "send", sessionId: "A", scrollerKey: "A", turnSeed: `queue:${queueFor("A")[0].id}` }]);
   delete host.sessions.runningTasks.A;
   useSendQueue.getState().drain("A");
   assert.equal(host.frames[0].text, `explain\n${content}`);
@@ -842,14 +842,16 @@ test("after Stop the queue waits until the server has released the turn", async 
   assert.deepEqual(host.frames.map(frame => frame.text), ["after stop"]);
 });
 
-test("a Stop's hold asks nothing on a timer: the server's clear lets it go, a reconnect asks once", async (t) => {
+test("a waiting queue checks a missing Stop acknowledgement once and also checks on reconnect", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   running();
   await composer("after stop").submit();
   stopSession("A", () => true);
   for (let second = 0; second < 30; second++) { t.mock.timers.tick(1000); await nextTurn(); }
-  assert.equal(host.frames.filter(frame => frame.action === "get_run_state").length, 0, "nothing is asked while the turn unwinds");
+  assert.equal(host.frames.filter(frame => frame.action === "get_run_state").length, 1, "one recovery check without polling");
   assert.equal(stopPending("A"), true);
+  assert.equal(host.frames.filter(frame => frame.text).length, 0);
+  host.frames.length = 0;
   // The socket came back: whatever was broadcast meanwhile is asked for once.
   const previous = { ...host.sessions, wsStatus: "connecting" };
   host.sessions.wsStatus = "open";

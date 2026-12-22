@@ -22,10 +22,8 @@ import { SelectionQuote } from "../messages/editing/quote-to-chat";
  * (`setActive`), which changes no layout and interrupts no input.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { HoverTip } from "@/components/ui/tooltip";
-import { SolarIcon } from "@/components/solar-icons";
+import { JumpLatestButton } from "../messages/list/jump-latest-button";
+import { ViewControls } from "./view-controls";
 
 import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib/session-store";
 import { HISTORY_PROTOCOL, holdsHistoryWindow, useSessionHistory } from "@/lib/chat/history/session-history";
@@ -67,9 +65,7 @@ export const PeerSessionPane = memo(function PeerSessionPane({
 }) {
   const { text } = useTranslation();
   const setActive = useCenterTabs((s) => s.setActive);
-  const setTabDagView = useCenterTabs((s) => s.setTabDagView);
   const activeId = useCenterTabs((s) => s.activeId);
-  const dagView = useCenterTabs((s) => Boolean(s.tabs.find((t) => t.id === tabId)?.dagView));
   const ids = useMessageIds(sessionId);
   const readStatus = useSessionStore(s => sessionId ? s.transcriptReadStatus[sessionId] : undefined);
   const readSettled = useTranscriptReadSettled(sessionId);
@@ -132,11 +128,16 @@ export const PeerSessionPane = memo(function PeerSessionPane({
       // A sliding composer publishes once the slide ends (chat-scroll.ts).
       if (composerSliding(target)) return;
       if (target.offsetHeight > 0) {
+        // --peer-composer-h carries the +24px transcript clearance contract;
+        // --main-composer-height carries the raw composer height so the shared
+        // JumpLatestButton sits at the exact same gap above the composer.
+        const raw = Math.round(visibleComposerHeight(target));
         const value = Math.round(visibleComposerHeight(target)) + 24;
         const was = parseFloat(pane.style.getPropertyValue("--peer-composer-h"));
         if (value === was) return;
         if (value < was) pane.dispatchEvent(new Event(COMPOSER_RESERVE_SHRINK_EVENT, { bubbles: true }));
         pane.style.setProperty("--peer-composer-h", `${value}px`);
+        pane.style.setProperty("--main-composer-height", `${raw}px`);
       }
     };
     apply();
@@ -227,29 +228,7 @@ export const PeerSessionPane = memo(function PeerSessionPane({
           {showTitle ? title : null}
         </span>
       </div> : null}
-      <div className="chat-view-controls">
-        <HoverTip
-          label={dagView
-            ? text("Current view: context graph. Click to switch to the conversation view.", "当前为上下文图视图，点击切换到会话视图")
-            : text("Current view: conversation. Click to switch to the context graph view.", "当前为会话视图，点击切换到上下文图视图")}
-          side="bottom"
-        >
-          <button
-            type="button"
-            className="chat-view-control-btn"
-            aria-label={dagView
-              ? text("Current view: context graph. Click to switch to the conversation view.", "当前为上下文图视图，点击切换到会话视图")
-              : text("Current view: conversation. Click to switch to the context graph view.", "当前为会话视图，点击切换到上下文图视图")}
-            aria-pressed={dagView}
-            onClick={() => {
-              setActive(tabId);
-              setTabDagView(tabId, !dagView);
-            }}
-          >
-            <SolarIcon name={dagView ? "git-graph" : "chat-round-line"} size={16} />
-          </button>
-        </HoverTip>
-      </div>
+      <ViewControls tabId={tabId} sessionId={sessionId} showPipDock={false} />
       <ConversationFind
         sessionId={sessionId}
         onTarget={setFindTarget}
@@ -323,22 +302,14 @@ export const PeerSessionPane = memo(function PeerSessionPane({
           ) : null}
           <DecisionOutputs key={`decisions-${sessionId}`} sessionId={sessionId} placed={placedDecisions} />
           <SystemAccessWaits key={`sys-${sessionId}`} sessionId={sessionId} />
+          <div data-turn-stage="" aria-hidden="true" style={{ flex: "none", height: 0 }} />
         </div>
       </div>
-      {showJump ? (
-        <div className="jump-latest-anchor" style={{ bottom: "calc(var(--peer-composer-h, 0px) + 12px)" }}>
-          <Button
-            type="button"
-            variant="elevated"
-            size="icon-sm"
-            className="jump-latest rounded-full text-primary"
-            aria-label={text("Jump to latest", "跳到最新")}
-            onClick={jumpToLatest}
-          >
-            <ArrowDown aria-hidden="true" />
-          </Button>
-        </div>
-      ) : null}
+      <JumpLatestButton
+        visible={showJump && ids.length > 0}
+        isRunning={isRunning}
+        onJump={jumpToLatest}
+      />
       {/* Full composer, scoped to this pane's session. The scope is what the
           composer and its control hooks (draft, run state, thinking effort,
           tools, permission mode, /context panel) read, so everything here

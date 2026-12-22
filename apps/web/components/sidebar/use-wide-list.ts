@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from "react";
 
-/** The list's width from which the sidebar lays itself out in two dimensions. */
-export const WIDE_LIST_PX = 520;
-/** A card's smallest width, the gap between cards, and what a computer's frame takes at the sides. */
+/** The list's width from which the sidebar lays itself out in two dimensions:
+ *  1.5× the 288px default sidebar width (432px) minus the 16px outer gutter
+ *  and 16px list inset. */
+export const WIDE_LIST_PX = 400;
+/** A card's target width for 3+ columns, the gap between cards, and what a computer's frame takes at the sides. */
 const CARD_PX = 214;
 const GAP_PX = 8;
 const FRAME_PX = 16;
@@ -10,18 +12,48 @@ const FRAME_PX = 16;
 const LIST_INSET_PX = 16;
 
 /** How many columns of cards stand in a list this wide; 0 while it is one
- *  stack of rows. */
+ *  stack of rows. Wide mode starts at WIDE_LIST_PX with 2 columns (188px cards)
+ *  and adds a 3rd/4th column once CARD_PX (214px) cards fit. */
 export const columnsFor = (width: number): number =>
-  width < WIDE_LIST_PX ? 0 : Math.floor((width - FRAME_PX + GAP_PX) / (CARD_PX + GAP_PX));
+  width < WIDE_LIST_PX ? 0 : Math.max(2, Math.floor((width - FRAME_PX + GAP_PX) / (CARD_PX + GAP_PX)));
 
-/** The wide sidebar's one line of navigation: what its own icons, the gap before Search and Search at its smallest take of it. */
-const LINE_FIXED_PX = 6 * 32 + 6 + 180;
+/** The wide sidebar's one line of navigation:
+ *  - New chat + 5 primary nav links = 6 fixed icon slots (32px each).
+ *  - Search sits beside New chat as a bounded 180px field (8px horizontal
+ *    margins) that compresses smoothly down to SEARCH_MIN_PX (120px).
+ *  - Below SEARCH_MIN_PX remaining room, Search collapses to a 30px icon button,
+ *    freeing room on the line before pinned programs fold into `⋯`. */
 const LINE_ICON_PX = 32;
-/** How many more icons that line has room for. */
-export const lineRoomFor = (width: number): number => Math.max(1, Math.floor((width - LINE_FIXED_PX) / LINE_ICON_PX));
+const FIXED_NAV_ICONS = 6;
+export const SEARCH_DEFAULT_PX = 180;
+export const SEARCH_MIN_PX = 120;
+const SEARCH_MARGIN_PX = 8;
+const FIELD_FIXED_PX = FIXED_NAV_ICONS * LINE_ICON_PX + SEARCH_MARGIN_PX + SEARCH_MIN_PX;
+
+export interface LineLayout {
+  /** Whether Search renders as an inline field (true) or a 30px icon button (false). */
+  searchField: boolean;
+  /** How many pinned programs fit on the line once Search collapses to a button if needed. */
+  pinnedRoom: number;
+}
+
+/** Max pinned programs that still leave at least SEARCH_MIN_PX for the Search field. */
+export const fieldPinnedCapFor = (width: number): number =>
+  Math.floor((width - FIELD_FIXED_PX) / LINE_ICON_PX);
+
+export function lineLayoutFor(width: number, pinnedCount: number): LineLayout {
+  const safePinned = Math.max(0, pinnedCount);
+  const searchField = safePinned <= fieldPinnedCapFor(width);
+  const pinnedRoom = Math.max(1, Math.floor((width - (FIXED_NAV_ICONS + 1) * LINE_ICON_PX) / LINE_ICON_PX));
+  return { searchField, pinnedRoom };
+}
+
+/** How many pinned programs fit on the wide sidebar's one line. */
+export const lineRoomFor = (width: number): number => lineLayoutFor(width, 0).pinnedRoom;
 
 let columns = 0;
 let lineRoom = 1;
+let fieldPinnedCap = 0;
 const listeners = new Set<() => void>();
 let observer: ResizeObserver | null = null;
 
@@ -35,9 +67,11 @@ function subscribe(listener: () => void): () => void {
       const width = entry.contentRect.width - LIST_INSET_PX;
       const next = columnsFor(width);
       const room = lineRoomFor(width);
-      if (next === columns && room === lineRoom) return;
+      const cap = fieldPinnedCapFor(width);
+      if (next === columns && room === lineRoom && cap === fieldPinnedCap) return;
       columns = next;
       lineRoom = room;
+      fieldPinnedCap = cap;
       for (const each of listeners) each();
     });
     observer.observe(box);
@@ -59,5 +93,10 @@ export const useListColumns = (): number => useSyncExternalStore(subscribe, () =
 
 /** As `useListColumns`, of the line over the list: how many pinned programs it has room for. */
 export const useLineRoom = (): number => useSyncExternalStore(subscribe, () => lineRoom, () => 1);
+
+/** Whether the wide sidebar's nav line has enough room to show Search as a bounded field
+ *  instead of collapsing it to a 30px icon button. */
+export const useSearchField = (pinnedCount: number): boolean =>
+  useSyncExternalStore(subscribe, () => fieldPinnedCap, () => 0) >= Math.max(0, pinnedCount);
 
 export const useWideList = (): boolean => useListColumns() > 0;

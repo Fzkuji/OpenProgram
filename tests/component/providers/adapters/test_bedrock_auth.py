@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import time
 
 import httpx
 import pytest
@@ -205,7 +206,11 @@ def test_mantles_api_calls_are_signed_for_mantle_or_carry_the_key(aws):
 
 def test_mantles_models_are_listed_signed_and_routed(aws):
     from openprogram.models.providers.adapters.amazon_bedrock_mantle import list_models
+    from openprogram.models.providers.catalog.sources import models_dev
 
+    # a cold models.dev catalogue is fetched through the same transport
+    aws.setattr(models_dev, "_cache", {
+        "data": {}, "fetched_at": time.time(), "last_attempt_at": 0.0, "refreshing": False})
     aws.setenv("AWS_ACCESS_KEY_ID", "AKIDENV")
     aws.setenv("AWS_SECRET_ACCESS_KEY", "e")
     aws.setenv("AWS_REGION", "ap-southeast-1")

@@ -88,8 +88,13 @@ class _LiveOwnerSignals:
         return killed
 
 
-def _settle_terminal(executions: Any, execution: Any) -> None:
+def _settle_terminal(executions: Any, execution: Any) -> bool:
     from openprogram.runtime.conversation import turn_hooks
+    from openprogram.runtime.conversation.run_control import is_worker_stopping
+
+    # A stopping Worker starts no turn, so what follows this one (a Goal's
+    # next turn) is decided again by the next Worker.
+    final = not is_worker_stopping()
 
     try:
         # What Programs account for the ended execution (a chat Goal's usage
@@ -111,6 +116,7 @@ def _settle_terminal(executions: Any, execution: Any) -> None:
             except Exception:
                 _log.warning("what %s kept for execution %s was not released",
                              getattr(release, "__qualname__", release), execution_id, exc_info=True)
+    return final
 
 
 def _close_ownerless_run(executions: Any, execution: Any) -> None:

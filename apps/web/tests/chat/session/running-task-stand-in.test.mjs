@@ -100,6 +100,14 @@ test("a task restored with the reply-id stand-in takes its turn's real execution
     { session_id: sid, execution_id: "exec_p0", status: "running" },
   );
   assert.equal(useSessionStore.getState().runningTasks[sid].execution_id, "exec_p1");
+
+  // Once this turn has ended, the next turn takes the slot, with no clear in between.
+  useSessionStore.getState().acceptExecutionUpdate("exec_p1", 8, "completed", sid, ["p1"]);
+  restoreForegroundExecutionTask(
+    { session_id: sid, msg_id: "p2", execution_id: "exec_p2", status_version: 1 },
+    { session_id: sid, execution_id: "exec_p2", status: "running" },
+  );
+  assert.equal(useSessionStore.getState().runningTasks[sid].execution_id, "exec_p2");
 });
 
 test("a turn on a branch that is not selected does not take the pane's run slot", async () => {

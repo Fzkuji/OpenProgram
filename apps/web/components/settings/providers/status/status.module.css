@@ -40,7 +40,7 @@
    the file-change card's material: its shadow deepens on hover, no fill. */
 .credRows .credRow {
   display: grid; grid-template-columns: minmax(0, 1fr) auto 84px; align-items: center; gap: 10px;
-  min-height: 60px; padding: 0 16px; border: 0; border-radius: var(--radius-xl); background: var(--bg-input);
+  min-height: 60px; padding: 0 16px; border: 0; border-radius: var(--radius-md); background: var(--bg-input);
   box-shadow: var(--composer-shadow); transition: box-shadow var(--motion-medium);
   text-align: left; font: inherit; color: inherit; cursor: pointer; width: 100%;
 }
@@ -78,11 +78,12 @@
 /* Fixed columns: Provider takes what Status, Quota, spend, the
    trend, tokens, cache and Default leave, and every cell ends in an ellipsis inside
    its column (the whole text on hover), so the table never grows past the pane. */
-.rows { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-sm); line-height: 18px; }
+.rows { width: 100%; min-width: 640px; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-sm); line-height: 18px; }
 .rows th {
   font-size: var(--fs-2xs); line-height: 16px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em;
   color: var(--text-muted); text-align: left; padding: 0 8px 8px; white-space: nowrap;
 }
+.rows th:first-child { min-width: 160px; width: max(160px, 28%); }
 .rows td { padding: 0 8px; height: 52px; border-top: 1px solid var(--border); vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); }
 .rows .colStatus { width: 164px; }
 .rows .colQuota { width: 25%; }
@@ -104,8 +105,16 @@
 .right { text-align: right; }
 .rows tr.dimRow td.fade { color: var(--text-muted); }
 /* A narrow pane keeps the default model in view: tokens and cache go first
-   (the provider's page still has them). */
+   (the provider's page still has them), then trend and default below 760px,
+   and status narrows below 600px so Provider never collapses to 0px. */
 @container (max-width: 1040px) { .rows .wide { display: none; } }
+@container (max-width: 760px) {
+  .listWrap .rows { min-width: 480px; }
+  .rows .colTrend, .rows .colDefault { display: none; }
+}
+@container (max-width: 600px) {
+  .rows .colStatus { width: 110px; }
+}
 
 /* ── empty state and picker ─────────────────────────────────────────── */
 .emptyTitle { font-size: var(--fs-md); line-height: 24px; font-weight: 600; color: var(--text-bright); margin: 0; text-align: center; }
@@ -129,11 +138,17 @@
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--text-secondary); }
 .legendSwatch { display: inline-block; width: 8px; height: 8px; border-radius: var(--radius-2xs); margin-right: 6px; }
 .legendPace { display: inline-block; width: 12px; height: 0; border-top: 1.5px dashed var(--warning-soft); margin-right: 6px; vertical-align: 3px; }
+.modelsWrap { container-type: inline-size; }
 .models { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); line-height: 18px; }
 .models th { font-size: var(--fs-2xs); line-height: 16px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); text-align: left; padding: 0 8px 6px; white-space: nowrap; }
 .models td { padding: 0 8px; height: 38px; border-top: 1px solid var(--border); white-space: nowrap; color: var(--text-primary); }
 .models td.id { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-bright); }
 .models tr.off td, .models tr.off td.id { color: var(--text-muted); }
+.models .modelColDefault { position: sticky; right: 0; background: var(--bg-input); }
+@container (max-width: 640px) {
+  .models .modelColSecondary { display: none; }
+  .models td.id { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+}
 .caps { display: inline-flex; gap: 6px; color: var(--text-muted); }
 .caps svg { width: 14px; height: 14px; }
 .caps .on { color: var(--text-secondary); }

@@ -147,6 +147,7 @@
 </table>
 
 <h2 id="when-writing-happens">何时写入</h2>
+<p>回复保存后，由后台线程检查写入阈值。写入期间可以开始处理下一条消息。进程退出后，空闲扫描会继续处理未写入的内容。</p>
 <table class="stack">
 <thead><tr><th scope="col">触发</th><th scope="col">调用</th><th scope="col">效果</th></tr></thead>
 <tbody>

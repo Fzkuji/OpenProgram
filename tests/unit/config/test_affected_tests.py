@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+import pytest
 
 from scripts.testing import affected_tests
 
@@ -8,6 +11,7 @@ from scripts.testing.affected_tests import (
     Selection,
     build_python_graph,
     commands,
+    judge,
     select,
 )
 
@@ -282,3 +286,94 @@ def test_live_tests_are_excluded_from_offline_selection_with_note(tmp_path: Path
 
     live_edit = select(["tests/live/context/test_live_compaction.py"], tmp_path, files)
     assert any("scripts.testing.live_tests" in note for note in live_edit.notes)
+
+
+PYTEST = ["python", "-m", "pytest", "-n", "auto", "tests/a/test_a.py"]
+
+
+@pytest.mark.parametrize(("directory", "command", "output", "failures", "files"), [
+    (".", PYTEST, """\
+FAILED tests/a/test_a.py::test_one[x - y] - AssertionError: [no] - 1
+FAILED tests/a/test_a.py::TestB::test_two
+ERROR tests/a/test_a.py::TestB::test_two - RuntimeError
+ERROR tests/b/test_b.py - ImportError while importing
+FAILED to open a file
+3 failed, 9 passed in 0.38s
+""", ["tests/a/test_a.py::test_one[x - y]", "tests/a/test_a.py::TestB::test_two", "tests/b/test_b.py"],
+     ["tests/a/test_a.py", "tests/b/test_b.py"]),
+    ("apps/web", ["node", "--test", "tests/a.test.mjs"], """\
+\x1b[31m✖ one (0.8ms)\x1b[39m
+ℹ tests 4
+✖ failing tests:
+
+test at tests/a.test.mjs:2:1
+\x1b[31m✖ one (0.826709ms)\x1b[39m
+  AssertionError [ERR_ASSERTION]: 1 == 2
+""", ["tests/a.test.mjs: one"], ["tests/a.test.mjs"]),
+    ("apps/web", ["npx", "tsc", "--noEmit"], """\
+lib/a.ts(3,1): error TS2322: Type 'string'.
+lib/a.ts(9,1): error TS2322: Type 'string'.
+""", ["lib/a.ts: error TS2322: Type 'string'.", "lib/a.ts: error TS2322: Type 'string'. (2)"], []),
+    ("apps/web", ["node", affected_tests.LINT_RATCHET, "a.ts"], """\
+a.ts: no-undef 5, the baseline allows 4
+  3:1 'x' is not defined
+""", ["a.ts: no-undef 5, the baseline allows 4"], []),
+    (".", ["python", "-m", "scripts.docs_site.check", "docs/a.html"], """\
+docs/a.html:12: error format.style: a style attribute. Fix: use a class.
+docs/a.html:14: warning content.band: long. Fix: split it.
+""", ["docs/a.html: error format.style: a style attribute. Fix: use a class."], []),
+])
+def test_failures_are_named_without_their_position(directory, command, output, failures, files) -> None:
+    failed = judge(directory, command, 1, output.splitlines(keepends=True))
+
+    assert failed is not None
+    assert (failed.failures, failed.files, failed.complete) == (failures, files, True)
+
+
+def test_a_command_that_stopped_early_is_not_complete() -> None:
+    interrupted = judge(".", PYTEST, 2, ["ERROR tests/a/test_a.py\n", "Interrupted: 1 error during collection\n"])
+    unnamed = judge("apps/web", ["npx", "tsc"], 1, ["Segmentation fault\n"])
+    # One file cannot be loaded, and pytest-xdist therefore ran none of the others.
+    mismatch = judge(".", PYTEST, 1, [
+        "ERROR tests/a/test_a.py - ImportError while importing test module\n",
+        "ERROR gw1 - Different tests were collected between gw0 and gw1. The difference...\n"])
+
+    assert interrupted is not None and not interrupted.complete
+    assert unnamed is not None and not unnamed.complete and unnamed.failures == []
+    assert mismatch is not None and not mismatch.complete
+
+
+def test_type_errors_are_a_finished_run_although_tsc_exits_2() -> None:
+    failed = judge("apps/web", ["npx", "tsc", "--noEmit"], 2, ["lib/a.ts(3,1): error TS2322: Type 'string'.\n"])
+
+    assert failed is not None and failed.complete
+
+
+def test_a_run_without_tests_passes_only_when_markers_left_them_out() -> None:
+    assert judge(".", PYTEST, 5, ["no tests ran in 0.33s\n"]) is not None
+    assert judge(".", PYTEST, 5, ["1 deselected in 0.01s\n"]) is None
+    assert judge(".", [*PYTEST, affected_tests.WITHOUT_SLOW], 5, ["no tests ran in 0.33s\n"]) is None
+    assert judge("apps/web", ["node", "--test", "a"], 0, ["ℹ tests 0\n"]) is not None
+    assert judge("apps/web", ["node", "--test", "a"], 0, ["ℹ tests 2\n"]) is None
+
+
+def test_the_report_lists_what_failed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(affected_tests, "ROOT", tmp_path)
+    monkeypatch.setattr(affected_tests, "is_linked_worktree", lambda root: True)
+    monkeypatch.setattr(affected_tests, "repository_files", lambda root: files)
+    files = _repository(tmp_path)
+
+    def stream(command, directory):
+        if "pytest" not in command:
+            return 0, []
+        return 1, ["FAILED tests/unit/runtime/test_planner.py::test_x - assert 0\n"]
+
+    monkeypatch.setattr(affected_tests, "_stream", stream)
+    target = tmp_path / "report.json"
+
+    assert affected_tests.main(["openprogram/runtime/planner.py", "apps/cli/a.ts", "--run", "--report", str(target)]) == 1
+
+    report = json.loads(target.read_text())
+    assert report["uncovered"] == ["apps/cli/a.ts"] and report["unavailable"] is None
+    (failed,) = report["failed"]
+    assert failed["files"] == ["tests/unit/runtime/test_planner.py"] and failed["complete"]

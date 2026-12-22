@@ -31,8 +31,12 @@
 多个会话同时在主检出的 `dev` 分支上工作，共用一个 index。
 
 - 提交只带自己的路径：`git commit -- <paths>`，提交前看 `git diff --cached`，不要用裸 `git commit` 或 `git add -A`。
+- 代码改动进入 `dev` 前先通过 gate：`.venv/bin/python -m scripts.testing.gate -- <paths>` 在单独的工作树里测试 HEAD 加上这些路径，通过后再提交；之后又改了这些文件就要重跑。只改 `docs/`、`drafts/`、`plans/`、`website/` 的提交不需要。一次至少约 1.5 分钟，整台机器同时只运行一个，所以零碎提交先收在 worktree 的分支上，一次合入。
+- `pre-commit` 发现没有通过记录时只报告，并打印要运行的命令，提交照常通过；改成拒绝由用户决定（`git config openprogram-gate.refuse true`），会话不要自己改这个设置。确实来不及测试时用 `OPENPROGRAM_SKIP_GATE='<原因>' git commit …`，原因会记下来。没有记录的提交会在合并后和部署时列出。
+- gate 不覆盖 `apps/desktop`、`apps/cli`、`apps/mobile`，这些改动自己运行对应的检查；分别通过的两个改动合在一起仍可能失败。设计见 `docs/reference/design/testing/test-system.html`。
 - 移动、重命名、拆分文件这类结构改动在自己的 worktree 里做完，测试通过后一次合入 `dev`；不要在共享 index 里长期留着暂存的重命名或半成品。
-- worktree 里的提交和合入不经过 hook。合入 `dev` 前在 worktree 里运行 `python -m scripts.docs_site.check --base dev`，或 `python -m scripts.testing.affected_tests --base dev --run`（没有未提交改动时不带 `--base` 也会按分支对比 `dev`）。
+- worktree 里的提交不经过 hook。worktree 干净后用 `.venv/bin/python -m scripts.testing.gate --merge <branch>` 合入 `dev`：它构建合并提交、运行受影响测试（包含文档检查），通过后把 `dev` 快进过去；不要直接 `git merge`。中途想先看结果，在 worktree 里运行 `python -m scripts.testing.affected_tests --base dev --run`（没有未提交改动时不带 `--base` 也会按分支对比 `dev`）。
+- `~/.cache/openprogram-gate/` 下的 worktree 是 gate 自己用的，不要在里面工作，也不要删除。
 - worktree 的分支合入后就删掉 worktree（`git worktree remove`）；被放弃的也一样，分支可以留着。
 
 ## 分支与 GitHub 发布

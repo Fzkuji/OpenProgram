@@ -46,7 +46,7 @@ def _server(command: str, *, enabled: bool = True) -> dict:
         ),
     ],
 )
-def test_two_process_mcp_routes_do_not_enforce_revision_conflicts(
+def test_two_process_mcp_routes_reject_the_stale_revision(
     tmp_path: Path, operation: str, initial: dict
 ) -> None:
     home = tmp_path / "home"
@@ -134,7 +134,8 @@ if response.status_code not in (200, 201):
                 except subprocess.TimeoutExpired:
                     pass
 
-    assert codes == [0, 0]
+    # One request is saved; the other read the same revision and answers 409.
+    assert codes == [0, 3]
     stored = json.loads(config_path.read_text(encoding="utf-8"))["servers"]
     if operation == "add":
         assert set(stored) in ({"first"}, {"second"})
@@ -145,10 +146,11 @@ if response.status_code not in (200, 201):
         assert len({"first", "second"} & stored.keys()) == 1
 
 
-def test_mcp_revision_does_not_reject_external_exact_byte_edit(
+def test_mcp_revision_rejects_external_exact_byte_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from openprogram.extensions.mcp import config
+    from openprogram.state.files.private import PrivateAtomicWriteError
 
     root = tmp_path / "state"
     root.mkdir(mode=0o700)
@@ -157,7 +159,14 @@ def test_mcp_revision_does_not_reject_external_exact_byte_edit(
     path.chmod(0o600)
     monkeypatch.setattr(config._paths, "get_state_dir", lambda: root)
     configs, revision = config.load_configs_with_revision(include_disabled=True)
-    path.write_bytes(path.read_bytes() + b"\n")
+    edited = path.read_bytes() + b"\n"
+    path.write_bytes(edited)
 
-    config.save_configs_revision(configs, expected_revision=revision)
+    with pytest.raises(PrivateAtomicWriteError) as conflict:
+        config.save_configs_revision(configs, expected_revision=revision)
+    assert conflict.value.code == "conflict" and conflict.value.committed is False
+    assert path.read_bytes() == edited
+
+    _, current = config.load_configs_with_revision(include_disabled=True)
+    config.save_configs_revision(configs, expected_revision=current)
     assert json.loads(path.read_text())["servers"]["one"]["command"] == ["one"]

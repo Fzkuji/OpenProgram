@@ -95,7 +95,7 @@ class World:
         return active
 
     def lose_owner(self, active):
-        self.service.recover_owner_loss(active.execution_id, only_if_abandoned=True)
+        self.service.recover_owner_loss(active.execution_id, only_if_abandoned=True, continuable=True)
         paused = self.store.get_execution(active.execution_id)
         assert paused.status is ExecutionStatus.PAUSED
         return paused

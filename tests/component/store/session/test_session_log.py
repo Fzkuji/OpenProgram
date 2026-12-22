@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.state.store.session.files import session_log
+from openprogram.state.store.session.files import session_log, session_state_file
 from openprogram.state.store.session.files.session_log import (
     SessionLog,
     decode_line,
@@ -89,14 +89,14 @@ def test_a_line_cut_short_is_not_a_record_and_the_next_writer_removes_it(tmp_pat
     assert [r["data"]["payload"]["id"] for r in read_log_file(log.main_path)] == ["a", "b"]
 
 
-def test_reading_stops_at_a_damaged_line(tmp_path: Path):
+def test_reading_passes_over_a_damaged_line(tmp_path: Path):
     log = SessionLog(tmp_path / "s")
     log.write_history(0, "user", "a", _node("a", 0))
     with open(log.main_path, "ab") as handle:
         handle.write(b"garbage\n")
     log.write_history(1, "user", "b", _node("b", 1))
 
-    assert [r["data"]["payload"]["id"] for r in read_log_file(log.main_path)] == ["a"]
+    assert [r["data"]["payload"]["id"] for r in read_log_file(log.main_path)] == ["a", "b"]
 
 
 def test_a_process_without_the_worker_lock_writes_its_own_file(tmp_path: Path):
@@ -553,3 +553,75 @@ def test_fields_written_while_another_thread_reads_them_are_not_hidden(tmp_path,
     assert overtaken
     assert log.read_meta() == {"head_id": "second"}
     assert SessionLog(log.path).read_meta() == {"head_id": "second"}
+
+
+def _damage_line(path: Path, containing: bytes) -> None:
+    """Change one byte of the first line holding ``containing``."""
+    lines = path.read_bytes().splitlines(keepends=True)
+    at = next(i for i, line in enumerate(lines) if containing in line)
+    lines[at] = lines[at].replace(b'"output"', b'"outpuT"', 1)
+    path.write_bytes(b"".join(lines))
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_one_damaged_line_loses_only_itself(tmp_path: Path, monkeypatch, checkpoint):
+    from openprogram.state.store import SessionStore
+
+    if checkpoint:
+        monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 1)
+        monkeypatch.setattr(session_log, "META_CHECKPOINT_MIN_BYTES", 1)
+    root = tmp_path / "sessions"
+    store = SessionStore(root_path=root)
+    store.create_session("s", "main", title="t")
+    before = None
+    for i in range(6):
+        store.append_message("s", {"id": f"m{i}", "role": "user" if i % 2 == 0 else "assistant",
+                                   "content": f"text {i}", "predecessor": before})
+        before = f"m{i}"
+    directory = store._session_dir("s")
+    main = next(p for p in (directory / "main.jsonl", *directory.glob("agents/*.jsonl")) if p.exists())
+    _damage_line(main, b'"id":"m2"')
+
+    # Each new store is a restart; the last one reads what the earlier wrote.
+    for written in ("late0", "late1", None):
+        store = SessionStore(root_path=root)
+        kept = [m["id"] for m in store.get_messages("s")]
+        assert kept[:5] == ["m0", "m1", "m3", "m4", "m5"]
+        branch = store.get_branch("s")
+        assert [m["id"] for m in branch] == kept
+        assert [m["id"] for m in branch if m.get("unreadable_before")] == ["m3"]
+        if written:
+            store.append_after_head("s", {"id": written, "role": "user", "content": written})
+            store.state_file("s", "todo.json").write_text(written)
+    assert kept[5:] == ["late0", "late1"]
+    session_state_file.forget_directory(directory)
+    assert store.state_file("s", "todo.json").read_text() == "late1"
+
+
+def test_a_checkpoint_that_ended_at_a_damaged_line_is_not_used(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 1)
+    log = SessionLog(tmp_path / "s")
+    log.write_history(0, "user", "a", _node("a", 0))
+    log.list_history()
+    log.write_history(1, "user", "b", _node("b", 1))
+    stored = log.path / "checkpoint" / "fold.json"
+    content = json.loads(stored.read_text())
+    for entry in content["positions"].values():
+        # As a fold that stopped at the damaged line wrote it: at the file's end.
+        body = log.main_path if log.main_path.exists() else next(log.agent_directory.glob("*.jsonl"))
+        entry[0], entry[2] = body.stat().st_size, True
+        entry[3] = session_log._tail_of(body, entry[0])
+    stored.write_text(json.dumps(content))
+    assert [n["id"] for n in SessionLog(log.path).list_history()] == ["a", "b"]
+
+
+def test_a_conversation_whose_head_line_is_damaged_still_opens(tmp_path: Path):
+    from openprogram.state.store import SessionStore
+
+    store = SessionStore(root_path=tmp_path / "sessions")
+    store.create_session("s", "main")
+    store.append_message("s", {"id": "u", "role": "user", "content": "hi"})
+    store.append_message("s", {"id": "a", "role": "assistant", "content": "yes", "predecessor": "u"})
+    directory = store._session_dir("s")
+    _damage_line(next(p for p in (directory / "main.jsonl", *directory.glob("agents/*.jsonl")) if p.exists()), b'"id":"a"')
+    assert [m["id"] for m in SessionStore(root_path=tmp_path / "sessions").get_branch("s")] == ["u"]

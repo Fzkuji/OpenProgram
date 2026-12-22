@@ -9,6 +9,7 @@ import { applicationRequest } from "@/lib/net/applications";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FolderOpenIcon } from "@/components/animated-icons";
 import { ApplicationIcon } from "./application-icon";
@@ -132,24 +133,25 @@ export function ExportDialog({ row, onClose, pickFolder }: {
                 <FolderOpenIcon size={16} aria-hidden />{text("Browse", "浏览")}
               </Button>
             </div>
-            <div className="flex flex-wrap items-center gap-[6px]">
-              {presets.map(preset => {
-                const active = folder.trim() === preset.path;
-                return (
-                  <Button
-                    key={preset.path}
-                    type="button"
-                    variant="elevated"
-                    size="xs"
-                    aria-pressed={active}
-                    disabled={busy}
-                    onClick={() => setFolder(preset.path)}
-                  >
-                    {preset.label} ({preset.path})
-                  </Button>
-                );
-              })}
-            </div>
+            <ToggleGroup
+              type="single"
+              variant="segmented"
+              size="sm"
+              className="max-w-full flex-wrap"
+              value={presets.some(preset => preset.path === folder.trim()) ? folder.trim() : ""}
+              onValueChange={value => { if (value) setFolder(value); }}
+              aria-label={text("Destination folder presets", "目标文件夹预设")}
+            >
+              {presets.map(preset => (
+                <ToggleGroupItem
+                  key={preset.path}
+                  value={preset.path}
+                  disabled={busy}
+                >
+                  {preset.label} ({preset.path})
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
             <p className={styles.exportNote}>{busy
               ? text("Packaging the Application SDK runtime; this takes about half a minute", "正在打包 Application SDK 运行时，大约半分钟")
               : file}</p>

@@ -24,7 +24,7 @@
 
 <ol>
 <li>Refuse uncommitted or untracked files. One deploy runs at a time; a second waits.</li>
-<li>Sync the Git hooks and report docs findings since the last deploy, without stopping. Build the Web assets and the OpenProgram wheel; a page that breaks the format becomes a visible error page.</li>
+<li>Sync the Git hooks and report docs findings and commits without a recorded test run since the last deploy, without stopping. Build the Web assets and the OpenProgram wheel; a page that breaks the format becomes a visible error page.</li>
 <li>The Web export is built only when a tracked file other than Python, the documentation and the tests changed since the last deploy; otherwise the last export is staged again.</li>
 <li>Run the <a href="../ui/performance-architecture.html#scenarios">interaction scenarios and the bundle budget</a> against that build, about three minutes; a failure stops the deploy here, before anything is switched. A reused export whose scenarios and budgets already passed is not run again.</li>
 <li>Install a full CPython 3.12 into the runtime once (<code translate="no">uv python install --install-dir</code>), sync the locked dependency set a release installs, reinstall the wheel.</li>
@@ -40,6 +40,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">performance</code></th><td>The scenarios and the bundle budget</td></tr>
 <tr><th scope="row"><code translate="no">docs</code></th><td>The docs findings; they never stop a deploy</td></tr>
+<tr><th scope="row"><code translate="no">gate</code></th><td>The commits without a <a href="../testing/test-system.html#gate">recorded test run</a>; they never stop a deploy</td></tr>
 <tr><th scope="row"><code translate="no">uncommitted</code></th><td>The refusal in step 1; matters only when the script is run in a checkout</td></tr>
 </tbody>
 </table>

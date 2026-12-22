@@ -24,8 +24,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">样式</th></tr></thead>
 <tbody>
-<tr><th scope="row">悬停、键盘焦点</th><td><code translate="no">--bg-hover</code></td></tr>
-<tr><th scope="row">选中</th><td><code translate="no">--bg-hover</code> 加 <code translate="no">--text-bright</code>；所有侧栏同一种选中色</td></tr>
+<tr><th scope="row">悬停、键盘焦点</th><td>文字提亮为 <code translate="no">--text-bright</code>、保持透明底（不绘制第二个灰框与选中项竞争）</td></tr>
+<tr><th scope="row">选中</th><td>共享滑动 <code translate="no">&lt;ActivePill&gt;</code>（<code translate="no">--bg-hover</code> 位于 <code translate="no">z-index: 1</code>、行内容位于 <code translate="no">z-index: 2</code>，容器设 <code translate="no">isolation: isolate</code>）加 <code translate="no">--text-bright</code></td></tr>
 <tr><th scope="row">“添加……”行</th><td><code translate="no">quiet</code>：弱化文字</td></tr>
 </tbody>
 </table>
@@ -83,4 +83,4 @@
 <p class="note">只用 Nova 的 <code translate="no">ui/button</code> 变体，不做页面级覆盖。纯图标按钮用 <code translate="no">aria-label</code> 命名并显示 <code translate="no">HoverTip</code>，不用原生 <code translate="no">title</code>。页面菜单是用 <code translate="no">menu-styles.ts</code> 样式的 <code translate="no">ui/dropdown-menu</code>。</p>
 
 <h2 id="guard">守卫</h2>
-<p><code translate="no">apps/web/scripts/ui/check-secondary-rail.mjs</code> 由 <code translate="no">npm run check</code> 运行。侧栏页面不再用 <code translate="no">SecondaryRail</code>、样式表重新定义侧栏行、或可折叠侧栏与顶栏开关的 key 不一致时失败。</p>
+<p><code translate="no">apps/web/scripts/ui/check-secondary-rail.mjs</code> 由 <code translate="no">npm run check</code> 运行。侧栏页面不再用 <code translate="no">SecondaryRail</code>、样式表重新定义侧栏行、可折叠侧栏与顶栏开关的 key 不一致，或 <code translate="no">SecondaryRail</code> 破坏单一 <code translate="no">ActivePill</code> 高亮与行尾防裁切契约时失败。</p>

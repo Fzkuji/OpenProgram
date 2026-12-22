@@ -10,9 +10,9 @@
  * Bot shape and colour.
  */
 
-import { useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 
-import { RefreshCw } from "lucide-react";
+import { ImagePlus, RefreshCw } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,105 @@ export type AvatarSource = AvatarKind;
 
 /** What the profile picker offers. Agents pass their own list. */
 const DEFAULT_SOURCES: readonly AvatarSource[] = ["dicebear", "letter", "upload"];
+
+const BOT_COLOR_LABELS: Record<BotColor, readonly [string, string]> = {
+  blue: ["Blue", "蓝色"],
+  orange: ["Orange", "橙色"],
+  green: ["Green", "绿色"],
+  violet: ["Violet", "紫罗兰色"],
+  pink: ["Pink", "粉色"],
+  teal: ["Teal", "青色"],
+  yellow: ["Yellow", "黄色"],
+  red: ["Red", "红色"],
+};
+
+const BOT_SHAPE_LABELS: Record<BotShape, readonly [string, string]> = {
+  chat: ["Chat", "对话"],
+  controller: ["Controller", "手柄"],
+  mug: ["Mug", "马克杯"],
+  lightbulb: ["Lightbulb", "灯泡"],
+  sprout: ["Sprout", "嫩芽"],
+  "watering-can": ["Watering can", "洒水壶"],
+  barbell: ["Barbell", "杠铃"],
+  book: ["Book", "书本"],
+  brain: ["Brain", "大脑"],
+  bull: ["Bull", "公牛"],
+  bunny: ["Bunny", "兔子"],
+  camera: ["Camera", "相机"],
+  cat: ["Cat", "猫咪"],
+  cloud: ["Cloud", "云朵"],
+  ghost: ["Ghost", "幽灵"],
+  magnifier: ["Magnifier", "放大镜"],
+  "paint-brush": ["Paint brush", "画笔"],
+  palette: ["Palette", "调色板"],
+  rocket: ["Rocket", "火箭"],
+  shield: ["Shield", "盾牌"],
+  star: ["Star", "星星"],
+  "witch-hat": ["Witch hat", "巫师帽"],
+};
+
+/** Concentric 1.5px active-accent ring on shape/variant tiles. Uses box-shadow
+ *  (not --tw-ring-shadow) so focus.css never clears selection on click/focus. */
+const TILE_ACTIVE_RING = "data-[state=on]:shadow-[0_0_0_1.5px_var(--primary)]";
+
+/** Concentric 2px surface gap + 1.5px active-accent ring on colour swatches so
+ *  the accent ring never collides with a swatch's fill or border. */
+const SWATCH_ACTIVE_RING =
+  "border border-border p-0 data-[state=on]:border-transparent data-[state=on]:shadow-[0_0_0_2px_var(--bg-primary),0_0_0_3.5px_var(--primary)]";
+
+/** Convert a 6-digit hex palette value into a localized human-readable colour
+ *  name so screen readers never announce raw hex codes. */
+export function describeSwatchColor(
+  raw: string,
+  text: (en: string, zh: string) => string,
+  fallbackIndex?: number,
+): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("#") && trimmed.length === 7) {
+    const parsed = Number.parseInt(trimmed.slice(1), 16);
+    if (Number.isFinite(parsed)) {
+      const r = ((parsed >> 16) & 255) / 255;
+      const g = ((parsed >> 8) & 255) / 255;
+      const b = (parsed & 255) / 255;
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const delta = max - min;
+      const lightness = (max + min) / 2;
+      const saturation = delta ? delta / (1 - Math.abs(2 * lightness - 1)) : 0;
+      if (saturation < 0.12) {
+        if (lightness > 0.85) return text("Light gray", "浅灰色");
+        if (lightness < 0.25) return text("Charcoal", "深灰色");
+        return text("Gray", "灰色");
+      }
+      let hue = 0;
+      if (delta) {
+        if (max === r) hue = ((g - b) / delta + (g < b ? 6 : 0)) * 60;
+        else if (max === g) hue = ((b - r) / delta + 2) * 60;
+        else hue = ((r - g) / delta + 4) * 60;
+      }
+      if (hue < 8 || hue >= 340) return text("Rose", "玫瑰红");
+      if (hue < 22) return text("Coral", "珊瑚红");
+      if (hue < 34) return saturation >= 0.68 ? text("Orange", "橙色") : text("Terracotta", "陶土橙");
+      if (hue < 42) return text("Ochre", "琥珀金");
+      if (hue < 65) return text("Gold", "金黄色");
+      if (hue < 98) return text("Lime", "青柠绿");
+      if (hue < 145) return saturation >= 0.33 ? text("Green", "绿色") : text("Sage", "鼠尾草绿");
+      if (hue < 174) return text("Emerald", "翠绿色");
+      if (hue < 186) return text("Teal", "青色");
+      if (hue < 205) return text("Cyan", "天青色");
+      if (hue < 245) return saturation >= 0.7 ? text("Blue", "蓝色") : text("Periwinkle", "灰蓝色");
+      if (hue < 290) return lightness >= 0.69 ? text("Lavender", "薰衣草紫") : text("Violet", "紫罗兰色");
+      return lightness >= 0.62 ? text("Pink", "粉色") : text("Berry", "莓果粉");
+    }
+  }
+  return fallbackIndex != null
+    ? text(`Color ${fallbackIndex + 1}`, `颜色 ${fallbackIndex + 1}`)
+    : text("Custom color", "自定义颜色");
+}
+
+function avatarConfigKey(cfg: AvatarConfig | undefined, seedKey: string): string {
+  return `${seedKey}|${cfg?.kind ?? ""}|${cfg?.style ?? ""}|${cfg?.seed ?? ""}|${cfg?.shape ?? ""}|${cfg?.color ?? ""}|${cfg?.file ? "1" : "0"}`;
+}
 
 /** Inspect a config to figure out which type to highlight.
  *  ``undefined`` → Generated (the default DiceBear style). */
@@ -132,8 +231,21 @@ export function AvatarPicker({
   const [lastStyle, setLastStyle] = useState<AvatarStyle>(
     value?.style ?? "shapes",
   );
+  const [draftTab, setDraftTab] = useState<{ source: AvatarSource; key: string } | null>(null);
+  const lastNonUploadRef = useRef<AvatarConfig | null>(
+    value && value.kind !== "upload" ? value : null,
+  );
+  useEffect(() => {
+    if (value && value.kind !== "upload") {
+      lastNonUploadRef.current = value;
+    }
+  }, [value]);
 
-  const source = value ? sourceOf(value) : sources[0];
+  const seedKey = seed ?? "";
+  const currentKey = avatarConfigKey(value, seedKey);
+  const committedSource = value ? sourceOf(value) : sources[0];
+  const source: AvatarSource =
+    draftTab && draftTab.key === currentKey ? draftTab.source : committedSource;
   const style: AvatarStyle = value?.style ?? lastStyle;
   const derivedLook = botLookFor(seed ?? name);
   const botShape: BotShape = isBotShape(value?.shape) ? value.shape : derivedLook.shape;
@@ -142,6 +254,19 @@ export function AvatarPicker({
     seed: variant.seed,
     style,
   }));
+  const hasUploadedImage = value?.kind === "upload" && Boolean(value.file);
+
+  function fallbackNonUploadConfig(): AvatarConfig {
+    if (lastNonUploadRef.current) return lastNonUploadRef.current;
+    const fallbackSource = sources.find((entry) => entry !== "upload") ?? "dicebear";
+    if (fallbackSource === "bot") {
+      return { kind: "bot", shape: botShape, color: botColor };
+    }
+    if (fallbackSource === "letter") {
+      return { kind: "letter" };
+    }
+    return { kind: "dicebear", style, seed: value?.seed ?? name };
+  }
 
   function regenerate() {
     setVariants(randomAvatarVariants(style, 16));
@@ -154,12 +279,20 @@ export function AvatarPicker({
 
   function pickType(src: AvatarSource) {
     setUploadError(null);
-    if (src === "letter") {
-      onChange({ kind: "letter" });
+    if (src === "upload") {
+      // Never emit `{ kind: "upload", file: undefined }` — keep the existing
+      // valid avatar active until an image file is actually chosen.
+      if (value?.file) {
+        setDraftTab(null);
+        onChange({ kind: "upload", file: value.file });
+      } else {
+        setDraftTab({ source: "upload", key: currentKey });
+      }
       return;
     }
-    if (src === "upload") {
-      onChange({ kind: "upload", file: value?.file });
+    setDraftTab(null);
+    if (src === "letter") {
+      onChange({ kind: "letter" });
       return;
     }
     if (src === "bot") {
@@ -174,6 +307,7 @@ export function AvatarPicker({
   }
 
   function pickStyle(next: AvatarStyle) {
+    setDraftTab(null);
     setLastStyle(next);
     onChange({
       kind: "dicebear",
@@ -183,6 +317,7 @@ export function AvatarPicker({
   }
 
   function pickVariant(variant: AvatarVariant) {
+    setDraftTab(null);
     onChange({
       kind: "dicebear",
       style,
@@ -190,13 +325,28 @@ export function AvatarPicker({
     });
   }
 
+  function clearUpload() {
+    setUploadError(null);
+    const fallback = fallbackNonUploadConfig();
+    setDraftTab({ source: "upload", key: avatarConfigKey(fallback, seedKey) });
+    onChange(fallback);
+  }
+
   async function onFilePicked(file: File) {
     setUploadError(null);
     const r = await fileToDataUrl(file, uploadMaxBytes);
     if (r.ok) {
+      setDraftTab(null);
       onChange({ kind: "upload", file: r.dataUrl });
+    } else if (r.code === "too_large" && r.fileSize != null && r.maxBytes != null) {
+      setUploadError(
+        text(
+          `File is ${formatBytes(r.fileSize)}, max ${formatBytes(r.maxBytes)}.`,
+          `文件大小为 ${formatBytes(r.fileSize)}，上限为 ${formatBytes(r.maxBytes)}。`,
+        ),
+      );
     } else {
-      setUploadError(r.error);
+      setUploadError(text("Failed to read file.", "读取文件失败。"));
     }
   }
 
@@ -226,18 +376,24 @@ export function AvatarPicker({
           <div className="flex w-full flex-col items-start gap-2">
             <FieldDescription>{text("Shape", "形状")}</FieldDescription>
             <div style={VARIANT_GRID}>
-              {BOT_SHAPES.map((shape) => (
-                <Toggle
-                  key={shape}
-                  variant="elevated"
-                  pressed={shape === botShape}
-                  onPressedChange={() => onChange({ kind: "bot", shape, color: botColor })}
-                  aria-label={text(`Use the ${shape} character`, `使用 ${shape} 角色`)}
-                  className="size-12 p-0 data-[state=on]:border-ring data-[state=on]:ring-[3px] data-[state=on]:ring-ring/50"
-                >
-                  <Avatar size={34} name={shape} decorative config={{ kind: "bot", shape, color: botColor }} />
-                </Toggle>
-              ))}
+              {BOT_SHAPES.map((shape) => {
+                const [shapeEn, shapeZh] = BOT_SHAPE_LABELS[shape];
+                return (
+                  <Toggle
+                    key={shape}
+                    variant="elevated"
+                    pressed={shape === botShape}
+                    onPressedChange={() => {
+                      setDraftTab(null);
+                      onChange({ kind: "bot", shape, color: botColor });
+                    }}
+                    aria-label={text(`Use the ${shapeEn} character`, `使用${shapeZh}角色`)}
+                    className={`size-12 p-0 ${TILE_ACTIVE_RING}`}
+                  >
+                    <Avatar size={34} name={shape} decorative config={{ kind: "bot", shape, color: botColor }} />
+                  </Toggle>
+                );
+              })}
             </div>
           </div>
           <div className="flex w-full flex-col items-start gap-2">
@@ -247,19 +403,25 @@ export function AvatarPicker({
               className="flex-wrap"
               value={botColor}
               onValueChange={(next) => {
-                if (isBotColor(next)) onChange({ kind: "bot", shape: botShape, color: next });
+                if (isBotColor(next)) {
+                  setDraftTab(null);
+                  onChange({ kind: "bot", shape: botShape, color: next });
+                }
               }}
               aria-label={text("Character colour", "角色颜色")}
             >
-              {BOT_COLOR_IDS.map((id) => (
-                <ToggleGroupItem
-                  key={id}
-                  value={id}
-                  aria-label={id}
-                  className="size-(--ui-button-h-xs) min-w-0 border border-input p-0 data-[state=on]:ring-[3px] data-[state=on]:ring-ring/50"
-                  style={{ background: BOT_COLORS[id] }}
-                />
-              ))}
+              {BOT_COLOR_IDS.map((id) => {
+                const [colorEn, colorZh] = BOT_COLOR_LABELS[id];
+                return (
+                  <ToggleGroupItem
+                    key={id}
+                    value={id}
+                    aria-label={text(colorEn, colorZh)}
+                    className={`size-(--ui-button-h-xs) min-w-0 ${SWATCH_ACTIVE_RING}`}
+                    style={{ background: BOT_COLORS[id] }}
+                  />
+                );
+              })}
             </ToggleGroup>
           </div>
         </div>
@@ -281,7 +443,7 @@ export function AvatarPicker({
             >
               {AVATAR_STYLES.map((s) => (
                 <ToggleGroupItem key={s.id} value={s.id}>
-                  {s.label}
+                  {text(s.label, s.labelZh)}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
@@ -304,17 +466,20 @@ export function AvatarPicker({
               const selected =
                 (value?.style ?? "shapes") === variant.style &&
                 (value?.seed ?? name) === variant.seed;
-              const styleLabel =
-                AVATAR_STYLES.find((entry) => entry.id === variant.style)
-                  ?.label ?? variant.style;
+              const styleEntry = AVATAR_STYLES.find((entry) => entry.id === variant.style);
+              const styleLabelEn = styleEntry?.label ?? variant.style;
+              const styleLabelZh = styleEntry?.labelZh ?? styleLabelEn;
               return (
                 <Toggle
                   key={`${style}:${variant.seed}`}
                   variant="elevated"
                   pressed={selected}
                   onPressedChange={() => pickVariant(variant)}
-                  aria-label={`Use ${styleLabel} avatar variant`}
-                  className="size-12 rounded-full p-0 data-[state=on]:border-ring data-[state=on]:ring-[3px] data-[state=on]:ring-ring/50"
+                  aria-label={text(
+                    `Use ${styleLabelEn} avatar variant (${variant.seed})`,
+                    `使用${styleLabelZh}风格头像变体（${variant.seed}）`,
+                  )}
+                  className={`size-12 rounded-full p-0 ${TILE_ACTIVE_RING}`}
                 >
                   <Avatar
                     size={40}
@@ -338,14 +503,16 @@ export function AvatarPicker({
             <FieldLabel htmlFor="avatar-letter-initial">
               {t("general.avatar.initial")}
             </FieldLabel>
-            <Input
-              id="avatar-letter-initial"
-              type="text"
-              value={letterText ?? ""}
-              maxLength={2}
-              onChange={(e) => onLetterTextChange?.(e.target.value)}
-              className="w-16 text-center"
-            />
+            <div className="flex items-center">
+              <Input
+                id="avatar-letter-initial"
+                type="text"
+                value={letterText ?? ""}
+                maxLength={2}
+                onChange={(e) => onLetterTextChange?.(e.target.value)}
+                className="w-16 max-w-16 shrink-0 text-center"
+              />
+            </div>
             <FieldDescription>{t("general.avatar.initial.hint")}</FieldDescription>
           </Field>
           <Field>
@@ -359,12 +526,12 @@ export function AvatarPicker({
               }}
               aria-label={t("general.avatar.color")}
             >
-              {colors.map((c) => (
+              {colors.map((c, index) => (
                 <ToggleGroupItem
                   key={c}
                   value={c}
-                  aria-label={c}
-                  className="size-(--ui-button-h-xs) min-w-0 border border-input p-0 data-[state=on]:ring-[3px] data-[state=on]:ring-ring/50"
+                  aria-label={describeSwatchColor(c, text, index)}
+                  className={`size-(--ui-button-h-xs) min-w-0 ${SWATCH_ACTIVE_RING}`}
                   style={{ background: c }}
                 />
               ))}
@@ -374,24 +541,39 @@ export function AvatarPicker({
       )}
 
       {source === "upload" && (
-        <div className="flex w-full flex-col items-start gap-2">
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="elevated"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {text("Choose file…", "选择文件…")}
-            </Button>
-            {value?.kind === "upload" && value.file && (
+        <div className="flex w-full flex-col items-start gap-3">
+          <div className="flex items-center gap-3">
+            {hasUploadedImage ? (
+              <Avatar size={48} name={name} config={value} />
+            ) : (
+              <span
+                data-upload-placeholder=""
+                aria-hidden="true"
+                className="inline-flex size-12 shrink-0 items-center justify-center rounded-full border border-dashed border-border-light bg-bg-secondary text-text-muted"
+              >
+                <ImagePlus size={20} />
+              </span>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="elevated"
-                onClick={() => onChange({ kind: "upload", file: undefined })}
+                onClick={() => fileInputRef.current?.click()}
               >
-                {text("Clear", "清除")}
+                {hasUploadedImage
+                  ? text("Replace image…", "更换图片…")
+                  : text("Choose file…", "选择文件…")}
               </Button>
-            )}
+              {hasUploadedImage && (
+                <Button
+                  type="button"
+                  variant="elevated"
+                  onClick={clearUpload}
+                >
+                  {text("Clear", "清除")}
+                </Button>
+              )}
+            </div>
           </div>
           <input
             ref={fileInputRef}
@@ -404,10 +586,19 @@ export function AvatarPicker({
               e.target.value = "";
             }}
           />
+          {!hasUploadedImage && (
+            <FieldDescription>
+              {text(
+                "Your current avatar stays active until you choose an image.",
+                "在选定图片前，当前头像保持不变。",
+              )}
+            </FieldDescription>
+          )}
           <FieldDescription>
-            PNG · JPG · SVG · GIF · WebP · APNG · max{" "}
-            {formatBytes(uploadMaxBytes)}. Animated GIF / WebP play in
-            place.
+            {text(
+              `PNG · JPG · SVG · GIF · WebP · APNG · max ${formatBytes(uploadMaxBytes)}. Animated GIF / WebP play in place.`,
+              `支持 PNG · JPG · SVG · GIF · WebP · APNG，最大 ${formatBytes(uploadMaxBytes)}；GIF / WebP 动图可直接播放。`,
+            )}
           </FieldDescription>
           {uploadError && <FieldError>{uploadError}</FieldError>}
         </div>

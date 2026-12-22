@@ -17,7 +17,12 @@ const { createAppQueryClient, followQueryTopics, QUERY_TOPICS } = await import("
 const { dispatchChanged, dispatchReconnected } = await import("../../lib/net/ws/change-bus.ts");
 const { PENDING_QUERY_KEY } = await import("../../lib/agents/pending-inbox.ts");
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+// Until every read that was asked for has answered. A read still out when the
+// client is cleared schedules its 30-minute removal afterwards, and that timer
+// keeps the test process alive.
+async function settle(client) {
+  do await new Promise((resolve) => setTimeout(resolve, 5)); while (client.isFetching() > 0);
+}
 
 function watched(client, queryKey) {
   const counter = { reads: 0, aborted: 0 };
@@ -43,10 +48,10 @@ test("the socket coming back reads each query on screen once, with no read cance
   const inbox = watched(client, [...PENDING_QUERY_KEY]);
   const status = watched(client, ["models-enabled", "provider-status"]);
   const other = watched(client, ["runs"]);
-  await settle();
+  await settle(client);
   for (const counter of [inbox, status, other]) counter.reads = 0;
   dispatchReconnected();
-  await settle();
+  await settle(client);
   for (const counter of [inbox, status, other]) {
     assert.equal(counter.reads, 1);
     assert.equal(counter.aborted, 0);
@@ -61,16 +66,16 @@ test("topics told together read a query they share once; others are left alone",
   const stop = followQueryTopics(client);
   const status = watched(client, ["models-enabled", "provider-status"]);
   const inbox = watched(client, [...PENDING_QUERY_KEY]);
-  await settle();
+  await settle(client);
   status.reads = 0;
   inbox.reads = 0;
   dispatchChanged("settings", null);
   dispatchChanged("routing", null);
-  await settle();
+  await settle(client);
   assert.equal(status.reads, 1);
   assert.equal(inbox.reads, 0);
   dispatchChanged("inbox", null);
-  await settle();
+  await settle(client);
   assert.equal(inbox.reads, 1);
   status.stop();
   inbox.stop();

@@ -33,17 +33,25 @@ export function PluginTrustWarning({ name, currentLevel, onDone, onCancel }: Pro
     }
   };
 
+  const levelLabel = (lvl: string) => (
+    lvl === "verified"
+      ? text("verified", "已验证（verified）")
+      : lvl === "community"
+        ? text("community", "社区（community）")
+        : text("untrusted", "未信任（untrusted）")
+  );
+
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
       <DialogContent className={styles.dialog} aria-describedby={undefined}>
-        <DialogHeader><DialogTitle>{text(`Raise trust level for ${name}`, `提升 ${name} 的 trust 等级`)}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{text(`Raise trust level for ${name}`, `提升 ${name} 的信任等级`)}</DialogTitle></DialogHeader>
         <div className={styles.dialogBody}>
           <p>
-            {text("Current level: ", "当前等级 ")}
-            <strong>{currentLevel}</strong>
+            {text("Current level: ", "当前等级：")}
+            <strong>{levelLabel(currentLevel)}</strong>
             {text(
               ". You must upgrade to community or verified before first enabling it. Verified loads in-process; community will use a subprocess sandbox in the future (currently still in-process).",
-              "。首次启用前必须升级到 community 或 verified。verified 会以 in-process 方式加载，community 未来将走 subprocess 沙箱（当前仍 in-process）。",
+              "。首次启用前必须升级至“社区”或“已验证”。“已验证”会在主进程内加载；“社区”后续将运行在子进程沙箱中（当前仍在进程内加载）。",
             )}
           </p>
           <RadioGroup
@@ -53,11 +61,11 @@ export function PluginTrustWarning({ name, currentLevel, onDone, onCancel }: Pro
           >
             <label className="flex items-center gap-2">
               <RadioGroupItem value="community" />
-              community
+              {text("community", "社区（community）")}
             </label>
             <label className="flex items-center gap-2">
               <RadioGroupItem value="verified" />
-              verified
+              {text("verified", "已验证（verified）")}
             </label>
           </RadioGroup>
         </div>

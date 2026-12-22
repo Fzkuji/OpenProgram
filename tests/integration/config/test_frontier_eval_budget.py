@@ -20,10 +20,9 @@ from pathlib import Path
 job, record = Path(sys.argv[1]), Path(sys.argv[2])
 retry = sys.argv[3:] == ["retry"]
 ledger = job.parent / f"{job.name}.attempts.jsonl"
-def stop(signum, frame):
-    record.write_text(signal.Signals(signum).name)
-    sys.exit(130)
-signal.signal(signal.SIGINT, stop)
+stopped = []
+# Acted on between ticks, so no trial is left half written or half deleted.
+signal.signal(signal.SIGINT, lambda signum, frame: stopped.append(signum))
 for i in range(200):
     trial = job / f"t{i}"
     trial.mkdir(parents=True, exist_ok=True)
@@ -36,6 +35,9 @@ for i in range(200):
             handle.write(json.dumps({"trial": "t", "attempt": f"a{i}", "cost_usd": 0.4}) + "\n")
         shutil.rmtree(trial)
     time.sleep(0.05)
+    if stopped:
+        record.write_text(signal.Signals(stopped[0]).name)
+        sys.exit(130)
 record.write_text("finished")
 """
 

@@ -123,8 +123,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 14px;
-  border-radius: var(--radius-xl);
+  padding: 10px 12px;
+  /* Concentric with 10px vertical padding + 6px (--radius-sm) icon radius: 10 + 6 = 16px. */
+  border-radius: var(--radius-2xl);
   background: var(--bg-input);
   box-shadow: var(--composer-shadow-focus);
 }
@@ -138,7 +139,7 @@
 .decisionIcon {
   width: 28px;
   height: 28px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
   display: grid;
   place-items: center;

@@ -44,7 +44,7 @@ function conversations() {
 }
 
 const groupButton = (container, label) =>
-  [...container.querySelectorAll("button[aria-expanded]")].find((button) => button.textContent.startsWith(label));
+  [...container.querySelectorAll("h4 button[aria-expanded]")].find((button) => button.textContent.startsWith(label));
 
 test("today's group starts open, an older group starts closed, and toggling it reveals a preview then all rows", async () => {
   globalThis.chatsStore = { conversations: conversations() };
@@ -60,7 +60,7 @@ test("today's group starts open, an older group starts closed, and toggling it r
   assert.ok(todayPanel, "aria-controls points at the open group's panel");
   assert.match(todayPanel.textContent, /Revived chat/, "a chat active today buckets by activity, not creation");
 
-  const older = [...container.querySelectorAll("button[aria-expanded]")].find((button) => button !== today);
+  const older = [...container.querySelectorAll("h4 button[aria-expanded]")].find((button) => button !== today);
   assert.equal(older.getAttribute("aria-expanded"), "false");
   assert.equal(container.querySelector(`#${older.getAttribute("aria-controls")}`), null, "a closed group renders no panel");
 

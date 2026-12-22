@@ -66,7 +66,7 @@ def orphan(store, *, session="recovery", name=None, parent=None, kind="tool.befo
         metadata={"kind": kind, "payload": {"tool_name": name, "tool_call_id": "old-call"}},
     )
     effects.mark_dispatched(effect.effect_id, expected_status=EffectStatus.PLANNED)
-    RuntimeControlService(store, attempts, DriverRegistry()).recover_owner_loss(execution.execution_id)
+    RuntimeControlService(store, attempts, DriverRegistry()).recover_owner_loss(execution.execution_id, continuable=True)
     return execution, effect
 
 

@@ -218,44 +218,6 @@
   font: inherit;
   user-select: text;
 }
-.inputPanel {
-  position: absolute;
-  left: calc(100% + 12px);
-  top: 0;
-  width: 360px;
-  padding: 6px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-popover);
-  border: 1px solid var(--border-popover);
-  box-shadow: var(--shadow-popover);
-  white-space: normal;
-}
-.inputPanel input {
-  flex: 1;
-  min-width: 0;
-  height: var(--ui-button-h-sm);
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-md);
-  outline: none;
-  background: var(--bg-input);
-  color: var(--text-bright);
-  font-size: var(--fs-sm);
-  user-select: text;
-}
-.panelButton {
-  height: var(--ui-button-h-sm);
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: var(--bg-hover);
-  color: var(--text-bright);
-  font-size: var(--fs-xs);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.panelButton:hover:not(:disabled) { background: var(--bg-tertiary); }
-.panelButton:disabled { opacity: 0.45; cursor: default; }
 .groupLabel {
   position: absolute;
   left: 0;

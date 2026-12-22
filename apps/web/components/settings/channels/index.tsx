@@ -30,6 +30,7 @@ import { AccountsList } from "./accounts-list";
 import { AccessList } from "./access-list";
 import { GroupUsersList } from "./group-users-list";
 import { BindingsList } from "./bindings-list";
+import { GROUP_PLATFORMS } from "./types";
 import type {
   ChannelAccessAccount, ChannelAccount, ChannelBinding,
   ChannelHealthStatus, StatusMap,
@@ -163,13 +164,21 @@ export function ChannelsSection() {
     return () => clearTimeout(handle);
   }, [statuses, accounts, refreshStatuses]);
 
+  const accessAccounts = accessData?.accounts ?? [];
+  const hasGroupPlatforms = accessAccounts.some((account) => GROUP_PLATFORMS.includes(account.channel));
+
   return (
     <SettingsPage
       title={t("settings.tab.channels")}
-      description={text(
-        "Let your agents send and receive messages on Telegram / Discord / Slack / WeChat. Three steps: add a bot account, approve senders, then route them to an agent.",
-        "让 Agent 在 Telegram / Discord / Slack / WeChat 上收发消息。共三步：添加 bot 账号、批准发送者，再把他们路由到 Agent。",
-      )}
+      description={hasGroupPlatforms
+        ? text(
+            "Let your agents send and receive messages on Telegram / Discord / Slack / WeChat. Four steps: add a bot account, approve senders, allow group members, then route them to an agent.",
+            "让 Agent 在 Telegram / Discord / Slack / WeChat 上收发消息。共四步：添加 bot 账号、批准发送者、配置群聊权限，再把他们路由到 Agent。",
+          )
+        : text(
+            "Let your agents send and receive messages on Telegram / Discord / Slack / WeChat. Three steps: add a bot account, approve senders, then route them to an agent.",
+            "让 Agent 在 Telegram / Discord / Slack / WeChat 上收发消息。共三步：添加 bot 账号、批准发送者，再把他们路由到 Agent。",
+          )}
       bodyClassName={styles.channelsPage}
     >
         {ready ? (
@@ -182,15 +191,18 @@ export function ChannelsSection() {
               />
             </div>
             <div className="flex flex-col gap-[12px]">
-              <AccessList access={accessData.accounts ?? []} onChange={reload} />
+              <AccessList access={accessAccounts} onChange={reload} />
             </div>
-            <div className="flex flex-col gap-[12px]">
-              <GroupUsersList access={accessData.accounts ?? []} onChange={reload} />
-            </div>
+            {hasGroupPlatforms && (
+              <div className="flex flex-col gap-[12px]">
+                <GroupUsersList access={accessAccounts} onChange={reload} />
+              </div>
+            )}
             <div className="flex flex-col gap-[12px]">
               <BindingsList
                 bindings={bindingsData.bindings ?? []}
                 accounts={accounts}
+                stepNumber={hasGroupPlatforms ? 4 : 3}
                 onChange={reload}
               />
             </div>

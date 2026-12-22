@@ -74,6 +74,10 @@ _RESTART_SETTLED = "execution.restart.settled"
 LOGGED_EVENT_KINDS = frozenset({_RESTART_REQUESTED, _RESTART_SETTLED})
 #: Lines in older logs name a removed row by these columns.
 OLDER_LOG_KEYS = {"execution_state_blob_refs": ("execution_id", "ref", "name")}
+#: Columns the previous release does not know, left out of a line while they
+#: are None. It skips them when it reads a log, but copies a recorded ending
+#: whole (``recorded_ending``) and refuses a row with an unknown column.
+LATER_COLUMNS = {"executions": {"ending_owed"}}
 _GLOBAL = "\0global"
 
 
@@ -366,8 +370,8 @@ class RelationalRunLog(RunLogFiles):
     def _append_rows(self, session_key: str, rows: list[dict]) -> None:
         now = time.time()
         payload = json.dumps({"rows": rows}, ensure_ascii=False, separators=(",", ":"))
-        with self._rel.transaction() as db:
-            db.execute(
+        with self._rel.transaction():
+            self._rel.execute(
                 "INSERT INTO exec_run_log (session_key, rows_json, created_at) VALUES (?, ?, ?)",
                 (session_key, payload, now),
             )
@@ -377,12 +381,12 @@ class RelationalRunLog(RunLogFiles):
                 if "gone" in item:
                     gone = item.get("gone") or ()
                     if gone:
-                        db.execute("DELETE FROM exec_waits_index WHERE wait_id = ?", (str(gone[0]),))
+                        self._rel.execute("DELETE FROM exec_waits_index WHERE wait_id = ?", (str(gone[0]),))
                     continue
                 rec = item.get("r")
                 if not isinstance(rec, dict) or not rec.get("wait_id"):
                     continue
-                db.execute(
+                self._rel.execute(
                     "INSERT INTO exec_waits_index (wait_id, execution_id, session_id, status, updated_at) "
                     "VALUES (?, ?, ?, ?, ?) ON CONFLICT (wait_id) DO UPDATE SET "
                     "execution_id = excluded.execution_id, session_id = excluded.session_id, "
@@ -400,11 +404,10 @@ class RelationalRunLog(RunLogFiles):
         self._append_rows(str(session_id), rows)
 
     def read(self, session_id: str) -> Iterable[list[dict]]:
-        with self._rel.connection() as db:
-            db_rows = db.execute(
-                "SELECT rows_json FROM exec_run_log WHERE session_key = ? ORDER BY seq ASC",
-                (str(session_id),),
-            ).fetchall()
+        db_rows = self._rel.fetchall(
+            "SELECT rows_json FROM exec_run_log WHERE session_key = ? ORDER BY seq ASC",
+            (str(session_id),),
+        )
         for row in db_rows:
             try:
                 yield json.loads(row["rows_json"]).get("rows") or []
@@ -418,16 +421,14 @@ class RelationalRunLog(RunLogFiles):
         return self.read(_GLOBAL)
 
     def head_seq(self) -> int:
-        with self._rel.connection() as db:
-            row = db.execute("SELECT COALESCE(MAX(seq), 0) AS head FROM exec_run_log").fetchone()
+        row = self._rel.fetchone("SELECT COALESCE(MAX(seq), 0) AS head FROM exec_run_log")
         return int(row["head"] if row is not None else 0)
 
     def read_since(self, after_seq: int = 0) -> tuple[int, list[tuple[str, list[dict]]]]:
-        with self._rel.connection() as db:
-            db_rows = db.execute(
-                "SELECT seq, session_key, rows_json FROM exec_run_log WHERE seq > ? ORDER BY seq ASC",
-                (max(0, int(after_seq)),),
-            ).fetchall()
+        db_rows = self._rel.fetchall(
+            "SELECT seq, session_key, rows_json FROM exec_run_log WHERE seq > ? ORDER BY seq ASC",
+            (max(0, int(after_seq)),),
+        )
         max_seq = int(after_seq)
         out: list[tuple[str, list[dict]]] = []
         for row in db_rows:
@@ -460,13 +461,11 @@ class RelationalRunLog(RunLogFiles):
             "SELECT wait_id, execution_id, session_id, status, updated_at "
             f"FROM exec_waits_index WHERE {' AND '.join(where)} ORDER BY updated_at DESC"
         )
-        with self._rel.connection() as db:
-            rows = db.execute(sql, tuple(params)).fetchall()
+        rows = self._rel.fetchall(sql, tuple(params))
         return [dict(r) for r in rows]
 
     def read_index(self) -> dict[str, str]:
-        with self._rel.connection() as db:
-            rows = db.execute("SELECT execution_id, session_id FROM exec_run_index").fetchall()
+        rows = self._rel.fetchall("SELECT execution_id, session_id FROM exec_run_index")
         return {str(r["execution_id"]): str(r["session_id"]) for r in rows}
 
     def read_index_from(self, offset: int = 0) -> tuple[dict[str, str], int]:
@@ -475,8 +474,8 @@ class RelationalRunLog(RunLogFiles):
         return mapping, len(mapping)
 
     def add_to_index(self, execution_id: str, session_id: str) -> None:
-        with self._rel.transaction() as db:
-            db.execute(
+        with self._rel.transaction():
+            self._rel.execute(
                 "INSERT INTO exec_run_index (execution_id, session_id) VALUES (?, ?) "
                 "ON CONFLICT (execution_id) DO UPDATE SET session_id = excluded.session_id",
                 (str(execution_id), str(session_id)),
@@ -486,8 +485,8 @@ class RelationalRunLog(RunLogFiles):
         items = [(str(eid), str(sid)) for eid, sid in entries]
         if not items:
             return
-        with self._rel.transaction() as db:
-            db.executemany(
+        with self._rel.transaction():
+            self._rel.executemany(
                 "INSERT INTO exec_run_index (execution_id, session_id) VALUES (?, ?) "
                 "ON CONFLICT (execution_id) DO UPDATE SET session_id = excluded.session_id",
                 items,
@@ -495,39 +494,40 @@ class RelationalRunLog(RunLogFiles):
 
     def set_active(self, session_id: str, active: bool) -> None:
         now = time.time()
-        with self._rel.transaction() as db:
+        with self._rel.transaction():
             if active:
-                db.execute(
+                self._rel.execute(
                     "INSERT INTO exec_active_sessions (session_id, updated_at) VALUES (?, ?) "
                     "ON CONFLICT (session_id) DO UPDATE SET updated_at = excluded.updated_at",
                     (str(session_id), now),
                 )
             else:
-                db.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
+                self._rel.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
 
     def active_sessions(self) -> list[str]:
-        with self._rel.connection() as db:
-            rows = db.execute("SELECT session_id FROM exec_active_sessions").fetchall()
+        rows = self._rel.fetchall("SELECT session_id FROM exec_active_sessions")
         return [str(r["session_id"]) for r in rows]
 
     def mark_session_gone(self, session_id: str) -> None:
-        with self._rel.transaction() as db:
-            db.execute(
+        with self._rel.transaction():
+            self._rel.execute(
                 "INSERT INTO exec_deleted_sessions (session_id, deleted_at) VALUES (?, ?) "
                 "ON CONFLICT (session_id) DO UPDATE SET deleted_at = excluded.deleted_at",
                 (str(session_id), time.time()),
             )
-            db.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
+            self._rel.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
 
     def session_gone(self, session_id: str) -> bool:
-        with self._rel.connection() as db:
-            row = db.execute(
-                "SELECT 1 FROM exec_deleted_sessions WHERE session_id = ?",
-                (str(session_id),),
-            ).fetchone()
+        row = self._rel.fetchone(
+            "SELECT 1 FROM exec_deleted_sessions WHERE session_id = ?",
+            (str(session_id),),
+        )
         if row is not None:
             return True
-        return super().session_gone(session_id)
+        # There is no log file here whose absence could say so.
+        from openprogram.state.store.session.files.placement import is_deleted
+
+        return is_deleted(self.root / "projects", str(session_id))
 
 
 class RowConflict(Exception):
@@ -1076,7 +1076,7 @@ class RunTables:
             unfinished: set[str] = set()
             for row in self.stored["executions"].values():
                 newest[row["session_id"]] = max(newest.get(row["session_id"], 0.0), row["updated_at"])
-                if row["status"] not in ended:
+                if row["status"] not in ended or row["ending_owed"] is not None:
                     unfinished.add(row["session_id"])
             quiet = [session_id for session_id, updated in newest.items()
                      if session_id not in unfinished and updated < cutoff
@@ -1177,7 +1177,9 @@ class RunTables:
         new_executions: list[tuple[str, str]] = []
         for (table, key), before in self._changed.items():
             found = self.stored[table].get(key)
-            values = None if found is None else {name: _encode(value) for name, value in found.items()}
+            later = LATER_COLUMNS.get(table, ())
+            values = None if found is None else {
+                name: _encode(value) for name, value in found.items() if value is not None or name not in later}
             line = {"t": table, "gone": list(key)} if values is None else {"t": table, "r": values}
             session_id = _GLOBAL if table in GLOBAL_TABLES else self._session_of(table, list(key), values if values is not None else before)
             if session_id is None:
@@ -1227,9 +1229,11 @@ class RunTables:
     def _update_active(self, sessions: set[str]) -> None:
         ended = {status.value for status in TERMINAL_EXECUTION_STATUSES}
         for session_id in sessions:
-            running = any(row["status"] not in ended
-                          for row in self.matching("executions", {"session_id": session_id}, None))
-            active = running or self._owes_a_restart_answer(session_id)
+            # An ending not yet applied to the conversation is unfinished too:
+            # the next process reads only marked sessions when it starts.
+            unfinished = any(row["status"] not in ended or row["ending_owed"] is not None
+                             for row in self.matching("executions", {"session_id": session_id}, None))
+            active = unfinished or self._owes_a_restart_answer(session_id)
             # Another process may still hold rows of a session deleted here.
             self.log.set_active(session_id, active and not self.log.session_gone(session_id))
 

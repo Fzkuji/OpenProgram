@@ -27,6 +27,12 @@ final class TelegramWaitItem {
     var targetApp: String?
     var createdAt: Int32
     var selectedOptions = Set<Int>()
+    /// The command carrying the answer, until the computer reports its result.
+    var sendingCommand: String?
+    /// Why the last answer was not accepted.
+    var refusal: String?
+    /// The computer no longer holds this request open, and no answer from here closed it.
+    var closed = false
     var resolvedSummary: String?
 
     init?(from dict: [String: Any], orderIndex: Int) {
@@ -88,7 +94,44 @@ final class TelegramWaitItem {
     }
 
     var isOpen: Bool {
-        return self.resolvedSummary == nil
+        return self.resolvedSummary == nil && !self.closed
+    }
+
+    /// Open, with no answer on its way.
+    var acceptsAnswer: Bool {
+        return self.isOpen && self.sendingCommand == nil
+    }
+
+    /// Takes the version and generation of a newer report of the same wait.
+    /// Both only increase, so an older report that arrives late changes nothing.
+    func refresh(from dict: [String: Any]) {
+        self.expectedVersion = max(self.expectedVersion, (dict["expected_version"] as? Int) ?? 0)
+        self.waitGeneration = max(self.waitGeneration, (dict["wait_generation"] as? Int) ?? 0)
+    }
+
+    /// Says that `summary` was not accepted and why. `code` is the computer's
+    /// rejection code; nil when no result came.
+    static func refusal(of summary: String, code: String?) -> String {
+        let zh = Self.isChinese
+        guard let code else {
+            return zh ? "“\(summary)”未得到电脑确认，请重试。" : "“\(summary)” was not confirmed by the computer. Try again."
+        }
+        let reason: String
+        switch code {
+        case "wait_generation", "wait_expired", "wait_not_found", "stale_live_owner":
+            reason = zh ? "请求已关闭" : "the request is already closed"
+        case "not_found":
+            // Also the answer for a task that runs on another computer, whose
+            // request can still be open there.
+            reason = zh ? "这台电脑上没有该任务，或这台手机无权访问" : "this computer does not have the task, or this phone may not access it"
+        case "stale_version":
+            reason = zh ? "任务状态已变化" : "the task has changed since"
+        case "unauthorized", "forbidden":
+            reason = zh ? "这台手机没有权限" : "this phone is not authorized"
+        default:
+            reason = zh ? "电脑拒绝了该命令（\(code)）" : "the computer rejected the command (\(code))"
+        }
+        return zh ? "“\(summary)”未被接受：\(reason)。" : "“\(summary)” was not accepted: \(reason)."
     }
 
     private static var isChinese: Bool {
@@ -192,7 +235,7 @@ final class TelegramWaitItem {
             if !self.detail.isEmpty {
                 lines.append(self.detail)
             }
-            if self.isOpen && self.allowCustom {
+            if self.acceptsAnswer && self.allowCustom {
                 lines.append(zh ? "_可直接回复自定义内容_" : "_Send a message to type a custom reply_")
             }
         }
@@ -201,6 +244,18 @@ final class TelegramWaitItem {
             lines.append("\n✓ \(summary)")
             let md = lines.joined(separator: "\n")
             return (md, md + "\u{1}resolved", nil)
+        }
+        if let refusal = self.refusal {
+            lines.append("\n✗ \(refusal)")
+        }
+        if !self.acceptsAnswer {
+            if self.closed {
+                lines.append(zh ? "\n此请求已结束。" : "\nThis request has ended.")
+            } else {
+                lines.append(zh ? "\n正在发送…" : "\nSending…")
+            }
+            let md = lines.joined(separator: "\n")
+            return (md, md + "\u{1}locked", nil)
         }
 
         var rows: [Api.KeyboardInlineButtonRow] = []
@@ -299,7 +354,19 @@ extension TelegramServer {
                 reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: bits(0), message: "Expired", url: nil, cacheTime: 0)))))
                 return
             }
+            guard wait.acceptsAnswer else {
+                // A button of a keyboard Telegram has not taken away yet.
+                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: 0, message: nil, url: nil, cacheTime: 0)))))
+                return
+            }
             let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+            // The message shows the result once the computer reports it; only
+            // demo mode has one at once.
+            let replyWithResult = {
+                self?.sync(chat)
+                let result = wait.resolvedSummary
+                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: result == nil ? 0 : bits(0), message: result, url: nil, cacheTime: 0)))))
+            }
             switch action {
             case "tog":
                 if let index = Int(arg) {
@@ -314,9 +381,7 @@ extension TelegramServer {
             case "approve":
                 let scope = arg.isEmpty ? "once" : arg
                 world.answerWait(wait, in: chat, answer: ["answer": "approve", "scope": scope], summary: zh ? "已允许（\(scope == "once" ? "一次" : scope == "session" ? "本对话" : "始终")）" : "Approved (\(scope))")
-                self?.sync(chat)
-                let approveMsg = wait.resolvedSummary
-                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: approveMsg == nil ? 0 : bits(0), message: approveMsg, url: nil, cacheTime: 0)))))
+                replyWithResult()
             case "opt":
                 guard let index = Int(arg), index >= 0, index < wait.options.count else {
                     reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: 0, message: nil, url: nil, cacheTime: 0)))))
@@ -324,8 +389,7 @@ extension TelegramServer {
                 }
                 let chosen = wait.options[index]
                 world.answerWait(wait, in: chat, answer: chosen, summary: chosen)
-                self?.sync(chat)
-                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: bits(0), message: chosen, url: nil, cacheTime: 0)))))
+                replyWithResult()
             case "submit":
                 let chosen = wait.selectedOptions.sorted().compactMap { $0 >= 0 && $0 < wait.options.count ? wait.options[$0] : nil }
                 guard !chosen.isEmpty else {
@@ -334,13 +398,10 @@ extension TelegramServer {
                 }
                 let summary = chosen.joined(separator: ", ")
                 world.answerWait(wait, in: chat, answer: chosen, summary: summary)
-                self?.sync(chat)
-                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: bits(0), message: summary, url: nil, cacheTime: 0)))))
+                replyWithResult()
             case "decline":
                 world.declineWait(wait, in: chat, summary: zh ? "已拒绝" : "Declined")
-                self?.sync(chat)
-                let declineMsg = wait.resolvedSummary
-                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: declineMsg == nil ? 0 : bits(0), message: declineMsg, url: nil, cacheTime: 0)))))
+                replyWithResult()
             default:
                 reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: 0, message: nil, url: nil, cacheTime: 0)))))
             }

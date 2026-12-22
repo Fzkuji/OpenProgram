@@ -155,8 +155,9 @@
   position: absolute;
   z-index: 2;
   width: 300px;
-  padding: 10px;
-  border-radius: var(--radius-lg);
+  padding: 8px;
+  /* Concentric with 8px padding + 8px (--radius-md) inner .ocrText radius: 8 + 8 = 16px. */
+  border-radius: var(--radius-2xl);
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow: var(--popover-shadow), 0 0 0 1px var(--popover-ring);

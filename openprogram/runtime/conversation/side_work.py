@@ -17,11 +17,18 @@ gathered it is a model run inside the turn, after the reply, which the
 command did not ask for and could leave mid-write; the idle watcher of the
 next worker folds the conversation in instead. Each place that starts such
 work asks :func:`allowed` first.
+
+A worker that stops raises :class:`ExecInterrupt` inside whatever request is
+under way, a control signal no ``except Exception`` catches. The thread bodies
+are wrapped with :func:`ends_with_worker`, so the signal ends the thread there
+instead of being reported as an unhandled thread exception.
 """
 from __future__ import annotations
 
+import functools
 import threading
 from contextlib import contextmanager
+from typing import Any, Callable
 
 _lock = threading.Lock()
 _holds = 0
@@ -46,4 +53,20 @@ def held():
             _holds -= 1
 
 
-__all__ = ["allowed", "held"]
+def ends_with_worker(body: Callable[..., None]) -> Callable[..., None]:
+    """Wrap a side-work thread's ``body``: the worker's stop ends it quietly."""
+    @functools.wraps(body)
+    def run(*args: Any, **kwargs: Any) -> None:
+        from openprogram.models.providers.failures.errors import ExecInterrupt
+        from openprogram.runtime.conversation.run_control import is_worker_stopping
+
+        try:
+            body(*args, **kwargs)
+        except ExecInterrupt:
+            if not is_worker_stopping():
+                raise
+
+    return run
+
+
+__all__ = ["allowed", "ends_with_worker", "held"]

@@ -34,9 +34,10 @@
  * <DropdownMenu> in `index.tsx`; this file renders its rows.
  */
 
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, ExternalLink } from "lucide-react";
+import { SearchInput } from "@/components/ui/search-input";
 
 import { useBoundChat } from "../bound-chat";
 import { pickBranchModel } from "@/lib/agents/model-pick";
@@ -224,6 +225,30 @@ export function AgentSelector({
   const {
     models, states, status, statusFailed, limitsOf, providerName, gateway, pick, pickModel, byProvider, isActive, currentSessionId,
   } = useModelPicker({ currentProvider, currentModel, onClose, onPick, harness });
+  const [search, setSearch] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
+
+  const harnessModels = harness?.entry?.models ?? [];
+  const totalModelCount = (gateway ? (models?.length ?? 0) : 0) + harnessModels.length;
+  const showSearch = totalModelCount > 8;
+  const trimmedSearch = search.trim().toLowerCase();
+
+  const updateScrollFade = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setHasMoreBelow(el.scrollTop + el.clientHeight < el.scrollHeight - 2);
+  }, []);
+
+  useEffect(() => {
+    updateScrollFade();
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateScrollFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateScrollFade, models?.length, harnessModels.length, trimmedSearch]);
+
   const modelRows = (list: EnabledModel[]) =>
     list.map((m) => (
       <ModelRow key={m.id} model={m} active={isActive(m)} onPick={() => pick(m.provider, m.id)} />
@@ -236,6 +261,23 @@ export function AgentSelector({
   const keys = (id: string) => <ProviderKeys provider={id} sessionId={currentSessionId || null} onClose={onClose} />;
 
   const noProvider = !!status && status.providers.length === 0;
+
+  const filteredHarnessModels = trimmedSearch
+    ? harnessModels.filter((m) =>
+        m.label.toLowerCase().includes(trimmedSearch)
+        || m.id.toLowerCase().includes(trimmedSearch)
+        || (harness?.entry?.label ?? "").toLowerCase().includes(trimmedSearch),
+      )
+    : harnessModels;
+
+  const filteredProviderModels = trimmedSearch && gateway
+    ? (models ?? []).filter((m) =>
+        (m.name || "").toLowerCase().includes(trimmedSearch)
+        || m.id.toLowerCase().includes(trimmedSearch)
+        || providerName(m.provider).toLowerCase().includes(trimmedSearch),
+      )
+    : [];
+
   // No models read yet (or the read is being asked again): no rows and no
   // "nothing enabled" note, which would be untrue.
   const body = !models ? null : models.length === 0 ? (
@@ -297,13 +339,54 @@ export function AgentSelector({
     </div>
   );
 
-  return (
+  const listContent = trimmedSearch ? (
+    filteredHarnessModels.length === 0 && filteredProviderModels.length === 0 ? (
+      <div className={cn(MENU_NOTE, "pt-1")}>{text("No matching models.", "没有匹配的模型。")}</div>
+    ) : (
+      <>
+        {harness && filteredHarnessModels.length > 0 ? (
+          <>
+            <div className={GROUP_LABEL}>{harness.entry?.label ?? agentName(harness.id) ?? harness.id}</div>
+            {filteredHarnessModels.map((m) => (
+              <DropdownMenuItem
+                key={m.id}
+                onSelect={() => void pickModel(harness.provider, m.id)}
+                className={cn(itemCls(false), MENU_ITEM_STATES)}
+              >
+                <MenuRow icon={<ModelMark provider={harness.provider} />} label={m.label} checked={currentProvider === harness.provider && listedModel(harness.entry, currentModel)?.id === m.id} />
+              </DropdownMenuItem>
+            ))}
+          </>
+        ) : null}
+        {filteredProviderModels.length > 0 ? (
+          <>
+            {harness && filteredHarnessModels.length > 0 ? <DropdownMenuSeparator className={MENU_SEPARATOR} /> : null}
+            <div className={GROUP_LABEL}>{harness ? text("Through OpenProgram", "通过 OpenProgram") : text("Models", "模型")}</div>
+            {filteredProviderModels.map((m) => (
+              <DropdownMenuItem
+                key={`${m.provider}:${m.id}`}
+                onSelect={() => void pick(m.provider, m.id)}
+                className={cn(itemCls(false), MENU_ITEM_STATES)}
+              >
+                <ModelMark provider={m.provider} className="shrink-0" />
+                <span className="flex min-w-0 flex-1 items-center gap-[6px]">
+                  <span className="truncate">{m.name}</span>
+                  <span className="shrink-0 truncate text-fs-2xs text-text-muted">{providerName(m.provider)}</span>
+                </span>
+                {isActive(m) ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
+              </DropdownMenuItem>
+            ))}
+          </>
+        ) : null}
+      </>
+    )
+  ) : (
     <>
       {harness ? (
         <>
           {/* The harness's own models, then OpenProgram's run through it. */}
           <div className={GROUP_LABEL}>{harness.entry?.label ?? agentName(harness.id) ?? harness.id}</div>
-          {(harness.entry?.models ?? []).map((m) => (
+          {harnessModels.map((m) => (
             <DropdownMenuItem
               key={m.id}
               onSelect={() => void pickModel(harness.provider, m.id)}
@@ -326,6 +409,42 @@ export function AgentSelector({
       )}
       {/* Nothing until the list arrives, or the empty-state note flashes. */}
       {gateway ? body : null}
+    </>
+  );
+
+  return (
+    <>
+      {showSearch ? (
+        <div className="px-1 pt-0.5 pb-1" data-model-search="">
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" && e.key !== "ArrowDown" && e.key !== "ArrowUp") {
+                e.stopPropagation();
+              }
+            }}
+            placeholder={text("Search models…", "搜索模型…")}
+            aria-label={text("Search models", "搜索模型")}
+            className="h-[var(--ui-button-h-sm)] w-full"
+          />
+        </div>
+      ) : null}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          onScroll={updateScrollFade}
+          className="max-h-[min(42vh,340px)] overflow-y-auto"
+        >
+          {listContent}
+        </div>
+        {hasMoreBelow ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-popover to-transparent"
+          />
+        ) : null}
+      </div>
       {gateway && models && !noProvider ? (
         <>
           <DropdownMenuSeparator className={MENU_SEPARATOR} />

@@ -195,7 +195,9 @@ def test_gateway_responses_and_messages_thinking_tool_use_and_cache_tokens(
         authority=None,
         unattended=True,
         on_event=None,
+        notify_on_pause=False,
     ):
+        assert notify_on_pause  # an HTTP caller is answered when the turn pauses
         del agent_id, text, name, reason_code, source, authority, unattended
         if on_event is not None:
             on_event({

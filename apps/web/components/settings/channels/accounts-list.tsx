@@ -4,6 +4,7 @@ import { settingsSend } from "@/lib/settings/settings-request";
 import { useState } from "react";
 
 import styles from "./channels.module.css";
+import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PlusIcon } from "@/components/animated-icons";
 import { useTranslation } from "@/lib/i18n";
@@ -21,22 +22,22 @@ interface Props {
 function describeStatus(
   status: ChannelHealthStatus | undefined,
   text: (english: string, chinese: string) => string,
-): { dot: string; label: string; hint?: string; needsSignIn?: boolean } | null {
+): { variant: BadgeVariant; label: string; hint?: string; needsSignIn?: boolean } | null {
   switch (status?.state) {
     case "alive":
-      return { dot: styles.dotGreen, label: text("Running", "运行中") };
+      return { variant: "success", label: text("Running", "运行中") };
     case "off":
-      return { dot: styles.dotGray, label: text("Turned off", "已关闭") };
+      return { variant: "secondary", label: text("Turned off", "已关闭") };
     case "no_token":
       return {
-        dot: styles.dotGray,
+        variant: "secondary",
         label: text("Not signed in", "未登录"),
         hint: text("Run this to sign in:", "运行这条命令登录："),
         needsSignIn: true,
       };
     case "signed_out":
       return {
-        dot: styles.dotRed,
+        variant: "destructive",
         label: text("Signed out", "已退出登录"),
         hint: text(
           "Its token or login stopped working, so messages no longer arrive. Run this to sign in again:",
@@ -46,7 +47,7 @@ function describeStatus(
       };
     case "failed":
       return {
-        dot: styles.dotRed,
+        variant: "destructive",
         label: text("Stopped by an error", "因错误停止"),
         hint: text(
           "Messages no longer arrive. Restart OpenProgram to try again.",
@@ -55,7 +56,7 @@ function describeStatus(
       };
     case "reconnecting":
       return {
-        dot: styles.dotRed,
+        variant: "warning",
         label: text("Reconnecting", "正在重连"),
         hint: text(
           "It hit an error and keeps trying by itself. Messages may not arrive until it connects.",
@@ -64,7 +65,7 @@ function describeStatus(
       };
     case "stale":
       return {
-        dot: styles.dotRed,
+        variant: "destructive",
         label: text("Not responding", "没有响应"),
         hint: text(
           "Messages may not arrive. Restart OpenProgram to reconnect.",
@@ -73,7 +74,7 @@ function describeStatus(
       };
     case "unknown":
       return {
-        dot: styles.dotGray,
+        variant: "secondary",
         label: text("Not started yet", "尚未启动"),
         hint: text(
           "It starts within a few seconds while OpenProgram runs in the background.",
@@ -124,7 +125,7 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
           </div>
         </div>
         <Button
-          variant="default"
+          variant={accounts.length === 0 ? "default" : "elevated"}
           onClick={() => setAddOpen(true)}
           type="button"
         >
@@ -139,55 +140,56 @@ export function AccountsList({ accounts, statuses, onChange }: Props) {
           {text("to scan a WeChat QR.", "扫描 WeChat 二维码。")}
         </div>
       ) : (
-        <table className={styles.rowTable}>
-          <thead>
-            <tr>
-              <th>{text("Platform", "平台")}</th>
-              <th>{text("Account name", "账号名称")}</th>
-              <th>{text("Status", "状态")}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {PLATFORMS.flatMap((platform) =>
-              accounts
-                .filter((a) => a.channel === platform)
-                .map((a) => {
-                  const key = `${a.channel}:${a.account_id}`;
-                  const busy = busyKey === key;
-                  const status = statuses[key];
-                  const signIn = `openprogram channels accounts login ${a.channel} --id ${a.account_id}`;
-                  const shown = describeStatus(status, text);
-                  return (
-                    <tr key={key}>
-                      <td>{PLATFORM_LABEL[a.channel] || a.channel}</td>
-                      <td><code>{a.account_id}</code></td>
-                      <td>
-                        {shown ? (
-                          <>
-                            <span className={`${styles.statusDot} ${shown.dot}`} />
-                            {shown.label}
-                            {shown.hint && <div className={styles.statusHint}>{shown.hint}</div>}
-                            {shown.needsSignIn && <div className={styles.statusHint}><code>{signIn}</code></div>}
-                          </>
-                        ) : null}
-                      </td>
-                      <td>
-                        <Button
-                          variant="destructive" size="xs"
-                          onClick={() => handleDelete(a.channel, a.account_id)}
-                          disabled={busy}
-                          type="button"
-                        >
-                          {busy ? text("Deleting...", "删除中...") : t("sidebar.delete")}
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                }),
-            )}
-          </tbody>
-        </table>
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className={styles.rowTable}>
+            <thead>
+              <tr>
+                <th>{text("Platform", "平台")}</th>
+                <th>{text("Account name", "账号名称")}</th>
+                <th>{text("Status", "状态")}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {PLATFORMS.flatMap((platform) =>
+                accounts
+                  .filter((a) => a.channel === platform)
+                  .map((a) => {
+                    const key = `${a.channel}:${a.account_id}`;
+                    const busy = busyKey === key;
+                    const status = statuses[key];
+                    const signIn = `openprogram channels accounts login ${a.channel} --id ${a.account_id}`;
+                    const shown = describeStatus(status, text);
+                    return (
+                      <tr key={key}>
+                        <td>{PLATFORM_LABEL[a.channel] || a.channel}</td>
+                        <td><code>{a.account_id}</code></td>
+                        <td>
+                          {shown ? (
+                            <>
+                              <Badge variant={shown.variant} dot>{shown.label}</Badge>
+                              {shown.hint && <div className={styles.statusHint}>{shown.hint}</div>}
+                              {shown.needsSignIn && <div className={styles.statusHint}><code>{signIn}</code></div>}
+                            </>
+                          ) : null}
+                        </td>
+                        <td>
+                          <Button
+                            variant="destructive" size="xs"
+                            onClick={() => handleDelete(a.channel, a.account_id)}
+                            disabled={busy}
+                            type="button"
+                          >
+                            {busy ? text("Deleting...", "删除中...") : t("sidebar.delete")}
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  }),
+              )}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {addOpen && (

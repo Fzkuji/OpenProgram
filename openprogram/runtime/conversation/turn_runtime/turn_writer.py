@@ -117,6 +117,8 @@ class TurnWriter:
         # The message this turn wrote and the tip it went under, until the
         # turn's own unselected branch has been moved onto it.
         self._prompt_under: Optional[tuple[str, Optional[str]]] = None
+        #: Added to the user message this turn writes, in the same write.
+        self.user_fields: dict[str, Any] = {}
 
     def _moves_head(self) -> bool:
         """Whether the next chain write moves the head: on an advancing
@@ -170,6 +172,7 @@ class TurnWriter:
         from openprogram.state.store import SessionNodeWriter
 
         req = self.req
+        user_msg = {**user_msg, **self.user_fields}
         try:
             user_meta = {
                 k: v for k, v in user_msg.items()

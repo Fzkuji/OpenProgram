@@ -8,14 +8,14 @@
   background: var(--bg-secondary);
 }
 /* Centre column card: the chat (and every non-chat page) floats on the
-   page like the rails do — same corner and raised shadow, 7px off the
+   page like the rails do — same corner and raised shadow, 8px off the
    top and bottom edges; the rails' own gutters provide the side gaps. */
 .app .center-col {
   position: relative;
-  margin: 7px 0;
+  margin: 8px 0;
   background: var(--bg-primary);
   /* Nova's floating Sidebar corner (rounded-lg), like the rails. */
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   box-shadow: var(--composer-shadow);
   overflow: hidden;
 }
@@ -33,7 +33,7 @@
   z-index: 29; /* over the card's content, under the full-window canvas (30) */
   border-radius: inherit;
   clip-path: inset(0);
-  box-shadow: var(--composer-shadow), 0 0 0 var(--radius-xl) var(--bg-secondary);
+  box-shadow: var(--composer-shadow), 0 0 0 var(--radius-lg) var(--bg-secondary);
   pointer-events: none;
 }
 /* Split layout: the centre card dissolves and every pane becomes its own
@@ -42,7 +42,7 @@
    + 1px pane inset put each pane card 7px from the rail cards and the
    window edges — the same gap the rails keep. */
 .app .center-col[data-split] {
-  margin: 0 -7px;
+  margin: 0 -8px;
   background: transparent;
   border-radius: 0;
   box-shadow: none;
@@ -63,15 +63,15 @@
   box-shadow: var(--composer-shadow);
 }
 /* Non-chat routes hide the right rail, whose gutter otherwise gives the
-   centre card its right-hand gap; keep the same 7px from the window. */
+   centre card its right-hand gap; keep the same 8px from the window. */
 .app .page-col {
-  margin-right: 7px;
+  margin-right: 8px;
 }
 /* So does an application that holds its own conversation, which hides
-   the right rail too. A split column already steps 7px over the window
+   the right rail too. A split column already steps 8px over the window
    edge, so it lands back on the edge, where the canvas padding keeps the gap. */
 .app .center-col[data-right-rail-hidden] {
-  margin-right: 7px;
+  margin-right: 8px;
 }
 .app .center-col[data-split][data-right-rail-hidden] {
   margin-right: 0;
@@ -392,6 +392,15 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
      windows, the collapsed rails keep their own columns so they never
      cover a pane. An expanded sidebar still slides over as a drawer. */
   .app:has(> .center-col[data-split]) .sidebar[data-rail-closed] {
+    position: relative;
+  }
+}
+
+@media (min-width: 761px) and (max-width: 900px) {
+  /* Above the phone breakpoint (<=760px), keep collapsed icon rails in
+     flow beside the centre card so the collapsed left rail never overlaps
+     the centre back button; expanded rails still slide over as drawers. */
+  .app .sidebar[data-rail-closed] {
     position: relative;
   }
 }

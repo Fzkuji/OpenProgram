@@ -173,7 +173,7 @@ def test_owner_loss_paused_idle_attempt_applies_pause_and_is_idempotent(
             target=CommandStatus.APPLYING,
         )
 
-    recovered = service.recover_owner_loss(paused.execution_id)
+    recovered = service.recover_owner_loss(paused.execution_id, continuable=True)
 
     assert recovered.execution.status is ExecutionStatus.PAUSED
     assert recovered.execution.current_attempt_id is None
@@ -183,7 +183,7 @@ def test_owner_loss_paused_idle_attempt_applies_pause_and_is_idempotent(
     assert recovered.attempt.attempt_id == leased.attempt_id
     assert recovered.attempt.outcome == "owner_lost_before_activation"
 
-    repeated = service.recover_owner_loss(paused.execution_id)
+    repeated = service.recover_owner_loss(paused.execution_id, continuable=True)
     assert repeated.execution == recovered.execution
     assert repeated.command is None
     assert store.get_command("pause_2") == recovered.command
@@ -234,7 +234,7 @@ def test_owner_loss_rejects_accepted_and_applying_steer_commands(
         )
         effect_store.mark_dispatched(effect.effect_id, expected_status=effect.status)
 
-    recovered = service.recover_owner_loss(continued.execution.execution_id)
+    recovered = service.recover_owner_loss(continued.execution.execution_id, continuable=True)
 
     expected_status = (
         ExecutionStatus.RECONCILIATION_REQUIRED if unresolved else ExecutionStatus.INTERRUPTED
@@ -973,7 +973,7 @@ def test_step_owner_loss_rejects_step_command_and_is_idempotent(tmp_path):
             actor={"surface": "test"},
         )
     )
-    recovered = service.recover_owner_loss(paused.execution_id)
+    recovered = service.recover_owner_loss(paused.execution_id, continuable=True)
     assert recovered.execution.status is ExecutionStatus.INTERRUPTED
     assert recovered.command is not None
     assert recovered.command.command_id == started.command.command_id

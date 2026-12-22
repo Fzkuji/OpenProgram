@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/menu/menu-styles";
 import { useSessionAgentSettings } from "@/components/chat/composer/state/use-session-agent-settings";
 import { useTranslation } from "@/lib/i18n";
+import { navigate } from "@/lib/nav/navigate";
 import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { showToast } from "@/lib/format-utils/toast";
 import { chooseHarnessAgent, ensureChatSession, switchSessionHarness } from "@/lib/agents/session-harness";
@@ -160,6 +161,7 @@ export function HarnessBadge({ id }: { id: string }) {
           <button
             type="button"
             id={id}
+            data-control="harness"
             className={cn(buttonVariants({ variant: "elevated", size: "sm" })) + " runtime-badge agent-badge"}
           >
             <HarnessMark harness={state.harness} />
@@ -265,6 +267,7 @@ export function HarnessAgentBadge({ id, state }: { id: string; state: HarnessSta
           <button
             type="button"
             id={id}
+            data-control="agent"
             // Until the harness is read it has no choices to list.
             disabled={!state.entry}
             className={cn(buttonVariants({ variant: "elevated", size: "sm" })) + " runtime-badge agent-badge"}
@@ -356,6 +359,20 @@ export function HarnessAgentRows({ state, onPicked }: { state: HarnessState; onP
           ))}
         </div>
       ))}
+      {choices.length <= 1 ? (
+        <>
+          <DropdownMenuSeparator className={MENU_SEPARATOR} />
+          <DropdownMenuItem
+            onSelect={() => {
+              onPicked();
+              navigate("/agents");
+            }}
+            className={cn(itemCls(false), MENU_ITEM_STATES)}
+          >
+            <MenuRow glyph="settings-minimalistic" label={text("Manage agents…", "管理 Agents…")} />
+          </DropdownMenuItem>
+        </>
+      ) : null}
     </>
   );
 }

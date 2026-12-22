@@ -6,6 +6,12 @@ import { Search, ZoomIn, ZoomOut } from "lucide-react";
 
 import { desktopBridge, type DesktopZoomState } from "@/lib/desktop/bridge/bridge-api";
 import { useTranslation } from "@/lib/i18n";
+import { isMacPlatform } from "@/lib/shortcut-keys";
+import { cn } from "@/lib/utils";
+import { Button } from "./button";
+import { Kbd } from "./kbd";
+import { POPOVER_SURFACE } from "./menu/menu-styles";
+import { HoverTip } from "./tooltip";
 
 const EXIT_MS = 160;
 const HOVER_RESUME_MS = 900;
@@ -28,6 +34,7 @@ export function ZoomIndicator({ hideDelayMs = 1800 }: { hideDelayMs?: number }) 
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoveredRef = useRef(false);
+  const focusedRef = useRef(false);
 
   const clearTimers = useCallback(() => {
     if (hideTimer.current !== null) {
@@ -68,7 +75,7 @@ export function ZoomIndicator({ hideDelayMs = 1800 }: { hideDelayMs?: number }) 
           : Math.max(0.25, Math.min(4, next.percent / 100));
       clearTimers();
       setHud({ factor: safeFactor, percent: Math.round(next.percent), hiding: false });
-      if (!hoveredRef.current) {
+      if (!hoveredRef.current && !focusedRef.current) {
         scheduleHide(hideDelayMs);
       }
     });
@@ -79,6 +86,7 @@ export function ZoomIndicator({ hideDelayMs = 1800 }: { hideDelayMs?: number }) 
   const { factor, percent, hiding } = hud;
   const inv = 1 / factor;
   const Icon = percent > 100 ? ZoomIn : percent < 100 ? ZoomOut : Search;
+  const resetShortcut = isMacPlatform() ? "⌘0" : "Ctrl+0";
 
   return createPortal(
     <div
@@ -102,33 +110,61 @@ export function ZoomIndicator({ hideDelayMs = 1800 }: { hideDelayMs?: number }) 
         }}
         onMouseLeave={() => {
           hoveredRef.current = false;
-          scheduleHide(Math.min(hideDelayMs, HOVER_RESUME_MS));
+          if (!focusedRef.current) {
+            scheduleHide(Math.min(hideDelayMs, HOVER_RESUME_MS));
+          }
         }}
-        className={
-          "flex items-center gap-[8px]" +
-          " rounded-lg bg-popover px-[10px] py-[6px] ring-1 ring-(--popover-ring)" +
-          " shadow-(--popover-shadow) select-none" +
-          " transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none" +
-          (hiding
-            ? " pointer-events-none opacity-0 translate-y-[4px]"
-            : " pointer-events-auto opacity-100 translate-y-0")
-        }
+        onFocus={() => {
+          focusedRef.current = true;
+          clearTimers();
+          setHud((prev) => (prev ? { ...prev, hiding: false } : null));
+        }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            focusedRef.current = false;
+            if (!hoveredRef.current) {
+              scheduleHide(Math.min(hideDelayMs, HOVER_RESUME_MS));
+            }
+          }
+        }}
+        className={cn(
+          // Concentric: 4px inset (p-1) around the 24px rounded-md (8px) Reset button -> 12px (rounded-xl).
+          "flex items-center gap-2 rounded-xl p-1 pl-2.5 select-none",
+          POPOVER_SURFACE,
+          "transition-[opacity,transform] duration-(--motion-medium) ease-out motion-reduce:transition-none",
+          hiding
+            ? "pointer-events-none translate-y-1 opacity-0"
+            : "pointer-events-auto translate-y-0 opacity-100",
+        )}
       >
         <Icon size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
-        <span className="min-w-[38px] text-center text-fs-sm font-medium text-text-bright">
+        <span className="min-w-10 text-center text-fs-sm font-medium text-text-bright">
           {percent}%
         </span>
-        <span className="h-[12px] w-px shrink-0 bg-border" aria-hidden="true" />
-        <button
-          type="button"
+        <span className="h-3 w-px shrink-0 bg-border" aria-hidden="true" />
+        <HoverTip
           disabled={percent === 100}
-          onClick={() => {
-            void desktopBridge()?.zoom?.step("reset");
-          }}
-          className="inline-flex h-(--ui-control-inline) shrink-0 items-center justify-center rounded-xs px-[6px] text-fs-xs font-medium text-text-secondary transition-colors duration-150 hover:bg-bg-hover hover:text-text-bright disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-text-secondary"
+          label={(
+            <span className="inline-flex items-center gap-1.5">
+              <span>{text("Reset zoom", "重置缩放")}</span>
+              <Kbd className="bg-[color-mix(in_srgb,var(--text-on-tooltip)_20%,transparent)] text-[var(--text-on-tooltip)]">
+                {resetShortcut}
+              </Kbd>
+            </span>
+          )}
         >
-          {text("Reset", "重置")}
-        </button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={percent === 100}
+            onClick={() => {
+              void desktopBridge()?.zoom?.step("reset");
+            }}
+          >
+            {text("Reset", "重置")}
+          </Button>
+        </HoverTip>
       </div>
     </div>,
     document.body,

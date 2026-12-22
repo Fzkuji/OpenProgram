@@ -40,20 +40,17 @@ access_key = bedrock_auth.access_key
 region = bedrock_auth.region
 
 
-def _proxy_env_fingerprint() -> tuple[str, ...]:
-    return tuple(
-        os.environ.get(var, "")
-        for var in (
-            "HTTPS_PROXY",
-            "HTTP_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "https_proxy",
-            "http_proxy",
-            "all_proxy",
-            "no_proxy",
-        )
-    )
+_PROXY_VARS = frozenset({"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"})
+
+
+def _env_fingerprint() -> tuple[tuple[str, str], ...]:
+    """The environment a client is built from: the proxies, and every ``AWS_*``
+    variable, as botocore reads the endpoint (``AWS_ENDPOINT_URL_*``), the CA
+    bundle and the FIPS and dual-stack choices once, when the client is made."""
+    return tuple(sorted(
+        (name, value) for name, value in os.environ.items()
+        if name.startswith("AWS_") or name.upper() in _PROXY_VARS
+    ))
 
 
 def _config_fingerprint(config: Any) -> tuple[Any, ...] | None:
@@ -113,7 +110,7 @@ def bedrock_client(service: str, *, region_name: str = "", config: Any = None, p
         )
     )
     cache_key = (
-        (service, eff_region, profile or "", auth_fp, cfg_fp, _proxy_env_fingerprint())
+        (service, eff_region, profile or "", auth_fp, cfg_fp, _env_fingerprint())
         if cfg_fp is not None
         else None
     )

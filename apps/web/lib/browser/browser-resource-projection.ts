@@ -11,7 +11,8 @@ import {
   recoverSessionResources,
   setShownResourceSessions,
   setBrowserConnection,
-  showResourcePreview,
+  previewResource,
+  previewTabId,
   useBrowserResourceStore,
   viewedBranchFor,
 } from "@/lib/chat/resources/session-resources";
@@ -100,7 +101,14 @@ export function applyFollowPreview(
 export function restorePagePreview(tabId: string, ownerTabId: string): void {
   if (useWebTabPip.getState().motion) return;
   const sessionId = useCenterTabs.getState().tabs.find(tab => tab.id === ownerTabId)?.sessionId;
-  if (sessionId) showResourcePreview(sessionId, viewedBranchFor(sessionId));
+  if (sessionId) {
+    // The chip names a specific page. Restoring the last follow target
+    // instead may reopen a desktop window over the requested page.
+    const branch = viewedBranchFor(sessionId);
+    const page = Object.values(useBrowserResourceStore.getState().rows).find(row =>
+      row.scopeSessionId === sessionId && (row.branchId ?? null) === branch && previewTabId(row) === tabId);
+    previewResource(sessionId, branch, page?.id ?? `tab:${tabId}`);
+  }
   useWebTabPip.getState().show(tabId, ownerTabId);
   if (pipMotionAllowed()) useWebTabPip.setState({ motion: "unfolding" });
 }
@@ -112,7 +120,10 @@ export function hidePagePreview(): void {
   const pip = useWebTabPip.getState();
   if (pip.motion) return;
   if (pip.tabId && pipMotionAllowed() && document.querySelector('[data-pip="true"]')) {
-    useWebTabPip.setState({ motion: "folding" });
+    const session = pip.ownerSessionId;
+    const branchId = session ? viewedBranchFor(session) : null;
+    const targetId = session ? getPreviewPreference(session, branchId).targetId : null;
+    useWebTabPip.setState({ motion: "folding", closing: { branchId, targetId } });
     return;
   }
   closePagePreview();
@@ -120,10 +131,16 @@ export function hidePagePreview(): void {
 
 /** Close the floating preview at once. */
 export function closePagePreview(): void {
-  const sessionId = useWebTabPip.getState().ownerSessionId;
-  if (sessionId) hideResourcePreview(sessionId, viewedBranchFor(sessionId));
-  useWebTabPip.setState({ motion: null });
-  useWebTabPip.getState().hide();
+  const { ownerSessionId: session, closing, hide } = useWebTabPip.getState();
+  if (session) {
+    const branch = viewedBranchFor(session);
+    if (closing && (closing.branchId !== branch || closing.targetId !== getPreviewPreference(session, branch).targetId)) {
+      useWebTabPip.setState({ motion: null, closing: null });
+      return;
+    }
+    hideResourcePreview(session, branch);
+  }
+  hide();
 }
 
 export function applyBrowserConnection(connected: boolean): void {
@@ -191,6 +208,7 @@ export function readShownResourcesOnChange(
 /** Window-level projection: follow PiP, snapshot recovery, disconnect. One owner. */
 export function BrowserResourceProjection({ sessionId }: { sessionId: string | null }) {
   const tabs = useCenterTabs(s => s.tabs);
+  const preferences = useBrowserResourceStore(s => s.preferences);
   const followEpoch = useBrowserResourceStore(s => s.followEpoch);
   const viewedBranch = useBrowserResourceStore(s => s.viewedBranch);
   const rows = useBrowserResourceStore(s => s.rows);
@@ -200,7 +218,7 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
 
   useEffect(() => {
     applyFollowPreview(sessionId, tabs);
-  }, [sessionId, tabs, followEpoch, viewedBranch, besideKey, rows]);
+  }, [sessionId, tabs, preferences, followEpoch, viewedBranch, besideKey, rows]);
 
   useEffect(() => {
     settlePendingClose(id => useCenterTabs.getState().closeTab(id));

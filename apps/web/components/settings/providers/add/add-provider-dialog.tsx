@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -17,6 +17,7 @@ import { api } from "@/lib/net/api";
 import { errorDetailText } from "@/lib/net/error-text";
 import { cachedFetch, invalidate } from "@/lib/prefs/settings-cache";
 import type { DetectedEnvKey, DetectedPayload, KeyCheck, SuggestedModel } from "@/lib/settings/provider-status.generated";
+import { cn } from "@/lib/utils";
 
 import { AddCustomProvider } from "../add-custom-provider";
 import { BaseUrl } from "../auth/base-url";
@@ -89,6 +90,7 @@ export function AddProviderDialog({
   const [model, setModel] = useState("");
   const [usingEnv, setUsingEnv] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const entryOf = useCallback((id: string) => catalogue.find((p) => p.id === id), [catalogue]);
 
@@ -138,6 +140,7 @@ export function AddProviderDialog({
   useEffect(() => {
     if (!open) return;
     setModel("");
+    setAdvancedOpen(false);
     if (start.step === "pick" || start.step === "custom") setStep({ step: start.step });
     else if (start.step === "connect") setStep(connectChoice(start.choice));
     else void storeEnvKey(start.row);
@@ -278,15 +281,26 @@ export function AddProviderDialog({
               />
             )}
             {!envChecked && entry && (entry.api_key_env || entry.local) ? (
-              <Collapsible>
-                <CollapsibleTrigger asChild>
-                  <Button variant="ghost" size="xs" className="group/adv px-0 text-text-secondary">
-                    <ChevronRight data-icon="inline-start" aria-hidden="true" className="transition-transform group-data-[state=open]/adv:rotate-90" />
-                    {text("Advanced", "高级")}
-                  </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="pt-2"><BaseUrl provider={entry} onChanged={() => changed()} /></CollapsibleContent>
-              </Collapsible>
+              <div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-expanded={advancedOpen}
+                  className="px-0 text-text-secondary"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                >
+                  <ChevronRight
+                    data-icon="inline-start"
+                    aria-hidden="true"
+                    className={cn("op-disclosure-chev", advancedOpen && "rotate-90")}
+                  />
+                  {text("Advanced", "高级")}
+                </Button>
+                <MotionDrawer open={advancedOpen} innerClassName="pt-2">
+                  <BaseUrl provider={entry} onChanged={() => changed()} />
+                </MotionDrawer>
+              </div>
             ) : null}
           </>
         ) : choice.auth === "sign_in" ? (

@@ -4,6 +4,8 @@
  *  desktop shell and a worker on the same machine; anywhere else HTML
  *  stays a source file. */
 
+import { isLoopbackHost } from "../net/loopback-host.ts";
+
 const HTML_EXTENSIONS = new Set(["html", "htm"]);
 
 export function isHtmlPath(path: string): boolean {
@@ -15,8 +17,7 @@ export function isHtmlPath(path: string): boolean {
 export function canBrowseLocalFiles(): boolean {
   if (typeof window === "undefined") return false;
   if (!(window as { openprogramDesktop?: unknown }).openprogramDesktop) return false;
-  const host = window.location.hostname;
-  return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost");
+  return isLoopbackHost(window.location.hostname);
 }
 
 /** file:// URL of an absolute POSIX path; each segment is escaped, so
