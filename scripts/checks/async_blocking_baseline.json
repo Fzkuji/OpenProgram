@@ -164,9 +164,9 @@
   },
   "openprogram/interfaces/server/routes/catalog/skills.py": {
     ".mkdir": 1,
-    ".write_text": 2,
+    ".write_text": 1,
     "import openprogram.extensions.skills.discovery": 4,
-    "import openprogram.extensions.skills.loader": 3,
+    "import openprogram.extensions.skills.loader": 2,
     "import openprogram.extensions.skills.tool": 1
   },
   "openprogram/interfaces/server/routes/chat.py": {
@@ -723,7 +723,6 @@
     "import openprogram.models.auth.provider_policy": 1
   },
   "openprogram/models/auth/methods/cli_import.py": {
-    ".read_text": 1,
     "import openprogram.models.auth.account.account_labels": 1
   },
   "openprogram/models/auth/methods/device_code.py": {

@@ -31,7 +31,7 @@ irm https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/
 <tbody>
 <tr><th scope="row">macOS</th><td>Apple 芯片和 Intel 的 App，已签名并公证；以及终端安装。</td></tr>
 <tr><th scope="row">Linux</th><td>App（deb 和 AppImage）和终端安装，x86_64 和 arm64。</td></tr>
-<tr><th scope="row">Windows</th><td>App 安装程序和终端安装，x64。不支持 Windows on Arm。</td></tr>
+<tr><th scope="row">Windows</th><td>App 安装程序和终端安装，x64。Arm 版 Windows 11 以模拟方式运行它们；没有 Arm 安装包。</td></tr>
 </tbody>
 </table>
 <p class="note">本页的链接总是下载最新版本。某个版本缺少的安装包，会在 <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> 该版本说明的 "Not in this release" 下列出。<a href="download.zh.html">全部文件</a>。</p>
@@ -142,7 +142,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>短脚本查到最新稳定 GitHub Release，确认它有这个系统的安装包，再运行该版本 tag 上的安装器。</li>
 <li>打印大小，先检查磁盘空间（不够时说明还差多少），显示进度，下载中断后下次运行接着下。</li>
 <li>macOS、Linux：安装到 <code translate="no">~/.openprogram/runtime/cli/releases/&lt;version&gt;</code>，创建 <code translate="no">~/.local/bin/openprogram</code>，并在 shell 配置文件里加一行带标记的内容，把该目录放进 <code translate="no">PATH</code>。</li>
-<li>Windows：安装到 <code translate="no">%USERPROFILE%\.openprogram\runtime\cli\releases</code>，创建 <code translate="no">%LOCALAPPDATA%\OpenProgram\bin\openprogram.cmd</code>，并把该目录加入用户 <code translate="no">PATH</code>。默认的脚本策略不变。</li>
+<li>Windows：安装到版本库 <code translate="no">%USERPROFILE%\.openprogram\runtime</code>，<a href="upgrade.zh.html#releases-that-carry-a-seed">不带 seed</a> 的发行版安装到其中的 <code translate="no">cli\releases</code>，创建 <code translate="no">%LOCALAPPDATA%\OpenProgram\bin\openprogram.cmd</code>，并把该目录加入用户 <code translate="no">PATH</code>。默认的脚本策略不变。</li>
 <li>由每用户锁串行化。不解析产品依赖，不克隆仓库，不构建 JavaScript。</li>
 <li>切换 <code translate="no">current</code> 前依次验证架构匹配的 manifest 和内置 Ink TUI，再验证 Web、provider、MCP、memory、channel、search、Ink 和 Playwright driver，然后冷启动 worker，在系统分配的回环端口上检查健康状态。<a href="upgrade.zh.html#cli-and-server-release">激活与失败</a>。</li>
 <li><code translate="no">openprogram doctor</code> 报告还缺什么，比如 provider 凭据。</li>
@@ -184,7 +184,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>需要 Node.js 22.12 或更高；验证过的主版本是 Node.js 22 LTS。<code translate="no">-Minimal</code> 只装 Python CLI 和服务器，不安装也不构建前端依赖。</li>
 <li>安装可编辑的 CLI、服务器源码和浏览器 UI。Windows Desktop 由 Desktop workspace 的 <code translate="no">dist:win</code> 命令单独打包。</li>
 <li>release 和开发安装都包含 Ink 终端 UI，并以 Python Rich 界面作为能力回退。</li>
-<li>Windows 沙箱可选：缺少 WSL2 和 bubblewrap 时，<code translate="no">auto</code> 让原生命令继续可用；显式 <code translate="no">workspace-write</code> 策略要求该后端。</li>
+<li>Windows 沙箱可选：缺少 WSL2 和 bubblewrap 时，<code translate="no">auto</code> 让原生命令继续可用；<code translate="no">workspace-write</code> 也一样，除非 <code translate="no">sandbox.unavailable_policy</code> 为 <code translate="no">refuse</code>。</li>
 </ul>
 </details>
 
@@ -193,11 +193,11 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <thead class="sr"><tr><th scope="col">安装方式</th><th scope="col">删除</th></tr></thead>
 <tbody>
 <tr><th scope="row">macOS App</th><td><code translate="no">OpenProgram.app</code></td></tr>
-<tr><th scope="row">Windows App</th><td>在<strong>已安装的应用</strong>中卸载</td></tr>
+<tr><th scope="row">Windows App</th><td>在<strong>已安装的应用</strong>中卸载。卸载时会询问是否同时删除 <code translate="no">%APPDATA%\openprogram-desktop</code>。未保存的文件修改、未发送的消息、书签、外观和 App 的其他偏好设置、浏览历史以及浏览器标签页里的登录状态只保存在这里。同一用户安装的另一个 OpenProgram App 也使用这个文件夹。默认选“否”，静默卸载会保留这个文件夹。</td></tr>
 <tr><th scope="row">Linux deb</th><td><code translate="no">sudo apt remove openprogram-desktop</code></td></tr>
 <tr><th scope="row">Linux AppImage</th><td><code translate="no">.AppImage</code> 文件</td></tr>
 <tr><th scope="row">macOS、Linux 终端安装</th><td><code translate="no">~/.local/bin/openprogram</code> 和 <code translate="no">~/.openprogram/runtime/cli</code></td></tr>
-<tr><th scope="row">Windows 终端安装</th><td><code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> 和 <code translate="no">%USERPROFILE%\.openprogram\runtime\cli</code></td></tr>
+<tr><th scope="row">Windows 终端安装</th><td>先运行 <code translate="no">openprogram worker uninstall</code>，再运行 <code translate="no">openprogram stop</code>。删除 <code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> 和 <code translate="no">%USERPROFILE%\.openprogram\runtime</code>，并把前一个文件夹从用户 <code translate="no">PATH</code> 中去掉。Windows App 还装着时保留 <code translate="no">runtime</code>：它从同一个文件夹运行。</td></tr>
 <tr><th scope="row">用户数据</th><td>备份后显式清除 <code translate="no">~/.openprogram</code></td></tr>
 </tbody>
 </table>

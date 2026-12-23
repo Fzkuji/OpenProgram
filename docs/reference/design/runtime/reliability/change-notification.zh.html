@@ -84,6 +84,7 @@
 <tr><th scope="row">自己看</th><td>其中一条晚了，就每 2 秒把被盯的文件看一遍，直到这样相隔 10 秒的四轮都准时。一棵树看一次越费时间，歇得越久，一个进程的全部查看加起来占一个处理器不到 2%。超过 2 万个文件的树不逐个看：它的主题每分钟报一次“什么都可能变了”</td></tr>
 <tr><th scope="row">更换没有声音的监视器</th><td>改了自己的文件之后 30 秒里什么通知都没有，线程就为同一组文件夹重新向系统请求，每 10 分钟最多一次。系统拒绝了全部请求时，每分钟再问一次</td></tr>
 <tr><th scope="row">什么也不报告的地方自己看</th><td>系统什么也不报告的文件夹（网络卷、inotify 监视数用完）一直这样看</td></tr>
+<tr><th scope="row">Windows 上用户自己的文件夹自己看</th><td>以 <code translate="no">movable</code> 登记的文件夹在那里不向系统请求，一直这样看：打开着的文档、共享的工作区、状态文件夹之外的程序、技能和所用的网页导出，以及正在运行程序的对话的智能体日志。这样的树最多逐个看 20 万个文件；没有自己的 <code translate="no">skip</code> 时，不看 <code translate="no">.git</code>、<code translate="no">.venv</code>、<code translate="no">__pycache__</code> 和 <code translate="no">node_modules</code></td></tr>
 <tr><th scope="row">找丢了的通知</th><td>别的通知都准时，也可能单独丢一条。所以线程自己的通知每分钟到达时，它还会找一遍改动晚于自己的键最后一次报告的文件。看一次要花 60 毫秒以上处理器时间的，就看得更少，因此每棵树占一个处理器不到 0.1%</td></tr>
 </tbody>
 </table>
@@ -166,6 +167,7 @@
 <tr><th scope="row">睡到到期时间</th><td>期限（Job 的预算、持久等待到期、定时的智能体、待办的检查点、凭据到期、渠道和路由返回的 <code translate="no">recheck_in</code>）事先知道；循环或窗口睡到最早的那个，而不是反复看它到了没有</td></tr>
 <tr><th scope="row">macOS 上直接用 FSEvents</th><td><code translate="no">watchfiles</code> 把文件夹一个一个交给它的 <code translate="no">notify</code> 库，每交一个就停掉流再开一条：<em>n</em> 个文件夹在每次改动时要 <em>n</em> 条流。<code translate="no">fseventsd</code> 为整台电脑的所有程序服务；成千上万条短命的流让它对所有程序都变慢，通知就晚几秒才到。它还丢弃“请重新看一遍”的通知。用到的 FSEvents 只有十来个函数，通过 <code translate="no">ctypes</code> 调用</td></tr>
 <tr><th scope="row">Linux 和 Windows 上用 <code translate="no">watchfiles</code></th><td>那里一个文件夹花的是一个监视，不是一条流，而且这个库已随服务端装好。每棵树一个监视器，之后加文件夹就不用把大树再走一遍；会超过系统监视数上限的树改为自己看</td></tr>
+<tr><th scope="row">Windows 上不监视用户自己的文件夹</th><td>监视会一直打开那个文件夹，Windows 因此拒绝重命名或移动它的所有上级文件夹，在文件面板和资源管理器里都一样。智能体日志在对话的文件夹里，对话移到另一个项目或被删除时，那个文件夹会被重命名</td></tr>
 <tr><th scope="row">量通知的延迟</th><td>系统不会说它的通知晚了或没有来。在 <code translate="no">fseventsd</code> 过载的电脑上，三分之一的通知对任何程序都没有来，其余的最多晚 12 秒，依赖它们的循环全都停在那里。一个自己的文件就能看出来，代价是每分钟四次很小的写入</td></tr>
 <tr><th scope="row">不给每个文件开描述符（kqueue）</th><td>它能立刻报告事先知道的文件，但报告不了新文件，每个文件占一个描述符，而且会成为流之外的第二套机制</td></tr>
 <tr><th scope="row">循环不被自己的写入唤醒</th><td>否则一遍写了东西就会永远唤醒自己</td></tr>

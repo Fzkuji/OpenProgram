@@ -6,7 +6,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram plugins list</code></th><td>已安装的插件</td></tr>
+<tr><th scope="row"><code translate="no">openprogram plugins list</code></th><td>已安装的插件，以及正在运行的 Worker 报告的错误和警告</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins search &lt;query&gt;</code></th><td>搜索已配置的市场</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins install git &lt;url&gt; --ref v1.2</code></th><td>克隆到 <code translate="no">~/.openprogram/plugins/</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins install npm &lt;package&gt;</code></th><td>装进它的 <code translate="no">node_modules/</code></td></tr>
@@ -20,7 +20,8 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">信任</th><th scope="col">存于 <code translate="no">~/.openprogram/plugin-trust.json</code></th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">verified</code>、<code translate="no">community</code></th><td>可以启用。本地 <code translate="no">path</code> 安装为 <code translate="no">community</code>。</td></tr>
+<tr><th scope="row"><code translate="no">verified</code></th><td>可以启用。hook 命令在操作系统沙箱里运行；没有沙箱的电脑上在主机 shell 里运行。</td></tr>
+<tr><th scope="row"><code translate="no">community</code></th><td>可以启用；从本地 <code translate="no">path</code> 安装的是 <code translate="no">community</code>。hook 命令只在操作系统沙箱里运行。没有 WSL2 的 Windows 上不运行这些命令，<code translate="no">"shell": "powershell"</code> 的命令在 Windows 上一律不运行；工具调用照常进行，插件的错误信息会说明。在其他系统上，或把 <code translate="no">sandbox.unavailable_policy</code> 设为 <code translate="no">refuse</code> 时，缺少沙箱会让门控 hook 拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">untrusted</code></th><td>未列出插件的默认值。不启用，因为 hook 和 MCP 服务器会运行命令。</td></tr>
 </tbody></table>
 <p class="note">Web UI 通过插件路由使用同一套管理 API。</p>
@@ -60,7 +61,8 @@
 </tbody></table>
 <ul>
 <li><code translate="no">matcher</code> 是对工具名的正则表达式。</li>
-<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为插件目录。命令在 worker 的工作目录运行，事件以 JSON 从 stdin 传入。</li>
+<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为插件目录。事件以 JSON 从 stdin 传入命令，命令的环境变量里不含凭据。</li>
+<li><code translate="no">"shell": "powershell"</code> 或 <code translate="no">"args": [...]</code>（不经过 shell）说明命令怎么运行；默认用 bash。<a href="../reference/design/distribution/windows-command-shell.zh.html#hook-shell">钩子用哪种 shell</a>。</li>
 <li>门控事件（<code translate="no">tool.before</code>、<code translate="no">turn.stop</code>）退出码 2 表示拒绝，stderr 是原因；其他退出码放行。</li>
 </ul>
 <p>hook 也可以发到一个网址或让模型判断，这里和 <code translate="no">config.json</code> 里都能用：</p>

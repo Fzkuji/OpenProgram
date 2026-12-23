@@ -219,7 +219,7 @@
 <li>请求按工具、系统提示、消息的顺序发送，所以设备连上或授权变化时改变的工具定义，会让整个提示重读。因此 <code translate="no">computer_use</code> 的说明和 schema 是 <code translate="no">tool.py</code> 里的常量，没有目标的枚举。</li>
 <li>设置了什么写在用户消息旁边的 <code translate="no">&lt;devices&gt;</code> 里：看得到的历史里没有更早的说明时发整张列表，之后只发新增、变化和移除的（<a href="machines-and-targets.zh.html#模型读到什么">机器与目标</a>）。它列出：
 <ul>
-<li><code translate="no">type="window"</code> 在平台后端能加载的地方，<code translate="no">type="screen"</code> 在 macOS 上、所有者打开 <code translate="no">computer_use.whole_screen</code> 之后</li>
+<li><code translate="no">type="window"</code> 在平台后端能加载的地方，<code translate="no">type="screen"</code> 在 macOS、Windows 10 2004 及更高版本和 Linux X11 上、所有者打开 <code translate="no">computer_use.whole_screen</code> 之后</li>
 <li><code translate="no">type="browser"</code> 在浏览器应用启用时</li>
 <li>用户自己的浏览器（<code translate="no">app="chrome"</code>、<code translate="no">"safari"</code>、<code translate="no">"firefox"</code> 等）在装了的地方，Chromium 系浏览器还要装了 Playwright Extension（<code translate="no">extension.installed_browsers</code>，读数据目录，从不碰浏览器；见<a href="user-browsers.zh.html">用户的浏览器</a>）</li>
 <li>沙箱能运行的地方，调用是否可以发送代码</li>
@@ -236,7 +236,7 @@
 <thead><tr><th scope="col">调用</th><th scope="col">后端</th><th scope="col">打开时返回</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">type="window"</code></th><td><code translate="no">openprogram/programs/tools/computer_use/computer_use/desktop/</code>（macOS、Linux X11、Windows）</td><td>给了 <code translate="no">app</code>：它的状态（树和截图）；否则应用列表</td></tr>
-<tr><th scope="row"><code translate="no">type="screen"</code></th><td><code translate="no">desktop/macos/screen.py</code></td><td>主显示器的截图，或 <code translate="no">display</code> 的截图</td></tr>
+<tr><th scope="row"><code translate="no">type="screen"</code></th><td><code translate="no">desktop/macos/</code>、<code translate="no">desktop/windows/</code> 和 <code translate="no">desktop/linux/</code> 中的 <code translate="no">screen.py</code></td><td>主显示器的截图，或 <code translate="no">display</code> 的截图</td></tr>
 <tr><th scope="row"><code translate="no">type="browser"</code></th><td><a href="../browser/tab-driver.zh.html">标签页驱动</a>：页面在 App 里以标签页打开；够不到 App 窗口时，在驱动自己的无窗口浏览器里打开</td><td>标签页列表</td></tr>
 <tr><th scope="row"><code translate="no">type="browser", app="chrome"</code>、<code translate="no">"safari"</code>、<code translate="no">"firefox"</code> 等</th><td>用户的浏览器：Chromium 系用扩展模式的 Playwright MCP，Safari 用 AppleScript，Firefox 用 WebDriver BiDi（<a href="user-browsers.zh.html">用户的浏览器</a>）</td><td>标签页列表</td></tr>
 <tr><th scope="row"><code translate="no">device="m", type="screen"</code></th><td>机器 <code translate="no">url</code> 上的 OSWorld 兼容服务</td><td>一张截图</td></tr>

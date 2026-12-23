@@ -22,7 +22,7 @@
 <tr><th scope="row">读到可疑网页或文件内容后的 Auto</th><td>使用模型审查时，抓取网页或只是抓取的命令会带着那段内容交给审查模型判断；按规则判定时抓取会问你。往外发送东西的命令（请求体、文件、远程 shell）和代你发出的消息会问你。</td></tr>
 <tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。把密钥发出去仍然会被拒绝。</td></tr>
 <tr><th scope="row">在 Claude Code、Codex 等外部 agent 里运行的对话</th><td>Auto：读取、普通命令和编辑直接运行；破坏性或有风险的命令（sudo、递归删除、强制推送）问你。绕过权限：不询问。agent 工作途中改的模式从它的下一次请求起生效，切到绕过权限会收回正在等待的卡片。</td></tr>
-<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、硬重置、把网上内容直接交给 shell 执行）、工作目录外的编辑、破坏性的外部服务工具会问你。</td></tr>
+<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、硬重置、把网上内容直接交给 shell 执行、格式化磁盘、以管理员身份启动程序、删除注册表项）、工作目录外的编辑、破坏性的外部服务工具会问你。</td></tr>
 <tr><th scope="row">带模型审查的 Auto</th><td>上表展示的是把 <code translate="no">tools.auto_mode_review</code> 设为 <code translate="no">model</code> 的情况：规则定不下来的调用交给模型审查，审查无法进行时拒绝该调用。</td></tr>
 <tr><th scope="row">授权一直没回答</th><td>五分钟后按拒绝处理，卡片收回。之后再提交的回答不起作用，并会提示。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
@@ -111,6 +111,12 @@
 <li>Windows 路径用正斜杠可避免转义歧义，如 <code translate="no">read(C:/Users/me/project/**)</code>。盘符路径里的普通反斜杠会保留。规则语法用 <code translate="no">\\</code>、<code translate="no">\(</code>、<code translate="no">\)</code> 转义自身字符。JSON 配置还要遵守 JSON 的反斜杠转义。</li>
 <li>同一个文件不管怎么写，路径规则都能匹配：正反斜杠、短文件名、指向该文件夹的链接。拒绝和询问规则不分大小写，也能匹配从工作目录出发的相对路径；允许规则按完整路径和磁盘上保存的大小写比较。网络共享写成 <code translate="no">//server/share/**</code>，或者粘贴时全程用反斜杠。</li>
 <li>命令在 PowerShell 里运行时，含 <code translate="no">{</code>、<code translate="no">}</code> 或 <code translate="no">,</code> 的命令只按原文精确匹配允许规则，也就是<strong>始终允许</strong>保存的那条。拒绝和询问规则照常读取。</li>
+<li>其他 Agent 的 <code translate="no">PowerShell</code> 或 <code translate="no">cmd</code> 工具发出的命令按该 shell 的语法读取，OpenProgram 自己的命令在 Git Bash 里运行时也一样。拒绝规则 <code translate="no">bash(rm -rf *)</code> 因此也适用于 <code translate="no">Remove-Item -Recurse -Force</code> 和 <code translate="no">rd /s /q</code>，前面有 <code translate="no">if exist x</code>、<code translate="no">call</code> 或 <code translate="no">for … do</code> 时也一样。</li>
+<li>存在针对 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则时，用变量给出程序名的 <code translate="no">cmd</code> 命令（如 <code translate="no">%x% /s y</code>）会先询问。</li>
+<li>在 Windows 上，写给 <code translate="no">git</code> 的拒绝或询问规则也适用于 <code translate="no">git.exe</code>、<code translate="no">git.cmd</code>、该程序的完整路径，以及 <code translate="no">cmd /c</code> 或 <code translate="no">powershell -Command</code> 里的命令。允许规则只匹配命令原文。</li>
+<li>PowerShell 命令含有变量或脚本块、又可能删除、移动或复制文件时，写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则会让 OpenProgram 先询问。</li>
+<li>在 Windows 上，路径规则同时适用于 <code translate="no">C:\Users\me</code>、Git Bash 的写法 <code translate="no">/c/Users/me</code>，以及本机共享的写法，例如 <code translate="no">\\localhost\C$\Users\me</code>。命令在 Git Bash 里运行时，<code translate="no">/tmp/x</code> 就是命令用这个名字访问的、位于你的临时文件夹里的文件。</li>
+<li>在 Windows 上，Auto 对 PowerShell 和命令提示符命令的判定与 POSIX 命令相同：<code translate="no">Remove-Item -Recurse</code>、<code translate="no">rd /s</code>、<code translate="no">Format-Volume</code>、<code translate="no">irm … | iex</code>，写在 <code translate="no">cmd /c</code>、<code translate="no">powershell -Command</code> 和 <code translate="no">-EncodedCommand</code> 里也一样。</li>
 </ul>
 </details>
 <h2 id="understand-a-refusal">拒绝信息</h2>
@@ -129,9 +135,10 @@
 <thead class="sr"><tr><th scope="col">设置或情况</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">sandbox.mode</code></th><td><code translate="no">off</code>（默认）：只在打开了 Sandbox 的对话中使用。<code translate="no">auto</code>：后端可用的地方都打开。<code translate="no">workspace-write</code>：强制使用。</td></tr>
+<tr><th scope="row">本机无法运行沙箱</th><td>由 <code translate="no">sandbox.unavailable_policy</code> 决定：<code translate="no">refuse</code>（默认）让命令失败；<code translate="no">warn</code>（Windows 上的默认值）不用沙箱运行，并在结果里说明。Windows 需要装有 bubblewrap 的 WSL2；没有时 Sandbox 开关不可用，并说明缺少什么。</td></tr>
 <tr><th scope="row">网络</th><td><code translate="no">sandbox.network</code> 打开才有</td></tr>
 <tr><th scope="row">写入</th><td>只能写工作区；没有项目文件夹时工作区是 home 目录</td></tr>
-<tr><th scope="row">始终只读</th><td>shell 启动文件、<code translate="no">.git/hooks</code>、<code translate="no">.git/config</code>、编辑器任务目录、OpenProgram 状态目录；所以 <code translate="no">~/.zshrc</code>、<code translate="no">~/.ssh</code> 和登录项碰不到</td></tr>
+<tr><th scope="row">始终只读</th><td>shell 启动文件、<code translate="no">.git/hooks</code>、<code translate="no">.git/config</code>、编辑器任务目录、OpenProgram 状态目录；所以 <code translate="no">~/.zshrc</code>、<code translate="no">~/.ssh</code> 和登录项碰不到，Windows 上还有启动文件夹和 PowerShell 的配置文件目录</td></tr>
 <tr><th scope="row">需要更多（<code translate="no">git push</code>、<code translate="no">gh</code>、装依赖、写工作区外）</th><td>Agent 用 <code translate="no">sandbox_permissions="require_escalated"</code> 和一句理由调用 <code translate="no">bash</code>，卡片显示命令和理由。</td></tr>
 <tr><th scope="row"><strong>允许</strong></th><td>在沙箱外运行一次，凭证过滤仍有效</td></tr>
 <tr><th scope="row"><strong>允许此对话</strong></th><td>同一条命令在本对话里再出沙箱不询问</td></tr>
@@ -166,8 +173,10 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row">本机</th><td>对话轮次、后台任务和定时命令。<code translate="no">from</code> 写对话和运行，或 <code translate="no">task &lt;id&gt;</code>。</td></tr>
 <tr><th scope="row">Docker 机器</th><td>存在本机的一个文件夹里，和其他记录一起列出；恢复时放回容器里</td></tr>
 <tr><th scope="row">SSH 机器</th><td>存在那台主机的 <code translate="no">~/.openprogram/trash</code>：<code translate="no">openprogram trash list --machine &lt;id&gt;</code>、<code translate="no">restore &lt;entry&gt; --machine &lt;id&gt;</code>。在文件面板里删的文件也在这里。</td></tr>
+<tr><th scope="row">已配对协同电脑</th><td>存在那台电脑上 OpenProgram 自己的回收站：在那台电脑上运行 <code translate="no">openprogram trash list</code> 和 <code translate="no">restore</code></td></tr>
 <tr><th scope="row">保留</th><td>一次运行最后一次删除后 30 天，本机上限 5 GB（<a href="../server/configuration.zh.html"><code translate="no">execution.trash_retention_days</code>、<code translate="no">execution.trash_max_mb</code></a>）。<code translate="no">openprogram trash clean</code> 立即按此清理。</td></tr>
-<tr><th scope="row">拦不住</th><td><code translate="no">/bin/rm</code> 这样的绝对路径、<code translate="no">rsync --delete</code>、覆盖文件（<code translate="no">&gt;</code>、<code translate="no">truncate</code>、<code translate="no">mv</code> 到已有文件上），以及不经这些命令自己删除的程序</td></tr>
+<tr><th scope="row">拦不住</th><td><code translate="no">/bin/rm</code> 这样的绝对路径、<code translate="no">rsync --delete</code>、覆盖文件（<code translate="no">&gt;</code>、<code translate="no">truncate</code>、<code translate="no">mv</code> 到已有文件上），以及不经这些命令自己删除的程序。Windows 上还有 PowerShell 的 <code translate="no">Remove-Item</code>、命令提示符的 <code translate="no">del</code> 和 <code translate="no">rd</code>，以及 WSL2 沙箱里的命令：没有 Git Bash 时 Agent 使用 PowerShell，这些命令删掉的文件不能恢复</td></tr>
+<tr><th scope="row">远程沙箱</th><td>没有回收站，删掉的文件不能恢复</td></tr>
 <tr><th scope="row">关闭</th><td>打开 <code translate="no">execution.native_delete</code>：之后的命令直接删除</td></tr>
 </tbody></table>
 <h2 id="auto">Auto 审查</h2>
@@ -234,13 +243,15 @@ Restored 3f2a… to /work/app/build</code></pre>
 </details>
 <h2 id="explain-and-test-permission-rules">测试规则</h2>
 <pre translate="no" tabindex="0"><code>openprogram permissions check --rules rules.json --tool bash --args '{"command":"git status"}' --expect allow
-openprogram permissions check --global --tool bash --args '{"command":"echo hi &amp;&amp; rm -rf /"}'
+openprogram permissions check --global --tool bash --args '{"command":"ls"}'
 openprogram permissions apply-preset standard --global
 openprogram permissions status
 openprogram permissions audit --limit 25
 openprogram permissions test --rules rules.json --cases cases.json</code></pre>
 <pre translate="no" tabindex="0"><code>{"allow":["bash(git:*)"],"ask":[],"deny":["bash(rm:*)"]}</code></pre>
-<pre translate="no" tabindex="0"><code>[{"tool":"bash","args":{"command":"git status"},"expected":"allow"}]</code></pre>
+<pre translate="no" tabindex="0"><code>[{"tool":"bash","args":{"command":"git status"},"expected":"allow"},
+ {"tool":"bash","args":{"command":"git status &amp;&amp; rm -rf build"},"expected":"deny"}]</code></pre>
+<p class="note">PowerShell 和命令提示符会在 OpenProgram 读到 <code translate="no">--args</code> 之前改动里面的双引号。用它们时，把要检查的操作写进 cases 文件，再运行 <code translate="no">permissions test</code>。</p>
 <p class="note">依次是规则文件和样例文件。将 <code translate="no">--rules</code> 替换为 <code translate="no">--global</code>、<code translate="no">--project</code> 或 <code translate="no">--session</code> 可测试已保存的实时规则。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">说明</th></tr></thead>

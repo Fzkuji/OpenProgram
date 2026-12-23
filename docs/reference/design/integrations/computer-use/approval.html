@@ -17,8 +17,10 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">AppProvider._rule_name</code> asks the backend's <code translate="no">app_name</code>, an exact match that launches and draws nothing, kept 5 s, so approval, the saved rule and later calls get one key.</p>
+<p class="note">On Windows <code translate="no">app_names</code> adds the application's other names (<code translate="no">Approval.also</code>), those of the programs it starts, and those of the running application that part of a name operates; deny and ask rules hold for each of them.</p>
 <p class="note">On macOS any exact spelling (display name, file name, bundle id, <code translate="no">.app</code> path, the name it runs under, <code translate="no">pid:N</code> while it runs) gives the display name, running or not.</p>
-<p class="note">On Linux a desktop id, entry name, executable or pid gives the entry's name; on Windows a pid or exe gives the exe's file name without <code translate="no">.exe</code>. Any other name, part of a name or a Start menu name included, stays as written.</p>
+<p class="note">On Linux a desktop id, entry name, executable or pid gives the entry's name; on Windows a pid or exe gives the exe's file name without <code translate="no">.exe</code>, and so does the Start menu name or id of an application that starts a program of its own (the browser, for a web app).</p>
+<p class="note">On Windows it takes the Start menu as last read (<code translate="no">start_menu.known</code>): only the first read is waited for, 3 s at most. Any other name stays as written, including part of a name and the name of a packaged app.</p>
 
 <h2>Modes, page scripts and interrupted steps</h2>
 <table class="stack fixed">

@@ -161,7 +161,8 @@ class Counts:
 def label(code) -> str:
     name = code.co_filename
     if name.startswith(PRODUCT):
-        return f"openprogram/{name[len(PRODUCT):]} {code.co_qualname}"
+        # Spelled as in the budgets, which every system shares.
+        return f"openprogram/{name[len(PRODUCT):].replace(os.sep, '/')} {code.co_qualname}"
     return f"{'/'.join(name.rsplit(os.sep, 2)[-2:])} {code.co_qualname}"
 
 

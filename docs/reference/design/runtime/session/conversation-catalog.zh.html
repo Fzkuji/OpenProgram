@@ -5,7 +5,7 @@
 <p>两个 SQLite 文件回答涉及全部对话的问题，不需要逐个打开对话：<code translate="no">catalog.sqlite</code> 是对话列表，<code translate="no">search.sqlite</code> 记录哪些词出现在哪条消息里。两者都由<a href="conversation-record.zh.html">对话记录</a>生成，随时可以删除。代码在 <code translate="no">openprogram/state/store/catalog/</code>。目前还没有启用。</p>
 
 <h2 id="files">文件</h2>
-<p>两个文件与 <code translate="no">&lt;state&gt;/conversations/</code> 同级，使用与对话记录相同的类：锁文件、三道检查、刷盘、30 秒不用即关闭。文件被删除后会重新创建，其他进程正在使用时也一样。损坏的文件由空文件取代。</p>
+<p>两个文件与 <code translate="no">&lt;state&gt;/conversations/</code> 同级，使用与对话记录相同的类：锁文件、三道检查、刷盘、30 秒不用即关闭。文件被删除后会重新创建，其他进程正在使用时也一样。损坏的文件由空文件取代；在 Windows 上，其他进程打开着的损坏文件则就地清空。</p>
 <p>只有一项信息仅存在目录中：其他智能体的哪些对话已经看过但没有导入。丢失后重新读取即可。备份不包含这两个文件。</p>
 
 <h2 id="catalog">目录</h2>

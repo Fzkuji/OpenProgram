@@ -77,7 +77,7 @@ def _installed_app_version(app_path: Path) -> str:
             encoding="utf-8",
             creationflags=no_window_creation_flags(),
             env={"PATH": os.defpath, "HOME": os.devnull,
-                 **{name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+                 **{name: os.environ[name] for name in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP")
                     if name in os.environ}},
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError) as exc:

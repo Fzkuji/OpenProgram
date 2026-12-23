@@ -55,6 +55,7 @@
 <li>Connection sharing keeps each tool call to one round trip after the first.</li>
 <li><code translate="no">%C</code> hashes host, port and user, keeping the socket under the macOS <code translate="no">sun_path</code> limit. ControlMaster is skipped on Windows.</li>
 <li>A leading <code translate="no">~</code> reaches the remote shell unquoted so it expands there.</li>
+<li>On Windows a command longer than 4,000 bytes is written to the client's stdin, and the argument is <code translate="no">eval "$(dd bs=1 count=N)"</code>: Windows limits a command line to 32,767 characters, and Git's <code translate="no">ssh</code> cuts an argument after about 8,000. <code translate="no">docker exec</code> and <code translate="no">docker run</code> work the same way.</li>
 </ul>
 </details>
 

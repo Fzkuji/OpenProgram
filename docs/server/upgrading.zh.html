@@ -35,7 +35,7 @@
 <tr><th scope="row"><code translate="no">dirty-worktree</code></th><td>提交你的改动</td></tr>
 <tr><th scope="row"><code translate="no">downgrade-needs-confirmation</code></th><td>目标更旧，旧代码可能读不懂新代码写的配置。确定的话加 <code translate="no">--yes</code></td></tr>
 <tr><th scope="row"><code translate="no">probe-failed</code></th><td>新代码启动不了。没有重启；修复应在上游</td></tr>
-<tr><th scope="row"><code translate="no">verify-failed</code></th><td>已重启，但服务没有报告新提交。没有自动回滚；运行打印的命令：<code translate="no">git -C &lt;repo&gt; checkout &lt;previous-sha&gt; &amp;&amp; openprogram restart</code></td></tr>
+<tr><th scope="row"><code translate="no">verify-failed</code></th><td>已重启，但服务没有报告新提交。没有自动回滚；运行打印的命令：先 <code translate="no">git -C "&lt;repo&gt;" checkout &lt;previous-sha&gt;</code>，再 <code translate="no">openprogram restart</code></td></tr>
 </tbody>
 </table>
 

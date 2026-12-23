@@ -20,9 +20,10 @@
 <thead class="sr"><tr><th scope="col">方式</th><th scope="col">示例</th></tr></thead>
 <tbody>
 <tr><th scope="row">全局参数，放在子命令前；优先于环境变量</th><td><code translate="no">openprogram --profile dev sessions list</code><br><code translate="no">openprogram --profile dev worker restart</code></td></tr>
-<tr><th scope="row">用环境变量选 profile</th><td><code translate="no">OPENPROGRAM_PROFILE=dev openprogram</code></td></tr>
-<tr><th scope="row">本次运行的端口</th><td><code translate="no">OPENPROGRAM_WEB_PORT=18200 openprogram web</code></td></tr>
+<tr><th scope="row">用环境变量选 profile</th><td><code translate="no">OPENPROGRAM_PROFILE=dev openprogram</code><br>PowerShell：<code translate="no">$env:OPENPROGRAM_PROFILE = "dev"; openprogram</code></td></tr>
+<tr><th scope="row">本次运行的端口</th><td><code translate="no">OPENPROGRAM_WEB_PORT=18200 openprogram web</code><br>PowerShell：<code translate="no">$env:OPENPROGRAM_WEB_PORT = 18200; openprogram web</code></td></tr>
 <tr><th scope="row">仅这一次 <code translate="no">openprogram web</code> 的端口</th><td><code translate="no">openprogram web --web-port 18200</code></td></tr>
 </tbody>
 </table>
+<p class="note">PowerShell 会让这样设的变量对该窗口之后的每条命令都生效；<code translate="no">Remove-Item Env:OPENPROGRAM_PROFILE</code> 清除它。</p>
 </details>

@@ -17,7 +17,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Source</th><th scope="col">How</th></tr></thead>
 <tbody>
-<tr><th scope="row">API key</th><td><code translate="no">openprogram providers login deepseek</code>, or <code translate="no">printf %s "$KEY" | openprogram providers login deepseek --api-key-stdin</code>. <code translate="no">--api-key</code> also works but lands in shell history.</td></tr>
+<tr><th scope="row">API key</th><td><code translate="no">openprogram providers login deepseek</code>, or from a script <code translate="no">printf %s "$KEY" | openprogram providers login deepseek --api-key-stdin</code> (macOS, Linux) or <code translate="no">$env:KEY | openprogram providers login deepseek --api-key-stdin</code> (PowerShell). <code translate="no">--api-key</code> also works but lands in shell history.</td></tr>
 <tr><th scope="row">Anthropic</th><td><code translate="no">openprogram providers login anthropic</code>, then your Anthropic API key</td></tr>
 <tr><th scope="row"><code translate="no">openai-codex</code></th><td>ChatGPT subscription, browser PKCE; or import an existing <code translate="no">codex</code> login</td></tr>
 <tr><th scope="row"><code translate="no">gemini-subscription</code></th><td>Google sign-in, browser PKCE; or import <code translate="no">~/.gemini/oauth_creds.json</code> from the Gemini CLI</td></tr>

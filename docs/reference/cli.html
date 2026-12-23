@@ -106,7 +106,8 @@
 </tbody>
 </table>
 <pre translate="no"><code>openprogram mcp token create
-export OPENPROGRAM_MCP_TOKEN="&lt;paste the token printed above&gt;"
+export OPENPROGRAM_MCP_TOKEN="&lt;paste the token printed above&gt;"            # macOS, Linux
+$env:OPENPROGRAM_MCP_TOKEN = "&lt;paste the token printed above&gt;"       # PowerShell
 openprogram mcp serve</code></pre>
 <p class="note"><code translate="no">token create</code> prints the raw token once and does not set the variable. If one exists, reuse the saved token.</p>
 <h2 id="content-management">Content</h2>
@@ -196,7 +197,7 @@ openprogram mcp serve</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">status</code></th><td>Contents, revision, writer health, pending turns</td></tr>
 <tr><th scope="row"><code translate="no">recall QUERY...</code></th><td>Prints matching paragraphs</td></tr>
-<tr><th scope="row"><code translate="no">show PATH</code>, <code translate="no">edit PATH</code></th><td>One file; <code translate="no">edit</code> uses <code translate="no">$EDITOR</code> and lands only if valid</td></tr>
+<tr><th scope="row"><code translate="no">show PATH</code>, <code translate="no">edit PATH</code></th><td>One file; <code translate="no">edit</code> uses <code translate="no">$VISUAL</code> or <code translate="no">$EDITOR</code> (without either, Notepad on Windows and <code translate="no">vi</code> elsewhere) and lands only if valid</td></tr>
 <tr><th scope="row"><code translate="no">sleep</code></th><td>Reorganises topic files now. <code translate="no">--model MODEL</code>.</td></tr>
 <tr><th scope="row"><code translate="no">export</code></th><td>tar+gzip the directory. <code translate="no">--out PATH</code>, default <code translate="no">./openprogram-memory-&lt;date&gt;.tar.gz</code>.</td></tr>
 </tbody>

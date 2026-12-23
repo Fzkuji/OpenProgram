@@ -35,7 +35,7 @@
 <tr><th scope="row"><code translate="no">dirty-worktree</code></th><td>Commit your changes</td></tr>
 <tr><th scope="row"><code translate="no">downgrade-needs-confirmation</code></th><td>The target is older, and old code may not read config written by new code. <code translate="no">--yes</code> if you mean it</td></tr>
 <tr><th scope="row"><code translate="no">probe-failed</code></th><td>The new code does not boot. Nothing restarted; the fix belongs upstream</td></tr>
-<tr><th scope="row"><code translate="no">verify-failed</code></th><td>The restart happened but the service does not report the new commit. No automatic rollback; run the printed command: <code translate="no">git -C &lt;repo&gt; checkout &lt;previous-sha&gt; &amp;&amp; openprogram restart</code></td></tr>
+<tr><th scope="row"><code translate="no">verify-failed</code></th><td>The restart happened but the service does not report the new commit. No automatic rollback; run the printed commands: <code translate="no">git -C "&lt;repo&gt;" checkout &lt;previous-sha&gt;</code>, then <code translate="no">openprogram restart</code></td></tr>
 </tbody>
 </table>
 

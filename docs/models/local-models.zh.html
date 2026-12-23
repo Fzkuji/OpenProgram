@@ -49,6 +49,7 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row">没设命令</th><td><code translate="no">PATH</code> 上有对应程序时，Ollama 用 <code translate="no">ollama serve</code>，LM Studio 用 <code translate="no">lms server start</code>。vLLM、llama.cpp 和自定义服务必须设置，因为命令里要写明模型</td></tr>
+<tr><th scope="row">路径带空格</th><td>在命令里用双引号把它括起来。在 Windows PowerShell 中写作：<code translate="no">'\"C:\Program Files\llama.cpp\llama-server.exe\" -m C:\models\a.gguf'</code></td></tr>
 <tr><th scope="row">服务已经在响应</th><td>不启动也不停止任何东西</td></tr>
 <tr><th scope="row">调用结束后</th><td>OpenProgram 启动的服务继续运行，OpenProgram 停止后也一样。输出在 <code translate="no">~/.openprogram/logs/local-server-&lt;provider&gt;.log</code></td></tr>
 <tr><th scope="row">启动失败</th><td>这一轮带着原因和该日志的最后几行结束。一分钟内不再重试启动</td></tr>

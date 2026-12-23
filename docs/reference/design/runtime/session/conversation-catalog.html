@@ -5,7 +5,7 @@
 <p>Two SQLite files answer questions about all conversations without opening them: <code translate="no">catalog.sqlite</code> lists them, <code translate="no">search.sqlite</code> says which words stand in which message. Both are made from the <a href="conversation-record.html">records</a> and can be deleted at any time. The package is <code translate="no">openprogram/state/store/catalog/</code>. It is not in use yet.</p>
 
 <h2 id="files">Files</h2>
-<p>They lie beside <code translate="no">&lt;state&gt;/conversations/</code> and use the same class as a record: lock file, guards, flush, closing after 30 s without use. A file that was deleted is made again, also while other processes have it open. A damaged one is replaced by an empty one.</p>
+<p>They lie beside <code translate="no">&lt;state&gt;/conversations/</code> and use the same class as a record: lock file, guards, flush, closing after 30 s without use. A file that was deleted is made again, also while other processes have it open. A damaged one is replaced by an empty one. On Windows, one that is open elsewhere is emptied in its place.</p>
 <p>One fact is only in the catalog: which conversations of other agents were looked at and left out. When it is lost, they are read again. A backup leaves both files out.</p>
 
 <h2 id="catalog">Catalog</h2>

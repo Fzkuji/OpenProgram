@@ -17,8 +17,10 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">AppProvider._rule_name</code> 调用后端的 <code translate="no">app_name</code>：精确匹配，不启动也不画图标，保留 5 秒，所以审批、保存的规则和之后的调用拿到同一个键。</p>
+<p class="note">在 Windows 上 <code translate="no">app_names</code> 再给出该应用的其他名字（<code translate="no">Approval.also</code>）、它启动的程序的名字，以及只写了名字的一部分时实际操作的那个运行中应用的名字；deny 和 ask 规则对每个名字都生效。</p>
 <p class="note">macOS 上任何精确写法（显示名、文件名、bundle id、<code translate="no">.app</code> 路径、运行时用的名字、运行中的 <code translate="no">pid:N</code>）都得到显示名，不管运行与否。</p>
-<p class="note">Linux 上桌面 id、条目名、可执行文件或 pid 得到条目的名字；Windows 上 pid 或 exe 得到去掉 <code translate="no">.exe</code> 的文件名。其他名字，包括名字的一部分和开始菜单里的名字，按原样保留。</p>
+<p class="note">Linux 上桌面 id、条目名、可执行文件或 pid 得到条目的名字；Windows 上 pid 或 exe 得到去掉 <code translate="no">.exe</code> 的文件名，启动自己程序的应用的开始菜单名或 id 也一样（网页应用得到浏览器的名字）。</p>
+<p class="note">Windows 上用上次读到的开始菜单（<code translate="no">start_menu.known</code>）：只有第一次读取会等待，最多 3 秒。其他名字按原样保留，包括名字的一部分和打包应用的名字。</p>
 
 <h2>模式、页面脚本与中断的步骤</h2>
 <table class="stack fixed">

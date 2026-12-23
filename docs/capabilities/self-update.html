@@ -30,7 +30,7 @@
 </ol>
 </figure>
 <p>This page covers an installation that runs from sealed versions, under <code translate="no">&lt;state&gt;/runtime</code>. For a source checkout see <a href="#developer-mode">Developer mode</a> and <a href="../install/upgrade.html">Upgrade</a>.</p>
-<p class="note">Windows is implemented but has not run on a Windows machine. A Windows trial has no OS sandbox: a temporary data directory, a separate port and a sanitized copy are its only isolation, and every Windows result says so.</p>
+<p class="note">On Windows, taking an update, switching to it and going back are tested with a stand-in trial and worker; one complete update has not run there. A Windows trial has no OS sandbox: a temporary data directory, a separate port and a sanitized copy are its only isolation, and every Windows result says so.</p>
 <h2 id="actions">How the Agent changes itself</h2>
 <p>Ask for the change in a conversation. The Agent uses one tool, <code translate="no">self_update</code>, not available in plan mode.</p>
 <table class="stack fixed">

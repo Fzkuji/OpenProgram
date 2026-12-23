@@ -7,9 +7,10 @@
 <thead class="sr"><tr><th scope="col">安装方式</th><th scope="col"><code translate="no">self_update(action="prepare")</code></th></tr></thead>
 <tbody>
 <tr><th scope="row">开发版（<code translate="no">dev</code> profile，源码仓库有 <code translate="no">dev</code> 分支）</th><td>把提交落到 <code translate="no">dev</code>，部署到开发版并在那里检查，这就是整个更新。<a href="development-checkout.zh.html">开发 checkout</a></td></tr>
+<tr><th scope="row">版本库（<code translate="no">~/.openprogram/runtime</code>）里的 App 或终端安装，所有系统</th><td>构建、测试并切换到新版本：<a href="../capabilities/self-update.zh.html">自更新</a></td></tr>
 <tr><th scope="row">正式版 App（Developer ID 签名）</th><td>创建请求前说明无法重建已发布的 App，并指向设置里的<strong>检查更新</strong></td></tr>
 <tr><th scope="row">macOS 上的其他打包 App</th><td>构建并安装进 App，见下文</td></tr>
-<tr><th scope="row">Windows 或 Linux 上的打包 App 或 release 安装</th><td>创建请求前说明这台机器没有源码更新控制器</td></tr>
+<tr><th scope="row">Windows 或 Linux 上不在版本库里的 release 安装</th><td>创建请求前说明这台机器没有源码更新控制器</td></tr>
 <tr><th scope="row">普通开发者 checkout</th><td>说明不激活任何东西；从 checkout 重启 worker</td></tr>
 </tbody>
 </table>

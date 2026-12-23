@@ -301,7 +301,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tbody>
 <tr><th scope="row">已实现</th><td><code translate="no">scripts/publishing/publish-github.sh</code>，含 dry run、<code translate="no">--no-push</code>、带安装包（<code translate="no">vX.Y.0</code> 或 <code translate="no">--full</code>）和纯代码发布的 <code translate="no">--tag</code>、凭据扫描、停用账号扫描、发布身份检查、<code translate="no">scripts.checks.repo_doctor --publish-gate</code> 和 <code translate="no">refs/publish/last</code>；两个 hook；所有工作流都只能手动启动；<code translate="no">AGENTS.md</code> 中的规则；Release 工作流的独立分支；每个带安装包版本带 Office 归档，App 从自己版本的 release 下载</td></tr>
 <tr><th scope="row">切换</th><td>本机的稳定版 App 仍是本地构建。下一个版本发布后从它的 DMG 安装，才换成官方 Release；避免把旧的官方版本装到更新的本地构建写过的数据上，所以等到那个版本再切换。</td></tr>
-<tr><th scope="row">尚未运行</th><td>一次完整的 Release 运行。目前唯一的一次是 v1.1.0，发布了 macOS 和 Linux App 以及全部命令行运行时；Windows 安装包构建出来但没有带上。1.2.0 的演练跑过一次：发布任务的检查列出了没通过的三个 App（两个 macOS 任务卡在签名，Windows 卡在 App 冒烟）。Windows install smoke 工作流还没有运行过</td></tr>
+<tr><th scope="row">尚未运行</th><td>一次完整的 Release 运行。目前唯一的一次是 v1.1.0，发布了 macOS 和 Linux App 以及全部命令行运行时；Windows 安装包构建出来但没有带上。1.2.0 的演练跑过一次：发布任务的检查列出了没通过的三个 App（两个 macOS 任务卡在签名，Windows 卡在 App 冒烟）</td></tr>
 <tr><th scope="row">等待 1.3.0</th><td>还没有哪个版本带 Office 归档。固定的文件 <code translate="no">OfficeAssets-d15d12b-dc31dd9d-24d2d8e1.zip</code> 由已安装的资源包<a href="#rebuilding-the-office-archive">打包</a>而成，放在所有者机器的 <code translate="no">~/OpenProgram-release/office/</code>；1.3.0 打 tag 时用 <code translate="no">--office-archive</code> 指向它</td></tr>
 </tbody>
 </table>

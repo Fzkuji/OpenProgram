@@ -87,6 +87,7 @@
 <tr><th scope="row">位置</th><td>工作文件夹和 git 分支。用 <code translate="no">/cd</code> 换过目录的 Claude 会话取最后一条 <code translate="no">{"type":"relocated","relocatedCwd":…}</code> 的文件夹。Antigravity 的名称、文件夹和子智能体链取自 <code translate="no">conversation_summaries.db</code>；子智能体的调用算到最上层的对话</td></tr>
 <tr><th scope="row">时间</th><td>首次和最后一次调用</td></tr>
 <tr><th scope="row">继续</th><td>复制 <code translate="no">cd &lt;folder&gt; &amp;&amp; claude --resume &lt;id&gt;</code> 、<code translate="no">codex resume &lt;id&gt;</code>（Codex 现在用的是另一个它仍认识的 provider 时加 <code translate="no">-c model_provider=&lt;保存时的&gt;</code>）或 <code translate="no">agy --conversation &lt;id&gt;</code>（magpie）；Antigravity App 没有这样的命令</td></tr>
+<tr><th scope="row">Windows 上的继续命令</th><td><code translate="no">cmd /s/c "cd /d &lt;folder&gt;&amp;&amp; …"</code>，cmd、PowerShell 和 Git Bash 都能运行（<code translate="no">harnesses/common.py</code>）。文件夹名含有其中某个 shell 在双引号内仍会解释的字符（<code translate="no">%</code>、<code translate="no">$</code>、反引号、<code translate="no">!</code>、弯引号）时，或 Codex、agy 正使用 OpenProgram 的设置时，用 <code translate="no">powershell -NoProfile -Command "Set-Location -LiteralPath &lt;folder&gt; …"</code>，三者同样都能运行。后一种情况启动的是它们的 shell 函数所运行的程序，因为该函数只存在于 PowerShell 中</td></tr>
 </tbody>
 </table>
 <p>文件删除后调用记录仍保留（Claude Code 会在 30 天后删除自己的记录），92 天后移除。</p>

@@ -43,4 +43,4 @@ def render() -> str:
 
 
 if __name__ == "__main__":
-    TARGET.write_text(render(), encoding="utf-8")
+    TARGET.write_text(render(), encoding="utf-8", newline="\n")

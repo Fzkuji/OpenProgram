@@ -71,4 +71,4 @@ openprogram mcp show drawio</code></pre>
 <pre translate="no" tabindex="0"><code>openprogram mcp token create
 export OPENPROGRAM_MCP_TOKEN="&lt;paste the token printed above&gt;"
 openprogram mcp serve</code></pre>
-<p class="note"><code translate="no">token create</code> prints the token as one raw line and does not set the environment. If one exists, reuse it. <code translate="no">serve</code> rejects a missing or mismatched token.</p>
+<p class="note">In PowerShell the second line is <code translate="no">$env:OPENPROGRAM_MCP_TOKEN = "&lt;paste the token printed above&gt;"</code>. <code translate="no">token create</code> prints the token as one raw line and does not set the environment. If one exists, reuse it. <code translate="no">serve</code> rejects a missing or mismatched token.</p>

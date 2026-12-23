@@ -19,7 +19,6 @@ from pathlib import Path
 import re
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import time
@@ -31,6 +30,8 @@ _KEYS = (
 )
 LOCK_BREAK_SECONDS = 10.0
 LOCK_WAIT_SECONDS = 15.0
+# How long Windows may refuse a file that a scanner or a reader has open.
+BUSY_SECONDS = 1.0
 # What a responding worker gets to checkpoint its running tasks.
 STOP_SECONDS = 60.0
 KILL_SECONDS = 5.0
@@ -59,6 +60,56 @@ def render_pointer(values: dict[str, str]) -> str:
     return "".join(f"{key}={values.get(key, '')}\n" for key in ordered)
 
 
+def _when_free(operation):
+    """Run ``operation``; on Windows, again for a moment while another program has the file open."""
+    deadline = time.monotonic() + BUSY_SECONDS
+    while True:
+        try:
+            return operation()
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _allow_replacing(path: Path) -> None:
+    """Windows replaces and deletes no read-only file, and Git writes its objects read-only."""
+    if os.name == "nt" and path.exists():
+        os.chmod(path, 0o600)
+
+
+def _delete(path: Path) -> None:
+    def delete() -> None:
+        _allow_replacing(path)
+        path.unlink(missing_ok=True)
+
+    _when_free(delete)
+
+
+def _copy(source: Path, target: Path) -> None:
+    """Put a copy of ``source`` at ``target``, also over a read-only file."""
+    target = Path(os.path.realpath(target))  # A link stays, and the file it names is replaced.
+    temporary = target.with_name(f".copy-{os.getpid()}.tmp")
+
+    def replace() -> None:
+        _allow_replacing(target)
+        os.replace(temporary, target)
+
+    try:
+        _when_free(lambda: shutil.copy2(source, temporary))
+        _when_free(replace)
+    finally:
+        _delete(temporary)
+
+
+def _long(path: Path) -> Path:
+    """``path`` spelled so that Windows opens files at any depth below it."""
+    absolute = os.path.abspath(path)
+    if os.name != "nt" or absolute.startswith("\\\\"):
+        return Path(path)
+    return Path("\\\\?\\" + absolute)
+
+
 def _fsync_directory(path: Path) -> None:
     if os.name == "nt":
         return
@@ -73,12 +124,15 @@ def _replace(source: Path, target: Path) -> None:
     if os.name == "nt":
         import ctypes
 
-        for attempt in range(20):
-            if ctypes.windll.kernel32.MoveFileExW(str(source), str(target), 0x1 | 0x8):
-                return
-            if attempt == 19 or ctypes.GetLastError() not in (5, 32):
-                raise ctypes.WinError()
-            time.sleep(0.05)
+        # The error is read from ctypes' own copy: the thread's last error can
+        # change before Python reads it, and then the refusal is not recognised.
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        def move() -> None:
+            if not kernel.MoveFileExW(str(source), str(target), 0x1 | 0x8):  # Replace, write through.
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        _when_free(move)
         return
     os.replace(source, target)
     _fsync_directory(target.parent)
@@ -108,23 +162,31 @@ class _Lock:
                 return self
             except FileExistsError:
                 pass
+            except PermissionError:
+                if os.name != "nt":
+                    raise  # Windows says this of a lock that is just being deleted.
             try:
                 if time.time() - self.path.stat().st_mtime > LOCK_BREAK_SECONDS:
                     self.path.unlink(missing_ok=True)
                     continue
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError:
+                pass  # A scanner has it open: wait for it like for any other holder.
             if time.monotonic() >= deadline:
                 raise VersionsError("another writer holds the pointer lock")
             time.sleep(0.05)
 
     def __exit__(self, *_exc: object) -> None:
         os.close(self.descriptor)
-        self.path.unlink(missing_ok=True)
+        try:
+            _delete(self.path)
+        except OSError:
+            pass  # The pointer is written; the next writer removes the lock once it is old.
 
 
 def read_pointer(root: Path) -> dict[str, str]:
-    return parse_pointer((root / "current").read_text(encoding="ascii"))
+    return parse_pointer(_when_free(lambda: (root / "current").read_text(encoding="ascii")))
 
 
 def compare_and_set(root: Path, expected_generation: int, changes: dict[str, str]) -> dict[str, str]:
@@ -303,7 +365,39 @@ def _alive(pid: int) -> bool:
         kernel.CloseHandle(handle)
 
 
+def _lock_holder(state: Path) -> int | None:
+    """Windows: the process that holds ``worker.lock``, or ``None`` when no process does.
+
+    The file keeps the PID of a worker that crashed, and another program may
+    have that PID by now. The lock is on the byte
+    ``openprogram/host/_platform/locking.py`` names.
+    """
+    import msvcrt
+
+    try:
+        descriptor = os.open(state / "worker.lock", os.O_RDWR | os.O_BINARY)
+    except OSError:
+        return None
+    try:
+        token = os.read(descriptor, 64)
+        os.lseek(descriptor, 0x7FFFFFFE, os.SEEK_SET)
+        try:
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            pass  # Held: the PID in the file is the holder's.
+        else:
+            os.lseek(descriptor, 0x7FFFFFFE, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            return None
+    finally:
+        os.close(descriptor)
+    return int(token) if token.strip().isdigit() else None
+
+
 def _worker_pid(state: Path) -> int | None:
+    if os.name == "nt":
+        pid = _lock_holder(state)
+        return pid if pid is not None and _alive(pid) else None
     try:
         token = (state / "worker.pid").read_text(encoding="utf-8").split()[0]
         pid = int(token)
@@ -322,19 +416,36 @@ def _ended(pid: int, seconds: float) -> bool:
 
 
 def _stop_worker(state: Path) -> None:
-    """Stop the worker. A SIGTERM makes it checkpoint running tasks first.
+    """Stop the worker, which checkpoints its running tasks first when asked.
 
+    POSIX asks with SIGTERM. On Windows that call would end the process with
+    nothing saved, so the request is a file naming the PID, which the worker
+    reads (``request_stop`` in ``openprogram/operations/worker/lifecycle.py``).
     A worker that does not finish in time is the broken one this tool exists
     to get away from, so it is killed instead of blocking the switch.
     """
     pid = _worker_pid(state)
     if pid is None:
         return
-    os.kill(pid, signal.SIGTERM)
-    if _ended(pid, STOP_SECONDS):
-        return
-    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-    if not _ended(pid, KILL_SECONDS):
+    if os.name == "nt":
+        request = state / "worker.stop"
+        _write_durably(request, f"{pid}\n".encode("ascii"))
+        if not _ended(pid, STOP_SECONDS):
+            # The whole tree: a web server child left behind would hold the port.
+            subprocess.run([str(Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"),
+                            "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=0x08000000)
+    else:
+        os.kill(pid, signal.SIGTERM)
+        if _ended(pid, STOP_SECONDS):
+            return
+        os.kill(pid, signal.SIGKILL)
+    ended = _ended(pid, KILL_SECONDS)
+    if os.name == "nt":
+        try:
+            request.unlink(missing_ok=True)
+        except OSError:
+            pass  # It names a PID, so no other worker follows it.
+    if not ended:
         raise VersionsError(f"the worker (pid {pid}) did not stop; nothing was changed")
 
 
@@ -345,11 +456,33 @@ def _launcher(root: Path) -> Path:
     return identity / ("openprogram-launcher.exe" if os.name == "nt" else "openprogram-launcher")
 
 
+def _open_append(path: Path):
+    """A log for a child process that writes at its end, whoever else shortens or extends it.
+
+    The same as ``open_append`` in ``openprogram/host/_platform/filesystem.py``.
+    """
+    if os.name != "nt":
+        return open(path, "ab")
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    # Append without write access, fully shared, OPEN_ALWAYS.
+    handle = create(str(path), 0x4 | 0x80 | 0x100 | 0x20000 | 0x100000, 0x7, None, 4, 0x80, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return open(msvcrt.open_osfhandle(handle, os.O_APPEND | os.O_BINARY), "ab")
+
+
 def _start_worker(root: Path, state: Path) -> bool:
     launcher = _launcher(root)
     if not launcher.is_file():
         return False
-    log = open(state / "worker.log", "ab")
+    log = _open_append(state / "worker.log")
     try:
         options = {"start_new_session": True} if os.name != "nt" else {"creationflags": 0x00000008}
         subprocess.Popen(
@@ -385,7 +518,7 @@ def use_version(root: Path, version: str) -> int:
     )
     # The owner chose it: its earlier failures must not send it straight back.
     for suffix in ("attempts", "serving", "desktop-failed"):
-        (root / "boot" / f"{version}.{suffix}").unlink(missing_ok=True)
+        _delete(root / "boot" / f"{version}.{suffix}")
     _record(root, f"moved from {pointer['version']} to {version} (generation {following['generation']})")
     # A service manager may have restarted the old version while it was stopped.
     _stop_worker(state)
@@ -394,16 +527,44 @@ def use_version(root: Path, version: str) -> int:
     return 0
 
 
-def _restore_database(source: Path, target: Path) -> None:
-    for suffix in ("-wal", "-shm"):
-        Path(f"{target}{suffix}").unlink(missing_ok=True)
-    source_connection = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
-    target_connection = sqlite3.connect(target)
-    try:
-        source_connection.backup(target_connection)
-    finally:
-        target_connection.close()
-        source_connection.close()
+def _sidecars(database: Path) -> list[Path]:
+    """The files in which SQLite keeps what is not in the database file yet."""
+    return [Path(f"{database}{suffix}") for suffix in ("-wal", "-shm")]
+
+
+def _put(source: Path, target: Path) -> None:
+    """Copy one file of a backup into the data; a database there is a whole file without sidecars."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.suffix == ".db":
+        for sidecar in _sidecars(target):
+            _delete(sidecar)
+    _copy(source, target)
+
+
+def _keep(target: Path, kept: Path) -> bool:
+    """Copy the file a restore is about to replace; whether there was one."""
+    if not target.exists():
+        return False
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    if target.suffix == ".db":  # What a worker that was killed had not moved into the database yet.
+        for sidecar, copy in zip(_sidecars(target), _sidecars(kept)):
+            if sidecar.exists():
+                _copy(sidecar, copy)
+    _copy(target, kept)
+    return True
+
+
+def _put_back(replaced: list[tuple[Path, Path | None]]) -> None:
+    """Undo a restore that stopped half way."""
+    for target, kept in reversed(replaced):
+        if kept is None:
+            _delete(target)
+            continue
+        _put(kept, target)
+        if target.suffix == ".db":
+            for copy, sidecar in zip(_sidecars(kept), _sidecars(target)):
+                if copy.exists():
+                    _copy(copy, sidecar)
 
 
 def restore_data(root: Path, backup: str) -> int:
@@ -416,22 +577,31 @@ def restore_data(root: Path, backup: str) -> int:
     _stop_worker(state)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     safety = state / "backups" / f"before-restore-{stamp}"
-    restored = []
-    for path in sorted(source.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        relative = path.relative_to(source)
-        target = state / relative
-        if target.exists():
-            kept = safety / relative
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target, kept)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if path.suffix == ".db":
-            _restore_database(path, target)
-        else:
-            shutil.copy2(path, target)
-        restored.append(relative.as_posix())
+    restored: list[tuple[Path, Path | None]] = []
+    copies = _long(source)
+    try:
+        for path in sorted(copies.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            relative = path.relative_to(copies)
+            target, kept = _long(state) / relative, _long(safety) / relative
+            restored.append((target, kept if _keep(target, kept) else None))
+            _put(path, target)
+    except OSError as failure:
+        _record(root, f"restoring data from {backup} failed: {failure}")
+        try:
+            _put_back(restored)
+        except OSError as exc:
+            # A worker that started now would write into a mix of both.
+            raise VersionsError(
+                f"the data was restored in part only ({failure}), and what it replaced could not all be put back "
+                f"({exc}). What was replaced is in {safety}. OpenProgram was not started."
+            ) from failure
+        started = _start_worker(root, state)
+        raise VersionsError(
+            f"nothing was restored: {failure}. The data is as it was; a copy of what had been replaced is in {safety}."
+            + ("" if started else " Start OpenProgram to use it.")
+        ) from failure
     _record(root, f"restored data from {backup}: {len(restored)} file(s)")
     print(f"Restored {len(restored)} file(s) from {backup}. The data it replaced is in {safety}.")
     started = _start_worker(root, state)
@@ -451,7 +621,8 @@ def main(argv: list[str] | None = None) -> int:
     restore.add_argument("backup")
     commands.add_parser("rebuild-pointer", help="Rebuild a lost pointer.")
     arguments = parser.parse_args(argv)
-    root = Path(arguments.root)
+    # The installed command names the folder as ``<root>\bin\..``, and the data folder is its parent.
+    root = Path(os.path.abspath(arguments.root))
     try:
         if arguments.command == "list":
             return list_versions(root)

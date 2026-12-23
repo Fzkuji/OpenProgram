@@ -1,5 +1,5 @@
 <title>可恢复删除</title>
-<meta name="description" content="agent 命令删掉的内容如何进入每次运行自己的回收站：本机、Docker 容器和 SSH 主机，哪些拦不住，回收站保留多久。">
+<meta name="description" content="agent 命令删掉的内容如何进入每次运行自己的回收站：本机、Docker 容器、SSH 主机和已配对协同电脑，哪些拦不住，回收站保留多久。">
 <h1>可恢复删除</h1>
 
 <svg class="fig-wide" viewBox="0 0 680 200" aria-label="对话轮次、定时任务或后台运行里的删除命令经过拦截层，文件被移进这次运行在文件所在机器上的回收站；openprogram trash list 和 restore 再把它读回来。">
@@ -33,6 +33,7 @@
 </tbody>
 </table>
 <p class="note">每个运行文件夹里有 <code translate="no">manifest.jsonl</code>、<code translate="no">items/</code> 和 <code translate="no">origin.json</code>（类型、任务 id、标题、机器、容器）。每台机器上格式相同。</p>
+<p class="note">在同一个卷上，删除就是一次重命名。回收站在另一个卷上时，先复制，再删除源。在 Windows 上，两种方式都不受路径长度限制，也能处理只读的文件和文件夹。</p>
 
 <h2 id="paths">拦截层在哪里运行</h2>
 <table class="stack fixed">
@@ -41,12 +42,14 @@
 <tr><th scope="row">本机</th><td>PATH 上的一个文件夹：<code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>（Python），<code translate="no">find</code> 和 <code translate="no">git</code>（shell，只在 <code translate="no">-delete</code> 和 <code translate="no">clean</code> 时才启动 Python）；Python 用 <code translate="no">sitecustomize</code>；Node 用预加载脚本，同时更新 ES 模块的导出</td></tr>
 <tr><th scope="row">Docker 容器</th><td>命令前加一段 POSIX shell 前导，每个版本只安装一次 <code translate="no">remote_delete.sh</code>。回收站是本机的一个文件夹，按原路径挂进容器，所以容器重建后还在，并和本机回收站一起列出。</td></tr>
 <tr><th scope="row">SSH 主机</th><td>同一段前导；回收站在主机的 <code translate="no">$HOME/.openprogram/trash</code>。<code translate="no">openprogram trash list --machine</code> 和 <code translate="no">restore --machine</code> 通过 SSH 后端执行。</td></tr>
+<tr><th scope="row">已配对协同电脑</th><td>请求里写明删除所属的 owner、run 和来源。那台电脑的 OpenProgram 用它给自己的 agent 用的同一拦截层启动命令，文件存进它自己回收站的 <code translate="no">trash/mesh-&lt;session&gt;/&lt;turn&gt;</code>；那里的 <code translate="no">origin.json</code> 记着发送方的节点 id。</td></tr>
 </tbody>
 </table>
 <p class="note">前导需要 <code translate="no">sh</code>、<code translate="no">cat</code>、<code translate="no">mv</code>、<code translate="no">od</code> 和 <code translate="no">awk</code>。远端的 Python 和 Node 调用拦截层的 <code translate="no">rm</code> 和 <code translate="no">rmdir</code>。</p>
+<p class="note">在 Windows 上，PATH 上的文件夹 <code translate="no">shims/bin</code> 里是 <code translate="no">rm.lnk</code> 这样的只读快捷方式，脚本在 <code translate="no">shims/commands</code>。MSYS 和 Cygwin 的程序把这种快捷方式当作符号链接，所以 Git Bash 和它启动的 shell 会执行这些脚本。</p>
+<p class="note">PowerShell、<code translate="no">cmd</code> 和其他原生程序会跳过这些快捷方式，执行真正的命令；名为 <code translate="no">git</code> 的脚本文件在那里会被当作文档打开。命令的 <code translate="no">PATHEXT</code> 不含 <code translate="no">.LNK</code>，否则原生程序会打开这些快捷方式。</p>
 
 <p class="note"><code translate="no">rm</code> 和 <code translate="no">rmdir</code> 与真正的命令一样拒绝 <code translate="no">/</code>、<code translate="no">.</code> 和 <code translate="no">..</code>，判断时用的是原样输入的操作数，在转成绝对路径之前。Python 和 Node 的调用同样拒绝这些路径；在 Windows 上，驱动器和网络共享的根目录也拒绝。空操作数按文件不存在处理。</p>
-<p class="note"><code translate="no">find -delete</code> 跳过起点 <code translate="no">.</code>；和 <code translate="no">-prune</code> 一起用而没有写 <code translate="no">-depth</code> 时拒绝执行，与 GNU find 一致。在 macOS 上这一组合照常执行，与系统自带的 find 一致。</p>
 
 <h2 id="measured">实测过的 shell 和镜像</h2>
 <table class="stack fixed">
@@ -65,15 +68,41 @@
 <tbody>
 <tr><th scope="row"><code translate="no">/bin/rm</code>、<code translate="no">busybox rm</code></th><td>绝对路径或多合一程序不经过 PATH。改写命令文本会弄坏正常脚本。</td></tr>
 <tr><th scope="row"><code translate="no">rsync --delete</code></th><td>rsync 在自己进程里删除。<code translate="no">--backup-dir</code> 能留副本，但没有逐个文件的记录可供恢复。</td></tr>
+<tr><th scope="row">PowerShell 的 <code translate="no">Remove-Item</code>，<code translate="no">cmd</code> 的 <code translate="no">del</code> 和 <code translate="no">rd</code></th><td>它们是 cmdlet 或 shell 内建命令，不查找 PATH。Windows 上没有 bash 时，命令工具使用 PowerShell</td></tr>
+<tr><th scope="row">WSL2 沙箱里的命令</th><td>拦截层是 Windows 文件，Linux 一侧不运行它们</td></tr>
 <tr><th scope="row">覆盖写入</th><td><code translate="no">&gt;</code>、<code translate="no">truncate</code> 和 <code translate="no">mv</code> 到已有文件改的是内容，不是文件在不在。文件工具的编辑有自己的文件历史。</td></tr>
 <tr><th scope="row">直接系统调用</th><td>编译好的程序、<code translate="no">python -I</code> 或 <code translate="no">-S</code>、不带预加载的 Node 自己调用 <code translate="no">unlink</code></td></tr>
 <tr><th scope="row">git clean 的别名</th><td>只识别 <code translate="no">clean</code> 子命令</td></tr>
 <tr><th scope="row">远端 git clean 的带引号路径</th><td>shell 拦截层直接拒绝，不去猜；本机会解码</td></tr>
 <tr><th scope="row">SSH 登录 shell 是 fish 或 csh</th><td>前导是 POSIX shell</td></tr>
 <tr><th scope="row">一次性的 <code translate="no">docker run</code></th><td>只有对话容器挂了回收站</td></tr>
+<tr><th scope="row">远程沙箱</th><td>命令由服务在随沙箱一起结束的机器上运行，那里不留回收站</td></tr>
 </tbody>
 </table>
 <p class="note">Sandbox 补不上这些缺口。Seatbelt 和 bubblewrap 只能按路径允许或禁止 <code translate="no">unlink</code>；禁止会弄坏 git 锁、编辑器和构建工具，允许则什么也留不下。seccomp 看不到路径。</p>
+
+<h2 id="find">find -delete</h2>
+<p>在这台电脑上，仍由 <code translate="no">find</code> 决定匹配什么；每个 <code translate="no">-delete</code> 换成把路径移入回收站的调用。结果与系统自带的命令相同：删掉的条目一样。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">表达式</th><th scope="col">怎么删除</th></tr></thead>
+<tbody>
+<tr><th scope="row">大多数</th><td><code translate="no">find</code> 匹配完后分批删除（<code translate="no">-exec … {} +</code>）</td></tr>
+<tr><th scope="row"><code translate="no">-empty</code>，且可能匹配文件夹</th><td>逐个删除，删完 <code translate="no">find</code> 才继续：最后一个条目删掉后，文件夹才算空。Windows 上每个约 50 毫秒</td></tr>
+<tr><th scope="row">起点互相重叠</th><td>路径已在本次运行的回收站里时，不算错误</td></tr>
+<tr><th scope="row">起点 <code translate="no">.</code></th><td>跳过，所以 <code translate="no">find</code> 所在的文件夹保留。其他最后一段是 <code translate="no">.</code> 或 <code translate="no">..</code> 的路径拒绝删除，与 <code translate="no">rm</code> 一致</td></tr>
+<tr><th scope="row">有 <code translate="no">-prune</code> 而没有 <code translate="no">-depth</code></th><td>拒绝执行，与 GNU find 一致。在 macOS 上照常执行，与系统自带的 find 一致</td></tr>
+</tbody>
+</table>
+
+<h2 id="windows-entries">只有 Windows 才有的条目</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">条目</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">名称含 <code translate="no">: * ? " &lt; &gt; |</code></th><td>Git Bash 在磁盘上把该字符存成私有区字符，拦截层按磁盘上的名称查找</td></tr>
+<tr><th scope="row">名称以点或空格结尾，或是设备名（<code translate="no">nul</code>）</th><td>加 <code translate="no">\\?\</code> 前缀打开。不加时，Windows 会把 <code translate="no">a.</code> 当成 <code translate="no">a</code></td></tr>
+<tr><th scope="row">目录联接（junction）</th><td>作为链接删除、复制到其他卷和恢复，记录为 <code translate="no">junction</code>。它指向的内容不会被改动，也不计入大小</td></tr>
+</tbody>
+</table>
 
 <h2 id="retention">保留期限和关闭</h2>
 <table class="stack fixed">
@@ -99,4 +128,4 @@
 </table>
 
 <h2 id="status">实现状态</h2>
-<p>上面全部已实现：<code translate="no">openprogram/host/sandbox/recoverable_delete.py</code>、<code translate="no">remote_delete.py</code>、<code translate="no">trash_retention.py</code> 和 <code translate="no">shims/remote_delete.sh</code>。用户页是<a href="../../../../capabilities/permissions.zh.html#deleted-files">删掉的文件</a>。</p>
+<p>在这台电脑上已实现：<code translate="no">openprogram/host/sandbox/recoverable_delete.py</code>、<code translate="no">windows_entries.py</code>、<code translate="no">remote_delete.py</code>、<code translate="no">trash_retention.py</code> 和 <code translate="no">shims/remote_delete.sh</code>。在容器或 SSH 主机上，<code translate="no">find -delete</code> 仍一律分批删除，没有上面关于 <code translate="no">-empty</code> 和重叠起点的规则。用户页是<a href="../../../../capabilities/permissions.zh.html#deleted-files">删掉的文件</a>。</p>

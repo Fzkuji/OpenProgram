@@ -13,6 +13,7 @@
 <tr><th scope="row">加载后</th><td>发出 <code translate="no">plugin.enable</code>，广播 <code translate="no">plugins:changed</code></td></tr>
 <tr><th scope="row"><code translate="no">unload_plugin</code></th><td>发出 <code translate="no">plugin.disable</code>，然后 <code translate="no">ctx.dispose()</code></td></tr>
 <tr><th scope="row"><code translate="no">reload_plugin</code></th><td>卸载、重扫、加载。新文件失败时仍保持启用。从路径安装的插件以磁盘上当前的文件作为它的 SHA-256 校验值；npm 和 git 安装保留安装时的校验值</td></tr>
+<tr><th scope="row"><code translate="no">installer.uninstall</code></th><td>先删除文件，再删除校验值。文件未能全部删除的插件保留校验值，因此只有文件仍然匹配时才能再次加载</td></tr>
 </tbody>
 </table>
 <p class="note">启动时 <code translate="no">interfaces/server/server.py</code> 的 <code translate="no">_load_plugins</code> 在 MCP 服务端之后运行，把事件循环交给 <code translate="no">set_host_loop</code>，并在线程中调用 <code translate="no">loader.load_enabled()</code>：按依赖顺序，单个失败只记录，不影响其他。</p>
@@ -54,10 +55,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">形式（<code translate="no">plugins/hooks.py</code>）</th><td>内联或 JSON 文件。OpenProgram：<code translate="no">{event: [{command, timeout, shell, args}]}</code>，同 <code translate="no">config.json</code>；<code translate="no">shell</code> 和 <code translate="no">args</code> 可选（<a href="../../distribution/windows-command-shell.zh.html#hook-shell">hook 用哪个 shell</a>）。Claude Code：<code translate="no">{hooks: {PreToolUse: [{matcher, hooks: [{type: "command", command}]}]}}</code></td></tr>
+<tr><th scope="row">形式（<code translate="no">plugins/hooks.py</code>）</th><td>内联或 JSON 文件。OpenProgram：<code translate="no">{event: [{command, timeout, shell, args}]}</code>，同 <code translate="no">config.json</code>；<code translate="no">shell</code> 和 <code translate="no">args</code> 可选（<a href="../../distribution/windows-command-shell.zh.html#hook-shell">hook 用哪个 shell</a>，包括在沙箱里）。Claude Code：<code translate="no">{hooks: {PreToolUse: [{matcher, hooks: [{type: "command", command, shell, args}]}]}}</code></td></tr>
 <tr><th scope="row"><code translate="no">CLAUDE_EVENTS</code></th><td><code translate="no">PreToolUse</code> → <code translate="no">tool.before</code>，<code translate="no">PostToolUse</code> → <code translate="no">tool.after</code>，<code translate="no">UserPromptSubmit</code> → <code translate="no">chat.before_send</code>，<code translate="no">Stop</code> → <code translate="no">turn.stop</code>，<code translate="no">SessionStart</code> → <code translate="no">session.start</code></td></tr>
 <tr><th scope="row">替换</th><td><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 是插件目录；<code translate="no">matcher</code> 是匹配事件 <code translate="no">tool</code> 的正则</td></tr>
-<tr><th scope="row">执行（<code translate="no">runtime/events/shell_hooks.py</code>）</th><td>事件以 JSON 传入 stdin。关卡事件上退出码 2 表示拒绝，stderr 为原因；其他退出码放行</td></tr>
+<tr><th scope="row">执行（<code translate="no">runtime/events/shell_hooks.py</code>）</th><td>事件以 JSON 传入 stdin。关卡事件上退出码 2 表示拒绝，stderr 为原因；其他退出码放行。到时限时结束 shell，在 Windows 上结束整个进程树。环境变量去掉凭据。<code translate="no">verified</code> 有操作系统沙箱时在沙箱里运行，否则在主机 shell 里运行；<code translate="no">community</code> 只在沙箱里运行</td></tr>
+<tr><th scope="row">没有沙箱时的 <code translate="no">community</code></th><td>在 Windows 上，除非 <code translate="no">sandbox.unavailable_policy</code> 是 <code translate="no">refuse</code>，<code translate="no">hooks.mount</code> 不挂载这个钩子，已加载插件的 <code translate="no">error</code> 说明原因。其他系统上照常挂载，关卡钩子拒绝</td></tr>
 <tr><th scope="row">其他类型（<code translate="no">runtime/events/hook_handlers.py</code>）</th><td><code translate="no">type: "http"</code> 把事件发到 <code translate="no">url</code>，回复 block 或 403 即拒绝。<code translate="no">type: "prompt"</code> 在关卡事件上让后台模型回答 <code translate="no">{ok, reason}</code>。两者出错都放行，与 Claude Code 一致</td></tr>
 <tr><th scope="row">跳过</th><td>未知事件、非 command 钩子类型、transform 事件</td></tr>
 </tbody>

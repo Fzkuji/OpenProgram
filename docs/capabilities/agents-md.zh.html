@@ -17,6 +17,7 @@
 <thead class="sr"><tr><th scope="col">限制</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">全局和项目文件每轮共 32 KB</th><td>超出时最深的文件被截断，提示词里标出截断处</td></tr>
+<tr><th scope="row">文件编码</th><td>UTF-8，或带字节顺序标记的 UTF-16；在 Windows 上还可以是系统代码页。不含文本的文件不会加入，worker 日志里写出它的路径</td></tr>
 <tr><th scope="row">看起来像提示词注入的内容</th><td>仍会加入，前面带警告</td></tr>
 </tbody>
 </table>

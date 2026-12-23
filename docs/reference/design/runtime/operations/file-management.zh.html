@@ -272,6 +272,7 @@
 <tr><th scope="row">历史周期</th><td>连续编辑间隔约五分钟。切换文档、结束编辑或恢复也会结束周期。重启读取记录，绝不读当前文件。</td></tr>
 <tr><th scope="row">富编辑器</th><td>与标签无关：视图隐藏时导出引擎继续存活，最新内容进入持久草稿后才释放。Office iframe 不因 React 重挂载或 DOM 移动而重建。重命名和恢复等待最终导出；失败保留编辑器和草稿。预览和编辑共用实例；历史实例不能写。重命名期间禁用编辑，成功后重新打开新路径。</td></tr>
 <tr><th scope="row">关闭</th><td>从不等待：标签立即关闭，格子保持挂载但不可见，直到导出保存完。原生编辑器只为它报告过的改动导出：关闭、刷新或替换一个没人改过的编辑器，都不会写文件。还没导出的修改先询问：保存、不保存或取消。</td></tr>
+<tr><th scope="row">中断的保存</th><td>保存时先给当前文件改名，再让新文件使用它的名字。如果保存中断，文档还停在改过的名字上，worker 启动时，或者打开、保存该文档及打开它的历史时，会改回原名。其他程序写进改名后文件的内容会保留。</td></tr>
 <tr><th scope="row">读不全的文件</th><td>引擎读文件时漏掉幻灯片或工作表，导出就只会写回它读到的部分。所以可写的 PPTX 或 XLSX 编辑器，要等打开时做的一次导出（只比较、不保留）列出的幻灯片或工作表和文件一样多，才绑定到文档（<code translate="no">apps/web/lib/documents/office-fidelity.ts</code>）。列出更少的不打开：报错并给出两个数目，文件保持原样。</td></tr>
 <tr><th scope="row">实测</th><td>ONLYOFFICE 把一份 python-pptx 写的 10 页演示读成 0 页，关闭时用空文件替换了原文件</td></tr>
 </tbody>
@@ -281,7 +282,7 @@
 <h2 id="journal">修改日志</h2>
 <p>每轮一个清单，由 <code translate="no">CheckpointStore</code>（<code translate="no">openprogram/state/store/snapshot/checkpoint/</code>）管理。每个文件条目：</p>
 <dl class="pairs">
-<dt><code translate="no">path</code>、<code translate="no">operation</code></dt><dd><code translate="no">create</code>、<code translate="no">modify</code>、<code translate="no">delete</code>、<code translate="no">rename</code></dd>
+<dt><code translate="no">path</code>、<code translate="no">operation</code></dt><dd><code translate="no">create</code>、<code translate="no">modify</code>、<code translate="no">delete</code>、<code translate="no">rename</code>。Windows 上按磁盘上的名称记录和比较路径，分隔符、大小写或 8.3 短名不同仍是同一个文件；文件删除后，按不区分大小写比较它的路径</dd>
 <dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code>。在已配对的电脑上，kind 是 <code translate="no">mesh_file</code> 和 <code translate="no">mesh_absent</code>。</dd>
 <dt><code translate="no">status</code></dt><dd>prepared、committed 或 aborted，带 <code translate="no">prepared_at</code>、<code translate="no">committed_at</code></dd>
 <dt><code translate="no">stats</code>、<code translate="no">diff_state</code></dt><dd>增删行数（换行符变了也算）、是否二进制；available、large、binary 或 timeout</dd>

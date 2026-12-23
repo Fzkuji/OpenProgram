@@ -54,12 +54,14 @@ openprogram programs install file:///path/to/Program-Name</code></pre>
 <p>命令把来源克隆到 Programs 目录并记录；只有已记录且满足契约的目录才加载。</p>
 <p>你自己的检出：安装后添加为远程，再 <code translate="no">git pull work main</code>。拉取的提交在下次重启生效。</p>
 <pre translate="no" tabindex="0"><code>openprogram programs install file:///path/to/your/Program-Checkout
-cd ~/.openprogram/programs/Program-Checkout &amp;&amp; git remote add work /path/to/your/Program-Checkout</code></pre>
+cd ~/.openprogram/programs/Program-Checkout
+git remote add work /path/to/your/Program-Checkout</code></pre>
 </details>
 <details>
 <summary>平台说明</summary>
 <ul>
 <li>CLI 和服务器 release 运行在 macOS、Linux 上，v1.2.0 起也运行在 Windows x64 上，Windows App 同样从 v1.2.0 起提供。Windows 上的沙箱命令可选用 WSL2 加 bubblewrap。</li>
+<li>在 Windows 上，<code translate="no">file://</code> 来源写盘符并用正斜杠：<code translate="no">file:///C:/path/to/Program-Name</code>。</li>
 <li>不需要符号链接：安装器记录真实检出。</li>
 <li>程序自身代码可以限定平台，请查看其 README 和依赖。</li>
 <li>OpenProgram 的工具都是 UTF-8 且基于 <code translate="no">os.path</code>，程序也应如此。</li>
@@ -123,10 +125,12 @@ except ImportError:
     PROGRAM_ENTRIES = []</code></pre>
 <h3 id="test-locally-before-publishing">测试与发布</h3>
 <span id="publish"></span>
-<pre translate="no" tabindex="0"><code>cd /path/to/My-Harness &amp;&amp; git add -A &amp;&amp; git commit -m wip
+<pre translate="no" tabindex="0"><code>cd /path/to/My-Harness
+git add -A
+git commit -m wip
 openprogram programs install file:///path/to/My-Harness
 openprogram programs list             # Harnesses 下列出 My-Harness
-OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list   # 函数是否存在
+OPENPROGRAM_DEBUG_REGISTRY=1 openprogram programs list   # 函数是否存在；PowerShell 写法见上文
 openprogram programs run my_tool -a text=hello           # 冒烟测试
 openprogram programs uninstall My-Harness                # 移到一边</code></pre>
 <ul>

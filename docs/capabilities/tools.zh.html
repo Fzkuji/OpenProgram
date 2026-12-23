@@ -79,10 +79,11 @@
 <tr><th scope="row"><code translate="no">bash</code></th><td>运行 shell 命令，返回输出和退出码。等待结束后仍在运行就作为会话继续。</td></tr>
 <tr><th scope="row"><code translate="no">write_stdin</code></th><td>等待该会话的更多输出、中断它或向它输入</td></tr>
 <tr><th scope="row"><code translate="no">execute_code</code></th><td>在全新的隔离子进程运行 Python。返回 stdout、stderr、退出码。退出码 0 才算成功；非零或超时是错误，部分输出保留。</td></tr>
-<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>运行会调用其他工具的 Python 片段，一步完成许多读取或搜索，只返回它的输出。其中需要你审批的调用会被拒绝，Agent 要直接发起那一次。最多 100 次调用、300 秒（默认 30 秒）。</td></tr>
+<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>运行会调用其他工具的 Python 片段，一步完成许多读取或搜索，只返回它的输出。其中需要你审批的调用会被拒绝，Agent 要直接发起那一次。最多 100 次调用、300 秒（默认 30 秒）。在 macOS 和 Linux 上，这段代码在沙箱里运行；在 Windows 上它以你自己的权限运行，审批时会写明；这段代码和它启动的每个程序各自最多使用 512 MB 内存。</td></tr>
 </tbody></table>
 <h3 id="commands-that-keep-running">持续运行的命令</h3>
 <p><code translate="no">bash</code> 最多等 <code translate="no">yield_time_ms</code>（最小 250，默认和最大 30000），然后返回 <code translate="no">Process exited with code N</code> 或 <code translate="no">Process running with session ID &lt;id&gt;</code> 和已有输出。不需要单独的启动步骤。</p>
+<p>已配对协同电脑和远程沙箱不保留会话：命令在这次调用内运行到结束，已配对协同电脑上最多 120 秒，远程沙箱里最多 10 分钟。</p>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">write_stdin</code> 的 <code translate="no">chars</code></th><th scope="col">效果</th><th scope="col"><code translate="no">yield_time_ms</code></th></tr></thead>
 <tbody>
@@ -93,7 +94,7 @@
 <details>
 <summary>限制、通知和审批</summary>
 <ul>
-<li>输入需要 <code translate="no">bash(..., tty=true)</code>（伪终端，macOS 或 Linux 本地后端）。否则 stdin 关闭，等输入的命令会结束，只接受中断。</li>
+<li>输入需要 <code translate="no">bash(..., tty=true)</code>（伪终端，本地后端；Windows 上是没有窗口的伪控制台，需要 Windows 10 1809 或更高版本）。否则 stdin 关闭，等输入的命令会结束，只接受中断。</li>
 <li>每次调用最多保留 1 MiB 输出：过长时保留首尾各一半。</li>
 <li>后台命令结束而没人看到时，对话收到一个通知轮次，含命令、退出码和最后输出，排在进行中的轮次之后。Goal 运行时轮次之间没有空隙，通知改为放进 Goal 的下一轮。你自己停止的不通知。</li>
 <li>显示在资源的 Terminal 下的 <strong>Background terminal</strong>，可查看输出和停止，也在 Activity 里。记录和输出在结束或状态变未知一天后删除。</li>
@@ -109,7 +110,7 @@
 <li>相对路径从绑定的 worktree 解析，没有绑定时从宿主进程目录。绝对路径可用。按字面处理：不展开 <code translate="no">~</code>、变量或表达式。省略时用原默认值。</li>
 <li>不存在、不是目录或被拒绝时不运行，不创建也不回退。</li>
 <li>选择目录不授予访问。本地沙箱策略下必须满足工作区策略，包括符号链接和额外授权根，执行仍在原边界内。配置了却不可用的沙箱不会被绕过。</li>
-<li>SSH 和 Docker 按后端的 POSIX 路径解释。相对远程路径需要绝对 POSIX worktree 绑定。受保护的切换在目录不可用时阻止命令列表运行；Docker 不通过 <code translate="no">-w</code> 创建目录。宿主有沙箱策略时，显式远程 workdir 被拒绝，直到有后端原生授权。</li>
+<li>SSH、Docker 和已配对协同电脑按后端的 POSIX 路径解释。相对远程路径需要绝对 POSIX worktree 绑定。受保护的切换在目录不可用时阻止命令列表运行；Docker 不通过 <code translate="no">-w</code> 创建目录。宿主有沙箱策略时，显式远程 workdir 被拒绝，直到有后端原生授权。</li>
 <li>结果包含本地起始 <code translate="no">cwd</code>，远程路径是 <code translate="no">requested_cwd</code>。不代表结束目录或持久状态。</li>
 <li>这是工具调用写法；Python 导出是 AgentTool，不是 shell 函数。</li>
 </ul>

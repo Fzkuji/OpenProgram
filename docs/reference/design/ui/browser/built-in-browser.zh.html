@@ -161,6 +161,11 @@
 </tbody>
 </table>
 <p class="note">在 macOS 上，来源浏览器会为此从钥匙串读取自己的密钥，macOS 可能会请用户允许。因此那里默认不勾选 Cookie，对话框会说明原因；历史和书签不需要密钥（<a href="../../providers/auth/credential-file-hardening.zh.html#macos-keychain">规则</a>）。App 自己带着 Chromium 的模拟钥匙串运行。</p>
+<p>每种类型各自导入：失败的一种连同原因写在结果里，其余照常保留。在 Windows 上，Cookie 有两个限制：</p>
+<ul>
+<li>运行中的浏览器占用它的 Cookies 文件。这时导入会要求完全退出该浏览器后重新导入。</li>
+<li>Chrome 把 Cookie 的密钥绑定到它自己的数据目录，临时浏览器因此无法解密副本。配置里存有长期 Cookie 却一条也读不出时，导入会说明这个浏览器不允许读取它的 Cookie，不绕过这层加密。</li>
+</ul>
 <p class="note">导入 Cookie 能减少重复登录；设备绑定、过期、二次验证或服务端撤销仍可能要求登录。</p>
 
 <h3 id="boundaries">信任边界</h3>

@@ -50,6 +50,7 @@
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">No command set</th><td>Ollama uses <code translate="no">ollama serve</code> and LM Studio <code translate="no">lms server start</code> when the program is on the <code translate="no">PATH</code>. vLLM, llama.cpp and custom servers need one, because it names the model</td></tr>
+<tr><th scope="row">A path with spaces</th><td>Put it in double quotes inside the command. In Windows PowerShell: <code translate="no">'\"C:\Program Files\llama.cpp\llama-server.exe\" -m C:\models\a.gguf'</code></td></tr>
 <tr><th scope="row">The server already answers</th><td>Nothing is started or stopped</td></tr>
 <tr><th scope="row">After the call</th><td>A server OpenProgram started keeps running, also after OpenProgram stops. Its output is in <code translate="no">~/.openprogram/logs/local-server-&lt;provider&gt;.log</code></td></tr>
 <tr><th scope="row">It fails to start</th><td>The turn ends with the reason and the last lines of that log. The start is not tried again for a minute</td></tr>

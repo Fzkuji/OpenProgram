@@ -67,6 +67,7 @@
 <p>用于被限流、过载、宕机或不可达的模型。在设置 → 模型服务 → 行为里设置，或：</p>
 <pre translate="no"><code>openprogram config set model_fallback.mode same-provider
 openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"]'</code></pre>
+<p class="note">在 PowerShell 里，每个双引号写成 <code translate="no">\"</code>，并去掉空格：<code translate="no">'[\"anthropic/claude-sonnet-5-5\",\"openai/gpt-5.5\"]'</code>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"><code translate="no">model_fallback.mode</code></th><th scope="col">发生此类失败时</th></tr></thead>
 <tbody>

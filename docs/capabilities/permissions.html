@@ -18,7 +18,7 @@
 <tr><th scope="row">Pick</th><td>Web, App: bottom of the message box. Terminal: <code translate="no">/permissions</code>; <code translate="no">Shift+Tab</code> cycles the four in this order.</td></tr>
 <tr><th scope="row">Which applies</th><td>The current branch's own mode, else its project's default, else Settings <code translate="no">tools.default_permission_mode</code>, else Auto. Every turn uses it, attended or not.</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>Stored as <code translate="no">bypass</code>, the word <code translate="no">--permission</code> and project settings files use. Does not override explicit deny or ask rules, <a href="#messages-an-agent-sends-for-you">held messages</a>, plugin restrictions or identity limits.</td></tr>
-<tr><th scope="row">Auto</th><td>Fixed rules, no model call: reads, edits inside the working directories and ordinary commands run. A known-dangerous command (sudo, recursive delete, forced push, hard reset, web content piped into a shell), an edit outside the working directories and a destructive connected-service tool ask you.</td></tr>
+<tr><th scope="row">Auto</th><td>Fixed rules, no model call: reads, edits inside the working directories and ordinary commands run. A known-dangerous command (sudo, recursive delete, forced push, hard reset, web content piped into a shell, formatting a drive, starting a program as administrator, deleting registry keys), an edit outside the working directories and a destructive connected-service tool ask you.</td></tr>
 <tr><th scope="row">Auto with model review</th><td>The table above shows <code translate="no">tools.auto_mode_review</code> set to <code translate="no">model</code>: the calls the rules do not settle go to a model review, and a review that cannot run refuses the call.</td></tr>
 <tr><th scope="row">Approval left unanswered</th><td>Refused after five minutes; the card is taken back. An answer sent after that does nothing and says so.</td></tr>
 <tr><th scope="row">Injection-like wording in a page or file</th><td>The model gets a notice in front of the content. No permission changes, unless <code translate="no">security.injection_keywords_escalate</code> is on: then the conversation counts as having read suspicious content, and the two rows below apply. A secret in what was read, and external text copied into an outbound call, are acted on either way.</td></tr>
@@ -111,6 +111,12 @@
 <li>Windows paths: forward slashes avoid escaping ambiguity, as in <code translate="no">read(C:/Users/me/project/**)</code>. Ordinary backslashes in drive paths are preserved. The syntax escapes its own characters with <code translate="no">\\</code>, <code translate="no">\(</code> and <code translate="no">\)</code>. JSON configuration adds JSON's own backslash escaping.</li>
 <li>A path rule matches however the same file is written: either slash, a short name, a link to the folder. Deny and Ask rules ignore letter case and also catch a relative path from the working directory; Allow rules compare the full path in the case stored on disk. A network share is written <code translate="no">//server/share/**</code>, or pasted with backslashes throughout.</li>
 <li>When commands run in PowerShell, a command containing <code translate="no">{</code>, <code translate="no">}</code> or <code translate="no">,</code> matches an Allow rule only by its exact text, as <strong>Always allow</strong> saves it. Deny and Ask rules read it as usual.</li>
+<li>A command from another agent's <code translate="no">PowerShell</code> or <code translate="no">cmd</code> tool is read as that shell reads it, also when OpenProgram's own commands run in Git Bash. A Deny rule <code translate="no">bash(rm -rf *)</code> then also holds for <code translate="no">Remove-Item -Recurse -Force</code> and <code translate="no">rd /s /q</code>, also behind <code translate="no">if exist x</code>, <code translate="no">call</code> or <code translate="no">for … do</code>.</li>
+<li>A <code translate="no">cmd</code> command that names its program by a variable, as in <code translate="no">%x% /s y</code>, is asked about when a Deny or Ask rule for <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code> exists.</li>
+<li>On Windows, a Deny or Ask rule for <code translate="no">git</code> also holds for <code translate="no">git.exe</code>, <code translate="no">git.cmd</code>, the program's full path, and the command inside <code translate="no">cmd /c</code> or <code translate="no">powershell -Command</code>. An Allow rule covers only the command as written.</li>
+<li>When a PowerShell command uses variables or script blocks and may delete, move or copy files, a Deny or Ask rule for <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code> makes OpenProgram ask.</li>
+<li>On Windows, a path rule holds for <code translate="no">C:\Users\me</code>, for the Git Bash spelling <code translate="no">/c/Users/me</code>, and for a share of this computer such as <code translate="no">\\localhost\C$\Users\me</code>. When commands run in Git Bash, <code translate="no">/tmp/x</code> is the file in your temporary folder that commands call by that name.</li>
+<li>On Windows, Auto reads PowerShell and Command Prompt commands as it reads POSIX ones: <code translate="no">Remove-Item -Recurse</code>, <code translate="no">rd /s</code>, <code translate="no">Format-Volume</code>, <code translate="no">irm … | iex</code>, also inside <code translate="no">cmd /c</code>, <code translate="no">powershell -Command</code> and <code translate="no">-EncodedCommand</code>.</li>
 </ul>
 </details>
 <h2 id="understand-a-refusal">Refusals</h2>
@@ -129,9 +135,10 @@
 <thead class="sr"><tr><th scope="col">Setting or case</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">sandbox.mode</code></th><td><code translate="no">off</code> (default): only in a conversation that turns Sandbox on. <code translate="no">auto</code>: on wherever its backend is available. <code translate="no">workspace-write</code>: required.</td></tr>
+<tr><th scope="row">The sandbox cannot run here</th><td>By <code translate="no">sandbox.unavailable_policy</code>: <code translate="no">refuse</code> (default) fails the command; <code translate="no">warn</code> (default on Windows) runs it without a sandbox, and the result says so. Windows needs WSL2 with bubblewrap; without it the Sandbox switch is disabled and names what is missing.</td></tr>
 <tr><th scope="row">Network</th><td>None unless <code translate="no">sandbox.network</code> is on</td></tr>
 <tr><th scope="row">Writes</th><td>The workspace only; with no project folder, the workspace is your home folder</td></tr>
-<tr><th scope="row">Always read-only</th><td>Shell startup files, <code translate="no">.git/hooks</code>, <code translate="no">.git/config</code>, editor task folders, OpenProgram's state folder; so <code translate="no">~/.zshrc</code>, <code translate="no">~/.ssh</code> and login agents stay out of reach</td></tr>
+<tr><th scope="row">Always read-only</th><td>Shell startup files, <code translate="no">.git/hooks</code>, <code translate="no">.git/config</code>, editor task folders, OpenProgram's state folder; so <code translate="no">~/.zshrc</code>, <code translate="no">~/.ssh</code> and login agents stay out of reach, and on Windows the Startup folder and PowerShell's profile folders</td></tr>
 <tr><th scope="row">Needs more (<code translate="no">git push</code>, <code translate="no">gh</code>, package install, write outside)</th><td>The Agent calls <code translate="no">bash</code> with <code translate="no">sandbox_permissions="require_escalated"</code> and a one-sentence justification. A card shows command and reason.</td></tr>
 <tr><th scope="row"><strong>Allow</strong></th><td>Once outside the sandbox; credential filtering still applies</td></tr>
 <tr><th scope="row"><strong>Allow this conversation</strong></th><td>The same command may leave again here without asking</td></tr>
@@ -166,8 +173,10 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row">This computer</th><td>Turns, background jobs and scheduled commands. <code translate="no">from</code> names the conversation and run, or <code translate="no">task &lt;id&gt;</code>.</td></tr>
 <tr><th scope="row">Docker machine</th><td>Kept in a folder on this computer, listed with the rest; restored inside the container</td></tr>
 <tr><th scope="row">SSH machine</th><td>Kept on the host in <code translate="no">~/.openprogram/trash</code>: <code translate="no">openprogram trash list --machine &lt;id&gt;</code>, <code translate="no">restore &lt;entry&gt; --machine &lt;id&gt;</code>. Files deleted in the Files panel go there too.</td></tr>
+<tr><th scope="row">Paired mesh computer</th><td>Kept in the trash of that computer's OpenProgram: run <code translate="no">openprogram trash list</code> and <code translate="no">restore</code> there</td></tr>
 <tr><th scope="row">Kept</th><td>30 days after a run's last deletion, 5 GB on this computer (<a href="../server/configuration.html"><code translate="no">execution.trash_retention_days</code>, <code translate="no">execution.trash_max_mb</code></a>). <code translate="no">openprogram trash clean</code> applies it now.</td></tr>
-<tr><th scope="row">Not caught</th><td>An absolute path such as <code translate="no">/bin/rm</code>, <code translate="no">rsync --delete</code>, overwriting a file (<code translate="no">&gt;</code>, <code translate="no">truncate</code>, <code translate="no">mv</code> onto it), and programs that delete without these commands</td></tr>
+<tr><th scope="row">Not caught</th><td>An absolute path such as <code translate="no">/bin/rm</code>, <code translate="no">rsync --delete</code>, overwriting a file (<code translate="no">&gt;</code>, <code translate="no">truncate</code>, <code translate="no">mv</code> onto it), and programs that delete without these commands. On Windows also <code translate="no">Remove-Item</code> in PowerShell, <code translate="no">del</code> and <code translate="no">rd</code> in Command Prompt, and commands in the WSL2 sandbox: without Git Bash the Agent uses PowerShell, and what those commands delete is gone</td></tr>
+<tr><th scope="row">Remote sandbox</th><td>Keeps no trash; deleted files are gone</td></tr>
 <tr><th scope="row">Off</th><td><code translate="no">execution.native_delete</code> on: later commands delete for good</td></tr>
 </tbody></table>
 <h2 id="auto">Auto review</h2>
@@ -234,13 +243,15 @@ Restored 3f2a… to /work/app/build</code></pre>
 </details>
 <h2 id="explain-and-test-permission-rules">Test rules</h2>
 <pre translate="no" tabindex="0"><code>openprogram permissions check --rules rules.json --tool bash --args '{"command":"git status"}' --expect allow
-openprogram permissions check --global --tool bash --args '{"command":"echo hi &amp;&amp; rm -rf /"}'
+openprogram permissions check --global --tool bash --args '{"command":"ls"}'
 openprogram permissions apply-preset standard --global
 openprogram permissions status
 openprogram permissions audit --limit 25
 openprogram permissions test --rules rules.json --cases cases.json</code></pre>
 <pre translate="no" tabindex="0"><code>{"allow":["bash(git:*)"],"ask":[],"deny":["bash(rm:*)"]}</code></pre>
-<pre translate="no" tabindex="0"><code>[{"tool":"bash","args":{"command":"git status"},"expected":"allow"}]</code></pre>
+<pre translate="no" tabindex="0"><code>[{"tool":"bash","args":{"command":"git status"},"expected":"allow"},
+ {"tool":"bash","args":{"command":"git status &amp;&amp; rm -rf build"},"expected":"deny"}]</code></pre>
+<p class="note">PowerShell and Command Prompt change the double quotes in <code translate="no">--args</code> before OpenProgram reads them. There, put the operations in a cases file and run <code translate="no">permissions test</code>.</p>
 <p class="note">Rule file, then cases file. Use <code translate="no">--global</code>, <code translate="no">--project</code> or <code translate="no">--session</code> instead of <code translate="no">--rules</code> to test live rules.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Detail</th></tr></thead>

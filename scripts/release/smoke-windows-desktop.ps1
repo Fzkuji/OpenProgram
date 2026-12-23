@@ -342,12 +342,14 @@ try {
     if ($Uninstall) {
         $Marker = Join-Path $State "smoke-user-data.txt"
         Set-Content -LiteralPath $Marker -Value "kept" -Encoding ascii
-        # A logon task as the worker service registers it, pointing at this
-        # state directory and never started.
+        # A logon task as the worker service registers it (console_arguments in
+        # openprogram/host/_platform/scheduled_task.py), pointing at this state
+        # directory and never started.
         $TaskScript = Join-Path $State "worker-service.cmd"
         Set-Content -LiteralPath $TaskScript -Value "@echo off" -Encoding ascii
-        $Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/d /s /c `"`"$TaskScript`"`""
-        Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
+        $Action = New-ScheduledTaskAction -Execute "%SystemRoot%\System32\conhost.exe" -Argument "--headless cmd.exe /d /c if 1==1 `"$TaskScript `""
+        $Trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+        Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Force | Out-Null
 
         Get-Process -Name OpenProgram -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         $Uninstaller = Join-Path $Install "Uninstall OpenProgram.exe"

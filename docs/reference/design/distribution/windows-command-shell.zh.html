@@ -44,6 +44,9 @@
 
 <h2 id="powershell">在 PowerShell 里运行时</h2>
 <p>PowerShell 源码把自己的 UTF-8 设置放在 <code translate="no">try</code> 里，最后用 <code translate="no">exit</code> 退出，所以在 ConstrainedLanguage 下设置静默失败，退出码照样传回。对 5.1，设置里还有 <code translate="no">$PSDefaultParameterValues['Out-File:Encoding']='utf8'</code>：<code translate="no">&gt;</code> 写出带 BOM 的 UTF-8，read 和 grep 能解码。</p>
+<p>源码放在一个环境变量里，由固定的 <code translate="no">-Command</code> 命令行读出、删除该变量并执行。源码长度不受命令行长度限制，错误是纯文本；用 <code translate="no">-EncodedCommand</code> 时 PowerShell 把错误写成 CLIXML。</p>
+<p>Git Bash 的源码以同样方式传递，它的控制台也设为 UTF-8，因此 <code translate="no">cmd</code>、<code translate="no">ipconfig</code> 等 Windows 自带程序能输出任何语言的名称。</p>
+<p><code translate="no">cmd</code> 也按控制台的代码页读取批处理文件：UTF-8 保存的文件能正常运行，用系统代码页保存的文件，其中的非 ASCII 路径会读错。环境块告诉模型，运行这种文件之前先用 <code translate="no">chcp.com</code> 切回系统代码页。</p>
 <table class="stack fixed" id="shell-rules">
 <caption>环境块告诉模型的规则（<code translate="no">ShellProfile.syntax</code>）</caption>
 <thead><tr><th scope="col">Shell</th><th scope="col">规则</th></tr></thead>
@@ -52,6 +55,7 @@
 <tr><th scope="row">PowerShell 7</th><td>写 PowerShell 7 语法</td></tr>
 <tr><th scope="row">两者</th><td>Codex <code translate="no">windows_shell_guidance</code> 的三条安全规则：带空格的路径加引号，含方括号或星号的路径用 <code translate="no">-LiteralPath</code>，没被要求时不删工作目录之外的东西</td></tr>
 <tr><th scope="row">Git Bash</th><td>bash 语法；Windows 路径加引号或用正斜杠</td></tr>
+<tr><th scope="row">以上全部</th><td>批处理文件按 UTF-8 读取：文件用系统代码页保存且含非 ASCII 文字时，在同一条命令里先运行 <code translate="no">chcp.com</code> 加系统代码页。系统代码页就是 UTF-8 时没有这一条</td></tr>
 </tbody>
 </table>
 <p>命令工具的描述在所有平台上一样。换了 shell 只改环境块里这一行，在下一条消息旁说一次（<a href="../context/composition.zh.html#l2">组合</a>）。</p>
@@ -61,6 +65,7 @@
 <li>一个命令工具、规则放进环境块，照 Codex：它按平台给出说明。Claude Code 把 Bash 和 PowerShell 拆成两个工具；在这里，换 shell 时工具列表就会变，提示的缓存前缀随之失效。</li>
 <li>5.1 的规则写的是 5.1 一定报 ParserError 的写法，不需要测量。</li>
 <li>Out-File 的默认值照 Claude Code 的前置脚本。UTF-16 让 read 和 grep 读到 NUL 字节；BOM 是唯一不需要模型配合的办法。Codex 只设控制台编码，它的 <code translate="no">&gt;</code> 仍写 UTF-16。<code translate="no">Set-Content</code> 保持默认，同一个文件就不会混进两种编码。</li>
+<li>5.1 按系统代码页读取没有 BOM 的脚本。因此本机上含非 ASCII 字符的 <code translate="no">.ps1</code>、<code translate="no">.psm1</code> 和 <code translate="no">.psd1</code> 文件，由 <code translate="no">write</code>、<code translate="no">edit</code> 和 <code translate="no">apply_patch</code> 加上 BOM。已经是 UTF-8 而没有 BOM 的脚本保持原样，以 <code translate="no">#!</code> 开头的脚本也不加。</li>
 </ul>
 </details>
 
@@ -72,16 +77,25 @@
 <li>MSYS 只为原生程序转换一部分 POSIX 路径。<code translate="no">find</code> 和 <code translate="no">rm</code> 垫片用 <code translate="no">MSYS2_ARG_CONV_EXCL</code> 关掉这种转换，<code translate="no">rm</code> 的操作数由辅助程序按 <code translate="no">mount</code> 列出的挂载点自己转换。找不到挂载点的路径报错，不做猜测。</li>
 </ul>
 
+<h2 id="tmp">/tmp 是哪个文件夹</h2>
+<p>Git Bash 把 <code translate="no">/tmp</code> 挂载到用户的临时文件夹，而 Windows 把同样的文字读成当前盘上的 <code translate="no">tmp</code> 文件夹。宿主 shell 是 Git Bash 时，文件工具和权限规则都按 Git Bash 的文件夹解释（<code translate="no">command_shell.git_bash_temp_folder</code>，由 <code translate="no">filesystem.drive_path</code> 读取），所以命令写在那里的文件就是 <code translate="no">read</code> 打开的文件。</p>
+<p>第一次遇到 <code translate="no">/tmp</code> 下的路径时向 bash 查询一次。同一用户的所有 MSYS 程序共用一张挂载表，由其中最先启动的程序建立，所以查询进程自己的 <code translate="no">TMP</code> 不起决定作用。在 PowerShell 里，<code translate="no">/tmp</code> 保持 Windows 的含义。</p>
+<p>Windows 程序的代码也按 Windows 的含义解释：Python 里的 <code translate="no">open('/tmp/x')</code> 打开当前盘上的 <code translate="no">\tmp\x</code>。环境说明里介绍 shell 的那一行会告诉模型这一点，<code translate="no">write</code> 的结果给出文件的 Windows 路径。</p>
+
 <h2 id="hook-shell">钩子用哪种 shell</h2>
 <table class="stack fixed" id="hook-shells">
 <thead><tr><th scope="col">钩子条目</th><th scope="col">Windows</th><th scope="col">macOS 和 Linux</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">"shell": "bash"</code>（默认）</th><td>主机的 bash；没有 bash 时用 PowerShell，并在对话里说一次（<code translate="no">hook_shell_fallback</code>）</td><td><code translate="no">/bin/sh</code></td></tr>
 <tr><th scope="row"><code translate="no">"shell": "powershell"</code></th><td>PowerShell，旁边有 Git Bash 也一样</td><td><code translate="no">pwsh</code></td></tr>
-<tr><th scope="row"><code translate="no">"args": [...]</code></th><td colspan="2">直接执行 <code translate="no">[command, *args]</code>，不经过 shell，没有引号问题</td></tr>
+<tr><th scope="row"><code translate="no">"args": [...]</code></th><td colspan="2">直接执行 <code translate="no">[command, *args]</code>，不经过 shell，没有引号问题。在 Windows 上，命令也可以是批处理文件或 PowerShell 文件，例如 <code translate="no">npx</code>；相对路径从钩子的目录算起</td></tr>
 </tbody>
 </table>
 <p>提示写明怎么改：装 Git for Windows、给钩子声明 shell，或改用 <code translate="no">command</code> 加 <code translate="no">args</code>。钩子运行不了或超时，动作照样放行。</p>
+<p>插件的钩子可能在沙箱里运行。Windows 的沙箱是 WSL2 里的 bash，里面没有 Windows PowerShell，所以 <code translate="no">"shell": "powershell"</code> 的钩子按没有沙箱处理：<code translate="no">verified</code> 插件的钩子在主机的 PowerShell 里运行，环境变量不含凭据；<code translate="no">community</code> 插件的钩子不挂载，插件的错误信息会说明。</p>
+<p>在 PowerShell 里，<code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为 <code translate="no">${env:CLAUDE_PLUGIN_ROOT}</code>；在不展开变量的字符串里替换为插件目录本身。<code translate="no">"shell": "powershell"</code> 的钩子里，语句开头没加引号的路径用 <code translate="no">&amp;</code> 调用。改在 PowerShell 里运行的 bash 钩子用同样的写法，但不加 <code translate="no">&amp;</code>。</p>
+<p>在 bash 里，不论用哪种引号，这个占位符都替换为插件目录。只有交给第二个 shell、写在单引号里的源码（例如 <code translate="no">bash -c '…'</code>）保留占位符，由那个 shell 展开已导出的环境变量，这样路径里的字符不会被当作源码解析。</p>
+<p>在 WSL2 沙箱里，插件目录用它的 Linux 路径，例如 <code translate="no">/mnt/c/Users/…</code>；<code translate="no">args</code> 以及环境变量 <code translate="no">CLAUDE_PLUGIN_ROOT</code> 和 <code translate="no">PLUGIN_ROOT</code> 也一样。</p>
 <details>
 <summary>为什么这样设计</summary>
 <table class="stack fixed">
@@ -107,7 +121,7 @@
 <tr><th scope="row">操作数</th><td>位置参数，以及 <code translate="no">-Path</code>、<code translate="no">-LiteralPath</code>、<code translate="no">-Destination</code> 的值</td></tr>
 </tbody>
 </table>
-<p>所以 <code translate="no">bash(rm -rf *)</code> 能拦住 <code translate="no">Remove-Item -Recurse -Force .</code>。读不准的命令（变量、子表达式、脚本块、数组、重定向、<code translate="no">&amp;</code>、点号引入、注释、反引号、Unicode 引号和破折号），如果提到这些 cmdlet 或运行计算出来的命令，只在有拒绝规则指向 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 时转为询问，而不是拒绝。</p>
+<p>所以 <code translate="no">bash(rm -rf *)</code> 能拦住 <code translate="no">Remove-Item -Recurse -Force .</code>。读不准的命令（变量、子表达式、脚本块、数组、重定向、<code translate="no">&amp;</code>、点号引入、注释、反引号、Unicode 引号和破折号），如果提到这些 cmdlet 或运行计算出来的命令，只在有拒绝或询问规则指向 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 时转为询问，而不是拒绝。</p>
 <details>
 <summary>为什么这样设计</summary>
 <table class="stack fixed">
@@ -127,7 +141,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">已测试</th><td>shell 的判定、用替身 <code translate="no">cygpath</code> 的垫片目录写法、5.1 前置脚本、规则转换和钩子的 shell，都用注入的机器和环境测试。都没有在 Windows 上运行过，Cygwin 也一样；ConstrainedLanguage 下的退出码测试只在那里运行</td></tr>
+<tr><th scope="row">已测试</th><td>shell 的判定、用替身 <code translate="no">cygpath</code> 的垫片目录写法、5.1 前置脚本、规则转换和钩子的 shell，都用注入的机器和环境测试。在 Windows 上还用真实的 Git Bash 和 Windows PowerShell 5.1 运行过。PowerShell 7 和 Cygwin 没有运行过；ConstrainedLanguage 下的退出码测试只在 Windows 上运行</td></tr>
 <tr><th scope="row">等构建</th><td>dugite 压缩包里有没有 bash，由下一次 Windows 基座构建给出答案</td></tr>
 <tr><th scope="row">还没做</th><td>网页不显示 <code translate="no">hook_shell_fallback</code>：它写进日志，并作为还没有客户端处理的 WebSocket 帧发出</td></tr>
 <tr><th scope="row">未测量</th><td>模型在 5.1 里写出 bash 语法或 UTF-16 文件的频率；这个基线需要 Windows 机器和真实的模型调用。<code translate="no">echo 你好 &gt; a.txt</code> 的 BOM 只按前置脚本的文本检查</td></tr>

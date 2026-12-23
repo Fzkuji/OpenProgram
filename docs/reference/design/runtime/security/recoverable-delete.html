@@ -1,5 +1,5 @@
 <title>Recoverable delete</title>
-<meta name="description" content="How deletions by agent commands go to a per-run trash on this computer, in Docker containers and on SSH hosts, what is not caught, and how long the trash is kept.">
+<meta name="description" content="How deletions by agent commands go to a per-run trash on this computer, in Docker containers, on SSH hosts and on paired mesh computers, what is not caught, and how long the trash is kept.">
 <h1>Recoverable delete</h1>
 
 <svg class="fig-wide" viewBox="0 0 680 200" aria-label="A delete command in a turn, a scheduled task or a background run passes the shim, which moves the file into that run's trash on the machine where the file was; openprogram trash list and restore read it back.">
@@ -33,6 +33,7 @@
 </tbody>
 </table>
 <p class="note">Each run folder holds <code translate="no">manifest.jsonl</code>, <code translate="no">items/</code> and <code translate="no">origin.json</code> (kind, task id, title, machine, container). The format is the same on every machine.</p>
+<p class="note">On one volume a deletion is a rename. Where the trash is on another volume, the item is copied, then its source removed. On Windows both work at any path length, and for read-only files and folders.</p>
 
 <h2 id="paths">Where the shims run</h2>
 <table class="stack fixed">
@@ -41,12 +42,14 @@
 <tr><th scope="row">This computer</th><td>A PATH folder with <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code> (Python), and <code translate="no">find</code> and <code translate="no">git</code> (shell that only starts Python for <code translate="no">-delete</code> and <code translate="no">clean</code>); <code translate="no">sitecustomize</code> for Python; a Node preload that also updates ES module exports</td></tr>
 <tr><th scope="row">Docker container</th><td>The command is prefixed with a POSIX shell prelude that installs <code translate="no">remote_delete.sh</code> once per version. The trash is a folder of this computer mounted at its own path, so it outlives the container and lists with the local trash.</td></tr>
 <tr><th scope="row">SSH host</th><td>The same prelude; the trash is <code translate="no">$HOME/.openprogram/trash</code> on the host. <code translate="no">openprogram trash list --machine</code> and <code translate="no">restore --machine</code> run through the SSH backend.</td></tr>
+<tr><th scope="row">Paired mesh computer</th><td>The request names the owner, run and origin of the deletion. The computer's OpenProgram starts the command with the shims it uses for its own agents and keeps the files under <code translate="no">trash/mesh-&lt;session&gt;/&lt;turn&gt;</code> of its own trash; <code translate="no">origin.json</code> there holds the sender's node id.</td></tr>
 </tbody>
 </table>
 <p class="note">The prelude needs <code translate="no">sh</code>, <code translate="no">cat</code>, <code translate="no">mv</code>, <code translate="no">od</code> and <code translate="no">awk</code>. Python and Node on the remote side call the shim's <code translate="no">rm</code> and <code translate="no">rmdir</code>.</p>
+<p class="note">On Windows the folder on PATH, <code translate="no">shims/bin</code>, holds read-only shortcuts such as <code translate="no">rm.lnk</code>, and the scripts are in <code translate="no">shims/commands</code>. MSYS and Cygwin programs follow such a shortcut as a symbolic link, so Git Bash and the shells it starts reach the scripts.</p>
+<p class="note">PowerShell, <code translate="no">cmd</code> and other native programs pass over the shortcuts and reach the real commands; a script file named <code translate="no">git</code> would be opened as a document there. <code translate="no">PATHEXT</code> of the command leaves out <code translate="no">.LNK</code>, or native programs would open the shortcuts.</p>
 
 <p class="note"><code translate="no">rm</code> and <code translate="no">rmdir</code> refuse <code translate="no">/</code>, <code translate="no">.</code> and <code translate="no">..</code> as the real ones do, read as typed before a path is made absolute. Calls from Python and Node refuse the same paths, and on Windows also the root of a drive or share. An empty operand is a missing file.</p>
-<p class="note"><code translate="no">find -delete</code> passes over its starting point <code translate="no">.</code>; together with <code translate="no">-prune</code> and without <code translate="no">-depth</code> it is refused, as GNU find does. On macOS that pair runs, as with the system's find.</p>
 
 <h2 id="measured">Measured shells and images</h2>
 <table class="stack fixed">
@@ -65,15 +68,41 @@
 <tbody>
 <tr><th scope="row"><code translate="no">/bin/rm</code>, <code translate="no">busybox rm</code></th><td>An absolute path or a multiplexer skips PATH. Rewriting command text would break legitimate scripts.</td></tr>
 <tr><th scope="row"><code translate="no">rsync --delete</code></th><td>rsync deletes inside its own process. <code translate="no">--backup-dir</code> would keep copies but no per-file record to restore from.</td></tr>
+<tr><th scope="row"><code translate="no">Remove-Item</code> in PowerShell, <code translate="no">del</code> and <code translate="no">rd</code> in <code translate="no">cmd</code></th><td>Built into the shell or cmdlets, so no PATH lookup. Where Windows has no bash, the command tool runs PowerShell</td></tr>
+<tr><th scope="row">Commands in the WSL2 sandbox</th><td>The shims are Windows files, which the Linux side does not run</td></tr>
 <tr><th scope="row">Overwriting</th><td><code translate="no">&gt;</code>, <code translate="no">truncate</code> and <code translate="no">mv</code> onto a file change content, not existence. Edits by the file tools keep their own file history.</td></tr>
 <tr><th scope="row">Direct system calls</th><td>Compiled programs, <code translate="no">python -I</code> or <code translate="no">-S</code>, and Node without the preload call <code translate="no">unlink</code> themselves</td></tr>
 <tr><th scope="row">git aliases for clean</th><td>Only the <code translate="no">clean</code> subcommand is read</td></tr>
 <tr><th scope="row">Quoted paths in remote git clean</th><td>The shell shim refuses them instead of guessing; this computer decodes them</td></tr>
 <tr><th scope="row">fish or csh as SSH login shell</th><td>The prelude is POSIX shell</td></tr>
 <tr><th scope="row">One-shot <code translate="no">docker run</code></th><td>Only conversation containers get the trash mount</td></tr>
+<tr><th scope="row">Remote sandboxes</th><td>The service runs the command in a machine that ends with the sandbox, so no trash is kept there</td></tr>
 </tbody>
 </table>
 <p class="note">The Sandbox cannot close these gaps. Seatbelt and bubblewrap allow or deny <code translate="no">unlink</code> by path; denying it breaks git locks, editors and build tools, and allowing it keeps nothing. seccomp sees no paths.</p>
+
+<h2 id="find">find -delete</h2>
+<p>On this computer <code translate="no">find</code> still decides what matches; each <code translate="no">-delete</code> becomes a call that moves the paths to the trash. The result is the real one's: the same entries go.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Expression</th><th scope="col">How it deletes</th></tr></thead>
+<tbody>
+<tr><th scope="row">Most</th><td>In batches (<code translate="no">-exec … {} +</code>), after <code translate="no">find</code> matched them</td></tr>
+<tr><th scope="row"><code translate="no">-empty</code>, where folders can match</th><td>One path at a time, before <code translate="no">find</code> goes on: a folder is empty once its last entry is gone. About 50 ms each on Windows</td></tr>
+<tr><th scope="row">Starting points that overlap</th><td>A path already in this run's trash is not an error</td></tr>
+<tr><th scope="row">The starting point <code translate="no">.</code></th><td>Passed over, so the folder <code translate="no">find</code> runs in stays. Any other path whose last name is <code translate="no">.</code> or <code translate="no">..</code> is refused, as by <code translate="no">rm</code></td></tr>
+<tr><th scope="row"><code translate="no">-prune</code> without <code translate="no">-depth</code></th><td>Refused, as GNU find does. On macOS it runs, as with the system's find</td></tr>
+</tbody>
+</table>
+
+<h2 id="windows-entries">Entries only Windows has</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Entry</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">A name with <code translate="no">: * ? " &lt; &gt; |</code></th><td>Git Bash keeps the character on disk as a private-use one; the shims look for that name</td></tr>
+<tr><th scope="row">A name that ends in a dot or a blank, or is a device's (<code translate="no">nul</code>)</th><td>Opened with the <code translate="no">\\?\</code> prefix. Without it Windows opens <code translate="no">a</code> for <code translate="no">a.</code></td></tr>
+<tr><th scope="row">A junction</th><td>Deleted, copied to another volume and restored as a link, recorded as <code translate="no">junction</code>. What it points to is neither touched nor counted</td></tr>
+</tbody>
+</table>
 
 <h2 id="retention">Retention and opting out</h2>
 <table class="stack fixed">
@@ -99,4 +128,4 @@
 </table>
 
 <h2 id="status">Implementation status</h2>
-<p>Everything above is implemented: <code translate="no">openprogram/host/sandbox/recoverable_delete.py</code>, <code translate="no">remote_delete.py</code>, <code translate="no">trash_retention.py</code> and <code translate="no">shims/remote_delete.sh</code>. The user page is <a href="../../../../capabilities/permissions.html#deleted-files">Deleted files</a>.</p>
+<p>Implemented on this computer: <code translate="no">openprogram/host/sandbox/recoverable_delete.py</code>, <code translate="no">windows_entries.py</code>, <code translate="no">remote_delete.py</code>, <code translate="no">trash_retention.py</code> and <code translate="no">shims/remote_delete.sh</code>. On a container or an SSH host every <code translate="no">find -delete</code> still goes in batches, without the rules above for <code translate="no">-empty</code> and overlapping starting points. The user page is <a href="../../../../capabilities/permissions.html#deleted-files">Deleted files</a>.</p>
