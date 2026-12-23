@@ -4,7 +4,9 @@ A run folder (``trash/<owner>/<run>``, or ``trash/containers/<name>/<owner>/<run
 for a Docker container) goes as a whole: once nothing was written to it for
 ``execution.trash_retention_days`` days, and, oldest first, while the trash
 holds more than ``execution.trash_max_mb``. The run starting now is never
-removed. Claude Code keeps its checkpoints the same way (``cleanupPeriodDays``,
+removed. ``trash/sessions`` holds no runs: the third-party harness sessions
+there stay until the user empties their trash, and do not count towards the
+size. Claude Code keeps its checkpoints the same way (``cleanupPeriodDays``,
 30 days by default); an operating system's trash adds the size bound.
 
 Pruning runs when a run's trash is prepared, at most once an hour (the
@@ -64,10 +66,12 @@ def _size(run: Path) -> int:
 
 
 def _runs(base: Path) -> list[Path]:
-    from openprogram.host.sandbox.recoverable_delete import CONTAINERS_DIR
+    from openprogram.host.sandbox.recoverable_delete import CONTAINERS_DIR, SESSIONS_DIR
 
     runs: list[Path] = []
     for owner in _folders(base):
+        if owner.name == SESSIONS_DIR:
+            continue
         if owner.name == CONTAINERS_DIR:
             for container in _folders(owner):
                 for container_owner in _folders(container):

@@ -14,7 +14,7 @@ from .store import text_lines
 STATS_BUDGET_SECONDS = 3.0
 STATS_MAX_BYTES = 1024 * 1024
 # Facts a target carries for planning; a restore does not act on them.
-_PLANNING_KEYS = {"captured_sequence", "changed_since_edit"}
+_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "root"}
 
 
 def written_by_another_session(path: str, session: str, origin: dict, since: int) -> bool:
@@ -130,7 +130,8 @@ def build_restore_plan(
     Rows name what a rewind does to each file: ``restore``, ``delete`` or
     ``skip`` with a reason. A target's ``captured_sequence`` says when it was
     read, so writes by other sessions after that point are left alone; its
-    ``changed_since_edit`` flag marks a file that no longer matches the journal.
+    ``changed_since_edit`` flag marks a file that no longer matches the journal;
+    ``root`` is the folder below which folders that are gone are made again.
     Actions are the transaction's input, one for every
     non-skipped row. With ``capture_current`` the present content is saved so
     the transaction can roll back; without it this function writes nothing.
@@ -187,7 +188,7 @@ def build_restore_plan(
                     rollback["blob_path"] = str(checkpoints.blob_path(stored))
         else:
             try:
-                chain = journal._capture_parent_chain(path)
+                chain = journal._capture_parent_chain(path, make_below=target.get("root"))
             except FileNotFoundError:
                 skip(path, "parent_missing")
                 continue

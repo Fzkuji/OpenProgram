@@ -1,7 +1,9 @@
 """Installed through PYTHONPATH for agent child interpreters.
 
 On this computer (``OPENPROGRAM_DELETE_PYTHON`` set) deletions go through
-``openprogram.host.sandbox.recoverable_delete`` in process. On a machine
+``openprogram.host.sandbox.recoverable_delete`` in process. The
+folder OpenProgram is installed in is on ``sys.path`` only while that is
+imported: the packages beside it are not the program's own. On a machine
 reached over SSH or in a Docker container, where OpenProgram is not
 installed, the same file is copied there and hands each deletion to the
 shell shim (``remote_delete.sh``) in ``OPENPROGRAM_DELETE_SHIMS``.
@@ -10,10 +12,22 @@ bypass it.
 """
 import os
 
-if (
-    os.environ.get("OPENPROGRAM_RECOVERABLE_TRASH")
-    and os.environ.get("OPENPROGRAM_DELETE_HELPER") != "1"
-):
+
+def _add_openprogram():
+    import sys
+
+    root = os.path.abspath(__file__)
+    for _ in range(5):  # openprogram/host/sandbox/shims/sitecustomize.py
+        root = os.path.dirname(root)
+    sys.path.insert(0, root)
+    return root
+
+
+if os.environ.get("OPENPROGRAM_DELETE_HELPER") == "1":
+    if os.environ.get("OPENPROGRAM_DELETE_PYTHON"):
+        # The shims' own process, which runs recoverable_delete as its program.
+        _add_openprogram()
+elif os.environ.get("OPENPROGRAM_RECOVERABLE_TRASH"):
     if os.environ.get("OPENPROGRAM_DELETE_SHIMS") and not os.environ.get("OPENPROGRAM_DELETE_PYTHON"):
         import errno
         import pathlib
@@ -56,7 +70,9 @@ if (
             _no_dir_fd(dir_fd)
             _delete(path, "empty_directory")
 
-        def _rmtree(path, ignore_errors=False, onerror=None, *, onexc=None, dir_fd=None):
+        def _rmtree(path, ignore_errors=False, onerror=None, *, onexc=None, dir_fd=None,
+                    _onexc_kwargs=False):
+            # tempfile passes _onexc_kwargs, to be given arguments its handler can do without.
             try:
                 _no_dir_fd(dir_fd)
                 _delete(path, "tree")
@@ -81,6 +97,12 @@ if (
         pathlib.Path.unlink = _path_unlink
         pathlib.Path.rmdir = _path_rmdir
     else:
-        from openprogram.host.sandbox.recoverable_delete import install_python_shims
+        import sys
+
+        _root = _add_openprogram()
+        try:
+            from openprogram.host.sandbox.recoverable_delete import install_python_shims
+        finally:
+            sys.path.remove(_root)
 
         install_python_shims()

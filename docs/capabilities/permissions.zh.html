@@ -174,6 +174,7 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row">Docker 机器</th><td>存在本机的一个文件夹里，和其他记录一起列出；恢复时放回容器里</td></tr>
 <tr><th scope="row">SSH 机器</th><td>存在那台主机的 <code translate="no">~/.openprogram/trash</code>：<code translate="no">openprogram trash list --machine &lt;id&gt;</code>、<code translate="no">restore &lt;entry&gt; --machine &lt;id&gt;</code>。在文件面板里删的文件也在这里。</td></tr>
 <tr><th scope="row">已配对协同电脑</th><td>存在那台电脑上 OpenProgram 自己的回收站：在那台电脑上运行 <code translate="no">openprogram trash list</code> 和 <code translate="no">restore</code></td></tr>
+<tr><th scope="row">本机不恢复</th><td><code translate="no">.env</code>、<code translate="no">.mcp.json</code>、shell 启动文件，以及其他含密钥或会被别的程序执行的文件。错误信息写明文件保存在哪里，请自己移回去</td></tr>
 <tr><th scope="row">保留</th><td>一次运行最后一次删除后 30 天，本机上限 5 GB（<a href="../server/configuration.zh.html"><code translate="no">execution.trash_retention_days</code>、<code translate="no">execution.trash_max_mb</code></a>）。<code translate="no">openprogram trash clean</code> 立即按此清理。</td></tr>
 <tr><th scope="row">拦不住</th><td><code translate="no">/bin/rm</code> 这样的绝对路径、<code translate="no">rsync --delete</code>、覆盖文件（<code translate="no">&gt;</code>、<code translate="no">truncate</code>、<code translate="no">mv</code> 到已有文件上），以及不经这些命令自己删除的程序。Windows 上还有 PowerShell 的 <code translate="no">Remove-Item</code>、命令提示符的 <code translate="no">del</code> 和 <code translate="no">rd</code>，以及 WSL2 沙箱里的命令：没有 Git Bash 时 Agent 使用 PowerShell，这些命令删掉的文件不能恢复</td></tr>
 <tr><th scope="row">远程沙箱</th><td>没有回收站，删掉的文件不能恢复</td></tr>

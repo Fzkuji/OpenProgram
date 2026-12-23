@@ -42,6 +42,25 @@ def test_trash_restore_finds_record_without_overwriting(tmp_path, monkeypatch, c
     assert "Refusing to overwrite existing path" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("name", [".env", ".mcp.json"])
+def test_a_refused_restore_says_where_the_item_is_kept(tmp_path, monkeypatch, capsys, name):
+    from openprogram.host.sandbox.recoverable_delete import move_to_trash
+    from openprogram.interfaces.cli.commands.maintenance.trash import _cmd_trash_restore
+
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    source = tmp_path / name
+    source.write_text("KEY=1")
+    entry = move_to_trash(source, trash_root=tmp_path / "state" / "trash" / "s1" / "e1")
+
+    assert _cmd_trash_restore(entry["id"]) == 1
+
+    message = capsys.readouterr().err
+    assert "refusing to restore" in message and f"kept at {entry['trash_path']}" in message
+    with open(entry["trash_path"], encoding="utf-8") as kept:
+        assert kept.read() == "KEY=1"
+    assert not source.exists()
+
+
 def test_trash_parser_exposes_list_and_restore_verbs():
     from openprogram.interfaces.cli.application import build_parser
 

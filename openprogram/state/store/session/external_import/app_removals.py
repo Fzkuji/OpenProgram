@@ -43,6 +43,8 @@ TRASHED_AGENTS = {"claude_code": CLAUDE_CODE, "codex": CODEX, "agy": ANTIGRAVITY
 def trash_root() -> Path:
     """OpenProgram's session trash: ``<state>/trash/sessions/<harness>/<UTC time>-<id>/``."""
     from openprogram.state.paths import get_state_dir
+    # The name is ``SESSIONS_DIR`` of ``host.sandbox.recoverable_delete``, which the trash's
+    # retention leaves alone.
     return get_state_dir() / "trash" / "sessions"
 
 
