@@ -80,8 +80,8 @@ def _feedback_cell(old: str, new: str) -> Callable[[str], str]:
     return lambda text: _replace_in_row(text, *FEEDBACK, (old, new))
 
 
-def _feedback_who(old_en: str, new_en: str, old_zh: str, new_zh: str) -> Callable[[str], str]:
-    """Edit the harness list of the "Submit feedback and logs" gap row."""
+def _cloud_who(old_en: str, new_en: str, old_zh: str, new_zh: str) -> Callable[[str], str]:
+    """Edit the harness list of the "Execute tasks in the cloud" gap row."""
     def mutate(text: str) -> str:
         old, new = (old_en, new_en) if _english(text) else (old_zh, new_zh)
         return _replace_in_section(text, '<h2 id="gaps"', '<h2 id="bycat"', old, new)
@@ -122,10 +122,10 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 
     assert result.feature_count == 160
     assert result.harness_count == 18
-    assert result.openprogram_score == 125.0
-    assert result.openprogram_full == 118
+    assert result.openprogram_score == 127.0
+    assert result.openprogram_full == 120
     assert result.openprogram_partial == 14
-    assert result.openprogram_gaps == 24
+    assert result.openprogram_gaps == 22
     assert result.openprogram_evaluate == 2
     assert result.openprogram_only == 0
     assert result.openprogram_only_full == 9
@@ -136,12 +136,12 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        (lambda text: text.replace("</svg>125.0</td>", "</svg>999.0</td>", 1), "score"),
+        (lambda text: text.replace("</svg>127.0</td>", "</svg>999.0</td>", 1), "score"),
         (_pi_score, "published score for Pi"),
         (_promote_alma_feedback, "published score for Alma"),
         (
             lambda text: _replace_number(
-                text, "OpenProgram 未确认的 24 项", "24 features unconfirmed in OpenProgram", "24"
+                text, "OpenProgram 未确认的 22 项", "22 features unconfirmed in OpenProgram", "22"
             ),
             "published gaps",
         ),
@@ -193,19 +193,19 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
         (_feedback_cell(_cell("●", "Pi"), _cell("◐", "Pi")), "disagrees with its marks"),
         (_feedback_cell(_cell("●", "Pi"), ""), "framework cells"),
         (
-            _feedback_who("Full: Codex CLI, Pi,", "Full: Codex CLI, Nobody,", "完整：Codex CLI、Pi、", "完整：Codex CLI、Nobody、"),
+            _cloud_who("Full: Codex CLI, Hermes Agent,", "Full: Codex CLI, Nobody,", "完整：Codex CLI、Hermes Agent、", "完整：Codex CLI、Nobody、"),
             "invalid status",
         ),
         (
-            _feedback_who("Full: Codex CLI, Pi,", "Full: Codex CLI, Codex CLI, Pi,", "完整：Codex CLI、Pi、", "完整：Codex CLI、Codex CLI、Pi、"),
+            _cloud_who("Full: Codex CLI, Hermes Agent,", "Full: Codex CLI, Codex CLI,", "完整：Codex CLI、Hermes Agent、", "完整：Codex CLI、Codex CLI、"),
             "twice",
         ),
         (
-            _feedback_who("Full: Codex CLI, Pi,", "Full: Pi, Codex CLI,", "完整：Codex CLI、Pi、", "完整：Pi、Codex CLI、"),
+            _cloud_who("Full: Codex CLI, Hermes Agent,", "Full: Hermes Agent, Codex CLI,", "完整：Codex CLI、Hermes Agent、", "完整：Hermes Agent、Codex CLI、"),
             "out of order",
         ),
         (
-            _feedback_who("Antigravity CLI<br>Partial: Alma", "Antigravity CLI<br>Full: Alma", "Antigravity CLI<br>部分：Alma", "Antigravity CLI<br>完整：Alma"),
+            _cloud_who("Antigravity CLI<br>Partial: Pi, OpenCode,", "Antigravity CLI<br>Full: Pi, OpenCode,", "Antigravity CLI<br>部分：Pi、OpenCode、", "Antigravity CLI<br>完整：Pi、OpenCode、"),
             "out of order",
         ),
         (
@@ -248,7 +248,7 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
             "gap detail group count",
         ),
         (
-            lambda text: text.replace('<li data-count="full"><b>118</b>', '<li data-count="full"><b>119</b>', 1),
+            lambda text: text.replace('<li data-count="full"><b>120</b>', '<li data-count="full"><b>121</b>', 1),
             "summary tiles",
         ),
         (
@@ -257,7 +257,7 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
         ),
         (
             lambda text: _replace_in_section(
-                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="118" width="14"', 'class="s-part" x="118" width="15"'
+                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="120" width="14"', 'class="s-part" x="120" width="15"'
             ),
             "summary bar",
         ),

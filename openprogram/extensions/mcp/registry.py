@@ -274,16 +274,22 @@ async def shutdown_mcp_servers() -> None:
 async def add_server(cfg: MCPServerConfig, *, from_cache: bool = False) -> dict[str, Any]:
     """Spawn one new MCP server. Caller is expected to have already
     written the config to disk if it wants the server to come back
-    after a worker restart. ``from_cache`` lists one whose tools are known
-    without starting it.
+    after a worker restart. ``from_cache`` is for a server nobody connects by
+    hand (a plugin's): one whose tools are known is listed without starting
+    it, and no browser opens for a sign-in.
 
     Returns the status dict (success → ``ready=True``, failure →
     ``error`` populated and ``ready=False``). ``KeyError`` when the server
     was removed while it connected.
     """
-    if cfg.name in _clients:
-        await _stop_and_unregister(cfg.name)
-    await _spawn_and_register(cfg, from_cache=from_cache)
+    from .oauth_flow import unattended
+    attended = unattended.set(from_cache or unattended.get())
+    try:
+        if cfg.name in _clients:
+            await _stop_and_unregister(cfg.name)
+        await _spawn_and_register(cfg, from_cache=from_cache)
+    finally:
+        unattended.reset(attended)
     await _sync_prompts()
     return _status_dict(cfg.name, _clients[cfg.name])
 
@@ -306,6 +312,8 @@ async def restart_server(name: str,
     ``new_cfg`` lets the caller replace the previous config (e.g. the
     user edited it in the UI). If omitted, reuses the existing one, and
     for a server that is configured but not loaded the one on disk.
+    ``KeyError`` when the server was removed while it connected, or given
+    another configuration than ``new_cfg``.
     """
     cfg = new_cfg or (_clients[name].config if name in _clients else None)
     if cfg is None:
@@ -317,6 +325,8 @@ async def restart_server(name: str,
         await _stop_and_unregister(name)
     await _spawn_and_register(cfg)
     await _sync_prompts()
+    if new_cfg is not None and _clients[name].config is not new_cfg:
+        raise KeyError(name)
     return _status_dict(cfg.name, _clients[cfg.name])
 
 

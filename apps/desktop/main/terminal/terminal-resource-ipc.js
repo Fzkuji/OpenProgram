@@ -146,6 +146,7 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
         // The folder is in the distribution: only its shell can look at it.
         return { ...resolveWslTerminalCommand(request.preset, { distribution: request.wsl, folder: request.cwd },
           { platform, env, existsSync: fileSystem.existsSync }),
+          shell: { id: `wsl:${request.wsl}`, label: `WSL: ${request.wsl}` },
           cwd: app.getPath("home"), startCwd: request.cwd || "~", env: { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" },
           integrationReason: "unsupported_launch" };
       }

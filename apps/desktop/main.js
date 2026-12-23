@@ -39,7 +39,8 @@ const { createUiVerificationGuard } = require("./main/self-update/self-update-ui
 const uiVerificationGuard = createUiVerificationGuard(nativeIpcMain);
 const { ipcMain } = uiVerificationGuard;
 // The keys in force (Settings → Keyboard shortcuts), sent by the App windows.
-const keybindings = require("./main/keybindings").createKeybindings();
+const { createKeybindings, registerSystemShortcuts } = require("./main/keybindings");
+const keybindings = createKeybindings();
 const { resolvePackagedWorker } = require("./main/self-update/packaged-runtime");
 const { loadInstance, resolveInstanceWorker } = require("./main/instance");
 const { useBrowserUserAgent, forgetClearanceOnChange } = require("./main/web-views/webtab-user-agent");
@@ -3347,7 +3348,6 @@ function initDeferredDesktopServices() {
     targetWindow: () => focusedContext()?.win
       || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
   });
-  screenshots.registerShortcut(keybindings.accelerator("app.screenshot"));
   quickEntry = require("./main/windows/quick-entry").createQuickEntry({
     app,
     BrowserWindow,
@@ -3363,7 +3363,6 @@ function initDeferredDesktopServices() {
       || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
     ensureMainWindow: () => ensureMainWindow(),
   });
-  quickEntry.registerShortcut(keybindings.accelerator("app.quickEntry"));
   dictation = require("./main/windows/dictation").createDictation({
     app, BrowserWindow, ipcMain, clipboard, path,
     globalShortcut: require("electron").globalShortcut,
@@ -3372,17 +3371,11 @@ function initDeferredDesktopServices() {
     fetchJson: workerJson,
     postJson: postWorkerJson,
   });
-  const registerDictation = () => dictation?.registerShortcuts({
-    dictate: keybindings.accelerator("app.dictate"),
-    rewrite: keybindings.accelerator("app.rewriteSelection"),
-  });
-  registerDictation();
-  // A changed shortcut rebuilds the menu and moves the system-wide key.
+  registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation });
+  // A changed shortcut rebuilds the menu and moves the system-wide keys.
   keybindings.onChange(() => {
     buildMenu();
-    screenshots?.registerShortcut(keybindings.accelerator("app.screenshot"));
-    quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry"));
-    registerDictation();
+    registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation });
     workerTray?.render?.();
   });
   embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({

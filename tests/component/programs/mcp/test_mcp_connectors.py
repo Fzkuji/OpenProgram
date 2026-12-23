@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -110,13 +111,14 @@ def test_the_start_waits_for_the_user_beyond_its_own_limit(state, monkeypatch):
 def test_a_start_nobody_asked_for_does_not_wait_for_a_sign_in(state, monkeypatch):
     async def run():
         _with_callback(monkeypatch, asyncio.Event().wait)
-        client = _oauth_client()
+        client = _oauth_client(30.0)
         token = oauth_flow.unattended.set(True)
         try:
             await asyncio.wait_for(client.start(), 5)
         finally:
             oauth_flow.unattended.reset(token)
-        assert client.error and client.sign_in_url is None
+        assert (client.error_kind, client.error_detail, client.sign_in_url) == (
+            "needs_reauth", "a sign-in in the browser is needed", None)
 
     asyncio.run(run())
 
@@ -245,8 +247,10 @@ def quiet_registry(monkeypatch):
     monkeypatch.setattr(routes, "remove_server", removed)
 
 
-def test_removing_a_server_forgets_its_sign_in(state, quiet_registry):
-    save_configs([MCPServerConfig(name=name, type="http", url="https://mcp.example.com/mcp", auth_kind="oauth")
+@pytest.mark.parametrize("auth_kind", ["oauth", "none"])
+def test_removing_a_server_forgets_its_sign_in(state, quiet_registry, auth_kind):
+    """Also one from before its authentication was changed."""
+    save_configs([MCPServerConfig(name=name, type="http", url="https://mcp.example.com/mcp", auth_kind=auth_kind)
                   for name in ("one", "two")])
     for name in ("one", "two"):
         asyncio.run(FileTokenStorage(name).set_tokens(OAuthToken(access_token="at")))
@@ -278,6 +282,73 @@ def test_a_server_removed_while_it_is_enabled_is_not_started_again(state, quiet_
     reply = _app().post("/api/mcp/servers/svc/enable")
     assert reply.status_code == 409 and "removed while it connected" in reply.text
     assert started == [True]
+
+
+def test_cancelling_the_sign_in_of_an_enabled_service_leaves_it_disabled(state, monkeypatch):
+    """Cancel disables the service while the request that enables it waits for the user."""
+    from openprogram.extensions.mcp import registry
+    from openprogram.extensions.mcp.config import load_configs
+
+    monkeypatch.setattr(registry, "_clients", {})
+    monkeypatch.setattr(registry, "_registered_tool_names", {})
+    asked = []
+
+    async def user():
+        asked.append(True)
+        await asyncio.Event().wait()
+
+    _with_callback(monkeypatch, user)
+    save_configs([MCPServerConfig(name="svc", type="http", url="https://mcp.example.com/mcp", auth_kind="oauth",
+                                  enabled=False)])
+    app = FastAPI()
+    routes.register(app)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as http:
+            enabling = asyncio.create_task(http.post("/api/mcp/servers/svc/enable"))
+            while not asked:
+                await asyncio.sleep(0.01)
+
+            async def enabling_ends_first():
+                if asyncio.current_task() is not enabling:
+                    await asyncio.wait({enabling})
+
+            monkeypatch.setattr(registry, "_sync_prompts", enabling_ends_first)
+            disabled = await asyncio.wait_for(http.post("/api/mcp/servers/svc/disable"), 10)
+            assert disabled.status_code == 200 and disabled.json()["error"] == "disabled"
+            assert (await asyncio.wait_for(enabling, 10)).status_code == 409
+        (status,) = registry.server_status()
+        assert status["error"] == "disabled" and len(asked) == 1
+        await registry.shutdown_mcp_servers()
+
+    asyncio.run(run())
+    assert [cfg.enabled for cfg in load_configs(include_disabled=True)] == [False]
+
+
+def test_a_renewal_under_way_does_not_bring_a_removed_sign_in_back(state):
+    from openprogram.extensions.mcp.token_storage import refresh_expiring_mcp_token
+
+    storage = FileTokenStorage("svc")
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="at", refresh_token="rt", expires_in=1)))
+    storage.set_discovery({"auth_server_url": "https://auth.example.com"})
+    asked, answer = threading.Event(), threading.Event()
+
+    def token_endpoint(_request):
+        asked.set()
+        assert answer.wait(10)
+        return httpx.Response(200, json={"access_token": "new", "expires_in": 3600})
+
+    renewal = threading.Thread(target=refresh_expiring_mcp_token, args=("svc",),
+                               kwargs={"transport": httpx.MockTransport(token_endpoint)})
+    renewal.start()
+    assert asked.wait(10)
+    removal = threading.Thread(target=storage.clear)
+    removal.start()
+    removal.join(0.2)
+    answer.set()
+    for thread in (renewal, removal):
+        thread.join(10)
+    assert not storage.path().exists()
 
 
 def test_the_status_names_the_page_only_while_a_sign_in_waits():

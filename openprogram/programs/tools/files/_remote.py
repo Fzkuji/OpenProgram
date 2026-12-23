@@ -37,6 +37,7 @@ from openprogram.host.machines.remote import (
     RemoteFS,
     check_fresh,
     mark_seen,
+    own_path,
     remote_fs,
     stale_message,
 )
@@ -46,9 +47,11 @@ def remote_target() -> Optional[RemoteFS]:
     return remote_fs()
 
 
-def resolve_remote(path: str | None) -> tuple[Optional[str], Optional[str]]:
+def resolve_remote(path: str | None, fs: Optional[RemoteFS] = None) -> tuple[Optional[str], Optional[str]]:
     """``(absolute_path, error)``. Relative paths join the remote folder
-    the conversation runs in; nothing touches the host filesystem."""
+    the conversation runs in; nothing touches the host filesystem. With a WSL
+    distribution as ``fs`` a path may also be spelled the Windows way, as a
+    file dropped on the App is named."""
     if not path:
         from openprogram.state.worktree.context import current_worktree_path
         base = current_worktree_path()
@@ -57,6 +60,8 @@ def resolve_remote(path: str | None) -> tuple[Optional[str], Optional[str]]:
         return base, None
     if "\x00" in path:
         return None, "Error: path contains a NUL character"
+    if fs is not None and fs.machine is not None:
+        path = own_path(fs.machine, path)
     if path.startswith("/"):
         return posixpath.normpath(path), None
     from openprogram.state.worktree.context import current_worktree_path
@@ -81,7 +86,7 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int
     from ._edit_match import line_texts
     from openprogram.models.providers.shared.image_scaling import mime_of
 
-    path, err = resolve_remote(file_path)
+    path, err = resolve_remote(file_path, fs)
     if err:
         return err
     assert path is not None
@@ -139,7 +144,7 @@ def _gate(fs: RemoteFS, path: str) -> tuple[Optional[bytes], Optional[str]]:
 
 
 def write(fs: RemoteFS, file_path: str, content: str) -> str:
-    path, err = resolve_remote(file_path)
+    path, err = resolve_remote(file_path, fs)
     if err:
         return err
     assert path is not None
@@ -158,7 +163,7 @@ def write(fs: RemoteFS, file_path: str, content: str) -> str:
 
 def edit(fs: RemoteFS, file_path: str, old_string: str, new_string: str,
          replace_all: bool) -> str:
-    path, err = resolve_remote(file_path)
+    path, err = resolve_remote(file_path, fs)
     if err:
         return err
     assert path is not None
@@ -340,7 +345,7 @@ def _find_files(fs: RemoteFS, root: str, *, include_ignored: bool = False) -> tu
 
 
 def glob(fs: RemoteFS, pattern: str, path: str | None, *, include_ignored: bool = False) -> str:
-    root, err = resolve_remote(path)
+    root, err = resolve_remote(path, fs)
     if err:
         return err
     assert root is not None
@@ -386,7 +391,7 @@ def grep(
     head_limit: int | None = None,
     offset: int = 0,
 ) -> str:
-    root, err = resolve_remote(path)
+    root, err = resolve_remote(path, fs)
     if err:
         return err
     assert root is not None
@@ -460,7 +465,7 @@ def grep(
 def list_dir(fs: RemoteFS, path: str, show_hidden: bool) -> str:
     from .list import _fmt_size
 
-    root, err = resolve_remote(path)
+    root, err = resolve_remote(path, fs)
     if err:
         return err
     assert root is not None

@@ -67,7 +67,7 @@
 <h2 id="limits">Limits</h2>
 <ul>
 <li>A turn's undo does not cover files changed on an SSH host or in a WSL distribution; files on this computer are still restored.</li>
-<li>A project on an SSH host or in a WSL distribution has no worktrees, automatic commits or <strong>Reveal in file manager</strong>. Its git pill shows the branch and the changes and switches branches in place; pull requests are the agent's to make there. The Files panel and <code translate="no">@</code> file search read the folder on the machine.</li>
+<li>A project on an SSH host or in a WSL distribution has no worktrees, automatic commits or <strong>Reveal in file manager</strong>. Its git pill shows the branch and the changes and switches branches in place; pull requests are the agent's to make there. The Files panel and <code translate="no">@</code> file search read the folder there; its files can be edited, without version history, and dropped files are refused.</li>
 <li>Claude Code, Codex and other third-party agents that run a conversation in OpenProgram are programs on this computer. They cannot start in a folder of an SSH host or a WSL distribution; the OpenProgram agent can.</li>
 <li>Stopping a command ends its connection. A process it left behind on an SSH host or in a WSL distribution can go on running there.</li>
 <li>On an SSH host or in a WSL distribution a file must be read before it is edited, and an edit is refused if it changed since that read.</li>

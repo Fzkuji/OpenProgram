@@ -22,7 +22,7 @@ import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { useTranslation } from "@/lib/i18n";
-import { projectFilesReadable, useMachines } from "@/lib/machines/store";
+import { projectFilesReadable, projectFolderHere, useMachines } from "@/lib/machines/store";
 import { agentName } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { setSessionTranscriptView, type TranscriptView } from "@/lib/prefs/transcript-view";
@@ -98,7 +98,9 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
   const [previewFile, setPreviewFile] = useState<string | null>(null);
   const activePreviewFile = page === "files" ? previewFile : null;
   const title = (conv && displayTitle(conv as LegacyConv)) || text("New chat", "新对话");
-  const lines = useChangedLines(page ? undefined : project?.path);
+  // Read by the git of this computer.
+  const folderHere = useMachines((s) => projectFolderHere(project, s.items));
+  const lines = useChangedLines(page || !folderHere ? undefined : project?.path);
 
   if (page) {
     const names: Record<DetailsPage, string> = {

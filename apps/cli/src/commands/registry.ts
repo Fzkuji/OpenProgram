@@ -16,7 +16,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'keybindings', description: 'Show and change keyboard shortcuts; set|add|remove|reset ACTION edits the file' },
   { name: 'agents', description: 'List or switch agents' },
   { name: 'agent', description: 'Switch to a different agent' },
-  { name: 'harness', description: 'List or switch the session execution harness (openprogram/codex/claude-code/antigravity)' },
+  { name: 'harness', description: 'List or switch the session execution harness (openprogram, codex, claude-code, opencode, ...)' },
   { name: 'project', description: 'List projects or move the active session to another project' },
   { name: 'model', description: 'Change the model' },
   { name: 'models', description: 'List enabled models (or /models pick)' },

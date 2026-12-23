@@ -15,7 +15,7 @@ const mocks = {
   '@/lib/net/ws/ws-request': `export const wsRequest=(action,payload)=>globalThis.host.query(action,payload);
     export const idempotencyKeyFor=()=>"key"; export class MutationRegistryCapacityError extends Error {}
     export const reconcileWsMutation=()=>{}; export const wsMutationRequest=(_key,run)=>run();`,
-  '@/lib/session-store': 'export const useSessionStore={getState:()=>({currentSessionId:null})};',
+  '@/lib/session-store': 'const state={currentSessionId:null}; export const useSessionStore=Object.assign(fn=>fn(state),{getState:()=>state});',
   '@/lib/nav/navigate': 'export const navigate=()=>{};',
   '@/lib/tabs/center-tabs-store': `const state={tabs:[],activeId:null,openFileTab:()=>{},closeTab:()=>{}};
     export const useCenterTabs=Object.assign(fn=>fn(state),{getState:()=>state});`,
@@ -30,6 +30,7 @@ const mocks = {
   '@/components/ui/context-menu': `import React from 'react';
     export const ContextMenu=({children})=><>{children}</>; export const ContextMenuTrigger=({children})=>children;
     export const ContextMenuContent=({children})=><div data-menu>{children}</div>; export const ContextMenuSeparator=()=>null;
+    export const ContextMenuSub=()=>null; export const ContextMenuSubContent=()=>null; export const ContextMenuSubTrigger=()=>null;
     export const ContextMenuItem=({children,disabled,onSelect})=><button data-menu-item disabled={disabled} onClick={onSelect}>{children}</button>;`,
   '@/components/ui/confirm-dialog': `import React from 'react';
     export const ConfirmDialog=({onConfirm})=><button data-confirm onClick={onConfirm}>Confirm</button>;`,

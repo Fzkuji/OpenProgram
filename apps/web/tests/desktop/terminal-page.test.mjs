@@ -159,6 +159,23 @@ describe("starting", () => {
     assert.deepEqual([start.shell, start.wsl, start.cwd], ["git-bash", undefined, undefined], "a shell of this computer starts in its home folder");
     assert.match(chosen.view.container.textContent, /Home directory/);
     await chosen.view.unmount();
+    const own = await mount({ project: { path: "/home/me/app", is_default: false, machine_id: "ubuntu" }, props: { tab: "a2", shell: "wsl:Ubuntu-24.04" } });
+    assert.deepEqual([own.terminal.calls.start[0].wsl, own.terminal.calls.start[0].cwd], ["Ubuntu-24.04", "/home/me/app"],
+      "the distribution's own shell starts in the project's folder");
+    await own.view.unmount();
+  });
+
+  test("a project on an SSH host or another computer starts in the home directory here", async () => {
+    useMachines.getState().setSnapshot({ kinds: [], items: [
+      { id: "devbox", name: "Dev box", enabled: true, connection: { kind: "ssh", label: "SSH host", where: "me@devbox", known: true }, shell: { remote_files: true, instance_scope: "machine" } },
+      { id: "studio", name: "Studio", enabled: true, connection: { kind: "openprogram", label: "OpenProgram", where: "studio", known: true } },
+      { id: "box", name: "Box", enabled: true, connection: { kind: "docker", label: "Docker", where: "ubuntu", known: true }, shell: { remote_files: false, instance_scope: "conversation" } },
+    ] });
+    for (const [machine_id, cwd] of [["devbox", undefined], ["studio", undefined], ["gone", undefined], ["box", "/home/me/app"]]) {
+      const { view, terminal } = await mount({ project: { path: "/home/me/app", is_default: false, machine_id } });
+      assert.equal(terminal.calls.start[0].cwd, cwd, machine_id);
+      await view.unmount();
+    }
   });
 
   test("with no project the process starts in the home directory", async () => {

@@ -29,6 +29,7 @@ MODULES = ("codex", "claude_code", "claude_science", "t3code", "openmausbot")
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "home" / ".t3"))
     monkeypatch.setenv("OMB_DATA_DIR", str(tmp_path / "home" / ".openmausbot"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home" / ".codex"))

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.state.store.record import close_all, open_record
+from openprogram.state.store.session.external_import.model import CLAUDE_CODE
 from openprogram.state.store.session.session_store import SessionStore
 
 PRIVATE = {"title": "Private chat", "private": True, "_user_titled": True}
@@ -57,3 +58,25 @@ def test_a_backup_leaves_it_out(store, tmp_path, monkeypatch):
         names = archive.getnames()
     assert any("local_open" in name for name in names)
     assert not any("local_hidden" in name for name in names)
+
+
+def test_a_backup_leaves_out_what_the_index_of_outside_sessions_says_of_it(store, tmp_path, monkeypatch):
+    """The agent keeps the session while the chat is open, or a minute longer: the archive would keep its first message."""
+    from openprogram.models.usage.harnesses.store import Store
+    from openprogram.operations import backup
+    from openprogram.state.store.session.external_import import followed
+
+    state = tmp_path / "state"
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
+    for id, thread in (("local_hidden", "open-one"), ("local_open", "listed")):
+        with followed.runs_in(store, id, "claude-code-harness", thread):
+            pass
+    (state / "private-chats.json").write_text('{"sessions": [["claude", "ended-one"]]}'.replace(
+        "claude", CLAUDE_CODE), encoding="utf-8")
+    with Store(state / "harnesses.db").connection() as conn:
+        with conn:
+            for id, said in (("open-one", "giraffe"), ("ended-one", "okapi"), ("listed", "zebra")):
+                conn.execute("INSERT INTO sessions(agent, id, first_prompt) VALUES('claude_code', ?, ?)", (id, said))
+    with tarfile.open(backup.create_backup(label="x")) as archive:
+        kept = archive.extractfile("harnesses.db").read()
+    assert b"zebra" in kept and b"giraffe" not in kept and b"okapi" not in kept

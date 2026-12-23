@@ -49,6 +49,7 @@ METADATA = {
     "list_sessions": lambda store: store.list_sessions(include_archived=True),
     "listed_session": lambda store: store.listed_session(SID),
     "merged_heads": lambda store: store.merged_heads(SID),
+    "private_sessions": lambda store: store.private_sessions(),
     "read_disk_meta": lambda store: store.read_disk_meta(SID),
     "read_run_rows": lambda store: store.read_run_rows(SID, ("executions",)),
     "reconcile_index": lambda store: store.reconcile_index(),

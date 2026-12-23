@@ -31,6 +31,7 @@ A host that runs conversation turns from Python imports what it needs here:
 ## Files in this directory
 
 - **`bound_reply.py`** — Deliver a bound chat's assistant replies to its channel conversation
+- **`cache_refresh.py`** — Keeps a resting conversation's prompt cache while that is worth its price
 - **`chat.py`** — ChatAgent: a configured Agent that runs turns of saved conversations
 - **`checkpoint.py`** — Resuming an Agent turn from its record
 - **`event_parsing.py`** — Agent-event → chat envelope translation + usage extraction

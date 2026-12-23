@@ -241,6 +241,13 @@ def ask(session_id: str, reply_id: str) -> dict | None:
     return view(session_id, reply_id)
 
 
+def forget(session_id: str) -> None:
+    """Drop what is kept of a conversation that was deleted."""
+    for reply_id, record in _read().items():
+        if record.get("session_id") == session_id:
+            _change(reply_id, lambda _before: None)
+
+
 # ── starting it ────────────────────────────────────────────────────────
 
 def _user_message(store: Any, execution_id: str) -> str | None:
@@ -428,5 +435,5 @@ async def run_limit_continuations(stop: asyncio.Event) -> None:
         unsubscribe()
 
 
-__all__ = ["MAX_IN_A_ROW", "PROMPT", "TOPIC", "ask", "cancel", "enabled", "reset_time", "run_limit_continuations",
+__all__ = ["MAX_IN_A_ROW", "PROMPT", "TOPIC", "ask", "cancel", "enabled", "forget", "reset_time", "run_limit_continuations",
            "superseded", "sweep", "turn_finished", "view"]

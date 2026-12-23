@@ -24,7 +24,8 @@ What the boundary is for every platform backend that enforces the whole policy:
 * writes are confined to the working directory plus configured roots
 * inside them, files that something outside the sandbox runs later (shell
   startup files, the repository's git hooks and config, OpenProgram's own
-  state) stay read-only; see ``protected_writes``
+  state) stay read-only; see ``protected_writes``, and ``repository_watch``
+  for what a command makes anew in the repository
 * reads are open EXCEPT the credential globs in ``deny_read``
 * the network is off unless ``sandbox.network`` is on
 * the child environment is an allowlist, so API keys do not reach it
@@ -1209,14 +1210,16 @@ def wrap_command(command: str, cwd: str,
                  "/bin/bash", "-c", command], False)
     if sys.platform == "win32":
         if platform_environment.windows_wsl_sandbox_reason() is None:
-            return (_wsl_bwrap_args(command, cwd, policy), False)
+            record = _watch_repository(cwd, policy)
+            return (_watched(_wsl_bwrap_args(command, cwd, policy), record), False)
         # The sandbox that limits writing only is not one of these; a caller
         # that accepts it asks for it by name (``limit_writes``).
         raise SandboxUnavailable(
             f"Sandbox requires WSL2 + bubblewrap on Windows ({platform_environment.windows_wsl_sandbox_reason()})"
         )
     if bubblewrap_unavailable_reason() is None:
-        return (_bwrap_args(command, cwd, policy, read_only_roots=read_only_roots), False)
+        record = _watch_repository(cwd, policy)
+        return (_watched(_bwrap_args(command, cwd, policy, read_only_roots=read_only_roots), record), False)
     from openprogram.host.sandbox import native_isolation
 
     ok_ll, ll_reason = native_isolation.landlock_can_enforce_policy(cwd, policy)
@@ -1229,6 +1232,22 @@ def wrap_command(command: str, cwd: str,
         read_only_roots=list(read_only_roots),
     )
     return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.native_isolation", json.dumps(payload)], False)
+
+
+def _watch_repository(cwd: str, policy: SandboxPolicy) -> str | None:
+    """Have the repository at ``cwd`` looked at after the command (``repository_watch``)."""
+    from openprogram.host.sandbox import repository_watch
+
+    try:
+        return repository_watch.prepare(cwd, policy)
+    except OSError as exc:
+        raise SandboxUnavailable(f"what the command makes in .git could not be checked afterwards: {exc}") from exc
+
+
+def _watched(args: list[str], record: str | None) -> list[str]:
+    from openprogram.host.sandbox import repository_watch
+
+    return repository_watch.wrap(record, args) if record else args
 
 
 def limit_writes(command: str | list[str], cwd: str, policy: SandboxPolicy) -> tuple[list[str], dict[str, str]]:
@@ -1253,6 +1272,7 @@ def limit_writes(command: str | list[str], cwd: str, policy: SandboxPolicy) -> t
     shell = "" if isinstance(command, list) else command_shell.resolve_shell(sandboxed=True).path
     payload = json.dumps(dict(
         command=command, shell=shell, cwd=os.path.realpath(cwd), policy=policy_to_dict(policy),
+        watch=_watch_repository(os.path.realpath(cwd), policy),
         quotas=dataclasses.asdict(native_isolation.parse_resource_quotas(policy)),
         state=str(get_state_dir()), trash=os.path.realpath(trash) if trash else ""))
     # This package's own folder: isolated mode ignores PYTHONPATH. The payload
@@ -1325,6 +1345,20 @@ def _linked_worktree_git_roots(cwd: str) -> tuple[str, ...]:
         # itself, which may hold main, still cannot be replaced.
         roots += (os.path.join(common, "packed-refs.lock"),)
     return roots
+
+
+def _git_path_regex(path: str) -> str:
+    """The regex of ``path`` and what is below it, its last name in any case.
+
+    The volumes of macOS usually ignore case. Seatbelt sees the name of a new
+    file as the command wrote it, so ``.git/CommonDir`` has to match too.
+    """
+    folder, name = os.path.split(_regex_path(path))
+    return f"^{re.escape(folder)}/{_any_case(re.escape(name))}(/.*)?$"
+
+
+def _any_case(regex: str) -> str:
+    return re.sub(r"[A-Za-z]", lambda letter: f"[{letter[0].lower()}{letter[0].upper()}]", regex)
 
 
 def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = False,
@@ -1416,11 +1450,18 @@ def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = Fa
         lit = rx.replace('"', '\\"')
         lines.append(f'(deny file-write* (regex #"{lit}"))')
     if protect:
-        globs = (*protected_writes.name_globs(),
-                 *(path + "/**" for path in protected_writes.repository_git_paths(cwd)))
-        for rx in _regexes_for(globs):
+        protected = [_any_case(rx) for rx in _regexes_for(tuple(protected_writes.name_globs()))]
+        protected += map(_git_path_regex, protected_writes.repository_git_paths(cwd))
+        for rx in protected:
             lit = rx.replace('"', '\\"')
             lines.append(f'(deny file-write* (regex #"{lit}"))')
+        for path in protected_writes.linked_worktree_files(cwd):
+            # `git worktree remove` may delete them; making one again is refused.
+            lit = _git_path_regex(path).replace('"', '\\"')
+            lines.append(f'(deny file-write-create file-write-data (regex #"{lit}"))')
+        repository = protected_writes.repository_folder(cwd, _writable_roots(cwd, policy))
+        if repository:
+            lines.append(f"(deny file-write-unlink (literal {_sbpl_str(repository)}))")
     # SBPL last-match-wins: re-open only allow_read paths that beat deny.
     for path in _concrete_paths(policy.allow_read):
         if not read_is_denied(path, policy):
@@ -1475,6 +1516,11 @@ def _bwrap_args(command: str, cwd: str, policy: SandboxPolicy, *,
         args += ["--ro-bind", tree, tree]
     for root in protected_writes.nested_roots(roots) if protect else ():
         args += ["--bind", root, root]
+    repository = protected_writes.repository_folder(cwd, roots) if protect else None
+    if repository:
+        # A folder that is a mount point cannot be renamed. Without it a command
+        # could move `.git` away, with the mounts below, and make another one.
+        args += ["--bind", repository, repository]
     # Only paths that exist: the root is bound read-only, so bwrap cannot
     # create a mount point for a path that is not there, and the whole
     # invocation fails with "Can't create file at <path>: Read-only file
@@ -1557,6 +1603,9 @@ def _wsl_bwrap_args(
         args += ["--ro-bind", translated(tree), translated(tree)]
     for root in protected_writes.nested_roots(roots) if protect else ():
         args += ["--bind", translated(root), translated(root)]
+    repository = protected_writes.repository_folder(cwd, roots) if protect else None
+    if repository:  # As in _bwrap_args: a mount point cannot be moved away.
+        args += ["--bind", translated(repository), translated(repository)]
 
     _KNOWN_SECRET_DIR_NAMES = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".npm"})
     emitted_wsl: set[str] = set()

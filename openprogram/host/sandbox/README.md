@@ -29,7 +29,8 @@ What the boundary is for every platform backend that enforces the whole policy:
 * writes are confined to the working directory plus configured roots
 * inside them, files that something outside the sandbox runs later (shell
   startup files, the repository's git hooks and config, OpenProgram's own
-  state) stay read-only; see ``protected_writes``
+  state) stay read-only; see ``protected_writes``, and ``repository_watch``
+  for what a command makes anew in the repository
 * reads are open EXCEPT the credential globs in ``deny_read``
 * the network is off unless ``sandbox.network`` is on
 * the child environment is an allowlist, so API keys do not reach it
@@ -47,6 +48,7 @@ What the boundary is for every platform backend that enforces the whole policy:
 - **`protected_writes.py`** — Writes a sandboxed command may never make, whatever its writable roots
 - **`recoverable_delete.py`** — Recoverable deletion for agent commands, kept per run
 - **`remote_delete.py`** — Recoverable deletion on a machine reached over SSH or in a Docker container
+- **`repository_watch.py`** — Moves away what a sandboxed command made in the places Git takes programs and configuration from
 - **`trash_retention.py`** — How long recoverable deletions are kept, and how much of them
 - **`windows_entries.py`** — Folder entries only Windows has, as the trash names, recognises and copies them
 - **`windows_write_limit.py`** — Windows command sandbox: a lowered integrity level and temporary labels

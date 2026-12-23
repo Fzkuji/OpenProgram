@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -83,18 +84,55 @@ def _document(project_id: str, path: str) -> tuple[Path, str]:
     return target, relative
 
 
+def _on_its_machine(project_id: str, call: Callable[[Any], Any]) -> Any:
+    """``call`` with the project whose folder is on another machine, or None when the folder is on this computer."""
+    from openprogram.interfaces.server.websocket_actions.files import remote
+
+    project = remote.target(project_id)
+    if project is None:
+        return None
+    try:
+        return call(project)
+    except FileNotFoundError as exc:
+        raise DocumentHistoryError("document not found", "NOT_FOUND") from exc
+    except ConnectionError as exc:
+        raise DocumentHistoryError(str(exc), "PROJECT_LOCATION_UNAVAILABLE") from exc
+    except OSError as exc:
+        raise DocumentHistoryError(str(exc), "INVALID_REQUEST") from exc
+
+
+def _remote_content(remote, path: str) -> Response:
+    from openprogram.interfaces.server.websocket_actions.files.remote import content
+
+    raw, version = content(remote, path)
+    return _bytes_response(raw, path, version)
+
+
+def _remote_save(project_id: str, path: str, raw: bytes, baseline: str) -> dict | None:
+    from openprogram.interfaces.server.websocket_actions.files.remote import replace
+
+    return _on_its_machine(project_id, lambda remote: replace(remote, path, raw, baseline))
+
+
+def _bytes_response(raw: bytes, relative: str, version: str, **headers: str) -> Response:
+    return Response(raw, media_type="application/octet-stream", headers={
+        "X-Document-Path": quote(relative, safe="/"), "X-Document-Version": version,
+        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **headers,
+        "Content-Disposition": "inline; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""),
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox",
+        "Cache-Control": "no-store",
+    })
+
+
 def _current_content(project_id: str, path: str) -> Response:
+    there = _on_its_machine(project_id, lambda remote: _remote_content(remote, path))
+    if there is not None:
+        return there
     target, relative = _document(project_id, path)
     before = disk_version(target)
     raw, mode = DocumentHistory._read_bounded(target)
     version = before if before == disk_version(target) else ""
-    return Response(raw, media_type="application/octet-stream", headers={
-        "X-Document-Path": quote(relative, safe="/"), "X-Document-Version": version,
-        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), "X-Document-Mode": str(mode),
-        "Content-Disposition": "inline; filename*=UTF-8''" + quote(target.name, safe=""),
-        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox",
-        "Cache-Control": "no-store",
-    })
+    return _bytes_response(raw, relative, version, **{"X-Document-Mode": str(mode)})
 
 
 def register(app):
@@ -113,6 +151,11 @@ def register(app):
     async def get_stat(path: str, project_id: str = "", session_id: str = ""):
         def metadata():
             if project_id:
+                from openprogram.interfaces.server.websocket_actions.files.remote import version
+
+                there = _on_its_machine(project_id, lambda remote: version(remote, path))
+                if there is not None:
+                    return {"version": there}  # Nothing on this computer announces its changes.
                 target, _ = _document(project_id, path)
             else:
                 from openprogram.state import attachments
@@ -143,6 +186,9 @@ def register(app):
             baseline = _baseline(request.headers.get("x-baseline-revision"))
             key = _key(request.headers.get("idempotency-key"))
             raw = await _raw_body(request)
+            there = await asyncio.to_thread(_remote_save, project_id, path, raw, baseline)
+            if there is not None:
+                return _result(there)
             result = await asyncio.to_thread(DocumentHistory().publish, project_id, path, raw,
                 editor_id=request.headers.get("x-editor-id", "manual"),
                 baseline_revision=baseline, idempotency_key=key,
@@ -156,6 +202,9 @@ def register(app):
     @router.get("/api/documents/history")
     async def get_history(project_id: str, path: str, limit: int = 50, cursor: str = "0"):
         try:
+            # Versions are kept of the files on this computer only.
+            if await asyncio.to_thread(_on_its_machine, project_id, lambda _remote: True):
+                return JSONResponse({"entries": [], "next_cursor": None})
             return JSONResponse(await asyncio.to_thread(DocumentHistory().list, project_id, path, limit=limit, cursor=cursor))
         except DocumentHistoryError as exc:
             return _error(exc)

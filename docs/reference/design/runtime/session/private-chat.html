@@ -14,10 +14,12 @@
 <tr><th scope="row">Memory</th><td>Policy <code translate="no">off</code>: neither read nor written, also by the tools and the watcher</td><td><code translate="no">runtime/conversation/memory_execution.py</code></td></tr>
 <tr><th scope="row">Title</th><td>Fixed when the conversation is made; no model names it; renaming is refused</td><td><code translate="no">server_runtime/private_chats.py</code></td></tr>
 <tr><th scope="row">Export over HTTP and CLI</th><td>Refused</td><td><code translate="no">routes/files/export.py</code></td></tr>
-<tr><th scope="row">Backup archive</th><td>Folder left out</td><td><code translate="no">operations/backup.py</code></td></tr>
+<tr><th scope="row">Backup archive</th><td>Folder left out, and in <code translate="no">harnesses.db</code> the title and first message of the outside agents' sessions it ran in</td><td><code translate="no">operations/backup.py</code></td></tr>
 <tr><th scope="row">Copy to other computers</th><td>Left out</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
 <tr><th scope="row">Executions, file history, container</th><td>Removed by the ordinary deletion</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
 <tr><th scope="row">Commands and their output</th><td>Stopped and removed at the end</td><td><code translate="no">processes.db</code></td></tr>
+<tr><th scope="row">Continuation that waits for a usage limit</th><td>Removed at the end. Ids and times, no text</td><td><code translate="no">limit_continuations.json</code></td></tr>
+<tr><th scope="row">Event log</th><td>In the record folder. An event that comes after the end is not written</td><td><code translate="no">runtime/events/event_log.py</code></td></tr>
 <tr><th scope="row">Pinned resources, browser pages</th><td>Removed at the end</td><td><code translate="no">session-resources.db</code></td></tr>
 <tr><th scope="row">Conversations its agent starts, copies and forks</th><td>Private too. One an agent started ends with it</td><td><code translate="no">private_of</code></td></tr>
 <tr><th scope="row">Sessions of Claude Code, Codex, Antigravity CLI</th><td>Kept while it is open, to resume; then deleted for good, tried again while the tool still has the file open. Waiting ids: <code translate="no">private-chats.json</code></td><td><code translate="no">models/usage/harnesses/manage.py</code></td></tr>
@@ -40,7 +42,7 @@
 
 <h2 id="status">Implementation status</h2>
 <ul>
-<li>Sessions kept by Cursor, Hermes, DeepSeek Harness, Gemini CLI and the Antigravity app are not removed.</li>
+<li>Sessions kept by Cursor, Hermes, DeepSeek Harness, Gemini CLI, the Antigravity app and every agent that runs over ACP (Grok Build, OpenCode, Pi, Goose, GitHub Copilot CLI, and those the person added) are not removed.</li>
 <li>Codex's own memory setting is left as the person set it.</li>
 <li>While the chat is open, the index of outside agents' sessions may hold its first message.</li>
 <li>The terminal interface has no way to start one.</li>

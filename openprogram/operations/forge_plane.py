@@ -12,6 +12,7 @@ import subprocess
 import threading
 from typing import Any, Callable, Mapping
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host.security.webhook_signatures import verify_provider_signature
 from openprogram.operations.forge import (
@@ -25,7 +26,6 @@ from openprogram.operations.forge import (
     scrub_forge_text,
     strip_preview_url_secrets,
 )
-from openprogram.operations import pull_request_repair
 from openprogram.operations.pr_watchdog import PRWatchdogService, get_pr_watchdog_service
 from openprogram.runtime.execution.forge_solver import ForgeRepairRequest, ForgeSolver
 from openprogram.state.forge_connections import (
@@ -34,6 +34,8 @@ from openprogram.state.forge_connections import (
     has_initialized_forge_store,
 )
 from openprogram.state.secrets.vault import SecretVaultStore
+
+pull_request_repair = on_use("openprogram.operations.pull_request_repair")
 
 _log = logging.getLogger(__name__)
 _PLANE_LOCK = threading.Lock()

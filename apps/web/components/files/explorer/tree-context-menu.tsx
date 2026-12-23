@@ -25,10 +25,11 @@ export interface TreeContextMenuProps {
   /** Rows the copy, cut and delete items act on; rename needs exactly one. */
   count?: number;
   revealLabel: string;
-  /** The row's file or folder, for the code editor. */
-  editorTarget: EditorTarget;
+  /** The row's file or folder, for the code editor; null, and no
+   *  `onReveal`, where the project is not on this computer. */
+  editorTarget: EditorTarget | null;
   onInfo: () => void;
-  onReveal: () => void;
+  onReveal?: () => void;
   onNewFile: () => void;
   onNewFolder: () => void;
   onCopyPath: () => void;
@@ -48,8 +49,8 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
     // to the row on close would steal it back.
     <ContextMenuContent className="min-w-[200px]" onCloseAutoFocus={(e) => e.preventDefault()}>
       <ContextMenuItem onSelect={props.onInfo}><MenuRow glyph="info-circle" label={text("Get Info", "查看详细信息")} /></ContextMenuItem>
-      <ContextMenuItem onSelect={props.onReveal}><MenuRow glyph="folder-path-connect" label={props.revealLabel} /></ContextMenuItem>
-      <EditorContextItems {...props.editorTarget} />
+      {props.onReveal ? <ContextMenuItem onSelect={props.onReveal}><MenuRow glyph="folder-path-connect" label={props.revealLabel} /></ContextMenuItem> : null}
+      {props.editorTarget ? <EditorContextItems {...props.editorTarget} /> : null}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={props.onNewFile}><MenuRow glyph="document-add" label={text("New File", "新建文件")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onNewFolder}><MenuRow glyph="add-folder" label={text("New Folder", "新建文件夹")} /></ContextMenuItem>

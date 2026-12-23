@@ -1357,6 +1357,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 _broadcast(json.dumps({"type": "projects_changed", "data": {}}))
 
             return [
+                # First: the loops below start turns, and none starts in a private chat of an earlier Worker.
+                lambda: follow("private-chats", private_chats.run(checkpoint_stop)),
                 lambda: follow("process-exit-notices", run_exit_notices(checkpoint_stop)),
                 lambda: follow("job-notices", run_job_notices(checkpoint_stop)),
                 lambda: follow("limit-continuations", run_limit_continuations(checkpoint_stop)),
@@ -1368,7 +1370,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 lambda: follow("app-conversations", follow_app_conversations(
                     checkpoint_stop, broadcast_external_changes, publish_app_activity,
                     on_projects_changed=projects_changed), "answer"),
-                lambda: follow("private-chats", private_chats.run(checkpoint_stop)),
                 lambda: follow("auto-archive", run_auto_archive_loop(checkpoint_stop)),
                 lambda: follow("index-refresh", index_refresh.run(checkpoint_stop)),
                 lambda: follow("conversation-records", conversations.run(checkpoint_stop, broadcast_external_changes)),
@@ -1553,7 +1554,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     async def _files_raw(project_id: str = "", path: str = ""):
         import mimetypes
         from openprogram.host._platform.filesystem import filesystem_path
-        from openprogram.interfaces.server.websocket_actions.files import _resolve
+        from openprogram.interfaces.server.websocket_actions.files import _resolve, remote
+        there = await asyncio.to_thread(remote.target, project_id)
+        if there is not None:
+            return await asyncio.to_thread(remote.raw_response, there, path)
         # In a thread: a project whose folder is gone waits for a search of the disk.
         target, error = await asyncio.to_thread(_resolve, project_id, path)
         if target is None:

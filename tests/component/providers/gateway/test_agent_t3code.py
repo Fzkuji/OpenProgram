@@ -21,6 +21,7 @@ MODULES = ("codex", "claude_code", "t3code")
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "home" / ".t3"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home" / ".codex"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)

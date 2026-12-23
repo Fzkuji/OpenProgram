@@ -27,6 +27,7 @@ const COMMAND_ICONS: Record<string, SolarIconName> = {
   "/context": "widget-2",
   "/clear": "pen-new-square",
   "/new": "add-square",
+  "/private": "ghost",
   "/branch": "git-branch",
   "/skill": "stars",
   "/memory": "book-2",

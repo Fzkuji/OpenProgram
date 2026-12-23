@@ -84,7 +84,7 @@
 <tr><th scope="row">自更新轮</th><td>标签取自来源 <code translate="no">self_update_*</code></td></tr>
 <tr><th scope="row">Agent 方法或子 agent 轮次</th><td>它的 <code translate="no">call_kind</code> 和 <code translate="no">call_label</code></td></tr>
 <tr><th scope="row">对话的另一个分支</th><td>分支取会话的 <code translate="no">active_branch_id</code>，在这一轮的消息存下后绑定（<code translate="no">UsageContext.branch_id</code>）。新分支的第一个请求和它离开的分支的最后一个请求比较，并把 <code translate="no">branch</code> 记为预期；回到原分支后，请求和该分支自己的最后一个请求比较</td></tr>
-<tr><th scope="row">旁路调用，或不属于任何会话的调用</th><td>没有通道。权限检查、写 memory、摘要、标题、预测或工具自己的调用每次发的都是自己的提示：有前缀哈希，但不比较</td></tr>
+<tr><th scope="row">旁路调用，或不属于任何会话的调用</th><td>没有通道。权限检查、写 memory、摘要、标题、预测、旁支提问或工具自己的调用每次发的都是自己的提示：有前缀哈希，但不比较；缓存刷新也不比较</td></tr>
 </tbody>
 </table>
 <p>每个通道上一次得到回复的请求存在内存里，也在回复结算时写进用量数据库：设置写进 <code translate="no">prefix_baselines</code>，历史单元按每行 128 个写进 <code translate="no">prefix_baseline_units</code>，只写有变化的行。</p>

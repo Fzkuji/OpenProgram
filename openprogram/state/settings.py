@@ -1621,6 +1621,27 @@ def setting_value(key: str) -> Any:
     return value
 
 
+def setting_default(key: str) -> Any:
+    """The setting's value while the user's config holds none."""
+    spec = _BY_KEY[key]
+    return spec.default_from(user_config.read_config()) if spec.default_from else spec.default
+
+
+def forget_setting(key: str) -> None:
+    """Remove the setting's stored value; its default holds again."""
+    path = _BY_KEY[key].path
+
+    def remove(cfg: dict) -> None:
+        node: Any = cfg
+        for part in path[:-1]:
+            node = node.get(part)
+            if not isinstance(node, dict):
+                return
+        node.pop(path[-1], None)
+
+    user_config.update_config(remove)
+
+
 def setting_is_stored(key: str) -> bool:
     """Whether the user's config holds a value for the setting."""
     return _get_at(user_config.read_config(), _BY_KEY[key].path, None) is not None

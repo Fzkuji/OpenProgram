@@ -7,7 +7,9 @@
  *
  *   Open preview
  *   Copy ›  Absolute path / Relative path / Filename
- *   Reveal in Finder          (when the worker runs on this machine)
+ *   Reveal in Finder          (when the worker runs on this machine; this
+ *                              and the next three not for a chat of another
+ *                              computer, whose files are on that one)
  *   Open in <editor>          (in the desktop app, at the line the chat names)
  *   Open in another editor ›  (when more than one is installed)
  *   Open in default app       (in the desktop app on this machine)
@@ -34,6 +36,7 @@ import { useTranslation } from "@/lib/i18n";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 import { fileName, relativeTo } from "@/lib/files/prose-file-paths";
 import { useCodeEditors } from "@/lib/files/code-editors";
+import { useChatFilesHere } from "@/lib/files/files-here";
 import { canRevealFiles, revealAbsolutePath, revealLabel } from "@/lib/files/reveal-file";
 import { EditorContextItems } from "./open-in-editor";
 
@@ -61,6 +64,7 @@ export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: 
 }) {
   const { text } = useTranslation();
   const relative = relativeTo(path, project?.path);
+  const here = useChatFilesHere(sessionId);
   // Known before the menu opens, so its editor rows are there at once.
   useCodeEditors();
   const copy = (value: string) => {
@@ -86,11 +90,11 @@ export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: 
           <ContextMenuItem onSelect={() => copy(fileName(path))}><MenuRow glyph="file-text" label={text("Filename", "文件名")} /></ContextMenuItem>
         </ContextMenuSubContent>
       </ContextMenuSub>
-      {canRevealFiles()
+      {here && canRevealFiles()
         ? <ContextMenuItem onSelect={() => void reveal()}><MenuRow glyph="folder-path-connect" label={revealLabel(text)} /></ContextMenuItem>
         : null}
-      <EditorContextItems path={path} line={line} />
-      {canOpenInDefaultApp()
+      {here ? <EditorContextItems path={path} line={line} /> : null}
+      {here && canOpenInDefaultApp()
         ? <ContextMenuItem onSelect={() => void openDefault()}><MenuRow glyph="square-arrow-right-up" label={text("Open in default app", "用默认应用打开")} /></ContextMenuItem>
         : null}
       {sessionId ? <>

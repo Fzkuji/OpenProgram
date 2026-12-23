@@ -33,6 +33,7 @@ MODELS = [
 def state(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from openprogram.models.gateway import address, conversion
     from openprogram.models.gateway import agents
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: "http://127.0.0.1:18100")
@@ -263,6 +264,7 @@ def zshrc(state, monkeypatch):
     """The user's one shell, zsh, its profile in the test's home."""
     from openprogram.models.gateway.agents import shellfn
     monkeypatch.setenv("HOME", str(state))
+    monkeypatch.setenv("USERPROFILE", str(state))
     path = state / ".zshrc"
     path.write_text("export A=1\n")
     monkeypatch.setattr(shellfn, "shell_profiles", lambda: [shellfn.Profile("posix", path, True)])

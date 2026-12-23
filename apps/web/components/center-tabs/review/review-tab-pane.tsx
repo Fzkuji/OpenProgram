@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Eye, FileDiff, Minus, MoreHorizontal, Plus, Sparkles, Square } from "lucide-react";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { FileViewer } from "@/components/files/file-viewer";
+import { useChatFilesHere } from "@/lib/files/files-here";
 import { isAbsolutePath } from "@/lib/files/prose-file-paths";
 import { OpenInEditorButton, useOpenInEditor } from "@/components/files/open-in-editor";
 import { Button } from "@/components/ui/button";
@@ -437,7 +438,8 @@ const data = await requestReviewScope({
   const showPreview = view === "preview" && previewable;
   // The working file on this computer: not a deleted one, nor one of a
   // paired computer.
-  const editorPath = selected && selected.op !== "delete" && isAbsolutePath(selected.path) ? selected.path : null;
+  const filesHere = useChatFilesHere(sessionId);
+  const editorPath = filesHere && selected && selected.op !== "delete" && isAbsolutePath(selected.path) ? selected.path : null;
   const firstChange = () => {
     const [hunk] = diffState.diff ? reviewHunks(diffState.diff, selected?.op, diffState.continued) : [];
     return hunk ? hunkFirstChange(hunk) : undefined;

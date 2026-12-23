@@ -26,6 +26,7 @@ def home(tmp_path, monkeypatch):
     user.mkdir()
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("USERPROFILE", str(user))
     for name in ("CLAUDE_CONFIG_DIR", "PASEO_HOME", "NEWMAX_USER_DATA_DIR", "MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"):
         monkeypatch.delenv(name, raising=False)
     from openprogram.models.gateway import address, agents, conversion

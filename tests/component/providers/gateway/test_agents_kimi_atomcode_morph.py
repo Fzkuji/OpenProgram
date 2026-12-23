@@ -25,6 +25,7 @@ MODELS = [
 def state(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     for name in ("KIMI_CODE_HOME", "KIMI_SHARE_DIR", "ATOMCODE_HOME", "MISTER_MORPH_CONFIG"):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "home").mkdir()

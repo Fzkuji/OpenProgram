@@ -16,6 +16,7 @@ import styles from "./document-window.module.css";
 import { describeFileFormat, isKnownBinaryExtension, isMarkdownPath, isUtf8TextBytes, officeCapability } from "@/lib/documents/file-formats";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 import { lineInView } from "@/lib/files/code-editors";
+import { useChatFilesHere, useProjectFolderHere } from "@/lib/files/files-here";
 import { OpenInEditorButton, useOpenInEditor, type EditorTarget } from "../open-in-editor";
 import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-page";
 import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
@@ -436,9 +437,13 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     return absolute && isAbsolutePath(absolute) ? absolute : null;
   }
 
+  // Another program and a page read the file from this computer's disk.
+  const folderHere = useProjectFolderHere(projectId);
+  const chatHere = useChatFilesHere(sessionId);
+  const fileHere = projectId ? folderHere : chatHere;
   // HTML is a page: it renders in a browser tab, which loads its relative
   // assets from disk. Saving first makes the page show these edits.
-  const canOpenPage = isHtml && canBrowseLocalFiles();
+  const canOpenPage = isHtml && fileHere && canBrowseLocalFiles();
   async function openPage() {
     await perform(async () => {
       const absolute = await savedDiskPath();
@@ -655,7 +660,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         canOpenPage={canOpenPage}
         openPageDisabled={state.restoring || state.renaming}
         onOpenPage={() => void openPage()}
-        editorTarget={isText || isHtml || isSvg ? { path: savedDiskPath, line: () => lineInView(host.current) } : null}
+        editorTarget={fileHere && (isText || isHtml || isSvg) ? { path: savedDiskPath, line: () => lineInView(host.current) } : null}
         editorDisabled={!state.snapshot || state.restoring || state.renaming}
         canDownload={canDownload}
         downloadHref={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}

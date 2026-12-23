@@ -2,11 +2,16 @@
 // (apps/desktop/main/windows/open-path.js). Each starts a new chat: a folder
 // as its project, a file in the project that holds it, or else in its own
 // folder, with the file open beside the chat and named in the message box.
+// The Explorer also shows the folders of a WSL distribution
+// (`\\wsl.localhost\Ubuntu\home\me`): where that distribution is one of the
+// devices, the chat's project is the folder there, not a second one on this
+// computer for the same folder.
 
 import { queueComposerPrompt } from "@/lib/chat/composer-inbox";
 import { openLocalFile } from "@/lib/files/open-local-file";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
+import { LOCAL_ID, ensureMachines, environmentMachines, projectMachineId, useMachines, wslDistribution } from "@/lib/machines/store";
 import { getSocket } from "@/lib/net/ws/socket";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { listSessionProjects } from "@/lib/projects/list-projects";
@@ -39,12 +44,25 @@ export function folderOf(path: string): string {
   return !folder || /^[A-Za-z]:$/.test(folder) ? path.slice(0, cut + 1) : folder;
 }
 
-/** The innermost project on this computer that holds a file. The default
+/** The device a path is on, and its path there: this computer, or the WSL
+ *  distribution whose network folder the path names. */
+export async function placeOf(path: string): Promise<{ machineId: string; path: string }> {
+  const share = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)([\\/].*)?$/i.exec(path);
+  if (share) {
+    await ensureMachines();
+    const machine = environmentMachines(useMachines.getState().items)
+      .find((each) => wslDistribution(each)?.toLowerCase() === share[1].toLowerCase());
+    if (machine) return { machineId: machine.id, path: (share[2] ?? "/").replace(/\\/g, "/") };
+  }
+  return { machineId: LOCAL_ID, path };
+}
+
+/** The innermost project on a machine that holds a file. The default
  *  project is left out: it stands for chats without a folder of their own. */
-export function projectHolding<T extends OpenedProject>(projects: readonly T[], path: string): T | null {
+export function projectHolding<T extends OpenedProject>(projects: readonly T[], path: string, machineId = LOCAL_ID): T | null {
   let found: T | null = null;
   for (const project of projects) {
-    if (project.is_default || project.hidden || (project.machine_id && project.machine_id !== "local")) continue;
+    if (project.is_default || project.hidden || projectMachineId(project) !== machineId) continue;
     if (!project.path || pathInside(project.path, path) === null) continue;
     if (!found || project.path.length > found.path.length) found = project;
   }
@@ -63,9 +81,12 @@ function connected(): Promise<void> {
   });
 }
 
-async function addProject(folder: string): Promise<OpenedProject> {
+async function addProject(folder: string, machineId: string): Promise<OpenedProject> {
+  const there = machineId !== LOCAL_ID;
   const created = await wsRequest<{ ok: boolean; project?: OpenedProject | null; error?: string | null }>(
-    "create_project", { path: folder, session_id: "" }, "project_created",
+    "create_project", { path: folder, ...(there ? { machine_id: machineId } : {}), session_id: "" }, "project_created",
+    // A stopped distribution starts first.
+    undefined, there ? 30_000 : undefined,
   );
   if (!created?.ok || !created.project?.id) throw new Error(created?.error || "");
   return created.project;
@@ -74,24 +95,25 @@ async function addProject(folder: string): Promise<OpenedProject> {
 export async function openPathFromSystem(target: OpenPathPayload): Promise<void> {
   try {
     await connected();
+    const place = await placeOf(target.path);
     let project: OpenedProject | null = null;
     if (target.kind === "file") {
       const list = await listSessionProjects<{ session_id?: string | null; projects?: OpenedProject[] }>(null);
-      project = projectHolding(list?.projects ?? [], target.path);
+      project = projectHolding(list?.projects ?? [], place.path, place.machineId);
     }
     const added = project === null;
-    project ??= await addProject(target.kind === "file" ? folderOf(target.path) : target.path);
+    project ??= await addProject(target.kind === "file" ? folderOf(place.path) : place.path, place.machineId);
     const draftId = openNewChat({ fresh: true });
     useSessionStore.getState().setPendingProject(draftId, project.id);
     window.dispatchEvent(new Event("project-changed"));
     if (target.kind === "file") {
       // The new project's folder is the file's, even where the worker spells it another way (a link).
-      const relative = pathInside(project.path, target.path)
-        ?? (added && !project.is_default ? target.path.split(/[\\/]/).pop()! : null);
-      const named = relative ?? target.path;
+      const relative = pathInside(project.path, place.path)
+        ?? (added && !project.is_default ? place.path.split(/[\\/]/).pop()! : null);
+      const named = relative ?? place.path;
       // As the message box writes a mention: quoted when the path has a space.
       queueComposerPrompt(draftId, { text: /\s/.test(named) ? `@"${named}" ` : `@${named} `, autoSend: false });
-      openLocalFile(relative === null ? target.path : `${project.path.replace(/[\\/]+$/, "")}/${relative}`, draftId, project);
+      openLocalFile(relative === null ? place.path : `${project.path.replace(/[\\/]+$/, "")}/${relative}`, draftId, project);
     }
     showCenterSurface();
   } catch (error) {

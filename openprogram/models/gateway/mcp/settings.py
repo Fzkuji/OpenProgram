@@ -225,7 +225,7 @@ def setting_rows(query: str = "") -> list[dict[str, Any]]:
             row["value"] = HIDDEN_VALUE
         else:
             row["value"] = settings.setting_value(spec.key)
-            row["default"] = spec.default
+            row["default"] = settings.setting_default(spec.key)
         if spec.choices is not None:
             try:
                 row["choices"] = list(spec.choices())
@@ -254,6 +254,10 @@ def set_setting(key: str, value: Any) -> str:
             raise mcp_serve.ToolFailed(f"{key} is changed in OpenProgram's Settings, not here: nothing was changed")
         raise mcp_serve.ToolFailed(f"no setting {key!r} (list_settings names them): nothing was changed")
     was = settings.setting_value(key)
+    if value is None and spec.default_from is not None:
+        # Written down, today's default would stop following the setting it depends on.
+        settings.forget_setting(key)
+        return _json({"key": key, "was": was, "now": settings.setting_value(key)})
     if value is None:
         value = spec.default
     elif isinstance(value, str) and spec.widget == "toggle":

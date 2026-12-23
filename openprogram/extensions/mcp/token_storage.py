@@ -65,6 +65,12 @@ class SignInEnded(OAuthTokenError):
             self.shown_reason = "the sign-in was refused"
 
 
+class SignInNeeded(OAuthTokenError):
+    """The server accepts no stored sign-in, and nobody connects it at this moment."""
+
+    shown_reason = "a sign-in in the browser is needed"
+
+
 class _NonClosingTransport(httpx.BaseTransport):
     def __init__(self, inner: httpx.BaseTransport) -> None:
         self._inner = inner
@@ -187,7 +193,9 @@ class FileTokenStorage(TokenStorage):
         """Delete the file. Returns True iff something was removed."""
         from openprogram.state.files.private import _private_unlink
 
-        return _private_unlink(self._path, root=self._path.parent.parent)
+        # A renewal under way would write its tokens after the deletion.
+        with _server_refresh_lock(self._path.stem):
+            return _private_unlink(self._path, root=self._path.parent.parent)
 
     # -- internals ----------------------------------------------------
     @staticmethod

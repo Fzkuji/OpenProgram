@@ -385,6 +385,7 @@ def test_claude_code_is_given_its_picked_servers_and_they_go_on_disconnect(tmp_p
     from tests.component.providers.gateway.test_agent_claude_code_env import ROWS, _off, _on
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)

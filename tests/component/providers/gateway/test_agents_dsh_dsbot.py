@@ -31,6 +31,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.delenv("DS_BOT_HOME", raising=False)
     monkeypatch.delenv("DS_BOT_SHELL_DATA", raising=False)
     from openprogram.models.gateway import address, agents, conversion

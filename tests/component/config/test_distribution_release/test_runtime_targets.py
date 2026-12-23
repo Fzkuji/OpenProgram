@@ -261,6 +261,16 @@ def _minimum(major: int, minor: int) -> bytes:
     return struct.pack("<IIIIII", 0x32, 24, 1, (major << 16) | (minor << 8), 0, 0)
 
 
+def _posix_absolute(folder: Path, monkeypatch) -> str:
+    """``folder`` as a macOS or Linux file names it, from ``/``.
+
+    On Windows such a path is on the drive of the working directory, so the
+    test runs from that drive.
+    """
+    monkeypatch.chdir(folder)
+    return "/" + folder.relative_to(folder.anchor).as_posix()
+
+
 def test_a_library_linked_to_the_build_machine_fails_the_build(verifier, tmp_path: Path) -> None:
     runtime = tmp_path / "runtime"
     module = runtime / "python" / "lib" / "site-packages" / "cryptography" / "hazmat" / "bindings" / "_rust.abi3.so"
@@ -272,20 +282,21 @@ def test_a_library_linked_to_the_build_machine_fails_the_build(verifier, tmp_pat
                         "outside the runtime and the system"]
 
 
-def test_an_rpath_that_finds_a_library_outside_the_runtime_fails(verifier, tmp_path: Path) -> None:
+def test_an_rpath_that_finds_a_library_outside_the_runtime_fails(verifier, tmp_path: Path, monkeypatch) -> None:
     homebrew = tmp_path / "homebrew" / "lib"
     homebrew.mkdir(parents=True)
     (homebrew / "libssl.3.dylib").write_bytes(b"")
+    leaked = _posix_absolute(homebrew, monkeypatch)
     runtime = tmp_path / "runtime"
     (runtime / "lib").mkdir(parents=True)
     (runtime / "lib" / "libffi.8.dylib").write_bytes(_macho(_minimum(11, 0)))
     module = runtime / "lib" / "native.so"
     # Build-time leftovers that exist nowhere stay harmless (sherpa-onnx ships some).
     module.write_bytes(_macho(_minimum(11, 0), _rpath("@loader_path"), _rpath("/Users/runner/work/build/lib"),
-                              _rpath(str(homebrew)), _load("@rpath/libffi.8.dylib"), _load("@rpath/libssl.3.dylib"),
+                              _rpath(leaked), _load("@rpath/libffi.8.dylib"), _load("@rpath/libssl.3.dylib"),
                               filetype=8))
     assert verifier["_native_problems"](runtime, "13.5") == [
-        f"lib/native.so loads @rpath/libssl.3.dylib from {homebrew}, outside the runtime"]
+        f"{module.relative_to(runtime)} loads @rpath/libssl.3.dylib from {leaked}, outside the runtime"]
 
 
 def test_a_file_newer_than_the_supported_macos_fails_the_build(verifier, tmp_path: Path) -> None:
@@ -325,17 +336,18 @@ def _elf(needed: list[str], runpath: str) -> bytes:
     return header + load + dyn + dynamic + strings
 
 
-def test_a_linux_library_found_outside_the_runtime_fails_the_build(verifier, tmp_path: Path) -> None:
+def test_a_linux_library_found_outside_the_runtime_fails_the_build(verifier, tmp_path: Path, monkeypatch) -> None:
     linuxbrew = tmp_path / "linuxbrew" / "lib"
     linuxbrew.mkdir(parents=True)
     (linuxbrew / "libssl.so.3").write_bytes(b"")
+    leaked = _posix_absolute(linuxbrew, monkeypatch)
     runtime = tmp_path / "runtime"
     runtime.mkdir()
-    (runtime / "_rust.abi3.so").write_bytes(_elf(["libssl.so.3", "libc.so.6"], f"$ORIGIN/../lib:{linuxbrew}"))
+    (runtime / "_rust.abi3.so").write_bytes(_elf(["libssl.so.3", "libc.so.6"], f"$ORIGIN/../lib:{leaked}"))
     (runtime / "clean.so").write_bytes(_elf(["libc.so.6"], "$ORIGIN:/usr/lib/x86_64-linux-gnu"))
     (runtime / "absolute.so").write_bytes(_elf(["/opt/vendor/libfoo.so.1"], "$ORIGIN"))
     assert verifier["_native_problems"](runtime, "13.5") == [
-        f"_rust.abi3.so loads libssl.so.3 from {linuxbrew}, outside the runtime",
+        f"_rust.abi3.so loads libssl.so.3 from {leaked}, outside the runtime",
         "absolute.so loads /opt/vendor/libfoo.so.1, outside the runtime and the system",
     ]
 

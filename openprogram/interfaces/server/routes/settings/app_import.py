@@ -31,10 +31,12 @@ def _ids(value: Any) -> list[str] | None:
 async def _start_servers(names: list[str]) -> None:
     """Load the new servers one after another; the MCP page shows each one's state."""
     from openprogram.extensions.mcp.config import load_configs
+    from openprogram.extensions.mcp.oauth_flow import unattended
     from openprogram.interfaces.server.routes.catalog.mcp import _loaded_registry
 
     registry = await _loaded_registry()
     configs = await asyncio.to_thread(load_configs, include_disabled=True)
+    unattended.set(True)  # This task's alone. A sign-in starts with a button of the MCP page.
     for config in configs:
         if config.name in names:
             try:

@@ -516,6 +516,8 @@ class MCPClient:
         self.sign_in_url: Optional[str] = None
         #: Set when the last sign-in asked for has ended; None before the first.
         self._sign_in_over: Optional[asyncio.Event] = None
+        #: ``start`` waits for the connection. Later ones are the client's own.
+        self._starting = False
         #: ``prompts/list`` as last answered, for the slash commands of a server in standby.
         self.prompts: list[dict] = []
         #: Whether the server runs a tool call as a task when asked to.
@@ -700,6 +702,7 @@ class MCPClient:
         if self._supervisor_task is not None:
             return
         self._loop = asyncio.get_running_loop()
+        self._starting = True
         self._supervisor_task = asyncio.create_task(
             self._supervisor(),
             name=f"mcp-supervisor:{self.config.name}",
@@ -725,16 +728,15 @@ class MCPClient:
                     await asyncio.wait_for(task, timeout=2.0)
             self._announce()
             return
+        finally:
+            self._starting = False
 
     async def _wait_ready(self) -> None:
         """Wait ``timeout_seconds`` at most until connected or failed.
 
         The time a user takes to sign in in the browser is not counted; it has
-        its own limit. At worker startup nobody is asked to sign in, so there
-        the limit holds for all of it.
+        its own limit.
         """
-        from .oauth_flow import unattended
-
         ready = asyncio.create_task(self._ready.wait())
         stopped = asyncio.create_task(self._shutdown.wait())
         waited_for: Optional[asyncio.Event] = None
@@ -745,7 +747,7 @@ class MCPClient:
                 if ready.done():
                     return
                 sign_in = self._sign_in_over
-                if stopped.done() or sign_in is None or sign_in is waited_for or unattended.get():
+                if stopped.done() or sign_in is None or sign_in is waited_for:
                     raise asyncio.TimeoutError
                 waited_for = sign_in
                 await sign_in.wait()
@@ -1795,7 +1797,6 @@ class MCPClient:
     async def _run_session(self, read, write) -> None:
         from mcp.types import SamplingCapability
         from .elicitation import elicitation_callback
-        from .oauth_flow import unattended
         from .sampling import sampling_callback
 
         # Bind the server name into the logging callback so log lines
@@ -1882,7 +1883,6 @@ class MCPClient:
             self._connected_at = time.monotonic()
             self._session = session
             self._session_generation += 1
-            unattended.set(True)  # this task connects by itself from here on
             session_gen = self._session_generation
             self.tools = tools
             self.touch()
@@ -2004,11 +2004,12 @@ class MCPClient:
         if self.config.auth_kind == AUTH_OAUTH:
             from mcp.shared.auth import OAuthClientMetadata
 
-            from .oauth_flow import LocalhostCallback, _make_redirect_handler
+            from .oauth_flow import LocalhostCallback, _make_redirect_handler, unattended
             from .token_storage import (
                 FileTokenStorage,
                 PersistentOAuthProvider,
                 SignInEnded,
+                SignInNeeded,
             )
 
             oauth_cfg = self.config.oauth
@@ -2082,6 +2083,9 @@ class MCPClient:
             open_page = _make_redirect_handler(port)
 
             async def _redirect_handler(url: str) -> None:
+                if unattended.get() or not self._starting:
+                    # A tool call, a reconnect or OpenProgram's own start: nobody waits for a page.
+                    raise SignInNeeded(SignInNeeded.shown_reason)
                 await open_page(url)
                 self._sign_in_over = asyncio.Event()
                 self.sign_in_url = url.strip()

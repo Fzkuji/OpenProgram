@@ -192,10 +192,15 @@ def test_a_folder_beside_the_project_is_shown_to_its_own_chat_and_never_sent(sta
     save_session_run_config("s1", additional_working_dirs=[home.anchor])
     assert not shown(note, "s1")
 
-    # A project on another machine has its other folders there too.
+    # A project on another machine has its other folders there too, and a
+    # folder of the same path here is not the project's.
     save_session_run_config("s1", additional_working_dirs=[str(folder)])
+    own = work / "report.md"
+    own.write_text("local")
+    assert shown(own, "s1") and att.resolve_within(own, att.sendable_roots("s1")) is not None
     monkeypatch.setattr(project_store, "folder_is_here", lambda _project: False)
-    assert not shown(note, "s1")
+    assert not shown(note, "s1") and not shown(own, "s1")
+    assert att.resolve_within(own, att.sendable_roots("s1")) is None
 
 
 def test_resolve_within_accepts_a_path_inside_a_root(state):

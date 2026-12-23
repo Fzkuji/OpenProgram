@@ -130,6 +130,9 @@ def _resolve(project_id: str, path: str) -> tuple[str | None, str | None]:
     proj = _projects.get_project(project_id)
     if proj is None or not proj.path:
         return None, f"unknown project {project_id!r}"
+    if not _projects.folder_is_here(proj):
+        # A path of the machine that keeps the folder names another file here (``remote`` reads it there).
+        return None, "project location unavailable: the folder is on another machine"
     if not getattr(proj, "is_default", False):
         from openprogram.state.store.project.location import (
             bound_execution_state, refresh_project_location,

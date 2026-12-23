@@ -491,7 +491,8 @@ def _run(call: dict, session: str, active: trace.Trace) -> ToolReturn:
                 check_cancelled=_check_cancelled)
     if provider.family == "browser" and not code:
         # Code checks each of its steps itself.
-        call.sites = site_rules.gates(NAME, session)(
+        from openprogram.runtime.agent.turns.request import get_turn_request
+        call.sites = site_rules.gates(NAME, session, get_turn_request())(
             site_access.planned(provider, subject, steps, False, session, agent))
     with ExitStack() as held:
         try:

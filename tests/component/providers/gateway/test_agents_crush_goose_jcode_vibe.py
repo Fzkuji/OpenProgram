@@ -26,6 +26,7 @@ def home(tmp_path, monkeypatch):
     for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "JCODE_HOME", "VIBE_HOME", "APPDATA", "LOCALAPPDATA"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     from openprogram.models.gateway import address, conversion
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: "http://127.0.0.1:18100")

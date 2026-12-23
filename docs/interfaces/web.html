@@ -32,9 +32,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Settings group</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row">Personal</th><td>General (language, suggestions, user, notifications, web server), Appearance</td></tr>
+<tr><th scope="row">Personal</th><td>General (language, suggestions, code editor, user, startup, notifications, web server), Permissions (with this computer's system access), Features, Appearance, Keyboard shortcuts</td></tr>
 <tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage (<strong>Export CSV</strong> saves the calls of the shown period, one row each, 50,000 at most), <a href="../models/third-party-harnesses.html">Third-Party Harnesses</a>, Memory, Web Search, Voice</td></tr>
-<tr><th scope="row">Computers and connections</th><td>Machines (with this computer's system access), Browser, Channels</td></tr>
+<tr><th scope="row">Computers and connections</th><td>Devices, Browser, Channels</td></tr>
 <tr><th scope="row">Data</th><td>Import (<a href="../reference/session-import.html#setup">setup</a> and conversations of other apps), <a href="../server/backup.html#app">Backup</a>, Versions and Updates (app version and updates, kept versions, Report a problem)</td></tr>
 </tbody>
 </table>
@@ -154,7 +154,7 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Slash commands</th><td>Run as commands during a turn or waiting request. <code translate="no">/compact</code>, <code translate="no">/rewind</code> ask you to wait or stop first; <code translate="no">/task</code>, <code translate="no">/merge</code>, <code translate="no">/skill</code> queue for the next turn.</td></tr>
-<tr><th scope="row" id="side-question">Side question</th><td>The button left of Stop, Ctrl+; (⌘; on macOS) or <code translate="no">/btw question</code>. The conversation's model answers at once in a card above the box, from the text of the conversation, with no tools. The running task goes on; neither question nor answer enters the conversation. The card keeps them, for follow-ups, until the window is closed or loaded again.</td></tr>
+<tr><th scope="row" id="side-question">Side question</th><td>The button left of Stop, Ctrl+; (⌘; on macOS) or <code translate="no">/btw question</code>. The conversation's model answers at once in a card above the box, from the text of the conversation, with no tools. The running task goes on; neither question nor answer enters the conversation. The card keeps them, for follow-ups, until the window is closed or loaded again. Token usage lists them as <code translate="no">side_question</code>.</td></tr>
 <tr><th scope="row">Commands that cannot run</th><td>A warning says why and the text stays in the box: <code translate="no">/skill</code> without a name, <code translate="no">/task</code> without a prompt, a conversation command in a new chat. Return on a bare <code translate="no">/</code> runs nothing.</td></tr>
 <tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; longer stays queued</td></tr>
 <tr><th scope="row">Steer attachments</th><td>Saved like a sent message's, read by path, shown to models that take images</td></tr>
@@ -363,7 +363,7 @@
 <tr><th scope="row">Left out of</th><td>The chat list, search, Memory, automatic titles, exports, backups and the sync between computers. Memory is not read either.</td></tr>
 <tr><th scope="row">End it</th><td>Close its tab or click the mark. It also ends when the Worker restarts, and after 24 hours without a message.</td></tr>
 <tr><th scope="row">Deleted with it</th><td>Messages, attachments, the record of its commands and their output, its file history, chats its agent started, and the sessions Claude Code, Codex and Antigravity CLI kept for it. Those sessions go a minute or more after the end.</td></tr>
-<tr><th scope="row">Stays</th><td>Files the agent wrote in your project, messages it sent to other chats or channels, token counts and cost, and what the model provider keeps. Sessions kept by Cursor, Hermes, DeepSeek Harness, Gemini CLI and the Antigravity app stay in those tools.</td></tr>
+<tr><th scope="row">Stays</th><td>Files the agent wrote in your project, messages it sent to other chats or channels, token counts and cost, and what the model provider keeps. Sessions kept by Cursor, Hermes, DeepSeek Harness, Gemini CLI, the Antigravity app, Grok Build, OpenCode, Pi, Goose, GitHub Copilot CLI and agents you added stay in those tools.</td></tr>
 </tbody>
 </table>
 

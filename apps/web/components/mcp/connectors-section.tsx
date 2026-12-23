@@ -49,10 +49,11 @@ const ICONS: Record<string, LucideIcon> = {
   tasks: ListTodo,
 };
 
-/** Why a sign-in ended, as the Worker says it (token_storage.py, SignInEnded). */
+/** Why a sign-in ended or is needed, as the Worker says it (token_storage.py, SignInEnded, SignInNeeded). */
 const SIGN_IN_ENDED_ZH: Record<string, string> = {
   "the sign-in was not finished in time": "未在时限内完成登录",
   "the sign-in was refused": "登录被拒绝",
+  "a sign-in in the browser is needed": "需要在浏览器中登录",
   "the local port for the sign-in's answer is in use": "接收登录结果的本机端口已被占用",
 };
 
@@ -97,6 +98,8 @@ export function ConnectorsSection({
   const [token, setToken] = useState("");
   // The answer of an attempt that was cancelled changes nothing.
   const attempt = useRef(0);
+  // Whether the service was configured before the attempt.
+  const configured = useRef(false);
 
   const needle = query.trim().toLowerCase();
   const shown = !needle ? connectors : connectors.filter((connector) =>
@@ -106,13 +109,15 @@ export function ConnectorsSection({
 
   async function connect(connector: Connector, givenToken?: string) {
     const turn = ++attempt.current;
+    const server = connectorServer(connector, servers);
+    configured.current = !!server;
     setError(null);
     setAsking(null);
     setToken("");
     setBusy(connector.name);
     try {
       const status = await jsonFetch<ServerStatus>(
-        ...connectRequest(connector, connectorServer(connector, servers), givenToken));
+        ...connectRequest(connector, server, givenToken));
       if (turn !== attempt.current) return;
       await onChanged();
       if (!status.ready) {
@@ -130,11 +135,11 @@ export function ConnectorsSection({
     attempt.current += 1;
     setBusy(null);
     const server = connectorServer(connector, servers);
-    // Without a sign-in nothing was connected, so nothing stays configured.
-    const signedIn = server?.auth?.authenticated === true;
+    // A service this attempt added, and nobody signed in to, does not stay configured.
+    const keep = configured.current || server?.auth?.authenticated === true;
     const path = serverPath(server?.name ?? connector.name);
     try {
-      await jsonFetch(signedIn ? `${path}/disable` : path, { method: signedIn ? "POST" : "DELETE" });
+      await jsonFetch(keep ? `${path}/disable` : path, { method: keep ? "POST" : "DELETE" });
     } catch (e) {
       setError({ name: connector.name, message: e instanceof Error ? e.message : String(e) });
     }

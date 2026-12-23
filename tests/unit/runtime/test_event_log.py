@@ -58,3 +58,17 @@ def test_a_conversation_without_a_folder_is_not_searched_for(tmp_path, monkeypat
     assert "not-yet" in shared_log and '"there"' not in shared_log
     assert '"there"' in (store._session_dir("there") / "events.jsonl").read_text(encoding="utf-8")
     store.close()
+
+
+def test_an_event_of_a_deleted_conversation_is_not_written(tmp_path, monkeypatch):
+    """The shared log would keep its text."""
+    from openprogram.state.store.session.session_store import SessionStore, shared
+
+    store = SessionStore(tmp_path / "projects")
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    monkeypatch.setattr(shared, "_default_store", store)
+    store.create_session("ended", "main")
+    store.delete_session("ended")
+    event_log._write_event_sync(make_event("tool.after", "tool", {"result_text": "said"}, {"session": "ended"}))
+    assert not list(tmp_path.rglob("events.jsonl"))
+    store.close()

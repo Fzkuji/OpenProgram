@@ -516,6 +516,17 @@ def pytest_configure(config):
             _HOST_GUARD.allow(_path)
 
 
+@pytest.fixture
+def allow_writes_below():
+    """Let the run write below a folder the test itself made, which it names.
+
+    Only for a folder another program places, such as one ``mktemp`` makes in
+    Git Bash: its ``/tmp`` is the account's temporary folder even in a run
+    whose ``TEMP`` names another one.
+    """
+    return _HOST_GUARD.allow
+
+
 # ---------------------------------------------------------------------------
 # Shipped-tool registry safety net
 # ---------------------------------------------------------------------------

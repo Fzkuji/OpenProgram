@@ -34,8 +34,9 @@ def _session() -> str:
 
 def _site_refusal(*urls: Any) -> str:
     """Why the owner's rules per website keep these addresses from the running conversation, or an empty string."""
+    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions import site_rules
-    gate = site_rules.gates("computer_use", _session())(())
+    gate = site_rules.gates("computer_use", _session(), get_turn_request())(())
     return next(filter(None, (gate.refusal(url) for url in urls)), "") if gate is not None else ""
 
 

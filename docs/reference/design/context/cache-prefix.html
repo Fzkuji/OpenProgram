@@ -84,7 +84,7 @@
 <tr><th scope="row">A self-update turn</th><td>Label from its source, <code translate="no">self_update_*</code></td></tr>
 <tr><th scope="row">An Agent method or subagent turn</th><td>Its <code translate="no">call_kind</code> and <code translate="no">call_label</code></td></tr>
 <tr><th scope="row">Another branch of the conversation</th><td>The branch is the session's <code translate="no">active_branch_id</code>, bound once the turn's message is stored (<code translate="no">UsageContext.branch_id</code>). A new branch's first request is compared with the last request of the branch it left and records <code translate="no">branch</code> as expected; back on the old branch, a request is compared with that branch's own last request</td></tr>
-<tr><th scope="row">A side call, or a call outside any session</th><td>None. A permission check, memory writing, a summary, a title, a prediction or a tool's own call sends a prompt of its own each time: it gets a prefix hash but is not compared</td></tr>
+<tr><th scope="row">A side call, or a call outside any session</th><td>None. A permission check, memory writing, a summary, a title, a prediction, a side question or a tool's own call sends a prompt of its own each time: it gets a prefix hash but is not compared, and neither is a cache refresh</td></tr>
 </tbody>
 </table>
 <p>Each lane's last answered request is kept in memory and in the usage database, written when the reply settles. Its settings are in <code translate="no">prefix_baselines</code>, its history units, 128 to a row, in <code translate="no">prefix_baseline_units</code>; only the rows that changed are written.</p>

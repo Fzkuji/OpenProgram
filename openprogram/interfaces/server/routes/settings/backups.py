@@ -26,9 +26,11 @@ from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.interfaces.server.routes.self_updates import require_owner
-from openprogram.operations import backup_requests
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
+
+backup_requests = on_use("openprogram.operations.backup_requests")
 
 _log = logging.getLogger(__name__)
 _HEADERS = {"Cache-Control": "no-store"}
@@ -62,7 +64,8 @@ def _failure(exc: Exception) -> JSONResponse:
     return _refusal(500, f"{type(exc).__name__}: {exc}")
 
 
-_FAILURES = (backup_requests.BackupError, RuntimeError, OSError, tarfile.TarError)
+def _failures() -> tuple[type[Exception], ...]:
+    return (backup_requests.BackupError, RuntimeError, OSError, tarfile.TarError)
 
 
 def register(app):
@@ -89,7 +92,7 @@ def register(app):
             return refused
         try:
             return JSONResponse(backup_requests.create(include_credentials=body.include_credentials), headers=_HEADERS)
-        except _FAILURES as exc:
+        except _failures() as exc:
             return _failure(exc)
 
     @app.post("/api/backups/upload")
@@ -107,7 +110,7 @@ def register(app):
                 async for chunk in request.stream():
                     await asyncio.to_thread(target.write, chunk)
             return JSONResponse(await asyncio.to_thread(backup_requests.adopt_upload, temporary), headers=_HEADERS)
-        except _FAILURES as exc:
+        except _failures() as exc:
             return _failure(exc)
         finally:
             await asyncio.to_thread(temporary.unlink, missing_ok=True)
@@ -128,7 +131,7 @@ def register(app):
             return refused
         try:
             request_id = backup_requests.request_restore(name)
-        except _FAILURES as exc:
+        except _failures() as exc:
             return _failure(exc)
         try:
             backup_requests.restart_worker_soon()
@@ -143,7 +146,7 @@ def register(app):
             return refused
         try:
             backup_requests.archive_path(name).unlink()
-        except _FAILURES as exc:
+        except _failures() as exc:
             return _failure(exc)
         return JSONResponse({"ok": True}, headers=_HEADERS)
 

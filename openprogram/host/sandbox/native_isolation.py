@@ -403,10 +403,9 @@ def landlock_can_enforce_policy(cwd: str, policy: Any) -> tuple[bool, str | None
 
     if not protected_writes.lifted(getattr(policy, "writable_roots", ())):
         trees, names = protected_writes.concrete_paths(real_cwd, rw_roots)
-        for prot in (*trees, *names):
+        # What makes Git run something counts also where it does not exist yet.
+        for prot in (*trees, *names, *protected_writes.repository_git_paths(real_cwd)):
             real_p = os.path.realpath(prot)
-            if not os.path.lexists(real_p):
-                continue
             for rw in rw_roots:
                 if real_p == rw or real_p.startswith(rw + os.sep):
                     return False, (

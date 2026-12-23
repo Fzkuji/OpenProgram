@@ -19,12 +19,36 @@ Three kinds of rule, applied on top of any policy:
   a writable root that sits inside one of them (a session worktree under
   ``~/.openprogram/worktrees``) stays writable, but the name rules still
   hold inside it;
-* the repository the command starts in: its ``.git/hooks`` and
-  ``.git/config`` are never writable. Only the existing repository is
-  covered, so ``git init`` and ``git clone`` keep working; a hook in a new
-  repository runs only if the user later works in it.
+* the repository the command starts in: what makes Git run a program or read
+  configuration (:data:`GIT_NAMES`), in its ``.git`` folder and in those of its
+  submodules below ``.git/modules``; the ``.git`` file, when the command starts
+  in a linked worktree or a submodule; and a new file ``HEAD`` beside ``.git``,
+  with which Git takes the project folder for a bare repository once ``.git``
+  is damaged. Whether a path exists makes no difference to the rule, only to
+  how it is kept.
 
-An approved escalation (writable root ``/``) lifts all three, since the
+macOS refuses these writes by pattern, and the file tools ask :func:`denial`.
+bubblewrap and the integrity labels of Windows refuse them only for a path that
+exists when the command starts. A missing ``hooks`` folder is therefore made
+first. What else appears in such a place is moved to the trash right after the
+command ended (``repository_watch``): **while the command still runs, a Git
+outside the sandbox can read it**. The same holds for the pointers of the other
+linked worktrees (:func:`linked_worktree_files`), which stay writable so that
+``git worktree remove`` works; their earlier content is put back.
+
+Not covered on any system, because Git needs these writes inside the sandbox:
+
+* a repository the command makes itself, so that ``git init``, ``git clone``
+  and ``git submodule update`` work. Its hooks run when the user works in it,
+  and its configuration is also read by ``git status`` in the outer repository
+  once the command has added it there with ``git add``. The same follows from
+  another ``.git`` file in the work tree of a submodule;
+* a rebase the command leaves unfinished, whose ``exec`` lines run at
+  ``git rebase --continue``;
+* files in the project that the user's configuration names, such as a
+  ``core.hooksPath`` or an ``include.path`` inside the work tree.
+
+An approved escalation (writable root ``/``) lifts all rules, since the
 user approved that one command running outside the write boundary.
 """
 from __future__ import annotations
@@ -34,6 +58,7 @@ import contextlib
 import functools
 import glob
 import os
+import sys
 
 # Names that something outside the sandbox reads and acts on.
 PROTECTED_NAMES: tuple[str, ...] = (
@@ -54,6 +79,14 @@ PROTECTED_NAME_FILES: tuple[str, ...] = (
     os.path.join(".claude", "settings.json"),
     os.path.join(".claude", "settings.local.json"),
 )
+
+#: What Git runs or reads as configuration in a repository's folder: its hooks and
+#: settings, ``commondir``, which names another folder for both, and the older
+#: files that give the address of a remote.
+GIT_NAMES: tuple[str, ...] = ("hooks", "config", "commondir", "config.worktree", "remotes", "branches")
+#: The part of them that Git reads in a folder that has a ``commondir``, as that of
+#: a linked worktree does. The others it reads in the folder this file names.
+GIT_POINTERS: tuple[str, ...] = ("commondir", "config.worktree")
 
 # Folders under home whose contents run at login or configure tools.
 HOME_TREES: tuple[str, ...] = (
@@ -128,23 +161,96 @@ def home_trees() -> list[str]:
     return list(dict.fromkeys(trees))
 
 
-def repository_git_paths(cwd: str) -> list[str]:
-    """``.git/hooks`` and ``.git/config`` of the repository holding ``cwd``.
-
-    A linked worktree's ``.git`` is a file and its repository lies outside
-    the writable roots already, so only a real ``.git`` folder counts.
-    """
+def _git_marker(cwd: str) -> str | None:
+    """The nearest ``.git`` at or above ``cwd``: a folder, or a file that names one."""
     current = os.path.realpath(cwd)
     while True:
-        git_dir = os.path.join(current, ".git")
-        if os.path.lexists(git_dir):
-            if os.path.isdir(git_dir) and not os.path.islink(git_dir):
-                return [os.path.join(git_dir, "hooks"), os.path.join(git_dir, "config")]
-            return []
+        marker = os.path.join(current, ".git")
+        if os.path.lexists(marker):
+            return marker
         parent = os.path.dirname(current)
         if parent == current:
-            return []
+            return None
         current = parent
+
+
+def _named_folder(path: str, prefix: str = "") -> str | None:
+    """The folder that a file of Git names after ``prefix``, or None."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            text = stream.read(4096).rstrip("\r\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith(prefix) or text == prefix:
+        return None
+    return os.path.realpath(os.path.join(os.path.dirname(path), text[len(prefix):]))
+
+
+def _git_folders(marker: str) -> list[str]:
+    """The repository of ``marker``, the one it shares with other worktrees, and their submodules'."""
+    folder = os.path.realpath(marker) if os.path.isdir(marker) else _named_folder(marker, "gitdir: ")
+    shared = folder and _named_folder(os.path.join(folder, "commondir"))
+    folders = [item for item in dict.fromkeys((folder, shared)) if item]
+    pending = [os.path.join(item, "modules") for item in folders]
+    while pending:
+        # The name of a submodule can contain slashes, and it can have submodules.
+        with contextlib.suppress(OSError):
+            for entry in os.scandir(pending.pop()):
+                if entry.is_dir(follow_symlinks=False):
+                    if os.path.lexists(os.path.join(entry.path, "HEAD")):
+                        folders.append(entry.path)
+                        pending.append(os.path.join(entry.path, "modules"))
+                    else:
+                        pending.append(entry.path)
+    return folders
+
+
+def repository_git_paths(cwd: str) -> list[str]:
+    """What makes Git run or configure something in the repository holding ``cwd``.
+
+    The paths need not exist: Git reads each as soon as it does.
+    """
+    marker = _git_marker(cwd)
+    if marker is None:
+        return []
+    paths = [] if os.path.isdir(marker) else [marker]
+    for folder in _git_folders(marker):
+        names = GIT_POINTERS if os.path.lexists(os.path.join(folder, "commondir")) else GIT_NAMES
+        paths += [os.path.join(folder, name) for name in names]
+    beside = os.path.join(os.path.dirname(marker), "HEAD")
+    if os.path.isdir(marker) and not os.path.lexists(beside):
+        paths.append(beside)
+    return list(dict.fromkeys(paths))
+
+
+def linked_worktree_files(cwd: str) -> list[str]:
+    """The files that point Git to the configuration of each worktree linked to the repository.
+
+    A command may remove them, as ``git worktree remove`` does, but not change them.
+    """
+    marker = _git_marker(cwd)
+    found = []
+    for folder in _git_folders(marker) if marker else ():
+        with contextlib.suppress(OSError):
+            found += [os.path.join(entry.path, name) for entry in os.scandir(os.path.join(folder, "worktrees"))
+                      if entry.is_dir(follow_symlinks=False) for name in GIT_POINTERS]
+    return found
+
+
+def writable(path: str, roots: list[str]) -> bool:
+    """Whether ``path`` lies in a writable root and in no protected home folder."""
+    if not any(root == "/" or _inside(path, root) for root in roots):
+        return False
+    return (not any(_inside(path, os.path.realpath(tree)) for tree in home_trees())
+            or any(_inside(path, root) for root in nested_roots(roots)))
+
+
+def repository_folder(cwd: str, roots: list[str]) -> str | None:
+    """The ``.git`` folder that must stay in its place: moved away, it could be made anew without the rules."""
+    marker = _git_marker(cwd)
+    if marker and os.path.isdir(marker) and not os.path.islink(marker) and writable(marker, roots):
+        return marker
+    return None
 
 
 def name_globs() -> list[str]:
@@ -156,8 +262,10 @@ def name_globs() -> list[str]:
 
 
 def _inside(path: str, root: str) -> bool:
-    # One file has many spellings on Windows; elsewhere normcase changes nothing.
+    # One file has many spellings on Windows and macOS; on Linux this changes nothing.
     path, root = os.path.normcase(path), os.path.normcase(root)
+    if sys.platform == "darwin":
+        path, root = path.casefold(), root.casefold()
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
@@ -183,7 +291,8 @@ def concrete_paths(cwd: str, roots: list[str]) -> tuple[list[str], list[str]]:
     paths found in the top of each writable root and in home, plus the
     repository's git paths. bubblewrap can only cover a path that exists,
     so a protected name created later inside a deep folder is not covered
-    on Linux; the macOS profile matches by pattern and has no such gap.
+    on Linux, and a git path created later is moved away after the command
+    (``repository_watch``); the macOS profile matches by pattern.
     """
     trees = [os.path.realpath(tree) for tree in home_trees() if os.path.exists(tree)]
     names: list[str] = []
@@ -207,11 +316,11 @@ def denial(target: str, cwd: str, roots: list[str]) -> str | None:
         tree = os.path.realpath(tree)
         if _inside(real, tree) and not any(_inside(real, root) for root in nested):
             return f"{tree} holds startup configuration and is never writable in the sandbox"
-    for path in repository_git_paths(cwd):
+    for path in (*repository_git_paths(cwd), *linked_worktree_files(cwd)):
         if _inside(real, os.path.realpath(path)):
             return f"{path} runs or configures git outside the sandbox and is never writable"
     normalized = _regex_path(real)
-    flags = re.IGNORECASE if os.name == "nt" else 0
+    flags = re.IGNORECASE if os.name == "nt" or sys.platform == "darwin" else 0
     for pattern in name_globs():
         regex = _glob_to_regex(pattern)
         if regex and re.match(regex, normalized, flags):

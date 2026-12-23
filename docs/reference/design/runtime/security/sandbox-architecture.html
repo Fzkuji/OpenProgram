@@ -104,12 +104,25 @@
 <tbody>
 <tr><th scope="row">By name, anywhere</th><td><code translate="no">.bashrc</code> <code translate="no">.bash_profile</code> <code translate="no">.bash_login</code> <code translate="no">.profile</code> <code translate="no">.zshrc</code> <code translate="no">.zprofile</code> <code translate="no">.zshenv</code> <code translate="no">.zlogin</code> <code translate="no">.gitconfig</code> <code translate="no">.gitmodules</code> <code translate="no">.ripgreprc</code> <code translate="no">.mcp.json</code> <code translate="no">.vscode/</code> <code translate="no">.idea/</code> <code translate="no">.claude/settings.json</code> <code translate="no">.claude/settings.local.json</code> <code translate="no">.claude/commands/</code> <code translate="no">.claude/agents/</code> <code translate="no">.claude/hooks/</code></td></tr>
 <tr><th scope="row">Home folders</th><td><code translate="no">~/.ssh</code> <code translate="no">~/Library/LaunchAgents</code> <code translate="no">~/.config/autostart</code> <code translate="no">~/.config/systemd</code> <code translate="no">~/.config/git</code> <code translate="no">~/.claude</code>; on Windows also the Startup folder and the <code translate="no">WindowsPowerShell</code> and <code translate="no">PowerShell</code> folders in Documents, wherever Windows keeps Documents; and every OpenProgram state folder, whose config could turn the sandbox off next turn. A writable root inside one (a session worktree) stays writable; the name rules still apply inside it.</td></tr>
-<tr><th scope="row">Starting repository</th><td>Its <code translate="no">.git/hooks</code> and <code translate="no">.git/config</code>. Only that existing repository, so <code translate="no">git init</code> and <code translate="no">git clone</code> keep working.</td></tr>
+<tr><th scope="row">Starting repository</th><td>What makes Git run a program or read configuration, whether it exists yet or not: <code translate="no">hooks</code>, <code translate="no">config</code>, <code translate="no">commondir</code>, <code translate="no">config.worktree</code>, <code translate="no">remotes</code> and <code translate="no">branches</code> in <code translate="no">.git</code> and in each existing submodule repository below <code translate="no">.git/modules</code>; the <code translate="no">.git</code> file, when the command starts in a linked worktree or a submodule; and a new file <code translate="no">HEAD</code> beside <code translate="no">.git</code>, with which Git can take the project folder for a bare repository. <code translate="no">commondir</code> and <code translate="no">config.worktree</code> of the other linked worktrees may be removed but not changed. Only that existing repository, so <code translate="no">git init</code> and <code translate="no">git clone</code> keep working.</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
-<dt>macOS</dt><dd>Rules are patterns in the Seatbelt profile</dd>
-<dt>Linux</dt><dd>bubblewrap mounts only existing paths read-only: the home folders, named files at the top of each writable root and of home, the repository's git paths. A protected name created later deeper in the workspace is not covered.</dd>
+<dt>macOS</dt><dd>Rules are patterns in the Seatbelt profile, so a path that does not exist yet is refused too. <code translate="no">.git</code> cannot be moved away.</dd>
+<dt>Linux</dt><dd>bubblewrap mounts only existing paths read-only: the home folders, named files at the top of each writable root and of home, the repository's git paths. <code translate="no">.git</code> is a mount point of its own, so that it cannot be moved away. A protected name created later deeper in the workspace is not covered. Landlock refuses to run in a repository whose folder is writable.</dd>
+<dt>Windows</dt><dd>With WSL2 as on Linux. Without it, existing paths get no label (<a href="../../distribution/windows-support.html#w4-write-limit">details</a>).</dd>
+<dt>Git paths made by the command</dt><dd>On Linux and Windows, <code translate="no">host/sandbox/repository_watch.py</code> looks right after the command ended. What appeared goes to the trash (<code translate="no">openprogram trash list</code>), a changed pointer of a linked worktree gets its earlier content back, and the standard error of the command says so. A missing <code translate="no">hooks</code> folder is made before the command.</dd>
+<dt>After a timeout or a stop</dt><dd>The same happens a few seconds later, without a message in the result.</dd>
+</dl>
+<p>These cases stay open:</p>
+<ul>
+<li>On Linux and Windows, Git outside the sandbox reads such a new file while the command that made it is running. This matters most for a background command.</li>
+<li>What the user makes in one of these places while a command runs goes to the trash as well.</li>
+<li>The hooks of a repository the command makes itself run when the user works in it. <code translate="no">git status</code> in the outer repository also reads its configuration once the command has added it with <code translate="no">git add</code>.</li>
+<li><code translate="no">exec</code> lines of a rebase the command did not finish run at <code translate="no">git rebase --continue</code>.</li>
+<li>Files in the project that the user's Git configuration names, such as a <code translate="no">core.hooksPath</code> in the work tree, are writable.</li>
+</ul>
+<dl class="pairs">
 <dt>In-process write tools</dt><dd>Same rules through <code translate="no">validate_write_path</code></dd>
 <dt>Lifted by</dt><dd>An approved escalation (writable root <code translate="no">/</code>), for that command</dd>
 </dl>

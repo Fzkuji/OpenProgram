@@ -78,6 +78,7 @@ test("a project in WSL opens its distribution's login shell in the Linux folder"
   assert.equal(f.pties.length, 0);
   const opened = await open({});
   assert.equal(opened.ok, true); assert.equal(opened.start_cwd, "/home/me/my app");
+  assert.deepEqual(opened.shell, { id: "wsl:Ubuntu-24.04", label: "WSL: Ubuntu-24.04" });
   assert.equal(f.pties[0].command, "C:\\Windows\\System32\\wsl.exe");
   const { args, options } = f.pties[0];
   assert.deepEqual(args.slice(0, 5), ["--distribution", "Ubuntu-24.04", "--exec", "sh", "-c"]);

@@ -253,3 +253,99 @@ def test_the_websocket_reads_git_on_the_machine(distribution):
         ws, {"action": "git_folder_status", "path": path, "machine_id": "ubuntu", "request_id": "r"}))
     data = ws.frames[-1]["data"]
     assert data["path"] == path and data["status"]["branch"] == "main" and data["status"]["remote"] is True
+
+
+def test_the_file_viewer_and_a_drop_use_the_folder_there(distribution, monkeypatch):
+    """What the Files panel opens, saves and refuses for a folder that is not on this computer."""
+    import hashlib
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from openprogram.interfaces.server.routes.files import documents, file_search, upload
+    from openprogram.interfaces.server.websocket_actions.files import _resolve, remote
+
+    monkeypatch.setattr(file_search, "_default_root", lambda: distribution.home)
+    app = FastAPI()
+    for routes in (documents, file_search, upload):
+        routes.register(app)
+    client = TestClient(app)
+    project = projects.resolve_project("app", machine_id="ubuntu")
+    asked = {"project_id": project.id, "path": "README.md"}
+    file = distribution.home / "app" / "README.md"
+
+    read = client.get("/api/documents/content", params=asked)
+    assert read.content == "hello 世界\n".encode()
+    assert read.headers["x-document-revision"] == hashlib.sha256(read.content).hexdigest()
+    stat = client.get("/api/documents/stat", params=asked).json()
+    assert stat == {"version": read.headers["x-document-version"]}
+    assert client.get("/api/documents/history", params=asked).json()["entries"] == []
+
+    def save(raw: bytes, baseline: str):
+        return client.put("/api/documents/content", params=asked, content=raw, headers={
+            "x-baseline-revision": baseline, "idempotency-key": "k", "x-editor-id": "e"})
+
+    saved = save(b"changed\r\n", read.headers["x-document-revision"])
+    assert (saved.status_code, saved.json()["status"]) == (200, "committed")
+    assert file.read_bytes() == b"changed\r\n"
+    assert save(b"changed\r\n", read.headers["x-document-revision"]).status_code == 200  # the same save sent again
+    assert save(b"other", read.headers["x-document-revision"]).status_code == 409
+    assert file.read_bytes() == b"changed\r\n"
+    for path, status in (("missing.md", 404), ("src", 400), ("../x", 400)):
+        assert client.get("/api/documents/content", params={**asked, "path": path}).status_code == status
+
+    raw = remote.raw_response(remote.target(project.id), "README.md")
+    assert raw.body == b"changed\r\n" and raw.headers["content-security-policy"] == "sandbox"
+    # An @ mention names the file by its path there.
+    assert client.get("/api/file-resolve", params=asked).json()["path"] == f"{project.path}/README.md"
+    # Nothing takes a path of the distribution for one of this computer.
+    target, error = _resolve(project.id, "README.md")
+    assert target is None and "another machine" in error
+    dropped = client.post("/api/files/upload", params={**asked, "path": "new/dropped.txt"}, content=b"x")
+    assert dropped.status_code == 409 and not (distribution.home / "app" / "new").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows spellings of a Linux path")
+def test_a_file_named_the_windows_way_is_read_there(distribution):
+    from openprogram.host.machines.remote import RemoteFS
+    from openprogram.programs.tools.files import _remote
+
+    fs = RemoteFS(machines.get_machine("ubuntu"))
+    assert _remote.resolve_remote("C:\\Users\\me\\a b.png", fs) == ("/mnt/c/Users/me/a b.png", None)
+    path = projects.resolve_project("app", machine_id="ubuntu").path.replace("/", "\\")
+    assert "hello 世界" in _remote.read(fs, f"\\\\wsl.localhost\\{DISTRO}{path}\\README.md", 1, 10)
+
+
+def test_an_image_is_edited_in_the_distribution(distribution, monkeypatch):
+    import base64
+
+    from openprogram.host.machines import remote as host_remote
+    from openprogram.programs.tools.web.image_generate import image_generate as tool
+    from openprogram.programs.tools.web.image_generate.registry import GeneratedImage
+    from openprogram.state.worktree.context import reset_worktree, set_worktree
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1UAAAAASUVORK5CYII=")
+    app = distribution.home / "app"
+    (app / "my 图.png").write_bytes(png)
+    sent = []
+
+    class Backend:
+        name = "connected"
+
+        def edit(self, prompt, pictures, **_kw):
+            sent.extend(pictures)
+            return [GeneratedImage(data=png, extras={"model": "m"})]
+
+    monkeypatch.setattr(tool.registry, "get", lambda _name: Backend())
+    monkeypatch.setattr(host_remote, "remote_fs", lambda: host_remote.RemoteFS(machines.get_machine("ubuntu")))
+    project = projects.resolve_project("app", machine_id="ubuntu")
+    token = set_worktree(project.path)
+    try:
+        result = tool._execute_result(prompt="blue", image_paths=["my 图.png"])
+    finally:
+        reset_worktree(token)
+    assert not result.is_error, result.text
+    assert (sent[0]["data"], sent[0]["filename"]) == (png, "my 图.png")
+    [saved] = (app / "generated_images").iterdir()
+    assert saved.read_bytes() == png and f"- {project.path}/generated_images/{saved.name}" in result.text

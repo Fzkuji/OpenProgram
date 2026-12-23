@@ -86,7 +86,7 @@
 <tr><th scope="row">网站请求摄像头、位置或通知</th><td>来自没人在看的页面时：这一次拒绝，不记住，用户打开该页面时再问。</td></tr>
 <tr><th scope="row">Agent 在用户自己的标签页里点击后弹出新页面</th><td>新页面在旁边打开；正在看的标签页和路由不变。</td></tr>
 <tr><th scope="row">App 被重新安装，或因更新重新启动</th><td>只有关闭时用户正在用它，才回到前台。</td></tr>
-<tr><th scope="row">工作进程自行连接 MCP 服务器时需要登录</th><td>不打开浏览器；链接留在 <code translate="no">/api/mcp/auth/pending</code>，重新连接该服务器时再打开。</td></tr>
+<tr><th scope="row">工作进程自行连接 MCP 服务器时需要登录</th><td>不打开浏览器；该服务器的状态为 <code translate="no">needs_reauth</code>，重新连接时才打开登录页面。</td></tr>
 </tbody>
 </table>
 

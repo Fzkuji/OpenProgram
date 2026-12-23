@@ -86,7 +86,7 @@
 <tr><th scope="row">A site asks for camera, location or notifications</th><td>From a page nobody is looking at: refused this time, not remembered, so the user is asked when they open it.</td></tr>
 <tr><th scope="row">An agent's click in the user's own tab opens a popup</th><td>The popup opens beside the tab; the tab in view and the route stay.</td></tr>
 <tr><th scope="row">The App is reinstalled or relaunched by an update</th><td>It reopens in front only when the user was in it as it closed.</td></tr>
-<tr><th scope="row">An MCP server needs a sign-in when the worker connects it by itself</th><td>No browser opens; the link stays in <code translate="no">/api/mcp/auth/pending</code>, and reconnecting the server opens it.</td></tr>
+<tr><th scope="row">An MCP server needs a sign-in when the worker connects it by itself</th><td>No browser opens; the server's state is <code translate="no">needs_reauth</code>, and connecting it again opens the sign-in page.</td></tr>
 </tbody>
 </table>
 

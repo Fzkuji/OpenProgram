@@ -103,4 +103,22 @@ function createKeybindings({ platform = process.platform } = {}) {
   };
 }
 
-module.exports = { DEFAULT_ACCELERATORS, createKeybindings, defaultPageKeys, inputMatches };
+/**
+ * Register the system-wide keys in force. The system gives a key to one
+ * registration, so all are released before any is taken: one change can move
+ * a key from one action to another.
+ */
+function registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation }) {
+  screenshots?.registerShortcut(null);
+  quickEntry?.registerShortcut(null);
+  dictation?.registerShortcuts(null);
+  // null, not undefined: an action without a key gets none, not its default.
+  screenshots?.registerShortcut(keybindings.accelerator("app.screenshot") ?? null);
+  quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry") ?? null);
+  dictation?.registerShortcuts({
+    dictate: keybindings.accelerator("app.dictate"),
+    rewrite: keybindings.accelerator("app.rewriteSelection"),
+  });
+}
+
+module.exports = { DEFAULT_ACCELERATORS, createKeybindings, defaultPageKeys, inputMatches, registerSystemShortcuts };

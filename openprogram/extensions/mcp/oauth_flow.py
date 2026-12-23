@@ -40,10 +40,10 @@ _log = logging.getLogger(__name__)
 # Cleared on success / close.
 _pending_auth_urls: dict[int, str] = {}
 
-# Set while the worker connects its servers by itself, at startup and on its
-# own reconnects: nobody asked for a sign-in at that moment, so no browser is
-# brought in front of what the user is doing. The link stays pending, and
-# reconnecting the server from the App or the CLI opens it.
+# Set while OpenProgram connects servers by itself, as at startup: nobody asked
+# for a sign-in at that moment, so no browser is brought in front of what the
+# user is doing. The connection ends as ``needs_reauth``, and connecting the
+# server from the App or the CLI opens the sign-in page.
 unattended: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_oauth_unattended", default=False)
 _pending_auth_lock = threading.Lock()
 
@@ -139,7 +139,7 @@ def _make_redirect_handler(callback_port: int):
         # Best-effort browser open. Skip entirely when there's
         # obviously no display — webbrowser.open on a headless box
         # tends to either error or silently spawn a dead xdg-open.
-        if _can_open_browser() and not unattended.get():
+        if _can_open_browser():
             try:
                 if webbrowser.open(safe_url, new=2):
                     print("  (browser opened automatically)\n",  # noqa: T201 - terminal prompt

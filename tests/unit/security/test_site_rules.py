@@ -231,9 +231,9 @@ def test_a_visible_password_field_counts_as_a_sign_in_page(monkeypatch):
 def test_with_no_rule_there_is_no_gate(monkeypatch):
     from openprogram.runtime.permissions import rule
     monkeypatch.setattr(rule, "load_merged_rules", lambda session_id: PermissionRules(allow=[_rule("ok.test")]))
-    assert site_rules.gates(NAME, "s")([Site("https://ok.test/")]) is None
+    assert site_rules.gates(NAME, "s", None)([Site("https://ok.test/")]) is None
     monkeypatch.setattr(rule, "load_merged_rules", lambda session_id: PermissionRules(ask=[_rule("ok.test")]))
-    gate = site_rules.gates(NAME, "s")([Site("https://ok.test/")])
+    gate = site_rules.gates(NAME, "s", None)([Site("https://ok.test/")])
     # No turn: nobody decided about this call, so nothing is admitted.
     assert gate is not None and not gate.admitted and gate.refusal("https://ok.test/")
 

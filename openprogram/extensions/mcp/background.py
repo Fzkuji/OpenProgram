@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import json
 import logging
 import os
@@ -343,12 +344,16 @@ async def resume(get_client: Any) -> None:
         if about.get("task_id") and client is not None and client.config.is_remote and available(client):
             running = _Call(client, about["tool"], asyncio.get_running_loop())
             running.follow(about["task_id"])
-            await asyncio.to_thread(_supervisor().take_over, record, running)
+            try:
+                await asyncio.to_thread(_supervisor().take_over, record, running)
+            except KeyError:  # its conversation was deleted meanwhile
+                running.give_up()
             continue
         from openprogram.host.processes import ProcessStore
-        await asyncio.to_thread(
-            end_record, ProcessStore(), record["id"], "exited", 1,
-            "OpenProgram ended while this call ran. Whether the server finished it is not known.")
+        with contextlib.suppress(KeyError):
+            await asyncio.to_thread(
+                end_record, ProcessStore(), record["id"], "exited", 1,
+                "OpenProgram ended while this call ran. Whether the server finished it is not known.")
 
 
 __all__ = ["CALL_WAIT_SECONDS", "Moved", "RECORD_KIND", "TASK_WAIT_SECONDS", "call", "resume", "suspend"]

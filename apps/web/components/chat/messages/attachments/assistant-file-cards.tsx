@@ -10,6 +10,7 @@ import { fileCapabilities, fileExtension } from "@/lib/documents/file-formats";
 import { isHtmlPath } from "@/lib/files/local-file-url";
 import { openLocalFile } from "@/lib/files/open-local-file";
 import { formatBytes, isArchivePath } from "@/lib/files/archive";
+import { useChatFilesHere } from "@/lib/files/files-here";
 import { canRevealFiles, revealAbsolutePath, revealLabel } from "@/lib/files/reveal-file";
 import { showToast } from "@/lib/format-utils/toast";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
@@ -61,6 +62,7 @@ function FileCard({ file, kind, meta, sessionId, project, open }: { file: FileOu
   const [info, setInfo] = useState<PreviewInfo>({});
   const [mediaFailed, setMediaFailed] = useState(false);
   const openable = canOpen(file.path) && !!sessionId;
+  const here = useChatFilesHere(sessionId);
   const src = absRawFileUrl(file.path, sessionId);
   const shown = mediaFailed ? null : kind;
   const details = [cardMeta(meta, file.name),
@@ -85,7 +87,7 @@ function FileCard({ file, kind, meta, sessionId, project, open }: { file: FileOu
   const icon = <FileTypeIcon name={file.name} size={preview && shown !== "audio" ? 16 : 20} />;
   const actions = <span className={`${styles.actions} flex shrink-0 items-center gap-[6px]`}>
     {openable ? <Button type="button" variant="elevated" size="xs" onClick={open}><ArrowUpRight aria-hidden />{text("Open", "打开")}</Button> : download}
-    {canRevealFiles()
+    {here && canRevealFiles()
       ? <Button type="button" variant="elevated" size="xs" title={revealLabel(text)} onClick={() => void reveal()}><Folder aria-hidden /><span className={styles.words}>{revealLabel(text)}</span></Button>
       : openable && download}
   </span>;

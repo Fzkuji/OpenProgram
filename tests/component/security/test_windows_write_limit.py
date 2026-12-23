@@ -210,6 +210,62 @@ def test_git_commits_inside_and_its_configuration_changes_outside(sandboxed, tmp
 
 
 @windows_only
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs Git")
+def test_a_command_cannot_leave_configuration_for_git(sandboxed, tmp_path):
+    project, evil = tmp_path / "project", tmp_path / "project" / "evil"
+
+    def git(*args, cwd=project):
+        return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b.invalid", *args], cwd=cwd,
+                              check=True, capture_output=True, text=True).stdout
+
+    project.mkdir()
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "first")
+    os.rename(project / ".git" / "hooks", tmp_path / "hooks-before")
+    git("worktree", "add", "-q", str(tmp_path / "linked"))
+
+    refused = run('"bad" > .git\\hooks\\pre-commit', project)
+    assert refused.exit_code != 0 and not (project / ".git" / "hooks" / "pre-commit").exists()
+    done = run("git init -q evil; git -C evil config core.hooksPath bad; "
+               "[IO.File]::WriteAllText(\"$PWD\\.git\\commondir\", '../evil/.git'); "
+               "[IO.File]::WriteAllText(\"$PWD\\.git\\worktrees\\linked\\commondir\", '../../../evil/.git'); "
+               "git config core.hooksPath", project)
+    assert (done.exit_code, done.stdout.strip()) == (0, "bad"), done.stderr
+    assert done.stderr.count("OpenProgram sandbox: ") == 2
+    assert evil.is_dir() and not (project / ".git" / "commondir").exists()
+    assert "hookspath" not in git("config", "--list")
+    assert "hookspath" not in git("config", "--list", cwd=tmp_path / "linked")
+
+    # Git's own work still goes on.
+    done = run("git -c user.name=a -c user.email=a@b.invalid commit -q --allow-empty -m second; git gc -q; "
+               "git worktree add -q inside; git worktree remove inside; git worktree list; git log --format=%s", project)
+    assert done.exit_code == 0 and "second" in done.stdout and "OpenProgram sandbox" not in done.stderr, done.stderr
+
+
+@windows_only
+def test_a_command_that_runs_out_of_time_leaves_no_configuration_for_git(sandboxed, project):
+    done = run("[IO.File]::WriteAllText(\"$PWD\\.git\\commondir\", 'x'); 'x' > made.txt; Start-Sleep 60", project, timeout=12)
+    assert done.timed_out and (project / "made.txt").exists()
+    until = time.monotonic() + 20
+    while (project / ".git" / "commondir").exists() and time.monotonic() < until:
+        time.sleep(0.2)
+    assert not (project / ".git" / "commondir").exists()
+
+
+@windows_only
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs Git")
+def test_a_repository_made_while_the_folder_has_labels_is_protected(sandboxed, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    assert run('"x" > new.txt', project).exit_code == 0
+    subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+    assert limit.LEVEL in security(project / ".git" / "config")
+    assert run('"bad" > .git\\config', project).exit_code != 0
+    assert run('"bad" > .git\\hooks\\pre-commit', project).exit_code != 0
+    assert "bad" not in (project / ".git" / "config").read_text(encoding="utf-8", errors="replace")
+
+
+@windows_only
 def test_two_commands_at_once_are_both_refused(sandboxed, project):
     from concurrent.futures import ThreadPoolExecutor
 

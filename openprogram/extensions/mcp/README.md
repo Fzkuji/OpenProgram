@@ -44,6 +44,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 - **`background.py`** — Long MCP tool calls go on in the background of their conversation
 - **`client.py`** — Single MCP server client
 - **`config.py`** — Config schema + loader for MCP servers
+- **`connectors.py`** — Services the MCP page connects with one button
 - **`disclosure.py`** — What of a server's address and failures is shown
 - **`elicitation.py`** — Client-side MCP 2025-11-25 Elicitation (Form Mode & URL Mode) handler and pending registry
 - **`oauth_flow.py`** — Browser-based OAuth 2.1 PKCE flow plumbing for remote MCP servers

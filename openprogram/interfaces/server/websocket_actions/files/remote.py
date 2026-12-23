@@ -199,6 +199,71 @@ def read_file(remote: Remote, path: str) -> dict:
     return result
 
 
+def content(remote: Remote, path: str) -> tuple[bytes, str]:
+    """A file's bytes and its version, taken before them.
+
+    Raises FileNotFoundError, another OSError for what is no readable file,
+    and ConnectionError when the machine cannot be reached.
+    """
+    before = version(remote, path)
+    return remote.fs.read_bytes(remote.full(relative(path)[0] or "")), before
+
+
+def raw_response(remote: Remote, path: str):
+    """``/files/raw`` for a file on the machine, with the headers of a local one."""
+    import mimetypes
+    from urllib.parse import quote
+
+    from fastapi.responses import Response
+    try:
+        raw, _version = content(remote, path)
+    except (OSError, ConnectionError) as exc:
+        return Response(str(exc) or "not found", status_code=404, media_type="text/plain")
+    headers = {"X-Content-Type-Options": "nosniff"}
+    media = mimetypes.guess_type(path)[0] or ""
+    if media != "application/pdf":
+        headers["Content-Security-Policy"] = "sandbox"
+        if media.split("/")[0] not in {"image", "video", "audio"}:
+            media = "application/octet-stream"
+            headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(posixpath.basename(path), safe="")
+    return Response(raw, media_type=media, headers=headers)
+
+
+def version(remote: Remote, path: str) -> str:
+    """The size and time of a file: another value means that it changed. Raises as :func:`content` does."""
+    rel, error = relative(path)
+    if error or not rel:
+        raise IsADirectoryError(error or path)
+    full = remote.full(rel)
+    info = remote.fs.stat(full)
+    if not info.exists:
+        raise FileNotFoundError(path)
+    if info.is_dir:
+        raise IsADirectoryError(path)
+    return f"{info.size}:{_mtime(remote, full)}"
+
+
+def replace(remote: Remote, path: str, raw: bytes, baseline: str) -> dict:
+    """Write a file whose content still is ``baseline`` (a SHA-256, or ``absent``), as document history answers a save.
+
+    A file that already holds ``raw`` counts as written: a save whose answer was lost is sent again.
+    """
+    rel, error = relative(path)
+    if error or not rel:
+        raise IsADirectoryError(error or path)
+    full = remote.full(rel)
+    try:
+        current = hashlib.sha256(remote.fs.read_bytes(full)).hexdigest()
+    except FileNotFoundError:
+        current = "absent"
+    revision = hashlib.sha256(raw).hexdigest()
+    if current != revision:
+        if current != baseline:
+            return {"ok": False, "status": "conflict", "error_code": "CONFLICT", "error": "document changed on disk"}
+        remote.fs.write_bytes(full, raw)
+    return {"ok": True, "status": "committed", "revision": revision, "mtime": _mtime(remote, full)}
+
+
 def _mtime(remote: Remote, full: str) -> Optional[float]:
     code, out, _ = remote.shell(f"stat -c %Y -- {_q(full)} 2>/dev/null || stat -f %m -- {_q(full)}", timeout=20)
     try:

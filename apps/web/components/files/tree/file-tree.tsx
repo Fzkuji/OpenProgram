@@ -11,6 +11,7 @@
  */
 import { revealLabel } from "@/lib/files/reveal-file";
 import { useCodeEditors } from "@/lib/files/code-editors";
+import { useProjectFolderHere } from "@/lib/files/files-here";
 import { absolutePathIn } from "@/lib/files/prose-file-paths";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -853,6 +854,7 @@ export const FileTree = memo(function FileTree({
 
   // Known before a row's menu opens, so its editor rows are there at once.
   useCodeEditors();
+  const folderHere = useProjectFolderHere(projectId);
 
   const webMenuActions = menuTarget
     ? fileContextActions(menuTarget.path, menuTarget.type)
@@ -877,7 +879,7 @@ export const FileTree = memo(function FileTree({
             canPaste={treeClipboard.current?.projectId === projectId}
             count={menuTarget ? actionTargets(menuTarget.path).length : 1}
             revealLabel={revealLabel(text)}
-            editorTarget={{
+            editorTarget={!folderHere ? null : {
               path: async () => {
                 const root = await projectAbsPath(projectId);
                 return root && menuTarget?.path ? absolutePathIn(root, menuTarget.path) : root;
@@ -885,7 +887,7 @@ export const FileTree = memo(function FileTree({
               folder: menuTarget?.type === "dir",
             }}
             onInfo={webMenuActions.info}
-            onReveal={webMenuActions.reveal}
+            onReveal={folderHere ? webMenuActions.reveal : undefined}
             onNewFile={webMenuActions.newFile}
             onNewFolder={webMenuActions.newFolder}
             onCopyPath={webMenuActions.copyPath}

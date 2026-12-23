@@ -14,10 +14,12 @@
 <tr><th scope="row">记忆</th><td>策略为 <code translate="no">off</code>：不读不写，工具和后台监视也一样</td><td><code translate="no">runtime/conversation/memory_execution.py</code></td></tr>
 <tr><th scope="row">标题</th><td>创建时固定；不由模型命名；拒绝重命名</td><td><code translate="no">server_runtime/private_chats.py</code></td></tr>
 <tr><th scope="row">HTTP 与 CLI 导出</th><td>拒绝</td><td><code translate="no">routes/files/export.py</code></td></tr>
-<tr><th scope="row">备份归档</th><td>不包含该文件夹</td><td><code translate="no">operations/backup.py</code></td></tr>
+<tr><th scope="row">备份归档</th><td>不包含该文件夹；<code translate="no">harnesses.db</code> 里它所用的外部智能体会话的标题和第一条消息也不包含</td><td><code translate="no">operations/backup.py</code></td></tr>
 <tr><th scope="row">同步到其他电脑</th><td>不包含</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
 <tr><th scope="row">执行记录、文件历史、容器</th><td>由普通删除流程移除</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
 <tr><th scope="row">命令及其输出</th><td>结束时停止并删除</td><td><code translate="no">processes.db</code></td></tr>
+<tr><th scope="row">等待用量限制重置的自动继续</th><td>结束时删除。只有编号和时间，没有文字</td><td><code translate="no">limit_continuations.json</code></td></tr>
+<tr><th scope="row">事件日志</th><td>在对话记录文件夹里。结束之后才到的事件不写入</td><td><code translate="no">runtime/events/event_log.py</code></td></tr>
 <tr><th scope="row">固定的资源、浏览器页面</th><td>结束时删除</td><td><code translate="no">session-resources.db</code></td></tr>
 <tr><th scope="row">智能体启动的对话、副本和分叉</th><td>也是私密对话。智能体启动的随它结束</td><td><code translate="no">private_of</code></td></tr>
 <tr><th scope="row">Claude Code、Codex、Antigravity CLI 的会话</th><td>对话打开期间保留，用于继续；之后彻底删除，工具仍打开文件时稍后重试。等待删除的编号在 <code translate="no">private-chats.json</code></td><td><code translate="no">models/usage/harnesses/manage.py</code></td></tr>
@@ -40,7 +42,7 @@
 
 <h2 id="status">实现状态</h2>
 <ul>
-<li>Cursor、Hermes、DeepSeek Harness、Gemini CLI 和 Antigravity 应用保存的会话不会删除。</li>
+<li>Cursor、Hermes、DeepSeek Harness、Gemini CLI、Antigravity 应用，以及所有通过 ACP 运行的智能体（Grok Build、OpenCode、Pi、Goose、GitHub Copilot CLI 和用户自己添加的）保存的会话不会删除。</li>
 <li>Codex 自己的记忆设置保持用户的选择。</li>
 <li>对话打开期间，外部智能体会话的索引可能含有它的第一条消息。</li>
 <li>终端界面还不能新建私密对话。</li>

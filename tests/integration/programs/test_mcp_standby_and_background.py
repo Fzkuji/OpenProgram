@@ -169,3 +169,14 @@ def test_a_call_left_by_a_former_process_is_told_as_ended(worker, in_a_chat):
     worker.run(registry.load_mcp_servers())
     ended, output = _ended(worker, record["id"])
     assert ended["exit_code"] == 1 and "is not known" in output
+
+
+def test_a_call_whose_conversation_was_deleted_does_not_keep_the_others_waiting(worker, in_a_chat, monkeypatch):
+    store = ProcessStore(worker.state / "processes.db")
+    record = store.create(session_id="conversation", execution_id=None, tool_call_id=None,
+                          command="jobs__plain {}", cwd=None, backend_id="mcp")
+    record = store.update(record["id"], status="running", background=True, kind="mcp",
+                          mcp={"server": "jobs", "tool": "plain", "task_id": None})
+    monkeypatch.setattr(background, "_left_behind", lambda: [{**record, "id": "removed meanwhile"}, record])
+    worker.run(background.resume(lambda _server: None))
+    assert _ended(worker, record["id"])[0]["exit_code"] == 1

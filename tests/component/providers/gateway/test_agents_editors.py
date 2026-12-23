@@ -6,6 +6,7 @@ Private Inference and Antigravity."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -239,6 +240,10 @@ def test_zoo_code_imports_a_profile_and_stops(home, monkeypatch) -> None:
 
 # Zed
 
+#: Zed's folder below the home folder when APPDATA is not set.
+ZED_FOLDER = "AppData/Roaming/Zed" if sys.platform == "win32" else ".config/zed"
+
+
 @pytest.fixture
 def saved(monkeypatch):
     from openprogram.models.gateway.agents import zed
@@ -250,7 +255,7 @@ def saved(monkeypatch):
 def test_zed_provider_credential_and_restore(home, monkeypatch, saved) -> None:
     from openprogram.models.gateway.agents import engine, zed
     from openprogram.models.gateway.keys import token_for
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     path.write_text('{\n  // mine\n  "agent": {"default_model": {"provider": "zed.dev", "model": "claude"}},\n'
                     '  "theme": "One Dark"\n}\n')
@@ -286,7 +291,7 @@ def test_zed_block_and_pick_put_back(home, monkeypatch, saved) -> None:
     left by a sync and put back on disconnect only while it still names
     OpenProgram's provider."""
     from openprogram.models.gateway.agents import engine, zed
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     mine = {"provider": "zed.dev", "model": "claude"}
     path.write_text(json.dumps({"agent": {"default_model": mine}}))
@@ -320,7 +325,7 @@ def test_zed_credential_failure_leaves_settings(home, monkeypatch) -> None:
     def refuse(url, key):
         raise engine.AgentConfigError("configure Zed gateway credential: denied")
     monkeypatch.setattr(zed, "save_credential", refuse)
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     path.write_text('{"theme": "x"}')
     use(monkeypatch, zed.agent())
@@ -338,7 +343,7 @@ def test_zed_through_a_proxy(home, monkeypatch, saved) -> None:
     reach.forget()
     answers = {"https://ai.corp.example/op": True, "https://down.example": False}
     monkeypatch.setattr(reach, "probe", lambda base, path, key: answers.get(base, False))
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     path.write_text("{}")
     use(monkeypatch, zed.agent())

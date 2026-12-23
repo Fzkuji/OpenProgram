@@ -12,8 +12,11 @@ from contextvars import copy_context
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.lean_imports import on_use
+
 from .lifecycle import _actor_and_session
-from .processes import _authorize, _error
+
+processes = on_use("openprogram.interfaces.server.routes.execution.processes")
 
 _log = logging.getLogger(__name__)
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -33,7 +36,7 @@ def register(app):
     def session_web_previews(session_id: str, request: Request, find: bool = True):
         """The previews that run and, with ``find``, the commands found in the project."""
         try:
-            _authorize(request, session_id)
+            processes._authorize(request, session_id)
             from openprogram.host import web_preview
 
             body = {"previews": web_preview.listed(session_id)}
@@ -42,13 +45,13 @@ def register(app):
                 body["found"] = [item.public() for item in web_preview.detect(folder)] if folder else []
             return JSONResponse(body, headers=_NO_STORE)
         except Exception as exc:
-            return _error(exc)
+            return processes._error(exc)
 
     @app.post("/api/session/{session_id}/web-preview")
     def start_web_preview(session_id: str, request: Request, body: dict):
         """Start the found command called ``name``. The command itself never comes from the request."""
         try:
-            _authorize(request, session_id, stop=True)
+            processes._authorize(request, session_id, stop=True)
             from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 
             actor, _bound = _actor_and_session(request)
@@ -78,4 +81,4 @@ def register(app):
             return JSONResponse({"preview": preview}, headers=_NO_STORE)
         except Exception as exc:
             _log.debug("web preview of %s not started", session_id, exc_info=True)
-            return _error(exc)
+            return processes._error(exc)

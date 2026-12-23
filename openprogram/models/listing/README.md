@@ -57,11 +57,13 @@ The optional touch-points, only when something can't be derived:
 
 ## Files in this directory
 
+- **`auto_model.py`** — Auto: the model one message is answered by, chosen from the enabled ones
 - **`credentials.py`** — Unified provider-credential validation
 - **`detected.py`** — What Add provider offers before anything is typed
 - **`key_check.py`** — A key's check as one line, and what connecting a provider turns on
 - **`listing.py`** — Catalog listing
 - **`manage.py`** — Changing a provider's credential list, for the Providers page and the CLI
+- **`model_kinds.py`** — Which kind a model is: chat, image, video, embedding, rerank or sound
 - **`provider_models.py`** — models.dev enrichment for the live browse path
 - **`provider_status.py`** — One status per connected provider: health, quota, 30-day spend, keys
 - **`provider_views.py`** — Provider state where the chat and the detail page need it

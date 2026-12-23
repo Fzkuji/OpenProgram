@@ -9,11 +9,13 @@
  * had and the model reads the images as images.
  *
  * Kept in localStorage: a copy in one window pastes in another. One entry,
- * replaced by the next copy, forgotten after a day.
+ * replaced by the next copy, forgotten after a day. A copy from a private chat
+ * is kept in this window's memory only, and pastes with its files only here.
  */
 import { extractAttachmentMentions } from "../send/attachment-marker.ts";
 import { isAbsolutePath } from "../../files/prose-file-paths.ts";
 import { readLocal, removeLocal, writeLocal } from "../../storage/local-storage.ts";
+import { isPrivateChat } from "../private-chats.ts";
 
 export interface CopiedFile {
   filename: string;
@@ -72,10 +74,14 @@ function same(a: string, b: string): boolean {
   return flat(a) === flat(b);
 }
 
+/** What was copied last here, when it is a private chat's. */
+let privateCopy: CopiedMessage | null = null;
+
 export function rememberCopiedMessage(text: string, sessionId: string | null, files: CopiedFile[]): void {
+  const entry: CopiedMessage = { text, sessionId, files, at: Date.now() };
+  privateCopy = files.length && isPrivateChat(sessionId) ? entry : null;
   try {
-    if (!files.length) { removeLocal(KEY); return; }
-    const entry: CopiedMessage = { text, sessionId, files, at: Date.now() };
+    if (!files.length || privateCopy) { removeLocal(KEY); return; }
     writeLocal(KEY, JSON.stringify(entry));
   } catch { /* Storage unavailable: the text still copies. */ }
 }
@@ -84,9 +90,10 @@ export function rememberCopiedMessage(text: string, sessionId: string | null, fi
 export function copiedFilesFor(pasted: string, now = Date.now()): CopiedMessage | null {
   if (!pasted.trim()) return null;
   try {
-    const raw = readLocal(KEY);
-    if (!raw) return null;
-    const entry = JSON.parse(raw) as CopiedMessage;
+    const here = privateCopy && same(privateCopy.text, pasted);
+    const raw = here ? null : readLocal(KEY);
+    if (!here && !raw) return null;
+    const entry = here ? privateCopy : JSON.parse(raw!) as CopiedMessage;
     if (!entry || typeof entry.text !== "string" || !Array.isArray(entry.files)) return null;
     if (now - Number(entry.at) > KEEP_MS || !same(entry.text, pasted)) return null;
     return entry;

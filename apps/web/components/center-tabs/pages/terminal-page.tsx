@@ -19,7 +19,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import { useCurrentProject } from "@/lib/files/files-shared";
-import { LOCAL_ID, ensureMachines, findMachine, projectMachineId, useMachines, wslDistribution } from "@/lib/machines/store";
+import { LOCAL_ID, ensureMachines, findMachine, projectFolderHere, projectMachineId, useMachines, wslDistribution } from "@/lib/machines/store";
 import styles from "./pages.module.css";
 import { replayTerminalHistory } from "@/lib/desktop/terminal-replay";
 import { TerminalContextMenu } from "./terminal-context-menu";
@@ -114,6 +114,7 @@ export function TerminalPage({ preset, tab, shell }: {
   const machineId = projectMachineId(project);
   const machineKnown = useMachines((s) => machineId === LOCAL_ID || s.loaded);
   const wsl = useMachines((s) => wslDistribution(findMachine(s.items, machineId)));
+  const folderHere = useMachines((s) => projectFolderHere(project, s.items));
 
   useEffect(() => {
     if (startCwd !== undefined) return;
@@ -123,14 +124,18 @@ export function TerminalPage({ preset, tab, shell }: {
         return;
       }
       setStartWsl(wsl ?? undefined);
-      setStartCwd(project?.path ?? null);
+      // A folder on an SSH host or another computer has a path of that machine:
+      // here the terminal starts in the home folder.
+      setStartCwd(wsl || folderHere ? project?.path ?? null : null);
       return;
     }
     const timer = window.setTimeout(() => {
       setStartCwd((current) => current === undefined ? null : current);
     }, PROJECT_RESOLVE_GRACE_MS);
     return () => window.clearTimeout(timer);
-  }, [machineKnown, project, startCwd, wsl]);
+  }, [folderHere, machineKnown, project, startCwd, wsl]);
+  // The distribution this terminal runs in the project's folder: its own shell, also when chosen by name.
+  const runsWsl = startWsl && (!shell || shell.toLowerCase() === `wsl:${startWsl}`.toLowerCase()) ? startWsl : undefined;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -233,8 +238,8 @@ export function TerminalPage({ preset, tab, shell }: {
 
       const result = await api.start({
         id,
-        // A shell of this computer that was chosen by name cannot run in a distribution's folder.
-        ...(startWsl && shell ? {} : { cwd: startCwd ?? undefined, ...(startWsl ? { wsl: startWsl } : {}) }),
+        // Another shell that was chosen by name cannot run in a distribution's folder.
+        ...(startWsl && !runsWsl ? {} : { cwd: startCwd ?? undefined, ...(runsWsl ? { wsl: runsWsl } : {}) }),
         preset,
         ...(shell ? { shell } : {}),
         cols: terminal.cols,
@@ -292,7 +297,7 @@ export function TerminalPage({ preset, tab, shell }: {
       if (terminalRef.current === terminal) terminalRef.current = null;
       delete host.dataset.processId;
     };
-  }, [api, id, preset, restartNonce, shell, startCwd, startWsl]);
+  }, [api, id, preset, restartNonce, runsWsl, shell, startCwd, startWsl]);
 
   const focusTerminal = () => terminalRef.current?.focus();
   const clearTerminal = () => {
@@ -358,7 +363,7 @@ export function TerminalPage({ preset, tab, shell }: {
           : typeof exitCode === "number"
             ? text(`Exited ${exitCode}`, `已退出 ${exitCode}`)
             : text("Stopped", "已停止");
-  const pathLabel = startWsl && !shell ? `${startWsl}:${startCwd}` : (startWsl ? null : startCwd) ?? text("Home directory", "主目录");
+  const pathLabel = runsWsl ? `${runsWsl}:${startCwd}` : (startWsl ? null : startCwd) ?? text("Home directory", "主目录");
   const errorText = error === "clipboard_write_failed"
     ? text("Clipboard copy failed", "复制到剪贴板失败")
     : error === "clipboard_read_failed"

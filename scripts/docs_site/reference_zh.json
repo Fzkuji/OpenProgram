@@ -97,6 +97,7 @@
   "Backup name, starting with pre-switch-": "备份名称，以 pre-switch- 开头",
   "Base URL": "基础 URL",
   "Base git ref (default: HEAD)": "起始 Git 引用（默认：HEAD）",
+  "Backup": "备份",
   "Baseline eval run id": "基线评测运行 ID",
   "Baseline prompt version or hash": "基线提示词版本或哈希",
   "Before a request goes to the model provider, replace API keys, tokens, passwords and private keys with placeholders such as [[SECRET_3f9a1c2b]], and put the real values back into the reply and the tool calls it makes. Files and commands always get the real values.": "请求发给模型 provider 之前，把 API key、token、密码和私钥替换成 [[SECRET_3f9a1c2b]] 这样的占位符，再把真实值放回回复和它发起的工具调用里。文件和命令得到的始终是真实值。",
@@ -1289,5 +1290,9 @@
   "Copy the keys and tokens in the chosen items too; without it they are named and left out": "同时复制所选项中的密钥和令牌；不加此选项时只列出名称，不复制",
   "Show what there is and what is here already, and import nothing": "显示有哪些内容、哪些已在这里，不导入",
   "Import without asking": "不询问直接导入",
-  "Print JSON": "输出 JSON"
+  "Print JSON": "输出 JSON",
+  "Reads answers aloud. `none` uses the voices of the operating system in the App and the browser; any other engine also speaks each reply of the terminal's plain chat. `openai` and `elevenlabs` need a key and receive the text, `edge-tts` sends it to Microsoft.": "朗读回答。`none` 在 App 和浏览器里使用操作系统的语音；选择其他服务后，终端的纯文本聊天也会读出每条回复。`openai` 和 `elevenlabs` 需要 API key 并会收到文字，`edge-tts` 把文字发给 Microsoft。",
+  "The engine's voice name or id. Empty uses the engine's default: alloy (OpenAI), Rachel (ElevenLabs), en-US-AriaNeural, or zh-CN-XiaoxiaoNeural for Chinese text (edge-tts).": "该服务的语音名称或 ID。留空使用默认语音：alloy（OpenAI）、Rachel（ElevenLabs）、en-US-AriaNeural，中文用 zh-CN-XiaoxiaoNeural（edge-tts）。",
+  "Makes a backup without keys or sign-ins while OpenProgram runs, and keeps the newest five automatic ones.": "OpenProgram 运行时自动创建一份不含密钥和登录信息的备份，只保留最新的五份自动备份。",
+  "When on, computer_use asks before it opens, reads or acts on a sign-in or payment page in the built-in browser or your own browser, in every permission mode. A page counts by its address (/login, /checkout, accounts.google.com, paypal.com) and, in the built-in browser, by a visible password or card field. A website set to Allow is not asked about. Off by default.": "打开后，computer_use 在内置浏览器或你自己的浏览器里打开、读取或操作登录页、付款页之前先询问，在每种权限模式下都是如此。按地址判断（/login、/checkout、accounts.google.com、paypal.com），内置浏览器里还看页面上可见的密码框或银行卡输入框。设为“允许”的网站不询问。默认关闭。"
 }

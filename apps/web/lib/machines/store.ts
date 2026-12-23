@@ -18,6 +18,7 @@ import { rememberMachineNames } from "@/lib/computer-use/computer-use-call";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
   LOCAL_ID,
+  isRemoteOpenProgram,
   projectMachineId,
   type KindInfo,
   type MachineInfo,
@@ -152,8 +153,9 @@ export function machineKeepsFiles(machine: MachineInfo | null | undefined): bool
 /** The project's folder is on this computer's disk: the home project, a
  *  project on this computer, or one on a machine that mounts this
  *  computer's folders (Docker). False for a machine that keeps its own
- *  files (an SSH host, a WSL distribution) and for a machine no longer
- *  configured. The file manager and worktrees work only on such a folder. */
+ *  files (an SSH host, a WSL distribution), for another computer's
+ *  OpenProgram and for a machine no longer configured. The file manager,
+ *  code editors and worktrees work only on such a folder. */
 export function projectFolderHere(
   project: { is_default?: boolean; machine_id?: string | null } | null | undefined,
   items: MachineInfo[],
@@ -161,16 +163,18 @@ export function projectFolderHere(
   const id = projectMachineId(project);
   if (id === LOCAL_ID) return true;
   const machine = findMachine(items, id);
-  return !!machine && !machineKeepsFiles(machine);
+  return !!machine?.shell && !machineKeepsFiles(machine);
 }
 
-/** The worker reads the project's files: on this computer's disk, or
- *  through the shell of the machine that keeps them. */
+/** The worker reads the project's files: on this computer's disk, through
+ *  the shell of the machine that keeps them, or by asking the OpenProgram
+ *  of the computer the project is on. */
 export function projectFilesReadable(
   project: { is_default?: boolean; machine_id?: string | null } | null | undefined,
   items: MachineInfo[],
 ): boolean {
-  return projectFolderHere(project, items) || machineKeepsFiles(findMachine(items, projectMachineId(project)));
+  const machine = findMachine(items, projectMachineId(project));
+  return projectFolderHere(project, items) || machineKeepsFiles(machine) || isRemoteOpenProgram(machine);
 }
 
 /** This computer, a machine each conversation gets its own instance of, or any other machine. */

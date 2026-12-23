@@ -580,7 +580,8 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
     unrestricted = _unrestricted(tool_args or {**provider.addressed(), "args": subject, "code": code})
     judge = _as_action_calls(provider) if unrestricted else None
     # The owner's rules per website, read on this thread like the rest: each step checks the page it finds.
-    build_gate = site_rules.gates("computer_use", session)
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    build_gate = site_rules.gates("computer_use", session, get_turn_request())
 
     def gate(target: Provider, within: dict) -> Gate | None:
         if target.family != "browser":

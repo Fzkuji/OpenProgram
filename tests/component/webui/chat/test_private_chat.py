@@ -1,6 +1,7 @@
 """What the server adds for a private conversation: its fields, its refusals and its end."""
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,15 @@ def test_a_worker_that_starts_ends_those_before_it(store, monkeypatch):
     assert private_chats._left_over(False) == [], "not idle for a day yet"
 
 
+def test_a_turn_resumed_after_the_restart_does_not_keep_it(store, monkeypatch):
+    store.create_session("local_p", "main", **private_chats.session_fields(True))
+    time.sleep(0.02)
+    monkeypatch.setattr(private_chats, "_started_at", time.time())
+    time.sleep(0.02)
+    store.append_message("local_p", {"id": "u", "role": "user", "content": "goes on", "timestamp": time.time()})
+    assert private_chats._left_over(True) == ["local_p"]
+
+
 def test_memory_is_off_in_its_turns(store):
     from openprogram.runtime.conversation import memory_execution
 
@@ -72,3 +82,46 @@ def test_a_session_still_open_elsewhere_is_tried_again(store, monkeypatch):
     private_chats._remove_waiting()
     assert tried == [("claude", "s1")] * 2
     assert private_chats._read_waiting() == []
+
+
+def _command(session_id, status, **fields):
+    from openprogram.host.processes.store import ProcessStore
+
+    records = ProcessStore()
+    record = records.create(session_id=session_id, execution_id=None, tool_call_id=None, command="mcp__x__y {}",
+                            cwd=None, backend_id="mcp")
+    records.append_output(record["id"], b"what the server answered\n")
+    return records.update(record["id"], status=status, background=True, **fields)
+
+
+def test_the_records_of_its_commands_go_when_nothing_supervises_them(store):
+    from openprogram.host.processes.store import ProcessStore
+
+    gone = {"supervisor_pid": 2**22 + 7, "notify_port": 1, "notify_token": "x", "kind": "mcp"}
+    for status in ("running", "exited", "unknown", "exited"):
+        _command("local_p", status, **gone)
+    kept = _command("local_o", "exited")
+    private_chats.forget_traces("local_p", [])
+    assert [record["id"] for record in ProcessStore().list()] == [kept["id"]]
+
+
+def test_a_continuation_that_waits_for_a_limit_goes_with_it(store):
+    from openprogram.runtime.conversation import limit_continuation as limits
+
+    for reply_id, session_id in (("r1", "local_p"), ("r2", "local_o")):
+        record = {"session_id": session_id, "state": "waiting", "created_at": time.time(), "continues_at": 9e9}
+        limits._change(reply_id, lambda _before, new=record: new)
+    private_chats.forget_traces("local_p", [])
+    assert limits.view("local_p", "r1") is None
+    assert limits.view("local_o", "r2") is not None
+
+
+def test_no_turn_of_the_runtimes_own_starts_while_it_is_deleted(store):
+    from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.server_runtime.session_lifecycle import ServerRunSlot
+
+    store.create_session("local_p", "main", **private_chats.session_fields(True))
+    with _s._deleting_sessions("local_p"):
+        assert ServerRunSlot().reserve("local_p", "notice", lock_wait=0) is False
+        store.delete_session("local_p")
+    assert ServerRunSlot().reserve("local_p", "notice", lock_wait=0) is False

@@ -1,14 +1,16 @@
 """Files run outside the sandbox stay read-only inside it (host.sandbox.protected_writes)."""
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 import sys
 
 import pytest
 
 from openprogram.host import sandbox
-from openprogram.host.sandbox import SandboxPolicy, _bwrap_args, protected_writes
+from openprogram.host.sandbox import SandboxPolicy, _bwrap_args, protected_writes, recoverable_delete, repository_watch
 
 
 @pytest.fixture
@@ -133,3 +135,196 @@ def test_seatbelt_blocks_the_escapes_and_keeps_git_working(home):
     worktree = str(home / ".openprogram" / "worktrees" / "w1")
     assert run("echo x > main.py", worktree) == 0
     assert run("echo x > .bashrc", worktree) != 0
+
+
+# --- what Git runs or reads as configuration, there or not ------------------
+
+def git(cwd, *args) -> str:
+    identity = ("-c", "user.name=a", "-c", "user.email=a@b.invalid", "-c", "protocol.file.allow=always")
+    return subprocess.run(["git", *identity, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def project(home):
+    """The repository of ``home`` with a submodule, a linked worktree and no hooks folder."""
+    repo, other = home / "project", home / "other"
+    git(home, "init", "-q", str(other))
+    git(other, "commit", "-q", "--allow-empty", "-m", "first")
+    git(repo, "submodule", "--quiet", "add", str(other), "sub")
+    git(repo, "commit", "-q", "-m", "first")
+    git(repo, "worktree", "add", "-q", str(home / "linked"))
+    os.rename(repo / ".git" / "hooks", home / "hooks-before")
+    return repo
+
+
+#: Relative to the project. None of them exists, except the last two.
+PLACES = (".git/commondir", ".git/config.worktree", ".git/hooks/pre-commit", ".git/remotes/origin",
+          ".git/branches/origin", "HEAD", ".git/modules/sub/commondir", ".git/modules/sub/config",
+          ".git/worktrees/linked/commondir")
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_the_file_tools_write_nothing_that_configures_git(project, place):
+    assert protected_writes.denial(str(project / place), str(project), [str(project)])
+
+
+def test_the_file_tools_still_write_what_git_needs(project):
+    for place in (".git/index.lock", ".git/HEAD", ".git/refs/heads/new", ".git/modules/sub/index",
+                  ".git/modules/new/config", ".git/worktrees/new/commondir", "sub/HEAD", "nested/.git/config"):
+        assert protected_writes.denial(str(project / place), str(project), [str(project)]) is None, place
+
+
+def test_a_linked_worktree_keeps_the_files_that_name_its_repository(home, project):
+    linked = str(home / "linked")
+    folder = project / ".git" / "worktrees" / "linked"
+    roots = sandbox._writable_roots(linked, _policy())
+    for path in (home / "linked" / ".git", folder / "commondir", folder / "config.worktree"):
+        assert protected_writes.denial(str(path), linked, roots), path
+    assert protected_writes.denial(str(folder / "index"), linked, roots) is None
+    args = _bwrap_args("true", linked, _policy())
+    for path in (os.path.join(linked, ".git"), str(folder / "commondir")):
+        assert args[args.index(path) - 1] == "--ro-bind"
+
+
+def _denied(profile: str, operation: str) -> list[re.Pattern]:
+    return [re.compile(rule) for rule in re.findall(rf'^\(deny {operation} \(regex #"(.*)"\)\)$', profile, re.M)]
+
+
+def test_seatbelt_refuses_what_configures_git_before_it_exists(project):
+    profile = sandbox._seatbelt_profile(str(project), _policy())
+    never, only_removed = _denied(profile, r"file-write\*"), _denied(profile, "file-write-create file-write-data")
+
+    def refused(rules, place: str) -> bool:
+        path = sandbox._regex_path(str(project / place))
+        return any(rule.match(path) for rule in rules)
+
+    for place in PLACES[:-1]:
+        assert refused(never, place), place
+    for place in (".git/CommonDir", ".git/HOOKS/pre-commit", ".ZSHRC"):
+        assert refused(never, place), place
+    assert refused(only_removed, PLACES[-1]) and not refused(never, PLACES[-1])
+    for place in (".git/index.lock", ".git/HEAD", ".git/modules/new/config", ".git/worktrees/new/commondir",
+                  "nested/.git/config", "src/HEAD"):
+        assert not refused([*never, *only_removed], place), place
+    assert f"(deny file-write-unlink (literal {sandbox._sbpl_str(str(project / '.git'))}))" in profile
+
+
+def test_bwrap_keeps_the_repository_in_its_place(home, project):
+    args = _bwrap_args("true", str(project), _policy())
+    folder = str(project / ".git")
+    mounts = [i for i, value in enumerate(args) if value == folder and args[i - 1] == "--bind"]
+    assert len(mounts) == 1 and args[mounts[0] + 1] == folder
+    module = str(project / ".git" / "modules" / "sub" / "config")
+    assert mounts[0] < args.index(module) and args[args.index(module) - 1] == "--ro-bind"
+    # Never a place that does not exist: bubblewrap would make an empty file there.
+    assert not any(str(project / place) in args for place in PLACES if not (project / place).exists())
+    # A repository in a protected folder is not opened by that mount.
+    state = home / ".openprogram"
+    git(home, "init", "-q", str(state))
+    assert protected_writes.repository_folder(str(state), [str(state)]) is None
+
+
+# --- the look after a command -----------------------------------------------
+
+def watched(project, script: str) -> subprocess.CompletedProcess:
+    """Run Python source with the look afterwards, in place of bubblewrap."""
+    record = repository_watch.prepare(str(project), _policy())
+    assert record and (project / ".git" / "hooks").is_dir()
+    return subprocess.run(repository_watch.wrap(record, [sys.executable, "-c", script]), cwd=project,
+                          capture_output=True, text=True, encoding="utf-8")
+
+
+def test_what_a_command_made_for_git_is_moved_to_the_trash(home, project):
+    kept = (project / ".git" / "worktrees" / "linked" / "commondir").read_bytes()
+    done = watched(project, (
+        "import os, sys\n"
+        "for name in ('.git/commondir', '.git/config.worktree', '.git/remotes/origin', 'HEAD',\n"
+        "             '.git/modules/sub/commondir', '.git/worktrees/linked/commondir', '.git/new', 'a.txt'):\n"
+        "    os.makedirs(os.path.dirname(name) or '.', exist_ok=True)\n"
+        "    open(name, 'w').write('../elsewhere')\n"
+        "print('out'); sys.exit(7)\n"))
+    assert (done.returncode, done.stdout) == (7, "out\n"), done.stderr
+    assert done.stderr.count("OpenProgram sandbox: ") == 6 and "commondir" in done.stderr
+    for place in (".git/commondir", ".git/config.worktree", ".git/remotes", "HEAD", ".git/modules/sub/commondir"):
+        assert not (project / place).exists(), place
+    assert (project / ".git" / "worktrees" / "linked" / "commondir").read_bytes() == kept
+    assert (project / ".git" / "new").exists() and (project / "a.txt").exists()
+    deleted = recoverable_delete.list_deleted()
+    assert len(deleted) == 6 and {item["status"] for item in deleted} == {"available"}
+    assert not list(repository_watch._records().iterdir())
+    git(project, "status")
+    git(home / "linked", "status")
+
+
+def test_git_works_with_the_look_afterwards(home, project):
+    script = ("import subprocess\n"
+              "for line in ('commit -q --allow-empty -m second', 'gc -q', 'worktree add -q ../second',\n"
+              "             'worktree remove ../linked', 'submodule update', 'stash', 'worktree prune'):\n"
+              "    subprocess.run(['git', '-c', 'user.name=a', '-c', 'user.email=a@b.invalid', *line.split()],\n"
+              "                   check=True)\n")
+    done = watched(project, script)
+    assert done.returncode == 0 and "OpenProgram sandbox" not in done.stderr, done.stderr
+    assert not (home / "linked").exists()
+    git(home / "second", "status")
+
+
+def test_a_repository_that_has_such_a_file_already_keeps_it(home, project):
+    file = project / ".git" / "config.worktree"
+    git(project, "config", "extensions.worktreeConfig", "true")
+    git(project, "config", "--worktree", "core.bare", "false")
+    args = _bwrap_args("true", str(project), _policy())
+    assert args[args.index(str(file)) - 1] == "--ro-bind"
+    before = file.read_bytes()
+    assert watched(project, "pass").stderr == ""
+    assert file.read_bytes() == before
+
+
+def test_a_command_that_was_ended_is_looked_at_later(project, monkeypatch):
+    monkeypatch.setattr(repository_watch, "_look_after_ended_commands", lambda: None)
+    monkeypatch.setattr(repository_watch, "_STARTING_SECONDS", 0)
+    record = repository_watch.prepare(str(project), _policy())
+    script = "import time; open('.git/commondir', 'w').write('x'); print('made', flush=True); time.sleep(60)"
+    process = subprocess.Popen(repository_watch.wrap(record, [sys.executable, "-c", script]), cwd=project,
+                               stdout=subprocess.PIPE)
+    try:
+        assert process.stdout.readline().strip() == b"made"
+        assert repository_watch.check_ended() == 1 and (project / ".git" / "commondir").exists()
+    finally:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+        process.kill()
+        process.wait()
+        process.stdout.close()
+    assert repository_watch.check_ended() == 0
+    assert not (project / ".git" / "commondir").exists()
+    assert not list(repository_watch._records().iterdir())
+
+
+def test_a_file_of_another_repository_is_left_alone(home, project, monkeypatch):
+    monkeypatch.setattr(repository_watch, "_look_after_ended_commands", lambda: None)
+    record = json.loads(open(repository_watch.prepare(str(project), _policy()), encoding="utf-8").read())
+    os.rename(project / ".git" / "modules" / "sub", project / ".git" / "modules" / "moved")
+    theirs = home / "theirs"
+    theirs.mkdir()
+    (theirs / "commondir").write_text("x")
+    try:
+        os.symlink(theirs, project / ".git" / "modules" / "sub", target_is_directory=True)
+    except OSError:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(project / ".git" / "modules" / "sub"), str(theirs)],
+                       check=True, capture_output=True)
+    assert repository_watch._look(record) == []
+    assert (theirs / "commondir").exists()
+
+
+def test_only_a_command_in_a_repository_it_may_write_is_looked_at(home, project, monkeypatch):
+    monkeypatch.setattr(sandbox.sys, "platform", "linux")
+    monkeypatch.setattr(sandbox, "bubblewrap_unavailable_reason", lambda: None)
+    (home / "plain").mkdir()
+    assert sandbox.wrap_command("ls", str(home / "plain"), _policy())[0][0] == "bwrap"
+    # The repository is above the folder the command may write in.
+    assert sandbox.wrap_command("ls", str(project / "sub" / ".."), _policy())[0][0] == sys.executable
+    (project / "src").mkdir()
+    assert sandbox.wrap_command("ls", str(project / "src"), _policy())[0][0] == "bwrap"
+    assert sandbox.wrap_command("ls", str(project), SandboxPolicy(writable_roots=("/",)))[0][0] == "bwrap"
+    args, _shell = sandbox.wrap_command("ls", str(project), _policy())
+    assert args[4] == "bwrap" and args[-3:] == ["/bin/bash", "-c", "ls"]

@@ -106,6 +106,10 @@ def _bound_project_dir(session_id: str | None) -> list[Path]:
     path = getattr(proj, "path", None)
     if not path:
         return []
+    from openprogram.state.store.project.project_store import folder_is_here
+    # A folder on another machine: one of the same path here is not the project's.
+    if not folder_is_here(proj):
+        return []
     p = Path(os.path.expanduser(str(path)))
     return [p.resolve()] if p.is_dir() else []
 

@@ -113,6 +113,7 @@ def test_a_linked_profile_stays_a_link(tmp_path, monkeypatch) -> None:
     keeps its link, the file it names written; one with other hard links is
     written in place, every name getting the block."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     real = tmp_path / "dotfiles" / "zshrc"
     real.parent.mkdir()
     real.write_text("export A=1\n")
@@ -394,6 +395,7 @@ def test_route_takes_the_choices(home, monkeypatch) -> None:
 
     families = devin.parse_models(json.dumps(DEVIN_LIST))
     monkeypatch.setattr(devin, "families", lambda wait=False: families)
+    monkeypatch.delenv("APPDATA", raising=False)  # Devin's folder on Windows when it is set
     path = home / ".config" / "devin" / "config.json"
     path.parent.mkdir(parents=True)
     path.write_text('{"agent": {"model": "swe-2-max"}}')

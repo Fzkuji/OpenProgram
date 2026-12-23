@@ -50,7 +50,7 @@ def _shown(value: str) -> str:
     """The placeholder a value gets."""
     vault = Vault()
     vault.add(value)
-    return vault.replace(value)
+    return vault.hide(value)
 
 
 def _message(content) -> AssistantMessage:

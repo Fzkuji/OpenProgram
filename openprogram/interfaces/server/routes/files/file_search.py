@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host._platform.filesystem import drive_path, filesystem_path, renamed_by_windows
 from openprogram.state import attachments as _attach
@@ -220,6 +220,19 @@ def register(app) -> None:
         storage, and the owner check refuses its ``Origin: null``
         requests. Only .html / .htm files are served this way.
         """
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox allow-scripts",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        }
+        remote = _remote_project("", project_id) if project_id else None
+        if remote is not None and path.lower().endswith((".html", ".htm")):
+            from openprogram.interfaces.server.websocket_actions.files.remote import content
+            try:
+                return Response(content(remote, path)[0], media_type="text/html", headers=headers)
+            except (OSError, ConnectionError) as e:
+                raise HTTPException(status_code=404, detail=str(e) or "not a file")
         if project_id:
             from openprogram.interfaces.server.websocket_actions.files import _resolve
             resolved, error = _resolve(project_id, path)
@@ -241,12 +254,7 @@ def register(app) -> None:
             raise HTTPException(status_code=404, detail="not a file")
         if target.suffix.lower() not in {".html", ".htm"}:
             raise HTTPException(status_code=415, detail="not an HTML file")
-        return FileResponse(target, media_type="text/html", headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "sandbox allow-scripts",
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store",
-        })
+        return FileResponse(target, media_type="text/html", headers=headers)
 
     @app.post("/api/file-reveal")
     def file_reveal(path: str, session_id: str = ""):
@@ -306,6 +314,9 @@ def register(app) -> None:
             referenced = None if root else _reference_file(path)
             if referenced is not None:
                 return referenced
+            remote = None if root else _remote_project(session_id, project_id)
+            if remote is not None:
+                return _remote_file(remote, path)
             cwd = _resolve_root(root, session_id, project_id)
             target = (cwd / drive_path(path)).resolve()
             try:
@@ -455,6 +466,22 @@ def _remote_matches(remote, needle: str, limit: int, max_scan: int) -> list[dict
     return out
 
 
+def _remote_file(remote, path: str) -> dict:
+    """``/api/file-resolve`` in a project folder on another machine: the file's path there."""
+    from openprogram.interfaces.server.websocket_actions.files.remote import relative
+    rel, error = relative(path)
+    if error or not rel:
+        raise HTTPException(status_code=400, detail="path escapes root")
+    target = remote.full(rel)
+    try:
+        info = remote.fs.stat(target)
+    except ConnectionError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    if not info.exists or info.is_dir:
+        raise HTTPException(status_code=404, detail="not a file")
+    return {"path": target, "size": info.size}
+
+
 def remote_search(remote, path: str, limit: int):
     from openprogram.interfaces.server.websocket_actions.files import remote as _remote
     from openprogram.interfaces.server.websocket_actions.files.query import _QueryLimitError
@@ -499,9 +526,9 @@ def _chat_root(session_id: str, project_id: str) -> Path | None:
     candidates: list[Path] = []
     if project_id:
         try:
-            from openprogram.state.store.project.project_store import get_project
+            from openprogram.state.store.project.project_store import folder_is_here, get_project
             proj = get_project(project_id)
-            if proj is not None and proj.path:
+            if proj is not None and proj.path and folder_is_here(proj):
                 candidates.append(Path(proj.path).expanduser())
         except Exception:  # noqa: BLE001
             # Unresolvable project: fall through to the session's own roots.
@@ -509,10 +536,11 @@ def _chat_root(session_id: str, project_id: str) -> Path | None:
     if session_id and "/" not in session_id and "\\" not in session_id:
         try:
             from openprogram.runtime.conversation.session_settings.workdir import (
-                runtime_location_for, session_workdir_for,
+                remote_project_folder, runtime_location_for, session_workdir_for,
             )
             workdir = runtime_location_for(session_id, use_context=False).get("workdir")
-            if isinstance(workdir, str) and workdir:
+            # A folder on another machine is not looked for here.
+            if isinstance(workdir, str) and workdir and not remote_project_folder(session_id):
                 candidates.append(Path(workdir).expanduser())
             own = session_workdir_for(session_id)
             if own is not None:

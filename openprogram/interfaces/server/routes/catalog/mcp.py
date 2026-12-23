@@ -38,7 +38,6 @@ from fastapi.responses import JSONResponse
 
 from openprogram.models.auth.credentials import is_redacted_value as _is_redacted
 from openprogram.extensions.mcp.config import (
-    AUTH_OAUTH,
     MCPServerConfig,
     load_configs,
     load_configs_with_revision,
@@ -146,6 +145,8 @@ async def _resync_server_from_disk(name: str) -> tuple[int, dict[str, str]] | No
     resync_failed = False
     try:
         await restart_server(name, new_cfg=match)
+    except KeyError:
+        return None  # a later request changed or removed it, and brings it in line
     except (asyncio.CancelledError, Exception):  # noqa: BLE001
         resync_failed = True
     if not resync_failed:
@@ -191,9 +192,10 @@ async def _restart_then_publish(
     try:
         status = await restart_server(name, new_cfg=updated)
     except KeyError:
-        # Removed while it connected, as Cancel does during a sign-in: it is not started again.
+        # Cancel does this during a sign-in: it is not started again, and what
+        # the later request saved stays.
         raise HTTPException(status_code=409,
-                            detail=f"server '{name}' was removed while it connected") from None
+                            detail=f"server '{name}' was changed or removed while it connected") from None
     except Exception:  # noqa: BLE001
         restart_failed = True
         try:
@@ -593,22 +595,18 @@ def _register_server_routes(app: FastAPI) -> None:
 
     @app.delete("/api/mcp/servers/{name}")
     async def delete_one(name: str):
-        signed_in = False
-
         def without_it(configs: list[MCPServerConfig]) -> list[MCPServerConfig]:
-            nonlocal signed_in
             kept = [c for c in configs if c.name != name]
             if len(kept) == len(configs):
                 raise HTTPException(status_code=404,
                                     detail=f"server '{name}' not in config")
-            signed_in = any(c.name == name and c.auth_kind == AUTH_OAUTH for c in configs)
             return kept
 
         await _loaded_registry()  # nothing may come between the file and the stop
         await asyncio.to_thread(_change_config, without_it)
         await remove_server(name)
-        if signed_in:
-            await asyncio.to_thread(_clear_tokens, name)
+        # Also those of a sign-in from before its authentication was changed.
+        await asyncio.to_thread(_clear_tokens, name)
         from openprogram.extensions.mcp import tool_cache
         await asyncio.to_thread(tool_cache.forget, name)
         return JSONResponse(content={"removed": name})

@@ -68,6 +68,8 @@ SERVER = {
     "loop follow_app_conversations": "writes conversations, which only the Worker does",
     "loop run_auto_archive_loop": "changes conversations, which only the Worker does",
     "loop index_refresh.run": "tells the Utility host which conversations changed; reads none itself",
+    "loop private_chats.run": "deletes private conversations that have ended, which only the Worker does",
+    "loop run_limit_continuations": "starts turns when a usage limit resets, which are turns of this process",
     "loop conversations.run": "asks the Utility host to convert and check conversations; opens none itself",
 }
 
@@ -97,6 +99,7 @@ RUNNER = {
     "call start_subscription_catalog_refresher": "asks providers for their models over the network",
     "call start_update_watchdog": "waits for the result of an update",
     "call start_daily": "deletes tool outputs that no conversation names any more",
+    "call start_automatic": "makes the automatic backup under the profile's state lock, once a day at most",
     "call start_idle_reaper": "ends idle helper processes that this process started",
     "call _reloader.start_watcher": "applies changed settings to this process",
     "thread programs-watcher-start": "starts the watcher below after the first page",

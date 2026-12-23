@@ -13,6 +13,8 @@ import yaml
 
 from openprogram.models.gateway import edit
 
+from .conftest import HERMES_FOLDER
+
 MODELS = [
     {"id": "deepseek/pro", "name": "Pro", "provider": "deepseek", "context_window": 128000, "max_tokens": 384000,
      "vision": False, "reasoning": True, "thinking_levels": ["off", "high", "max"]},
@@ -25,6 +27,7 @@ MODELS = [
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     for name in ("HERMES_HOME", "REASONIX_HOME", "PENGUIN_HOME", "PENGUIN_PROJECT_ID", "LOCALAPPDATA", "APPDATA"):
         monkeypatch.delenv(name, raising=False)
     from openprogram.models.gateway import address, conversion
@@ -51,7 +54,7 @@ def write(path: Path, text: str) -> Path:
 
 def test_hermes_connect_and_disconnect(home, registry) -> None:
     from openprogram.models.gateway.agents import engine
-    path = write(home / ".hermes" / "config.yaml",
+    path = write(home / HERMES_FOLDER / "config.yaml",
                  "# mine\nmodel:\n  default: anthropic/claude-opus-5 # main\n  provider: openrouter\n"
                  "  base_url: https://openrouter.ai/api/v1\nproviders:\n  mine:\n    base_url: https://x\n")
     before = path.read_text()
@@ -85,7 +88,7 @@ def test_hermes_connect_and_disconnect(home, registry) -> None:
 def test_hermes_keeps_the_users_api_mode_and_key_reference(home, registry) -> None:
     from openprogram.models.gateway.agents import engine
     from openprogram.models.gateway.keys import token_for
-    path = write(home / ".hermes" / "config.yaml",
+    path = write(home / HERMES_FOLDER / "config.yaml",
                  "providers:\n  openprogram:\n    name: Mine\n    api_mode: anthropic\n    api_key: ${OP_KEY}\n")
     engine.connect("hermes", {"model": "deepseek/pro"})
     ours = yaml.safe_load(path.read_text())["providers"]["openprogram"]
@@ -98,7 +101,7 @@ def test_hermes_keeps_the_users_api_mode_and_key_reference(home, registry) -> No
 
 def test_hermes_profiles(home, registry) -> None:
     from openprogram.models.gateway.agents import engine, hermes
-    root = home / ".hermes"
+    root = home / HERMES_FOLDER
     main = write(root / "config.yaml", "model:\n  default: kimi-k3\n  provider: moonshot\n")
     coder = write(root / "profiles" / "coder" / "config.yaml", "model:\n  default: gpt-9\n  provider: openai\n")
     bot = write(root / "profiles" / "u5c0f-u52a9-u624b" / "config.yaml", "model:\n  default: x\n")
@@ -135,8 +138,8 @@ def test_hermes_root_of_a_custom_home(home, monkeypatch) -> None:
     own = home / "elsewhere" / "profiles" / "work"
     monkeypatch.setenv("HERMES_HOME", str(own))
     assert hermes.root() == home / "elsewhere" and hermes.active() == own
-    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes" / "profiles" / "x"))
-    assert hermes.root() == home / ".hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home / HERMES_FOLDER / "profiles" / "x"))
+    assert hermes.root() == home / HERMES_FOLDER
     assert hermes.unslug("test-u673a-u5668-u4eba") == "test机器人" and hermes.unslug("u0041") == "u0041"
 
 
@@ -304,7 +307,7 @@ def with_claude(monkeypatch):
 
 def test_hermes_anthropic_entry_for_messages_models(home, registry, with_claude) -> None:
     from openprogram.models.gateway.agents import engine
-    path = write(home / ".hermes" / "config.yaml", "model:\n  default: kimi-k3\n  provider: moonshot\n")
+    path = write(home / HERMES_FOLDER / "config.yaml", "model:\n  default: kimi-k3\n  provider: moonshot\n")
     engine.connect("hermes", {"model": "anthropic/claude-x"})
     doc = yaml.safe_load(path.read_text())
     chat, messages = doc["providers"]["openprogram"], doc["providers"]["openprogram-anthropic"]
@@ -333,7 +336,7 @@ def test_hermes_anthropic_entry_for_messages_models(home, registry, with_claude)
 
 def test_hermes_effort(home, registry) -> None:
     from openprogram.models.gateway.agents import engine, hermes
-    path = write(home / ".hermes" / "config.yaml", "agent:\n  max_turns: 60\n")
+    path = write(home / HERMES_FOLDER / "config.yaml", "agent:\n  max_turns: 60\n")
     effort = next(f for f in hermes.agent().fields if f.key == "effort")
     assert [v for v, _ in effort.options()] == ["none", "minimal", "low", "medium", "high", "xhigh"]
     engine.connect("hermes", {"model": "deepseek/pro", "effort": "high"})
@@ -348,7 +351,7 @@ def test_hermes_effort(home, registry) -> None:
 def test_hermes_bots_follow_the_model_and_come_back(home, registry) -> None:
     from openprogram.models.gateway import stash
     from openprogram.models.gateway.agents import engine
-    root = home / ".hermes"
+    root = home / HERMES_FOLDER
     main = write(root / "config.yaml",
                  "model:\n  default: kimi-k3\n  provider: moonshot\nproviders:\n  moonshot:\n    base_url: https://m\n")
     engine.connect("hermes", {"model": "deepseek/pro"})
@@ -394,7 +397,7 @@ def test_hermes_bots_follow_the_model_and_come_back(home, registry) -> None:
 
 def test_hermes_through_a_local_proxy(home, registry, with_claude) -> None:
     from openprogram.models.gateway.agents import engine, hermes
-    path = write(home / ".hermes" / "config.yaml", "model:\n  default: x\n")
+    path = write(home / HERMES_FOLDER / "config.yaml", "model:\n  default: x\n")
     with pytest.raises(engine.AgentConfigError):
         hermes.through("http://127.0.0.1:8787/bili/")
     engine.connect("hermes", {"model": "deepseek/pro"})

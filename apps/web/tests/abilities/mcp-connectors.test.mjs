@@ -121,6 +121,22 @@ describe("services with a Connect button", () => {
     assert.deepEqual(buttons(view.container), ["Connect"]);
   });
 
+  test("Cancel of a new sign-in switches a configured service off and keeps its configuration", async () => {
+    const pending = deferred();
+    serve((url) => (url.endsWith("/auth/reauth") ? pending.promise : Promise.resolve({})));
+    const expired = server({ ready: false, error: "mcp_server_unavailable", error_kind: "needs_reauth",
+      error_detail: "a sign-in in the browser is needed" });
+    view = await render(element({ servers: [expired] }));
+    await click(view, button(view.container, "Connect again"));
+    // The Worker has forgotten the old sign-in and waits for the new one.
+    await view.rerender(element({ servers: [server({ ready: false, auth: { kind: "oauth", authenticated: false } })] }));
+    await click(view, button(view.container, "Cancel"));
+    await flush(view);
+    assert.deepEqual(requests.map((request) => request.slice(0, 2)), [
+      ["POST", "/api/mcp/servers/notion/auth/reauth"], ["POST", "/api/mcp/servers/notion/disable"],
+    ]);
+  });
+
   test("a failed connection says why and can be tried again", async () => {
     const failed = server({ ready: false, error: "mcp_server_unavailable", error_kind: "needs_reauth", error_detail: "the sign-in was refused" });
     serve(() => Promise.resolve(failed));

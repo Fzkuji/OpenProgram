@@ -98,7 +98,7 @@ openprogram mcp show drawio</code></pre>
 <tr><th scope="row">First connection</th><td>Opens the consent page and captures the redirect on localhost; waits four minutes for you</td></tr>
 <tr><th scope="row">Saved</th><td>Tokens, the client registration and discovered endpoints, in <code translate="no">~/.openprogram/mcp_tokens/&lt;server&gt;.json</code> (mode <code translate="no">0600</code>)</td></tr>
 <tr><th scope="row">Later connections</th><td>Reuse them; an expired token renews silently</td></tr>
-<tr><th scope="row">Refresh token rejected</th><td>The browser returns, and the management UI shows the server as needing re-authentication</td></tr>
+<tr><th scope="row">Refresh token rejected</th><td>The server is shown as needing a sign-in. The browser opens when you press <strong>Connect again</strong> or <strong>Re-authenticate</strong>, or run <code translate="no">openprogram mcp restart NAME</code>, not during a conversation</td></tr>
 <tr><th scope="row">Switch accounts</th><td><code translate="no">POST /api/mcp/servers/{name}/auth/clear</code> wipes the state and restarts the server</td></tr>
 </tbody>
 </table>

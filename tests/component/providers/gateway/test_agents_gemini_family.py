@@ -17,6 +17,7 @@ from openprogram.models.gateway import edit
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
@@ -185,9 +186,11 @@ def test_devin_split_and_pick(devin_list) -> None:
     assert tier_of("swe-1-6-fast") == ("", "")
 
 
-def test_devin_keeps_the_effort_and_puts_its_own_back(home, devin_list) -> None:
-    from openprogram.models.gateway.agents import engine
-    path = home / ".config" / "devin" / "config.json"
+def test_devin_keeps_the_effort_and_puts_its_own_back(home, devin_list, monkeypatch) -> None:
+    from openprogram.models.gateway.agents import devin, engine
+    monkeypatch.delenv("APPDATA", raising=False)  # Devin's folder on Windows when it is set
+    path = devin.config_path()
+    assert path == home / ".config" / "devin" / "config.json"
     path.parent.mkdir(parents=True)
     path.write_text('{\n  // mine\n  "theme_mode": "dark",\n  "agent": {"model": "swe-2-max"}\n}\n')
     assert engine.status("devin")["installed"]

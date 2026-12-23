@@ -234,10 +234,11 @@
 <li>Delegated to the SDK's <code translate="no">OAuthClientProvider</code> through <code translate="no">PersistentOAuthProvider</code>.</li>
 <li>Persisted across restarts: tokens with absolute <code translate="no">expires_at</code>; the dynamic client registration, whose loopback port is reused so re-auth presents a registered <code translate="no">redirect_uri</code>; the discovered server metadata, so a cold-start refresh reaches the real token endpoint.</li>
 <li>An expired token renews in the background. Browser consent runs only on first auth or a rejected refresh, surfaced as <code translate="no">error_kind="needs_reauth"</code>.</li>
-<li>The browser opens for consent only when someone connects the server, from the App or the CLI. When the worker connects its servers by itself, at startup or on its own reconnects (<code translate="no">oauth_flow.unattended</code>), the link stays in <code translate="no">/api/mcp/auth/pending</code> and no browser comes in front of what the user is doing.</li>
-<li>The time a user takes to sign in does not count against <code translate="no">timeout_seconds</code>; it has its own limit of 240 s. While it runs, the server's status has <code translate="no">sign_in_url</code>. A sign-in that is refused or not finished ends as <code translate="no">needs_reauth</code> and is not retried, since a retry would open the browser again.</li>
+<li>The browser opens for consent only when someone connects the server, from the App or the CLI. A connection nobody waits for ends at once as <code translate="no">needs_reauth</code>: the worker's start, a plugin's or an imported server (<code translate="no">oauth_flow.unattended</code>), a reconnect, and a request of a tool call or a scheduled run on a connection that is open (<code translate="no">SignInNeeded</code>).</li>
+<li>The time a user takes to sign in does not count against <code translate="no">timeout_seconds</code>; it has its own limit of 240 s. While it runs, the server's status has <code translate="no">sign_in_url</code>; <code translate="no">/api/mcp/auth/pending</code> lists the page for a worker without a browser.</li>
+<li>A sign-in that is refused or not finished ends as <code translate="no">needs_reauth</code> and is not retried, since a retry would open the browser again.</li>
 <li>The transport reaches the MCP server's origin alone. The sign-in's requests to an authorization server on another host leave as <code translate="no">mcp.oauth.sign_in</code>: public HTTPS addresses only.</li>
-<li>Removing a server deletes its stored sign-in.</li>
+<li>Removing a server deletes its stored sign-in and its kept tool list. Disabling it keeps both.</li>
 </ul>
 </details>
 <details>

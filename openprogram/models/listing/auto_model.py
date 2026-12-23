@@ -76,8 +76,8 @@ def candidates(*, images: bool = False, context_tokens: int = 0) -> list[Any]:
     is signed in and within its limits, reading images when there are any,
     with a window the conversation fits. A provider at a limit counts only
     when no other can answer."""
-    from openprogram.models.gateway.media import kind_of, serves_of
     from openprogram.models.listing.listing import list_enabled_models
+    from openprogram.models.listing.model_kinds import kind_of, serves_of
     from openprogram.models.listing.provider_views import picker_states
     from openprogram.models.providers.catalog.models import get_model
 

@@ -320,17 +320,15 @@ class Gate:
         return None
 
 
-def gates(tool_name: str, session_id: str) -> Callable[[Iterable[Site]], Gate | None]:
+def gates(tool_name: str, session_id: str, request: Any) -> Callable[[Iterable[Site]], Gate | None]:
     """How the running call builds its gate: from the addresses its decision settled.
 
-    Called on the thread of the call, whose turn and rules it reads. Without a
-    turn (a client of the gateway, a paired device) no decision was made here,
+    ``request`` is the turn of the call (``get_turn_request()``, read on its
+    thread), or None. Without a turn (a client of the gateway, a paired device) no decision was made here,
     so nothing is admitted. The result builds ``None`` when no rule is set.
     """
-    from openprogram.runtime.agent.turns.request import get_turn_request
     from openprogram.runtime.permissions.rule import load_merged_rules
 
-    request = get_turn_request()
     if request is None:
         rules, can_ask = load_merged_rules(session_id), False
     else:

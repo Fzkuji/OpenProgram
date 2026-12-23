@@ -27,6 +27,7 @@ def homes(tmp_path, monkeypatch):
     user = tmp_path / "home"
     user.mkdir()
     monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("USERPROFILE", str(user))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(user / ".config"))
     for name in ("OPENCODE_CONFIG_DIR", "MIMOCODE_HOME", "DEVECO_CONFIG_DIR", "OPENCHAMBER_DATA_DIR", "APPDATA"):
         monkeypatch.delenv(name, raising=False)

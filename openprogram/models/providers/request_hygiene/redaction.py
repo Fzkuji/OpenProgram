@@ -179,7 +179,7 @@ class Vault:
             for match in _EMAIL.finditer(text):
                 self.add(match.group(0), "EMAIL")
 
-    def replace(self, text: str) -> str:
+    def hide(self, text: str) -> str:
         """``text`` with every value of the vault as its placeholder, also
         where nothing around it says that it is a secret."""
         if not text or not self._by_value:
@@ -193,7 +193,7 @@ class Vault:
 
     def redact(self, text: str) -> str:
         self.collect(text)
-        return self.replace(text)
+        return self.hide(text)
 
     def _value(self, placeholder: str) -> str:
         value = self._by_placeholder.get(placeholder)
@@ -334,11 +334,11 @@ def redact_context(context: Any, vault: Vault) -> Any:
     collect_secrets(context, vault)
     if not vault:
         return context
-    system = vault.replace(context.system_prompt or "")
+    system = vault.hide(context.system_prompt or "")
     return context.model_copy(update={
         "system_prompt": f"{system}\n\n{NOTE}" if system else NOTE,
         "messages": [_replaced(message, vault) for message in context.messages],
-        "tools": map_strings(context.tools, vault.replace),
+        "tools": map_strings(context.tools, vault.hide),
     })
 
 
@@ -352,7 +352,7 @@ def _replaced(message: Any, vault: Vault) -> Any:
         if kept is not None and kept[0]() is message and kept[1] == values:
             _messages.move_to_end(id(message))
             return kept[2]
-    out = map_strings(message, vault.replace)
+    out = map_strings(message, vault.hide)
     if out is not message:
         with _lock:
             _messages[id(message)] = (weakref.ref(message), values, out)

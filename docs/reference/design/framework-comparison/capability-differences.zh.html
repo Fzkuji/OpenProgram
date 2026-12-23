@@ -63,7 +63,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td>Oh My Pi 把少用的工具挂成 <code translate="no">xd://</code> 设备：提示里只列名称，<code translate="no">read</code> 取文档，<code translate="no">write</code> 运行。30 个内置工具只发 11 个 schema，成本与 Pi 相差不到一美分。Grok Build 和 Claude Code 把 MCP 工具放在搜索工具后面</td></tr>
 <tr><th scope="row">来源</th><td>Oh My Pi <code translate="no">packages/coding-agent/src/tools/xdev.ts</code>；Grok Build 用户指南的 MCP 一节</td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> 按需加载工具目录中的工具。Web 默认提示快照中有 20 个常驻工具，其 schema 估计占 8,636 个 token。在本机的 918 个对话样本中，四个 MCP 元工具均未被调用，三个目标工具合计调用一次。这些工具现已改为按需加载。<code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.zh.html#measured">实测划分</a></td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> 按需加载工具目录中的工具。Web 默认提示快照中有 20 个常驻工具，其 schema 估计占 8,840 个 token。在本机的 918 个对话样本中，四个 MCP 元工具均未被调用，三个目标工具合计调用一次。这些工具现已改为按需加载。<code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.zh.html#measured">实测划分</a></td></tr>
 <tr><th scope="row">判断</th><td>已做，照 Oh My Pi。<code translate="no">computer_use</code>、<code translate="no">task_start</code>、<code translate="no">remind</code> 按 <code translate="no">programs/__init__.py</code> 里记录的实测理由保持常驻；快照测试会显出任何回涨</td></tr>
 </tbody>
 </table>
@@ -129,7 +129,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td>Maka 从 Claude Code、Codex、Cursor、OpenCode 导入；Cline CLI 从 Claude Code、Codex、OpenCode；Hermes Agent 和 Oh My Pi 从 Claude Code 和 Codex</td></tr>
 <tr><th scope="row">来源</th><td>Maka <code translate="no">packages/storage/src/*-session-adapter.ts</code>；Cline CLI <code translate="no">core/src/services/session-import/</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>；Claude App、DeepSeek Harness、Antigravity、Cursor、Hermes Agent 边写边同步，不用导入。<code translate="no">state/store/session/external_import/</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>；Claude App、DeepSeek Harness、Antigravity、Cursor、Hermes Agent 边写边同步，不用导入。<code translate="no">state/store/session/external_import/</code>。<code translate="no">openprogram import</code> 复制其中五个应用的配置：MCP 服务器、技能、命令、指令、记忆和设置</td></tr>
 <tr><th scope="row">判断</th><td>Maka 的来源除 OpenCode 外都有，另加边写边同步的几个 App</td></tr>
 </tbody>
 </table>
@@ -141,7 +141,7 @@
 <tr><th scope="row">机制</th><td>DeepSeek Harness 把每种组合的确切系统提示和工具 schema 录成测试快照，每个包都写明自己对 token 和缓存的影响</td></tr>
 <tr><th scope="row">来源</th><td>DeepSeek Harness <code translate="no">snapshots/session/*/system-prompt.expected.md</code>、<code translate="no">tool-schemas.expected.json</code></td></tr>
 <tr><th scope="row">OpenProgram</th><td>一个契约测试为标准 Agent（固定路径和系统，没有 AGENTS.md、记忆、技能，也不算本机装了哪些外部代理命令行）构建默认网页提示和常驻 schema，与 <code translate="no">system-prompt.expected.md</code>、<code translate="no">tool-schemas.expected.json</code> 和 token 估算比对；测试文档字符串里的命令会重新生成它们。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/context/test_default_prompt_snapshot.py"><code translate="no">tests/contracts/context/test_default_prompt_snapshot.py</code></a></td></tr>
-<tr><th scope="row">判断</th><td>评审时可从快照差异看出 Web 默认前缀的变化。系统提示估计占 1,864 个 token，工具 schema 估计占 8,636 个。</td></tr>
+<tr><th scope="row">判断</th><td>评审时可从快照差异看出 Web 默认前缀的变化。系统提示估计占 1,864 个 token，工具 schema 估计占 8,840 个。</td></tr>
 </tbody>
 </table>
 </details>

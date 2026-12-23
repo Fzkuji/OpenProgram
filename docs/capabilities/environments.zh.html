@@ -67,7 +67,7 @@
 <h2 id="limits">限制</h2>
 <ul>
 <li>一轮的撤销不覆盖 SSH 主机上或 WSL 发行版里改动的文件；这台电脑上的文件仍会恢复。</li>
-<li>SSH 主机上或 WSL 发行版里的项目没有工作树、自动提交和<strong>在文件管理器中显示</strong>。git 标签显示分支和改动，并能就地切换分支；PR 由 agent 在那里创建。文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹。</li>
+<li>SSH 主机上或 WSL 发行版里的项目没有工作树、自动提交和<strong>在文件管理器中显示</strong>。git 标签显示分支和改动，并能就地切换分支；PR 由 agent 在那里创建。文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹；其中的文件可以编辑，但没有版本历史，拖放进来的文件会被拒绝。</li>
 <li>Claude Code、Codex 等在 OpenProgram 里运行会话的第三方 agent 是这台电脑上的程序，不能在 SSH 主机或 WSL 发行版的文件夹里启动；OpenProgram 自己的 agent 可以。</li>
 <li>停止命令会断开它的连接。它在 SSH 主机上或 WSL 发行版里留下的进程可能继续运行。</li>
 <li>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</li>

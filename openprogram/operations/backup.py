@@ -88,7 +88,6 @@ INCLUDED: tuple[str, ...] = (
     "projects",
     "worktrees.json",
     "usage.db",  # usage/accounting history
-    "harnesses.db",  # Claude Code and Codex calls, kept after their files are deleted
     "revisions.jsonl",  # Workflow versions, approvals and budgets
     "programs",  # installed programs and the user's own
     "workflows",  # the layout programs/ replaced, until it is migrated
@@ -108,6 +107,9 @@ INCLUDED: tuple[str, ...] = (
     "plugin-trust.json",
     "plugins-enabled.json",
     "conversations",  # one record (SQLite) and its files for each conversation
+    # Claude Code and Codex calls, kept after their files are deleted. After the
+    # conversations, which say what sessions a private one ran in.
+    "harnesses.db",
     "project-file-history",  # earlier versions of project documents
     "imports",  # which external sessions were imported, so none is imported twice
     "AGENTS.md",  # the user's instructions for every project
@@ -156,6 +158,8 @@ REGENERATED: tuple[str, ...] = (
     "trash", "shadow-git", "logs", "telemetry", "user_errors.jsonl", "run-state", "mutation-locks",
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
+    "limit_continuations.json",  # conversations that go on when a usage limit resets
+    "private-chats.json",  # sessions of ended private chats that are still to be deleted
     "state_adapter.db",  # pluggable local KV/lock/counter state cache
     "catalog.sqlite", "catalog.lock", "search.sqlite", "search.lock",  # made from conversations/ again
     "release-source", "artifacts",
@@ -165,6 +169,7 @@ REGENERATED: tuple[str, ...] = (
     "worktrees", "system-access-grant.json", "ssh", "source",
     "runtime-bytecode.json",  # left by versions that kept this record here; it is in the base now
     "desktop-shell",  # the development App's shell, built again when it is missing
+    "sandbox",  # the folders this Windows computer labelled for the write limit
     "deploy-checks",  # which checks this machine's development deploys leave out
     "deploy.json", ".refresh.lock",  # what the last development deploy did, and the one that runs
     # live process files and secrets that are issued again
@@ -178,6 +183,7 @@ REGENERATED: tuple[str, ...] = (
     "tailnet",  # this computer's Tailscale node key; another computer signs in as itself
     "standalone",  # only in an exported application's own data folder (interfaces/standalone)
     ".restore.lock", ".restore-journal.d", ".restore-journal.json", ".write-test",
+    ".restore-request.json", ".restore-result.json",  # a restore asked for in the App, and how it ended
     ".master.key.lock", ".master.keyring.lock",
 )
 
@@ -190,6 +196,7 @@ _SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store", ".trash", "
 _SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock", "-wal", "-shm", "-journal")
 _SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _RECORD_NAME = "record.sqlite"  # a conversation, see openprogram.state.store.record
+_HARNESS_USAGE = "harnesses.db"  # calls and sessions of outside agents, see openprogram.models.usage.harnesses
 _RUN_STATE_PRESERVED = ("approval_escalations.db", "workflows.sqlite")
 
 # Hardened restore traversal uses POSIX ``dir_fd`` operations when the host
@@ -449,6 +456,9 @@ def create_backup(
                     if entry.backup_policy == "include_on_opt_in"
                 )
 
+    # The sessions outside agents keep for private conversations, as ``agent:id``.
+    private_sessions = _private_sessions_to_remove(state)
+
     def _add_file(tar: tarfile.TarFile, source: Path, info: tarfile.TarInfo) -> None:
         with open(source, "rb") as handle:
             info.size = os.fstat(handle.fileno()).st_size
@@ -506,8 +516,11 @@ def create_backup(
         ):
             return
         if PurePath(arcname).parts[:-1] == ("conversations",) and (source / _RECORD_NAME).exists():
-            if not _is_private_conversation(source):
+            ran_in = _private_conversation_sessions(source)
+            if ran_in is None:
                 _add_conversation(tar, source, arcname)
+            else:
+                private_sessions.update(ran_in)
             return
         try:
             info = tar.gettarinfo(str(source), arcname=arcname)
@@ -551,7 +564,10 @@ def create_backup(
                 return
         snapshot = holding / "snapshot.db"
         try:
-            _add_file(tar, snapshot if _snapshot_sqlite(source, snapshot) else source, info)
+            copied = _snapshot_sqlite(source, snapshot)
+            if copied and arcname == _HARNESS_USAGE:
+                _leave_out_sessions(snapshot, private_sessions)
+            _add_file(tar, snapshot if copied else source, info)
         except FileNotFoundError:
             pass
         finally:
@@ -1690,16 +1706,52 @@ def _nonempty_secret_value(value: object) -> bool:
     return value not in (None, "", False)
 
 
-def _is_private_conversation(folder: Path) -> bool:
-    """Whether the record in ``folder`` is of a private conversation, which no archive has."""
+def _private_conversation_sessions(folder: Path) -> set[str] | None:
+    """For the record in ``folder`` of a private conversation, which no archive
+    has: the outside agents' sessions its turns ran in (``agent:id``). None for
+    any other conversation."""
     from openprogram.state.store.record import StoreError
     from openprogram.state.store.record import reading
     from openprogram.state.store.record.record import record_at, visit
+    from openprogram.state.store.session.external_import.followed import SPACE
+
+    def look(db):
+        return set(reading.items(db, SPACE)) if reading.item(db, "field", "private") else None
 
     try:
-        return bool(visit(record_at(folder), lambda db: reading.item(db, "field", "private")))
+        return visit(record_at(folder), look)
     except (StoreError, OSError):
-        return False        # a damaged record is archived as it is
+        return None     # a damaged record is archived as it is
+
+
+def _private_sessions_to_remove(state: Path) -> set[str]:
+    """The sessions of private conversations that ended, which their agents still
+    hold open (``private-chats.json`` of ``server_runtime/private_chats.py``)."""
+    from openprogram.host._platform.filesystem import read_json_or_none
+
+    noted = read_json_or_none(state / "private-chats.json")
+    rows = noted.get("sessions") if isinstance(noted, dict) else None
+    return {f"{row[0]}:{row[1]}" for row in rows or [] if isinstance(row, list) and len(row) == 2}
+
+
+def _leave_out_sessions(database: Path, sessions: set[str]) -> None:
+    """Remove these sessions from an archive's copy of the outside agents' usage:
+    a row holds the title and the first message. The counted calls stay."""
+    if not sessions:
+        return
+    from openprogram.state.store.session.external_import.app_removals import TRASHED_AGENTS
+
+    names = {agent: harness for harness, agent in TRASHED_AGENTS.items()}
+    rows = [(names[agent], source_id) for agent, _, source_id in (key.partition(":") for key in sessions)
+            if agent in names]
+    conn = sqlite3.connect(str(database))
+    try:
+        conn.execute("PRAGMA secure_delete=ON")     # the bytes too, not only the row
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='sessions'").fetchone():
+            with conn:
+                conn.executemany("DELETE FROM sessions WHERE agent=? AND id=?", rows)
+    finally:
+        conn.close()
 
 
 def _sha256_of(path: Path) -> str:

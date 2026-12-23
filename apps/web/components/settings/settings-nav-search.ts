@@ -46,7 +46,9 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "model", "models", "services", "api key", "openai", "anthropic", "claude",
     "deepseek", "gemini", "google", "groq", "openrouter", "ollama", "xai",
     "routing", "quota", "credentials", "fallback", "cache", "compact", "proxy",
-    "base url", "模型", "服务商", "密钥", "凭据", "路由", "额度", "回退", "代理",
+    "base url", "summarize", "summary", "redact", "secrets", "email", "usage limit", "rate limit",
+    "continue", "resets", "模型", "服务商", "密钥", "凭据", "路由", "额度", "回退", "代理",
+    "摘要", "压缩", "缓存", "隐去", "邮箱", "用量限制", "自动继续",
   ],
   usage: [
     "token", "tokens", "cost", "spend", "billing", "chart", "trend", "budget",
@@ -54,7 +56,8 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   ],
   harnesses: [
     "third-party", "clients", "claude code", "codex", "antigravity", "agy",
-    "cursor", "sessions", "gateway", "trash", "第三方", "客户端", "会话", "网关",
+    "cursor", "sessions", "gateway", "trash", "acp", "opencode", "grok build", "goose", "copilot",
+    "gemini cli", "hermes", "deepseek harness", "第三方", "客户端", "会话", "网关",
   ],
   memory: [
     "recall", "writer", "retrieval", "bm25", "embedding", "semantic", "hybrid",
@@ -67,8 +70,8 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   ],
   voice: [
     "speech", "whisper", "stt", "microphone", "dictation", "transcribe",
-    "openai", "groq", "read aloud", "text to speech", "tts", "elevenlabs",
-    "rewrite selected text", "语音", "听写", "改写", "语音转文字", "麦克风", "识别", "朗读", "文字转语音",
+    "openai", "groq", "read aloud", "text to speech", "tts", "elevenlabs", "edge-tts",
+    "rewrite selected text", "voice conversation", "语音", "听写", "改写", "语音转文字", "麦克风", "识别", "朗读", "文字转语音",
   ],
   machines: [
     "devices", "ssh", "wsl", "docker", "remote", "tailscale", "lan", "wifi", "phone",

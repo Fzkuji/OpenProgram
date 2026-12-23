@@ -98,7 +98,7 @@ openprogram mcp show drawio</code></pre>
 <tr><th scope="row">首次连接</th><td>打开授权页，并在 localhost 捕获回调；等待四分钟</td></tr>
 <tr><th scope="row">保存</th><td>令牌、客户端注册和发现的端点，存到 <code translate="no">~/.openprogram/mcp_tokens/&lt;server&gt;.json</code>（权限 <code translate="no">0600</code>）</td></tr>
 <tr><th scope="row">之后的连接</th><td>直接复用，过期令牌静默续期</td></tr>
-<tr><th scope="row">refresh token 被拒绝</th><td>再次打开浏览器，管理界面显示该 server 需要重新认证</td></tr>
+<tr><th scope="row">refresh token 被拒绝</th><td>该 server 显示为需要登录。点<strong>重新连接</strong>或<strong>重新认证</strong>，或运行 <code translate="no">openprogram mcp restart NAME</code> 时才打开浏览器，对话期间不会打开</td></tr>
 <tr><th scope="row">切换账号</th><td><code translate="no">POST /api/mcp/servers/{name}/auth/clear</code> 清除状态并重启 server</td></tr>
 </tbody>
 </table>

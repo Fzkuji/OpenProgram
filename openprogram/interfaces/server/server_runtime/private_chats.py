@@ -6,8 +6,8 @@ conversation removes it with its files. This module adds what only a private
 conversation needs:
 
 * what lies outside the conversation's own folder and names it goes too: the
-  records of its commands, its resources, the sessions Claude Code, Codex and
-  Antigravity CLI kept for its turns;
+  records of its commands, its resources, a continuation that waits for a usage
+  limit, the sessions Claude Code, Codex and Antigravity CLI kept for its turns;
 * a conversation started from it by an agent (``private_of``) ends with it;
 * one that no window closed ends when the Worker starts again, or after
   ``IDLE_SECONDS`` without a turn.
@@ -82,7 +82,9 @@ def started_from(session_id: str) -> list[str]:
 
 def forget_traces(session_id: str, sessions: list[tuple[str, str]]) -> None:
     """Remove what names the deleted conversation outside its own folder. Blocks; run it off the event loop."""
-    for forget in (_forget_commands, _forget_resources):
+    from openprogram.runtime.conversation import limit_continuation
+
+    for forget in (_forget_commands, _forget_resources, limit_continuation.forget):
         try:
             forget(session_id)
         except Exception:  # noqa: BLE001 - the others are still removed
@@ -93,13 +95,21 @@ def forget_traces(session_id: str, sessions: list[tuple[str, str]]) -> None:
 
 def _forget_commands(session_id: str) -> None:
     from openprogram.host.processes import control
+    from openprogram.host.processes.record_changes import find_supervisor
     from openprogram.host.processes.store import ACTIVE, ProcessStore
 
     store = ProcessStore()
     for record in store.list(session_id):
-        if record["status"] in ACTIVE:
-            control(store, record["id"], "stop")
-        store.remove(record["id"])
+        try:
+            if record["status"] in ACTIVE:
+                if find_supervisor(store, record):
+                    control(store, record["id"], "stop")
+                else:
+                    # Nothing can stop it any more: an MCP call of the Worker before, or a supervisor that was killed.
+                    store.update(record["id"], status="stopped", ended_at=time.time())
+            store.remove(record["id"])
+        except Exception:  # noqa: BLE001 - the other records are still removed
+            _log.warning("command record %s of a private conversation was not removed", record["id"], exc_info=True)
 
 
 def _forget_resources(session_id: str) -> None:
@@ -198,9 +208,12 @@ def _remove_session(agent: str, source_id: str) -> bool:
 def _left_over(first: bool) -> list[str]:
     from openprogram.runtime.context.session_database import default_db
 
-    before = _started_at if first else time.time() - IDLE_SECONDS
-    return [row["id"] for row in default_db().private_sessions()
-            if (row.get("updated_at") or 0) < before and (first or row.get("status") != "running")]
+    rows = default_db().private_sessions()
+    if first:
+        # By when it was made: a turn the Worker resumed at its start does not make it one of this Worker's.
+        return [row["id"] for row in rows if (row.get("created_at") or 0) < _started_at]
+    before = time.time() - IDLE_SECONDS
+    return [row["id"] for row in rows if (row.get("updated_at") or 0) < before and row.get("status") != "running"]
 
 
 async def run(stop_event: asyncio.Event) -> None:

@@ -26,6 +26,8 @@ globalThis.DOMRect ??= class { constructor(x = 0, y = 0, width = 0, height = 0) 
 const { createElement } = await import("react");
 const { FilePathContextMenu, fileMention } = await import("../../../components/files/file-path-menu.tsx");
 const { refreshCodeEditors } = await import("../../../lib/files/code-editors.ts");
+const { useMachines } = await import("../../../lib/machines/store.ts");
+const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 
 const NO_EDITORS = { editors: [], current: null };
 
@@ -80,6 +82,20 @@ test("from another machine only what works there is offered", async () => {
   const { view, labels } = await openMenu(false);
   assert.deepEqual(labels(), ["Open preview", "Copy", "Attach as context"]);
   await view.unmount();
+});
+
+test("a file of a chat on another computer is not opened by a program of this one", async () => {
+  const machine = (id, kind, shell) => ({ id, name: id, enabled: true, connection: { kind, label: kind, where: id, known: true }, ...(shell ? { shell } : {}) });
+  useMachines.getState().setSnapshot({ kinds: [], items: [machine("studio", "openprogram"), machine("devbox", "ssh", { remote_files: true, instance_scope: "machine" })] });
+  const editors = { editors: [{ id: "vscode", name: "VS Code", folders: true }], current: "vscode" };
+  const all = ["Open preview", "Copy", "Reveal in Finder", "Open in VS Code", "Open in default app", "Attach as context"];
+  // This computer's worker answers for a chat on an SSH host, and links only files that are here.
+  for (const [machine_id, offered] of [["studio", ["Open preview", "Copy", "Attach as context"]], ["devbox", all], [undefined, all]]) {
+    useSessionStore.setState({ conversations: { s1: { id: "s1", machine_id } } });
+    const { view, labels } = await openMenu(true, { editors });
+    assert.deepEqual(labels(), offered, machine_id);
+    await view.unmount();
+  }
 });
 
 test("attach adds the file to the message box as a mention", async () => {

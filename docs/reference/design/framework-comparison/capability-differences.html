@@ -63,7 +63,7 @@
 <tbody>
 <tr><th scope="row">Mechanism</th><td>Oh My Pi mounts rarely used tools as <code translate="no">xd://</code> devices: the prompt lists names, <code translate="no">read</code> fetches docs, <code translate="no">write</code> runs them. 11 of 30 built-ins go out as schemas, and it costs within a cent of Pi. Grok Build and Claude Code put MCP tools behind a search tool</td></tr>
 <tr><th scope="row">Source</th><td>Oh My Pi <code translate="no">packages/coding-agent/src/tools/xdev.ts</code>; Grok Build user guide, MCP servers</td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> loads deferred tools on demand. The default Web prompt snapshot has 20 resident tool schemas, estimated at 8,636 tokens. In a sample of 918 local conversations, the four MCP meta tools were never called and the three Goal tools were called once in total. These tools now load from the catalog on demand. <code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.html#measured">Measured split</a></td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> loads deferred tools on demand. The default Web prompt snapshot has 20 resident tool schemas, estimated at 8,840 tokens. In a sample of 918 local conversations, the four MCP meta tools were never called and the three Goal tools were called once in total. These tools now load from the catalog on demand. <code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.html#measured">Measured split</a></td></tr>
 <tr><th scope="row">Assessment</th><td>Done, after Oh My Pi. <code translate="no">computer_use</code>, <code translate="no">task_start</code> and <code translate="no">remind</code> stay resident for the measured reasons in <code translate="no">programs/__init__.py</code>; the snapshot test shows any regrowth</td></tr>
 </tbody>
 </table>
@@ -129,7 +129,7 @@
 <tbody>
 <tr><th scope="row">Mechanism</th><td>Maka imports from Claude Code, Codex, Cursor and OpenCode; Cline CLI from Claude Code, Codex and OpenCode; Hermes Agent and Oh My Pi from Claude Code and Codex</td></tr>
 <tr><th scope="row">Source</th><td>Maka <code translate="no">packages/storage/src/*-session-adapter.ts</code>; Cline CLI <code translate="no">core/src/services/session-import/</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>; the Claude app, DeepSeek Harness, Antigravity, Cursor and Hermes Agent are synced as they are written, with no import. <code translate="no">state/store/session/external_import/</code></td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">sessions import --from claude-code|codex</code>; the Claude app, DeepSeek Harness, Antigravity, Cursor and Hermes Agent are synced as they are written, with no import. <code translate="no">state/store/session/external_import/</code>. <code translate="no">openprogram import</code> copies the setup of five of these apps: MCP servers, skills, commands, instructions, memories and settings</td></tr>
 <tr><th scope="row">Assessment</th><td>Covers Maka's sources but OpenCode, and adds the apps synced live</td></tr>
 </tbody>
 </table>
@@ -141,7 +141,7 @@
 <tr><th scope="row">Mechanism</th><td>DeepSeek Harness records the exact system prompt and tool schemas of each composition as test snapshots, and every package documents its token and cache effect</td></tr>
 <tr><th scope="row">Source</th><td>DeepSeek Harness <code translate="no">snapshots/session/*/system-prompt.expected.md</code>, <code translate="no">tool-schemas.expected.json</code></td></tr>
 <tr><th scope="row">OpenProgram</th><td>A contract test builds the default web prompt and the resident schemas for a canonical Agent (fixed paths and OS, no AGENTS.md, memory, skills or outside agent CLIs found on the computer) and compares them with <code translate="no">system-prompt.expected.md</code>, <code translate="no">tool-schemas.expected.json</code> and a token estimate; the command in the test's docstring regenerates them. <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/context/test_default_prompt_snapshot.py"><code translate="no">tests/contracts/context/test_default_prompt_snapshot.py</code></a></td></tr>
-<tr><th scope="row">Assessment</th><td>Reviewers see changes to the default Web prefix in the snapshot diff. The system prompt accounts for an estimated 1,864 tokens and tool schemas for 8,636.</td></tr>
+<tr><th scope="row">Assessment</th><td>Reviewers see changes to the default Web prefix in the snapshot diff. The system prompt accounts for an estimated 1,864 tokens and tool schemas for 8,840.</td></tr>
 </tbody>
 </table>
 </details>

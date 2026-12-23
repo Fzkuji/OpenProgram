@@ -16,6 +16,10 @@ makes Windows refuse it TLS credentials, so that ``curl`` and .NET reach no
 HTTPS address; this token has none. The label is not Low, which would open the folder to every
 sandboxed browser or viewer of the user.
 
+A file that does not exist cannot be labelled, so a command can make new ones
+where Git looks for hooks and configuration. ``repository_watch`` moves them away
+right after the command ended.
+
 What it does not limit: reading, the network, and programs that run outside it
 and act on request (a local daemon, a server). A volume without access control
 (FAT, exFAT) and a network share are not protected either.
@@ -49,7 +53,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from ctypes import c_int32, c_uint32, c_void_p, c_wchar_p
 from pathlib import Path
 from typing import Any
@@ -557,8 +561,8 @@ def root_refusal(root: str) -> str | None:
         return "it is on a network share, whose files this sandbox cannot protect"
     if _inside(os.path.realpath(os.path.expanduser("~")), root):
         return "it holds the home folder"
-    for name in ("SYSTEMROOT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"):
-        system = os.environ.get(name)
+    programs = (os.environ.get(name) for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"))
+    for system in (os.environ.get("SYSTEMROOT"), *programs):
         if system and (_inside(root, system) or _inside(system, root)):
             return "it is a system folder"
     return None
@@ -634,9 +638,10 @@ def _read_record(path: Path) -> dict[str, Any] | None:
 
 
 def _write_record(path: Path, record: dict[str, Any]) -> None:
+    from openprogram.host._platform.filesystem import replace_file
     fresh = path.with_suffix(".new")
     fresh.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-    os.replace(fresh, path)
+    replace_file(fresh, path)  # The process that started the command reads the record now and then.
 
 
 @contextlib.contextmanager
@@ -706,13 +711,28 @@ def _label_tree(root: str, protected: Callable[[str], bool]) -> tuple[list[str],
     return list(guarded), unlabelled
 
 
-def _hold_root(root: str, protected: Callable[[str], bool]) -> tuple[_Use, Path]:
-    """Make ``root`` writable for sandboxed commands and keep it so while the mark is held."""
+def _with_everything_below(path: str) -> Iterator[tuple[str, bool]]:
+    yield path, False
+    for entry, is_folder, enter in _entries_below(path):
+        enter()
+        yield entry, is_folder
+
+
+def _hold_root(root: str, protected: Callable[[str], bool], repository: Iterable[str] = ()) -> tuple[_Use, Path]:
+    """Make ``root`` writable for sandboxed commands and keep it so while the mark is held.
+
+    ``repository`` names the protected paths of the repository. One of them that is
+    there now and was not when the folder got its labels inherited one of them.
+    """
     path = _record_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _changing(path):
         known = _read_record(path)
         record = known or {}
+        kept = {os.path.normcase(item) for item in record.get("protected") or ()}
+        if any(os.path.normcase(item) not in kept and _inside(item, root) and os.path.lexists(item)
+               for item in repository):
+            record["ready"] = False
         if not record.get("ready"):
             # Written first, so that labels never exist without a record of them.
             # A command that was ended can have left entries on the folders it guarded.
@@ -729,6 +749,9 @@ def _hold_root(root: str, protected: Callable[[str], bool]) -> tuple[_Use, Path]
             guarded, unlabelled = _label_tree(root, protected)
             record |= {"guarded": list(dict.fromkeys([*record["guarded"], *guarded])), "protected": unlabelled}
             _write_record(path, record)
+            if known is not None:
+                for item in unlabelled:
+                    _set_labels(_with_everything_below(item), on=False)
             for folder in guarded:
                 code = _guard(folder, on=True)
                 if code:
@@ -906,7 +929,7 @@ def hold_roots(cwd: str, policy: Any, *, trash: str = "") -> Iterator[None]:
 
     ``trash`` names the root among them that is the run's trash folder.
     """
-    from . import _writable_roots
+    from . import _writable_roots, protected_writes
 
     protected = _protection(cwd, policy)
     held: list[tuple[_Use, Path]] = []
@@ -925,7 +948,7 @@ def hold_roots(cwd: str, policy: Any, *, trash: str = "") -> Iterator[None]:
             if not _volume_keeps_access_lists(root):
                 raise SandboxSetupError(f"{root} is on a volume without access control (FAT or exFAT), "
                                         "where this sandbox cannot limit writing")
-            held.append(_hold_root(root, protected))
+            held.append(_hold_root(root, protected, protected_writes.repository_git_paths(cwd)))
         yield
     finally:
         for use, path in held:
@@ -1046,7 +1069,7 @@ def _run_payload(payload: dict[str, Any], env: dict[str, str]) -> int:
     global _state_folder
     from openprogram.host._platform.terminal import powershell_invocation
 
-    from . import policy_from_dict
+    from . import policy_from_dict, repository_watch
     from .native_isolation import _win32_apply_job_object
 
     policy = policy_from_dict(payload["policy"])
@@ -1066,7 +1089,8 @@ def _run_payload(payload: dict[str, Any], env: dict[str, str]) -> int:
                                        max_memory_bytes=quotas.get("max_memory_bytes"),
                                        max_cpu_seconds=quotas.get("max_cpu_seconds"))
 
-    with hold_roots(cwd, policy, trash=str(payload.get("trash") or "")):
+    with (repository_watch.following(payload.get("watch")),
+          hold_roots(cwd, policy, trash=str(payload.get("trash") or ""))):
         return run(args, cwd=cwd, env=env, assign_job=assign)
 
 
