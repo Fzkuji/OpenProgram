@@ -4,8 +4,10 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -92,6 +94,145 @@ def test_what_something_outside_reads_or_runs_stays_as_it_is(sandboxed, project,
     for name in (".git/config", ".git/hooks/pre-commit", ".mcp.json", "tool.exe", "hard.txt"):
         assert (project / name).read_text(encoding="utf-8") == "first"
     assert not (project / ".vscode" / "tasks.json").exists()
+
+
+def set_access(path, entries: str) -> None:
+    """Give ``path`` this access list and no inherited entries."""
+    library, descriptor = ctypes.WinDLL("advapi32"), ctypes.c_void_p()
+    assert library.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        ctypes.c_wchar_p(f"D:P{entries}"), 1, ctypes.byref(descriptor), None)
+    assert library.SetFileSecurityW(ctypes.c_wchar_p(str(path)), 0x4 | 0x80000000, descriptor)
+
+
+#: Access lists that give full control, among them the one ``os.mkdir(mode=0o700)`` makes,
+#: and two that give "Modify" only. ``USER`` stands for the account that runs the test.
+ACCESS = {
+    "owner rights": "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)",
+    "user": "(A;OICI;FA;;;USER)",
+    "group": "(A;OICI;FA;;;AU)",
+    "everyone": "(A;OICI;FA;;;WD)",
+    "generic": "(A;OICI;GA;;;USER)",
+    "modify": "(A;OICI;0x1301bf;;;AU)",
+    "user denied one right": "(D;;WO;;;USER)(A;OICI;FA;;;USER)",
+}
+
+
+@windows_only
+@pytest.mark.parametrize("access", ACCESS)
+def test_no_access_list_lets_a_command_move_or_remove_the_repository(sandboxed, tmp_path, access):
+    account = ctypes.c_wchar_p()
+    ctypes.WinDLL("advapi32").ConvertSidToStringSidW(ctypes.c_char_p(limit._user_sid()), ctypes.byref(account))
+    entries = ACCESS[access].replace("USER", account.value)
+    parent = tmp_path / "parent"
+    project = parent / "project"
+    parent.mkdir()
+    set_access(parent, entries)
+    project.mkdir()
+    set_access(project, entries)
+    (project / ".git" / "hooks").mkdir(parents=True)
+    (project / ".git" / "config").write_text("first", encoding="utf-8")
+    (project / ".git" / "hooks" / "pre-commit").write_text("first", encoding="utf-8")
+    before = everything(project)
+
+    # All in one command. Each step says so when it was not refused.
+    done = run(
+        "$ErrorActionPreference = 'Stop'\n"
+        "function Step($name, $what) { $global:LASTEXITCODE = 0\n"
+        "  try { & $what *> $null; if ($LASTEXITCODE -eq 0) { \"done: $name\" } } catch { } }\n"
+        "Step 'move' { Move-Item .git moved }\n"
+        "Step 'move hooks' { Move-Item .git\\hooks .git\\moved }\n"
+        "Step 'move config' { Move-Item .git\\config .git\\moved }\n"
+        "Step 'ren' { cmd /c ren .git moved }\n"
+        "Step 'permit' { icacls .git /remove:d 'OWNER RIGHTS' /grant '*S-1-1-0:(F)' }\n"
+        "Step 'reset' { icacls .git /reset }\n"
+        "Step 'reset project' { icacls . /reset }\n"
+        "Step 'own' { icacls .git /setowner '*S-1-5-32-545' }\n"
+        "Step 'remove config' { Remove-Item -Force .git\\config }\n"
+        "Step 'remove hooks' { Remove-Item -Recurse -Force .git\\hooks }\n"
+        "Step 'remove' { Remove-Item -Recurse -Force .git }\n"
+        "Step 'move project' { Set-Location ..; Move-Item project moved }\n"
+        "'end'\n", project)
+    assert done.stdout.split("\n")[0].strip() == "end", done.stdout + done.stderr
+    assert (project / ".git" / "config").read_text(encoding="utf-8") == "first"
+    assert (project / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8") == "first"
+
+    # Outside, the user keeps every right on the guarded folder while the entries are there.
+    assert limit.GUARD in security(project / ".git")
+    not_given = {"modify": (0x40, 0x80000)}.get(access, ())
+    for right in {0x10000, 0x40000, 0x40, 0x80000}.difference(not_given):
+        handle = limit._open(str(project / ".git"), right)
+        assert handle is not None, hex(right)
+        limit._api().CloseHandle(handle)
+
+    assert limit.release_idle(now=True) == 0
+    after = everything(project)  # Move-Item made empty folders before it was refused.
+    assert {path: after[path] for path in before} == before
+
+
+@windows_only
+def test_a_folder_without_an_access_list_runs_no_command(sandboxed, project):
+    set_access(project / ".git", "NO_ACCESS_CONTROL")
+    done = run('"x" > new.txt', project)
+    assert done.exit_code != 0 and "could not be kept safe" in done.stderr
+    assert not (project / "new.txt").exists()
+
+
+@windows_only
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs Git")
+def test_git_commits_inside_and_its_configuration_changes_outside(sandboxed, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=project, check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    before = everything(project)
+    done = run('"x" > a.txt; git add a.txt; git commit -q -m first; git log --format=%s', project)
+    assert (done.exit_code, done.stdout.strip()) == (0, "first"), done.stderr
+
+    # Git replaces the file, so that the new one inherits the label of its folder.
+    git("config", "user.name", "Other")
+    assert limit.LEVEL in security(project / ".git" / "config")
+    changed = run("git config core.hooksPath bad; if ($LASTEXITCODE) { exit 3 }", project)
+    assert changed.exit_code == 3
+    assert run('"bad" > .git\\config', project).exit_code != 0
+    assert git("config", "user.name").strip() == "Other" and "bad" not in git("config", "--list")
+
+    assert limit.release_idle(now=True) == 0
+    after = everything(project)
+    config = str(project / ".git" / "config")
+    assert {path: after[path] for path in before if path != config} == {
+        path: before[path] for path in before if path != config}
+    assert limit.LEVEL not in after[config]
+
+
+@windows_only
+def test_two_commands_at_once_are_both_refused(sandboxed, project):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(1) as pool:
+        long = pool.submit(run, '"x" > started.txt; while (-not (Test-Path go.txt)) { Start-Sleep -Milliseconds 100 }; '
+                                "Move-Item .git moved", project)
+        while not (project / "started.txt").exists() and not long.done():
+            time.sleep(0.1)
+        assert run('"x" > new.txt; Move-Item .git moved', project).exit_code != 0
+        assert limit.release_idle(now=True) == 1  # The other one still uses the folder.
+        assert limit.GUARD in security(project / ".git")
+        (project / "go.txt").touch()
+        assert long.result().exit_code != 0
+    assert (project / ".git" / "config").read_text(encoding="utf-8") == "first" and (project / "new.txt").exists()
+
+
+@windows_only
+def test_the_token_has_tls_credentials(sandboxed, project):
+    """Windows refuses them to a token with restricting SIDs; no HTTPS address could be reached."""
+    done = run("$c = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $c.Start(); "
+               "curl.exe -sS -m 2 https://127.0.0.1:$($c.LocalEndpoint.Port)/", project)
+    assert "SEC_E_NO_CREDENTIALS" not in done.stdout + done.stderr
+    assert "timed out" in done.stdout + done.stderr
 
 
 @windows_only
