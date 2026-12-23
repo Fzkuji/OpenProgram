@@ -33,6 +33,7 @@
    "short": null,
    "long": "ONE_HOUR"
   },
-  "max_breakpoints": 4
+  "max_breakpoints": 4,
+  "lifetime_seconds": 300
  }
 }

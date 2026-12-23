@@ -217,7 +217,7 @@ def _cmd_skills_remove(name: str) -> int:
 def _cmd_skills_list(override_dirs, as_json: bool) -> int:
     """Print the skills the runtime discovers.
 
-    Without ``--dir`` that is every external source (remote-cache /
+    Without ``--dir`` that is every source (builtin / remote-cache /
     plugin / user / project), the project being the folder this command runs
     in; a skill that is not trusted yet is marked. With ``--dir`` it is exactly
     the directories named, read by the same loader so the rows mean the
@@ -268,7 +268,7 @@ def _cmd_skills_list(override_dirs, as_json: bool) -> int:
 def _cmd_skills_doctor(override_dirs) -> int:
     """Scan skill dirs for broken SKILL.md files and shadowed names.
 
-    Reads the same roots the loader reads — the four external sources, or
+    Reads the same roots the loader reads — its sources, or
     exactly the ``--dir`` list when given — and walks them the same way,
     recursively, so a namespace directory holding nested skills
     (``anthropic-skills/docx/SKILL.md``) is not mistaken for a broken one.

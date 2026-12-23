@@ -455,6 +455,7 @@ export function loadSessionData(data: LegacyConv): void {
         sandbox: loadedSettings.sandbox,
         sandbox_available: loadedSettings.sandbox_available as boolean | undefined,
         sandbox_unavailable_reason: (loadedSettings.sandbox_unavailable_reason as string | null | undefined) ?? null,
+        sandbox_limits_writing_only: loadedSettings.sandbox_limits_writing_only === true,
       });
     }
     if (!isDraftSession(id)) {

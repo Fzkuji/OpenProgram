@@ -27,6 +27,11 @@
  *   * opens the window of the repository's pull requests: checks, review
  *     comments, merge (../pull-requests/pull-requests-dialog.tsx).
  *
+ * A folder on a machine that keeps its own files (an SSH host, a WSL
+ * distribution) is read by the git there (`machineId`): the menu shows its
+ * changes and switches branches in place; worktrees, Review and pull
+ * requests from the menu are for this computer's folders.
+ *
  * State is read on demand — on mount, when the menu opens, when a turn
  * ends, when the window regains focus and after any pill's mutation —
  * never polled. The pill's own read leaves out what only the menu shows; the
@@ -34,7 +39,7 @@
  * the menu does not wait for it. Folders sharing one checkout show a single pill
  * (git-chip-registry).
  */
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { SolarIcon } from "@/components/solar-icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -97,6 +102,8 @@ export interface GitFolderStatus {
     files: number; untracked: number; conflicts: number; insertions: number; deletions: number; outside?: number;
   };
   is_worktree?: boolean;
+  /** Read on another machine: no worktrees and no pull requests from here. */
+  remote?: boolean;
   /** From here on what only the menu shows: absent until it is read. */
   worktrees?: GitWorktree[];
   default_branch?: string | null;
@@ -119,12 +126,15 @@ function openUrl(url: string) {
 
 export function GitChip({
   path,
+  machineId,
   order,
   onUseFolder,
   useFolderLabel,
 }: {
   /** The folder this pill describes; null renders nothing. */
   path: string | null;
+  /** The machine whose git reads the folder; absent for this computer. */
+  machineId?: string;
   /** Claim order among pills on one checkout: project 0, working folders 1+. */
   order: number;
   /** Move this folder slot onto another worktree path. */
@@ -137,7 +147,9 @@ export function GitChip({
   const { sessionId, chatKey } = useBoundChat();
   const openReviewTab = useCenterTabs((s) => s.openReviewTab);
   const running = useSessionStore((s) => (sessionId ? Boolean(s.runningTasks?.[sessionId]) : false));
-  const [status, setStatus] = useState<GitFolderStatus | null>(() => (path ? gitStatusRead.get(path) ?? null : null));
+  const readKey = machineId ? `${machineId}\u0000${path}` : path ?? "";
+  const place = useMemo(() => (machineId ? { path, machine_id: machineId } : { path }), [machineId, path]);
+  const [status, setStatus] = useState<GitFolderStatus | null>(() => (path ? gitStatusRead.get(readKey) ?? null : null));
   const [open, setOpen] = useState(false);
   const [pullsOpen, setPullsOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -155,44 +167,44 @@ export function GitChip({
       const next = prev && prev.root === read.root
         ? { ...prev, ...read, pr: read.pr ?? (prev.branch === read.branch ? prev.pr : undefined) }
         : read;
-      if (path) gitStatusRead.set(path, next);
+      if (path) gitStatusRead.set(readKey, next);
       return next;
     });
-  }, [path]);
+  }, [path, readKey]);
 
   const readPr = useCallback(async (read: GitFolderStatus, asked: boolean) => {
     if (!path) return;
     const found = await wsRequest<{ pr: GitFolderStatus["pr"]; asks_keychain?: boolean }>(
-      "git_folder_pull_request", { path, branch: read.branch, ...(asked ? { asked } : {}) }, "git_folder_pull_request",
+      "git_folder_pull_request", { ...place, branch: read.branch, ...(asked ? { asked } : {}) }, "git_folder_pull_request",
     );
     if (found?.pr === undefined || found.asks_keychain) return;
     setStatus((prev) => {
       if (prev?.path !== read.path || prev.branch !== read.branch) return prev;
       const next = { ...prev, pr: found.pr };
-      gitStatusRead.set(path, next);
+      gitStatusRead.set(readKey, next);
       return next;
     });
-  }, [path]);
+  }, [path, place, readKey]);
 
   const refresh = useCallback(async (full = false) => {
     if (!path) return;
     const mine = ++generation.current;
     const data = await wsRequest<{ path: string; status: GitFolderStatus }>(
-      "git_folder_status", { path, include_branches: full }, "git_folder_status",
+      "git_folder_status", { ...place, include_branches: full }, "git_folder_status",
     );
     const read = data?.status;
     if (mine !== generation.current || !read) return;
     show(read);
     if (!full || !read.branch || !read.has_remote || !read.gh_available || read.gh_asks_keychain) return;
     await readPr(read, false);
-  }, [path, show, readPr]);
+  }, [path, place, show, readPr]);
 
   // The folder read before (another conversation in it, this chip drawn
   // again) shows at once; the read below brings it up to date.
   useEffect(() => {
-    setStatus(path ? gitStatusRead.get(path) ?? null : null);
+    setStatus(path ? gitStatusRead.get(readKey) ?? null : null);
     void refresh();
-  }, [refresh, path]);
+  }, [refresh, path, readKey]);
 
   // A turn just ended: the agent may have edited, committed or switched.
   const wasRunning = useRef(running);
@@ -252,7 +264,7 @@ export function GitChip({
     setBusy(label);
     setError(null);
     const reply = await wsRequest<T & { path: string }>(
-      action, { path, ...payload }, responseType, (d) => d.path === path, timeoutMs,
+      action, { ...place, ...payload }, responseType, (d) => d.path === path, timeoutMs,
     );
     setBusy(null);
     // It may have changed the checkout all the same: a carried switch whose
@@ -313,7 +325,7 @@ export function GitChip({
   // folder: open the branch in a worktree beside the repository instead, so
   // nothing here moves.
   const dirty = Boolean(status?.changes?.files || status?.changes?.outside);
-  const canWorktree = Boolean(onUseFolder);
+  const canWorktree = Boolean(onUseFolder) && !machineId;
   const mode: BranchMode = canWorktree && dirty ? "worktree" : "switch";
 
   /** Create-or-switch for `branch` under the current mode. */
@@ -417,7 +429,9 @@ export function GitChip({
                 {dirty ? null : text("No uncommitted changes", "没有未提交的修改")}
                 {status.is_worktree ? <><br />{text(`Worktree · ${status.root}`, `Worktree · ${status.root}`)}</> : null}
                 <br />
-                {text("Click for branches, worktrees and pull requests", "点击切换分支、worktree 或创建 PR")}
+                {status.remote
+                  ? text("Click for branches", "点击切换分支")
+                  : text("Click for branches, worktrees and pull requests", "点击切换分支、worktree 或创建 PR")}
               </>
             }
           />
@@ -463,10 +477,10 @@ export function GitChip({
 
           {changes.files ? (
             <div
-              className={itemCls(false)}
-              data-tip={sessionId ? undefined : text("Send a message first to review changes.", "发送消息后才能审阅修改。")}
+              className={cn(itemCls(false), status.remote && "cursor-default")}
+              data-tip={sessionId || status.remote ? undefined : text("Send a message first to review changes.", "发送消息后才能审阅修改。")}
               onClick={() => {
-                if (!sessionId) return;
+                if (!sessionId || status.remote) return;
                 // Review shows the project's folder unless it is told another.
                 openReviewTab(sessionId, undefined, "unstaged", undefined, order ? path : undefined);
                 setOpen(false);
@@ -561,8 +575,8 @@ export function GitChip({
             </div>
           ) : null}
 
-          <div className={MENU_SEPARATOR} />
-          {openPr ? (
+          {status.remote && !dirty ? null : <div className={MENU_SEPARATOR} />}
+          {status.remote ? null : openPr ? (
             <div className={itemCls(false)} data-tip={openPr.title} onClick={() => openUrl(openPr.url)}>
               <SolarIcon name="square-arrow-right-up" size={16} fit="fill" className="opacity-70" />
               <span className="min-w-0 flex-1 truncate">
@@ -618,7 +632,7 @@ export function GitChip({
               <span className="min-w-0 flex-1 truncate">{text("Commit & open PR with the agent…", "让 agent 提交并创建 PR…")}</span>
             </div>
           ) : null}
-          {prBlocked && !openPr ? <div className="git-menu-note">{prBlocked}</div> : null}
+          {prBlocked && !openPr && !status.remote ? <div className="git-menu-note">{prBlocked}</div> : null}
 
           {busy ? <div className="git-menu-note">{text("Working…", "处理中…")}</div> : null}
           {error ? (

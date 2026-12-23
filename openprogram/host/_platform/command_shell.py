@@ -177,6 +177,8 @@ class ShellProfile:
     @property
     def syntax(self) -> str:
         syntax = _SYNTAX.get((self.kind, self.edition), "")
+        if self.is_powershell and self.sandboxed:
+            syntax += "; Git Bash and its tools (bash, sh, git's own ssh) cannot start in this sandbox"
         return syntax + _batch_file_rule() if syntax else ""
 
     @property
@@ -356,6 +358,19 @@ def windows_powershell(environ: Mapping[str, str] | None = None) -> ShellProfile
     return _powershell_on(os.environ if environ is None else environ, _exists)
 
 
+def _windows_sandbox_shell(host: ShellProfile) -> ShellProfile:
+    """The shell of the Windows sandbox without WSL2: PowerShell, whatever the host shell is.
+
+    All MSYS programs of a user, Git Bash among them, share memory that the first
+    of them makes. While one runs outside the sandbox, that memory is closed to
+    the lower integrity level inside, and an MSYS program ends at start. A
+    PowerShell from the Store starts through an execution alias, which was not
+    tried in the sandbox and is passed over.
+    """
+    shell = _powershell_on(os.environ, lambda path: _exists(path) and "\\windowsapps\\" not in path.lower())
+    return ShellProfile(shell.kind, shell.path, "sandbox", edition=shell.edition, sandboxed=True, host=host)
+
+
 def _probe_windows(*, environ: Mapping[str, str] | None = None,
                    isfile: Optional[Callable[[str], bool]] = None,
                    override: str | None = None,
@@ -472,6 +487,8 @@ def resolve_shell(environment: Any = None, *, sandboxed: bool | None = None,
 
         if platform_environment.windows_wsl_sandbox_reason() is None:
             return ShellProfile("wsl-bash", "/bin/bash", "sandbox", sandboxed=True, host=host)
+        if not platform_environment.windows_native_sandbox_off():
+            return _windows_sandbox_shell(host)
         return ShellProfile(host.kind, host.path, "sandbox", sandboxed=True, host=host)
     return ShellProfile("bash", "/bin/bash", "sandbox", sandboxed=True, host=host)
 

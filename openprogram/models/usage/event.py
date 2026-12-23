@@ -33,6 +33,7 @@ CALL_KIND_TOOL = "tool"            # LLM call from inside a tool (e.g. moa)
 CALL_KIND_TITLE = "title"
 CALL_KIND_PREDICTION = "prediction"  # suggested next message in the composer
 CALL_KIND_SIDE_QUESTION = "side_question"  # answered beside a conversation, outside its history
+CALL_KIND_CACHE_REFRESH = "cache_refresh"  # a resting conversation's request, sent again to keep its cache
 CALL_KIND_PERMISSION = "permission"  # safety check on a tool call
 CALL_KIND_DIRECT = "direct"        # code called a model with no turn or Runtime around it
 CALL_KIND_BATCH = "batch"          # /v1/batches asynchronous job item (50% pricing tier)
@@ -120,5 +121,5 @@ __all__ = [
     "CALL_KIND_CHAT", "CALL_KIND_EXEC", "CALL_KIND_COMPACTION",
     "CALL_KIND_SUMMARIZE", "CALL_KIND_MEMORY", "CALL_KIND_SUBAGENT",
     "CALL_KIND_TOOL", "CALL_KIND_TITLE", "CALL_KIND_PERMISSION", "CALL_KIND_DIRECT",
-    "CALL_KIND_BATCH",
+    "CALL_KIND_BATCH", "CALL_KIND_CACHE_REFRESH",
 ]

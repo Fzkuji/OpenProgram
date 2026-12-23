@@ -9,10 +9,11 @@
 <tbody>
 <tr><th scope="row"><code translate="no">local</code></th><td><code translate="no">LocalBackend</code></td><td>Host subprocess. macOS and Linux: <code translate="no">bash -c</code>, sandboxed or not (<code translate="no">sh</code> only without bash), so <code translate="no">echo</code> prints <code translate="no">\n</code> as written and <code translate="no">printf</code> expands it; scheduled task commands run the same way. Windows: Git Bash or PowerShell, WSL bash when sandboxed</td><td>Host</td><td>Applies</td></tr>
 <tr><th scope="row"><code translate="no">ssh</code></th><td><code translate="no">SshBackend(target, workdir)</code></td><td><code translate="no">ssh … &lt;target&gt; 'cd &lt;dir&gt; &amp;&amp; &lt;cmd&gt;'</code></td><td>Remote absolute path</td><td>Off; isolation is the remote account</td></tr>
+<tr><th scope="row"><code translate="no">wsl</code></th><td><code translate="no">WslBackend(distro, workdir)</code></td><td><code translate="no">wsl.exe --distribution &lt;distro&gt; --exec sh -c &lt;login&gt; sh &lt;cmd&gt;</code></td><td>Path in the distribution</td><td>Off; isolation is the distribution's user</td></tr>
 <tr><th scope="row"><code translate="no">docker</code></th><td><code translate="no">DockerBackend(image, container, mounts, labels)</code></td><td><code translate="no">docker exec -i [-w cwd] &lt;container&gt; sh -c &lt;cmd&gt;</code></td><td>Host path, mounted at the same path</td><td>Off; isolation is the container</td></tr>
 </tbody>
 </table>
-<p class="note">The shell feature maps the connection methods commands run through in <code translate="no">SHELLS</code> (<code translate="no">openprogram/host/backend/__init__.py</code>): <code translate="no">local</code>, <code translate="no">ssh</code> and <code translate="no">docker</code>, each with its <code translate="no">backend</code> and, for Docker, <code translate="no">instance_scope="conversation"</code> and <code translate="no">remove_instances</code>. The device layer registers the methods <code translate="no">ssh</code> and <code translate="no">docker</code> (settings schema, <code translate="no">check</code>) in <code translate="no">openprogram/host/machines/shells.py</code>. <code translate="no">backend_for(machine, session_id)</code> builds the backend from the machine's method and names no method.</p>
+<p class="note">The shell feature maps the connection methods commands run through in <code translate="no">SHELLS</code> (<code translate="no">openprogram/host/backend/__init__.py</code>): <code translate="no">local</code>, <code translate="no">ssh</code>, <code translate="no">wsl</code> and <code translate="no">docker</code>, each with its <code translate="no">backend</code> and, for Docker, <code translate="no">instance_scope="conversation"</code> and <code translate="no">remove_instances</code>. The device layer registers the methods <code translate="no">ssh</code>, <code translate="no">docker</code> and, on Windows, <code translate="no">wsl</code> (settings schema, <code translate="no">check</code>) in <code translate="no">openprogram/host/machines/shells.py</code>. <code translate="no">backend_for(machine, session_id)</code> builds the backend from the machine's method and names no method.</p>
 
 <h2 id="registry">The environment role</h2>
 <table class="stack fixed">
@@ -42,7 +43,7 @@
 <p><code translate="no">TurnBindings.bind</code> sets the <code translate="no">_current_environment</code> ContextVar. <code translate="no">current_environment()</code> reads it first, then the current session's project's machine, then this computer when there is no session. <code translate="no">get_active_backend()</code>, beside it in <code translate="no">openprogram.host.machines</code>, builds the backend from that and the current session.</p>
 <p>When the shell is not this computer's, the <code translate="no">&lt;environment&gt;</code> block names the machine by id, its name and what its method says of it, and that the chat and OpenProgram stay on this computer; with <code translate="no">computer_use</code> offered it adds that calls without <code translate="no">device</code> act on this computer.</p>
 <ul>
-<li>A shell with <code translate="no">remote_files</code> (SSH): the worktree ContextVar is the project's folder on the host (<code translate="no">remote_project_folder</code>), so commands start there and the permission fence checks it too. The folder was made absolute on the host (<code translate="no">cd</code> then <code translate="no">pwd -P</code>) when the project was opened.</li>
+<li>A shell with <code translate="no">remote_files</code> (SSH, WSL): the worktree ContextVar is the project's folder on the host (<code translate="no">remote_project_folder</code>), so commands start there and the permission fence checks it too. The folder was made absolute on the host (<code translate="no">cd</code> then <code translate="no">pwd -P</code>) when the project was opened.</li>
 <li><code translate="no">remote_workdir</code>, the machine's remote folder setting, is only where browsing for a project folder starts. Relative tool paths join with <code translate="no">posixpath</code> and never touch this computer's filesystem.</li>
 </ul>
 
@@ -56,6 +57,18 @@
 <li><code translate="no">%C</code> hashes host, port and user, keeping the socket under the macOS <code translate="no">sun_path</code> limit. ControlMaster is skipped on Windows.</li>
 <li>A leading <code translate="no">~</code> reaches the remote shell unquoted so it expands there.</li>
 <li>On Windows a command longer than 4,000 bytes is written to the client's stdin, and the argument is <code translate="no">eval "$(dd bs=1 count=N)"</code>: Windows limits a command line to 32,767 characters, and Git's <code translate="no">ssh</code> cuts an argument after about 8,000. <code translate="no">docker exec</code> and <code translate="no">docker run</code> work the same way.</li>
+</ul>
+</details>
+
+<details>
+<summary>WSL command options</summary>
+<ul>
+<li>The distributions come from the user's registry key <code translate="no">Lxss</code> (<code translate="no">windows_wsl_distributions</code>), read before each call. <code translate="no">wsl.exe</code> is not started for a distribution that is not there: without one it can wait for its interactive setup. The <code translate="no">machines</code> snapshot names those no machine reaches in <code translate="no">wsl</code>.</li>
+<li><code translate="no">&lt;login&gt;</code> runs the command with <code translate="no">bash -lc</code>, or <code translate="no">sh -lc</code> where there is no bash. <code translate="no">run_bytes</code> runs it with <code translate="no">sh -c</code>: what a profile prints would become part of a file.</li>
+<li>The folder is a <code translate="no">cd</code> at the start of the command, not <code translate="no">--cd</code>, which older versions of <code translate="no">wsl.exe</code> lack. A command longer than 4,000 bytes goes through stdin as for SSH.</li>
+<li><code translate="no">WSL_UTF8=1</code> has <code translate="no">wsl.exe</code> write its own messages as UTF-8. Its exit code -1 becomes 255, the code of a failed connection.</li>
+<li><code translate="no">check</code> asks <code translate="no">--list --running</code> first: a stopped distribution counts as connected and stays stopped.</li>
+<li>The App's Terminal page sends the distribution's name with the Linux folder; the main process builds the command line itself (<code translate="no">resolveWslTerminalCommand</code>).</li>
 </ul>
 </details>
 
@@ -83,7 +96,7 @@
 </details>
 
 <h2 id="file-tools">Remote file tools</h2>
-<p><code translate="no">read</code>, <code translate="no">write</code>, <code translate="no">edit</code>, <code translate="no">apply_patch</code>, <code translate="no">glob</code>, <code translate="no">grep</code> and <code translate="no">list</code> call <code translate="no">remote_target()</code>. A machine whose shell kind has <code translate="no">remote_files</code> (SSH) gets a <code translate="no">RemoteFS</code> (<code translate="no">host/machines/remote.py</code>) and delegates to <code translate="no">programs/tools/files/_remote.py</code>, with the local tool's output format; results name the machine by id (<code translate="no">devbox:/path</code>).</p>
+<p><code translate="no">read</code>, <code translate="no">write</code>, <code translate="no">edit</code>, <code translate="no">apply_patch</code>, <code translate="no">glob</code>, <code translate="no">grep</code> and <code translate="no">list</code> call <code translate="no">remote_target()</code>. A machine whose shell kind has <code translate="no">remote_files</code> (SSH, WSL) gets a <code translate="no">RemoteFS</code> (<code translate="no">host/machines/remote.py</code>) and delegates to <code translate="no">programs/tools/files/_remote.py</code>, with the local tool's output format; results name the machine by id (<code translate="no">devbox:/path</code>).</p>
 <p>Docker and local get <code translate="no">None</code> and stay local. A conversation whose machine cannot be used gets <code translate="no">RefusedFS</code>: every operation raises <code translate="no">ConnectionError</code> with the reason, so the tool reports it and never reads this computer's disk.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Operation</th><th scope="col">How</th></tr></thead>
@@ -91,15 +104,18 @@
 <tr><th scope="row"><code translate="no">stat</code></th><td>One <code translate="no">test</code> command: exists, directory, size</td></tr>
 <tr><th scope="row"><code translate="no">read_bytes</code></th><td><code translate="no">cat</code>, at most 32 MiB</td></tr>
 <tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>, temporary file in the same folder, then <code translate="no">mv</code> over the target</td></tr>
-<tr><th scope="row">Exit 255</th><td>ssh's own failure: <code translate="no">ConnectionError</code>, reported as an error, not file content</td></tr>
+<tr><th scope="row">Exit 255</th><td>The failure of ssh or wsl.exe itself: <code translate="no">ConnectionError</code>, reported as an error, not file content</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td><code translate="no">find</code> on the host plus a regex translated from the glob. GNU <code translate="no">-printf</code> for mtimes, BSD <code translate="no">stat</code> as fallback</td></tr>
 <tr><th scope="row"><code translate="no">grep</code></th><td><code translate="no">rg</code> if present, else <code translate="no">grep -rE</code>, capped by <code translate="no">head</code></td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>Shell loop</td></tr>
 <tr><th scope="row">PDF read</th><td>Bytes copied to a local temporary file, local reader</td></tr>
 <tr><th scope="row">Read before edit</th><td>sha256 per (session, machine, path), kept on the branch under <code translate="no">machine:&lt;id&gt;</code>. <code translate="no">write</code> over a file, <code translate="no">edit</code> and <code translate="no">apply_patch</code> refuse when never read or changed</td></tr>
-<tr><th scope="row"><code translate="no">write</code> <code translate="no">source_path</code></th><td>Refused on SSH: it would cross machines silently</td></tr>
+<tr><th scope="row"><code translate="no">write</code> <code translate="no">source_path</code></th><td>Refused on SSH and WSL: it would cross machines silently</td></tr>
 </tbody>
 </table>
+
+<h2 id="remote-git">Git pill</h2>
+<p><code translate="no">git_folder_status</code> and <code translate="no">git_switch_branch</code> take a <code translate="no">machine_id</code>. <code translate="no">folder_git.on_machine</code> then sends every git command through <code translate="no">RemoteFS.run</code>, so the git on the machine reads the folder. Such a status carries <code translate="no">remote</code> and leaves out worktrees and pull requests; creating either is refused. A machine that does not answer counts as a git that did not finish, never as a folder without a repository.</p>
 
 <h2 id="composer">Composer</h2>
 <table class="stack fixed">
@@ -112,10 +128,14 @@
 <p class="note">The chip is the only place the composer sets the channel. Menu and chip share <code translate="no">channel-choices.ts</code> and follow the composer's pane (<code translate="no">useBoundChat</code>). <code translate="no">channelHealth</code> is a store slice of its own.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>Implemented: the environment as a role over the machines registry, decided by the project; shells for the methods <code translate="no">local</code>, <code translate="no">ssh</code> and <code translate="no">docker</code>; <code translate="no">openprogram machines</code>, wizard step, Settings → Devices, WebSocket actions; remote file tools; per-conversation Docker containers removed by label.</p>
+<p>Implemented: the environment as a role over the machines registry, decided by the project; shells for the methods <code translate="no">local</code>, <code translate="no">ssh</code>, <code translate="no">wsl</code> and <code translate="no">docker</code>; <code translate="no">openprogram machines</code>, wizard step, Settings → Devices, WebSocket actions; remote file tools; the git pill on a remote machine; per-conversation Docker containers removed by label.</p>
 <p>Not implemented:</p>
 <ul>
-<li>WSL and cloud environments</li>
+<li>Cloud environments</li>
+<li>Third-party agent engines started inside a WSL distribution or on an SSH host</li>
+<li>Worktrees and pull requests from the git pill of a remote folder</li>
+<li>Ending the processes a stopped command left behind on an SSH host or in a WSL distribution</li>
+<li>A check of the <code translate="no">wsl</code> method against a real distribution: its tests put a stand-in at <code translate="no">wsl.exe</code></li>
 <li>Password or interactive SSH sign-in</li>
 <li>Checkpoint or undo for remote files; revert does not restore them</li>
 <li>Moving a project to another machine</li>

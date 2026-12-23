@@ -83,6 +83,10 @@ class RemoteFS:
         note(self.machine, True)
         return code, out, err
 
+    def run(self, command: str, data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+        """One command with raw bytes in and out. Raises ConnectionError when the machine cannot be reached."""
+        return self._run(command, data, timeout)
+
     def stat(self, path: str) -> RemoteStat:
         code, out, _ = self._run(
             f"if [ -d {_q(path)} ]; then echo d; "
@@ -207,6 +211,14 @@ def remote_workdir(machine: Machine) -> Optional[str]:
 MAX_FOLDERS = 2000
 
 
+def own_path(machine: Machine, path: str) -> str:
+    """``path`` as ``machine`` names it: a WSL distribution also takes one spelled the Windows way."""
+    if machine.method != "wsl":
+        return path
+    from openprogram.host._platform.environment import windows_path_in_wsl
+    return windows_path_in_wsl(path) or path
+
+
 def _cd(path: str) -> str:
     """A ``cd`` to ``path``: ``~`` and ``~/…`` expand on the machine, anything else is quoted."""
     if not path or path == "~":
@@ -221,7 +233,7 @@ def resolve_folder(machine: Machine, path: str) -> Optional[str]:
 
     Raises ConnectionError when the machine cannot be reached.
     """
-    code, out, _ = RemoteFS(machine).shell(f"{_cd(path.strip())} && pwd -P", timeout=30)
+    code, out, _ = RemoteFS(machine).shell(f"{_cd(own_path(machine, path.strip()))} && pwd -P", timeout=30)
     line = out.strip().splitlines()[-1] if out.strip() else ""
     return line if code == 0 and line.startswith("/") else None
 
@@ -233,7 +245,7 @@ def list_folders(machine: Machine, path: str = "") -> tuple[Optional[str], list[
     None when ``path`` is not a folder there. Raises ConnectionError when the
     machine cannot be reached.
     """
-    start = path.strip() or remote_workdir(machine) or "~"
+    start = own_path(machine, path.strip()) or remote_workdir(machine) or "~"
     code, out, _ = RemoteFS(machine).shell(
         f"{_cd(start)} && pwd -P && find . -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null "
         f"| head -n {MAX_FOLDERS}", timeout=30)
@@ -309,6 +321,7 @@ __all__ = [
     "check_fresh",
     "list_folders",
     "mark_seen",
+    "own_path",
     "remote_fs",
     "remote_workdir",
     "resolve_folder",

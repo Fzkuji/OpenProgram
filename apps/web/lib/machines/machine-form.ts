@@ -115,9 +115,17 @@ export interface KindInfo {
   paired?: boolean;
 }
 
+/** The WSL distribution a machine is, or null for a machine reached another way. */
+export function wslDistribution(machine: MachineInfo | null | undefined): string | null {
+  const distro = machine?.connection?.kind === "wsl" ? machine.connection.distro : null;
+  return typeof distro === "string" && distro ? distro : null;
+}
+
 export interface MachinesSnapshot {
   items: MachineInfo[];
   kinds: KindInfo[];
+  /** Installed WSL distributions no machine reaches yet, the default one first. */
+  wsl?: string[];
 }
 
 export function isSecretMarker(value: unknown): boolean {

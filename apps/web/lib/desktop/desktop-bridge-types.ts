@@ -402,6 +402,8 @@ export interface DesktopTerminalApi {
   start(request: {
     id: string;
     cwd?: string;
+    /** The WSL distribution `cwd` is a folder of; absent for this computer. */
+    wsl?: string;
     preset: "shell" | "claude";
     /** The shell of this one terminal; the default one without it. */
     shell?: string;

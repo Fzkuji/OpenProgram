@@ -25,7 +25,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 import re
-import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -847,6 +846,17 @@ SETTINGS: list[SettingSpec] = [
         help_zh="备用模型设为 `list` 时使用：按顺序尝试的 \"provider/model\" id，例如 [\"anthropic/claude-sonnet-5-5\"]。",
     ),
     SettingSpec(
+        key="limits.auto_continue", path=("limits", "auto_continue"),
+        group="Models", label="Continue after a usage limit resets", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        help="On by default. When a plan or rate limit ends a reply and says when it resets, "
+             "the conversation continues by itself then, at most three times in a row, also "
+             "after a restart. Holds for OpenProgram's own models and for Claude Code, Codex "
+             "and the other agents that run in it. The reply's card shows the time and cancels it.",
+        label_zh="用量限制重置后继续",
+        help_zh="默认开启。套餐用量或速率限制中断了回复、并且给出重置时间时，对话到时间后自动继续，连续最多三次，重启后仍然有效。对 OpenProgram 自己的模型和在其中运行的 Claude Code、Codex 等 agent 都有效。回复的卡片会显示时间，也可以在那里取消。",
+    ),
+    SettingSpec(
         key="context.auto_compact_percent", path=("context", "auto_compact_percent"),
         group="Models", label="Summarize long conversations at (% full)", widget="number",
         apply=APPLY_LIVE, default=80, minimum=50,
@@ -871,6 +881,19 @@ SETTINGS: list[SettingSpec] = [
              "conversation after a break of more than five minutes.",
         label_zh="Anthropic 对话缓存",
         help_zh="只在使用 Anthropic 模型时有用。两条消息之间，Anthropic 可以把对话保持在就绪状态，下一条消息就更便宜。来回聊天选 5 分钟。1 小时前期花费更多，如果你常隔五分钟以上才回到对话，就值得。",
+    ),
+    SettingSpec(
+        key="models.prompt_cache_refresh", path=("models", "prompt_cache_refresh"),
+        group="Models", label="Keep the 5-minute cache while you pause", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        help="For Anthropic models, including through Amazon Bedrock. While a "
+             "conversation rests, its last request is sent again every few "
+             "minutes, for 30 minutes at most, so your next message still reads "
+             "it from the cache. This happens only when it can save at least "
+             "$0.05, and as often as your own pauses of the last 30 days make "
+             "worthwhile. Token usage lists these requests as cache_refresh.",
+        label_zh="暂停期间保持 5 分钟缓存",
+        help_zh="用于 Anthropic 模型，包括通过 Amazon Bedrock 使用时。对话暂停期间，每隔几分钟重新发送一次它的上一个请求，最长 30 分钟，这样你的下一条消息仍能从缓存读取。只在至少能省 $0.05 时才发送，次数按你最近 30 天的实际停顿决定。用量页把这些请求记为 cache_refresh。",
     ),
     SettingSpec(
         key="usage.third_party_harnesses", path=("usage", "third_party_harnesses"),
@@ -1013,14 +1036,23 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="privacy.redact_requests", path=("privacy", "redact_requests"),
         group="Models", label="Redact secrets in requests", widget="toggle",
-        apply=APPLY_LIVE, default=False,
+        apply=APPLY_LIVE, default=True,
         help="Before a request goes to the model provider, replace API keys, "
-             "tokens, passwords, private keys and email addresses with "
-             "placeholders such as [[SECRET_1]], and put the real values back "
-             "into the reply and the tool calls it makes. The provider never "
-             "sees them.",
+             "tokens, passwords and private keys with placeholders such as "
+             "[[SECRET_3f9a1c2b]], and put the real values back into the reply "
+             "and the tool calls it makes. Files and commands always get the "
+             "real values.",
         label_zh="隐去请求里的密钥",
-        help_zh="请求发给模型服务商之前，把 API key、token、密码、私钥和邮箱地址换成 [[SECRET_1]] 这样的占位符，再把真实值放回回复和它发起的工具调用里。服务商永远看不到它们。",
+        help_zh="请求发给模型服务商之前，把 API key、token、密码和私钥换成 [[SECRET_3f9a1c2b]] 这样的占位符，再把真实值放回回复和它发起的工具调用里。文件和命令得到的始终是真实值。",
+    ),
+    SettingSpec(
+        key="privacy.redact_emails", path=("privacy", "redact_emails"),
+        group="Models", label="Redact email addresses in requests", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="With secret redaction on, also replace email addresses with "
+             "placeholders such as [[EMAIL_3f9a1c2b]] and put them back the same way.",
+        label_zh="隐去请求里的邮箱地址",
+        help_zh="隐去密钥已开启时，把邮箱地址也换成 [[EMAIL_3f9a1c2b]] 这样的占位符，并以同样方式放回。",
     ),
     SettingSpec(
         key="agent.output_style", path=("agent", "output_style"),
@@ -1180,19 +1212,21 @@ SETTINGS: list[SettingSpec] = [
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
         label="Sandbox mode", widget="enum", apply=APPLY_LIVE,
         label_zh="沙箱模式",
-        help_zh="`off`（默认）不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`auto` 在平台或内核支持时对所有对话启用系统沙箱（macOS Seatbelt / Linux bwrap 或 Landlock / Windows WSL2 或 Job Object）；`workspace-write` 强制启用系统原生沙箱；`danger-full-access` 以完整用户权限运行命令。实时生效。",
+        help_zh="`off`（默认）不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`auto` 在平台或内核支持时对所有对话启用系统沙箱（macOS Seatbelt / Linux bwrap 或 Landlock / Windows WSL2）；`workspace-write` 强制启用系统原生沙箱，没有 WSL2 的 Windows 上只限制写入（工作目录和一个临时文件夹），不限制读取和网络；`danger-full-access` 以完整用户权限运行命令。实时生效。",
         default=sandbox_settings.MODE_OFF, choices=lambda: list(sandbox_settings.MODES),
         help="`off` (the default) runs local commands without a sandbox unless a "
              "conversation turns Sandbox on in its composer menu. "
              "`auto` confines local commands in every conversation when an "
              "OS sandbox backend is available (macOS sandbox-exec, Linux "
-             "bubblewrap or kernel Landlock fallback, Windows WSL2 bubblewrap "
-             "or native Job Object) and stays usable otherwise. "
+             "bubblewrap or kernel Landlock fallback, Windows WSL2 bubblewrap) "
+             "and stays usable otherwise. "
              "`danger-full-access` runs local model-driven commands with "
              "your full user authority. "
              "`workspace-write` enforces the host-native sandbox, restricts writes "
              "to the working directory and configured roots, blocks the paths "
-             "listed under Blocked read paths, and disables network. Read per "
+             "listed under Blocked read paths, and disables network. On Windows "
+             "without WSL2 it limits writing only: to the working directory, "
+             "configured roots and a temporary folder. Read per "
              "command, so a change applies to the next command everywhere "
              "— including background threads and spawned subprocesses.",
     ),
@@ -1300,17 +1334,14 @@ SETTINGS: list[SettingSpec] = [
         group="Sandbox", label="When the sandbox cannot run", widget="enum",
         label_zh="沙箱不可用时的策略",
         help_zh="当开启沙箱但当前平台缺少隔离后端时的处理方式：`refuse` 拒绝执行命令并说明原因；`warn` 降级为无沙箱运行并记录警告。",
-        apply=APPLY_LIVE, default="warn" if sys.platform == "win32" else "refuse",
+        apply=APPLY_LIVE, default="refuse",
         choices=lambda: list(sandbox_settings.UNAVAILABLE_POLICY),
         help="What happens when the mode is on but the platform backend is "
              "missing or cannot create its required isolation. `refuse` "
              "fails the command and says why. `warn` "
              "runs it unsandboxed and logs a warning — convenient, and "
              "the reason a security setting can end up doing nothing "
-             "without anyone noticing. The default is `refuse`, except on "
-             "Windows, where the sandbox needs WSL2 that most machines do "
-             "not have: there it is `warn`, and the Sandbox switch and "
-             "`openprogram doctor` say the sandbox needs WSL2.",
+             "without anyone noticing. The default is `refuse`.",
     ),
     SettingSpec(
         key="shell.windows_bash_path", path=("shell", "windows_bash_path"),

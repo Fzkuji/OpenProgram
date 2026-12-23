@@ -208,6 +208,18 @@
 </tbody>
 </table>
 <p>A choice pins the model on the branch the pane shows and sends the failed turn again there; other branches and conversations keep their model. Nothing switches by itself; the failover chain still treats a spent quota as final.</p>
+<h3 id="limit-continuation">Continuing after the reset</h3>
+<p>A failed reply whose failure names a reset (a spent quota's <code translate="no">resets_at</code>, or a rate limit's Retry-After) is continued by the Worker at that time (<code translate="no">openprogram/runtime/conversation/limit_continuation.py</code>). The pattern is Claude Code's.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Where the reset comes from</th><td>The provider's body or headers, else the last quota read. Claude Code: its <code translate="no">rate_limit_event</code>. Codex: the spent window of its last <code translate="no">rateLimits</code> snapshot. Any other agent: its sentence (<code translate="no">failures/limit_reset.py</code>)</td></tr>
+<tr><th scope="row">Record</th><td><code translate="no">limit_continuations.json</code> in the state directory, one entry per failed reply, written when the turn ends. States: waiting, cancelled, stopped (three in a row), expired (over a day late), failed</td></tr>
+<tr><th scope="row">Continuation turn</th><td>Admitted from the failed turn's own request on the same branch, under the branch's run slot. Its prompt is a runtime row the chat does not draw (<code translate="no">trigger: "limit_reset"</code>), and the failed reply's card becomes one line</td></tr>
+<tr><th scope="row">Dropped when</th><td>The branch has a newer turn, the message was sent again, a rewind left the reply, or the conversation is archived</td></tr>
+<tr><th scope="row">Count</th><td>Travels in the continuation's request (<code translate="no">TurnRequest.limit_continuation</code>), so any other turn starts it over. A Goal counts its own automatic resumes and goes on through the <code translate="no">limit_reset</code> turn moment</td></tr>
+</tbody>
+</table>
 
 <h2 id="usage">Token Usage</h2>
 <table class="stack even">
@@ -237,6 +249,7 @@
 <tr><th scope="row"><code translate="no">GET</code>, <code translate="no">POST /api/sessions/{sid}/credentials</code></th><td>A conversation's binding and pin per provider</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/models/enabled</code></th><td>The picker's models and each provider's picker state</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/fallback</code></th><td>The model the spent-quota card offers, and up to four more</td></tr>
+<tr><th scope="row"><code translate="no">GET</code>, <code translate="no">POST /api/sessions/{sid}/limit-continuation</code></th><td>A failed reply's continuation (<code translate="no">reply_id</code>); <code translate="no">cancel</code> or <code translate="no">continue</code> changes it. The WebSocket frame <code translate="no">limit_continuation</code> says it changed</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider_quota</code></th><td>One key's new quota and its provider's picker state</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider.credentials.changed</code>, <code translate="no">session.credentials.changed</code></th><td>A provider's list changed; a conversation's binding or pin changed</td></tr>
 </tbody>

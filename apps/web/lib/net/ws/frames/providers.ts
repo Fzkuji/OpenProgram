@@ -54,6 +54,11 @@ export const providerFrames: FrameHandlers = {
     const sid = typeof d?.session_id === "string" ? d.session_id : "";
     if (sid) getQueryClient().invalidateQueries({ queryKey: ["session-credentials", sid] });
   },
+  limit_continuation: ({ data: d }) => {
+    // A reply's continuation after a usage limit was set, cancelled or started.
+    const sid = typeof d?.session_id === "string" ? d.session_id : "";
+    if (sid) getQueryClient().invalidateQueries({ queryKey: ["limit-continuation", sid] });
+  },
   provider_models_changed: ({ data: d }) => {
     const provider = typeof d?.provider === "string" ? d.provider : "";
     const queryClient = getQueryClient();

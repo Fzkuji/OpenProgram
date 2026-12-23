@@ -131,6 +131,13 @@ MOMENTS: dict[str, str] = {
         "execution_id). A tool subprocess forwards each report of ``kind`` "
         "to its parent, which records it for the execution."
     ),
+    # ── a usage limit ──────────────────────────────────────────────────
+    "limit_reset": (
+        "single: an object with attempts(session_id, execution_id) -> int or "
+        "None (how many times in a row standing work went on by itself after "
+        "this failed turn; None when it is not the turn's to go on with) and "
+        "resume(session_id, execution_id) -> bool (go on with it now)."
+    ),
     # ── always-on conversations ────────────────────────────────────────
     "unfinished_work": (
         "(session_id) -> bool. Whether the conversation has work its agent "
@@ -149,7 +156,7 @@ MOMENTS: dict[str, str] = {
 
 SINGLE = frozenset({
     "turn_admission", "verification_turn", "session_owner", "restart_pause",
-    "restart_continuation", "wake",
+    "restart_continuation", "limit_reset", "wake",
 })
 
 _handlers: dict[str, dict[str, Any]] = {moment: {} for moment in MOMENTS}

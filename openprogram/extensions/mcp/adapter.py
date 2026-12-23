@@ -41,6 +41,7 @@ from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import ImageContent, TextContent
 from openprogram.runtime import program_host
 
+from . import background
 from .client import MCPClient
 from .progress import ProgressUpdates
 
@@ -81,9 +82,7 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
         # call's input, before the result lands.
         view_task = asyncio.ensure_future(app_view(client, tool)) if resource_uri(tool) else None
         updates = ProgressUpdates(on_update_cb) if on_update_cb else None
-        call_task = asyncio.ensure_future(
-            client.call_tool(tool.name, args, on_progress=updates.heard) if updates
-            else client.call_tool(tool.name, args))
+        call_task = asyncio.ensure_future(background.call(client, tool, args, updates))
         try:
             if view_task is not None:
                 await asyncio.wait({view_task, call_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -111,6 +110,18 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
         finally:
             if updates is not None:
                 updates.close()
+        if isinstance(result, background.Moved):
+            if view_task is not None:
+                view_task.cancel()
+            return AgentToolResult(
+                content=[TextContent(text=(
+                    f"{namespaced} is still running. It goes on in the background as session ID {result.session_id}, "
+                    "and you will be given its result when it ends. Continue with other work; if nothing else is "
+                    "left, end your turn. write_stdin with this session ID and empty chars waits for it."
+                ))],
+                details={"mcp_server": client.config.name, "mcp_tool": tool.name,
+                         "background_session": result.session_id},
+            )
         converted = convert_call_result(result, server=client.config.name,
                                         tool_name=tool.name)
         view = await view_task if view_task is not None else None

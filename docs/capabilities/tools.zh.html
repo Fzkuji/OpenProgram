@@ -35,7 +35,7 @@
 <details>
 <summary>由模型发布生成的文档</summary>
 <ul>
-<li><code translate="no">write(file_path="/absolute/final.docx", source_path="/absolute/staged.docx")</code> 发布单独的临时结果，用于 Word、PowerPoint、PDF、图片等二进制文件。<code translate="no">source_path</code> 和 <code translate="no">content</code> 互斥；来源是不超过 64 MiB 的普通本地文件。已存在的目标要先读取；二进制读取返回元数据并建立同样的新鲜度检查。</li>
+<li><code translate="no">write(file_path="/absolute/final.docx", source_path="/absolute/staged.docx")</code> 发布单独的临时结果，用于 Word、PowerPoint、PDF、图片等二进制文件。<code translate="no">source_path</code> 和 <code translate="no">content</code> 互斥；来源是不超过 64 MiB 的普通本地文件。已存在的目标要先读取；读取二进制文件会建立同样的新鲜度检查。</li>
 <li>在该轮文件历史里记录完整的前后字节，重新打开和重启后仍在。撤销和重做拒绝覆盖之后的冲突修改。新文件也能撤销。不需要 Git 仓库。本地生成器用同一接口。</li>
 <li>之后的历史提交失败时保留之前发布的版本。写入中断时报告结果未确认并阻止精确恢复。历史损坏时阻止继续记录，不用空记录替换。首次失败后先重新读取再试。版本遵循该轮的保留策略。</li>
 <li>二进制版本保留格式和媒体；Review 不比较版式，也不显示 Word 修订。Shell 直接覆盖最终文件不被记录，未记录的版本无法从卡片或输出重建：写单独结果再发布。</li>
@@ -161,16 +161,20 @@
 <tr><th scope="row"><code translate="no">terminal_use</code></th><td>内置桌面终端，包括你已打开的</td></tr>
 <tr><th scope="row"><code translate="no">project_preview</code></th><td>启动当前网页项目的服务器，显示页面，并在改动后读取截图、控制台错误和失败的请求。<a href="../interfaces/desktop.zh.html#project-preview">预览网页项目</a></td></tr>
 </tbody></table>
-<h2 id="images-and-pdf">图片和 PDF</h2>
+<h2 id="images-and-pdf">图片、PDF 和 Office 文件</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">read</code></th><td>让模型看到 PNG、JPEG、GIF、WebP、BMP、TIFF、ICO 或 AVIF 图片。每边超过 2,576 像素的会缩小；<code translate="no">region=[left, top, right, bottom]</code> 按原尺寸看原图的一块</td></tr>
+<tr><th scope="row"><code translate="no">read</code>，Word</th><td>把 .docx 读成 Markdown 行：标题、列表、表格、链接、脚注、批注、页眉和页脚。修订按已接受读取。<code translate="no">offset</code> 和 <code translate="no">limit</code> 按行</td></tr>
+<tr><th scope="row"><code translate="no">read</code>，Excel</th><td>把 .xlsx 读成带行号和列字母的行。单元格显示值和公式，日期写成日期。<code translate="no">cells="Sheet1!A1:F40"</code>、<code translate="no">"Sheet1"</code> 或 <code translate="no">"A1:F40"</code> 选取一部分；<code translate="no">offset</code> 和 <code translate="no">limit</code> 按行</td></tr>
+<tr><th scope="row"><code translate="no">read</code>，PowerPoint</th><td>逐页读 .pptx：标题、文字、表格、图表数值、图片名称和演讲者备注。<code translate="no">offset</code> 和 <code translate="no">limit</code> 按幻灯片</td></tr>
 <tr><th scope="row"><code translate="no">image_generate</code></th><td>按提示词生成图片并保存。OpenAI（<code translate="no">OPENAI_API_KEY</code>）、Gemini（<code translate="no">GEMINI_API_KEY</code> 或 <code translate="no">GOOGLE_API_KEY</code>）、fal（<code translate="no">FAL_KEY</code>）任一，或任何用 API key 接入的 Provider 的图片模型。带 <code translate="no">image_paths</code> 时是修改图片：附上一张图片，或打开图片点<strong>用描述修改</strong>，再说明要改什么。原图不变，结果是新文件。修改需要一个图片模型能接收图片的 Provider 的 API key，例如 <code translate="no">gpt-image-1</code> 或 Gemini 图片模型。</td></tr>
 <tr><th scope="row"><code translate="no">image_analyze</code></th><td>描述图片或回答问题，本地路径或 URL。任一已配置的 OpenAI、Anthropic 或 Gemini 视觉密钥。</td></tr>
 <tr><th scope="row"><code translate="no">pdf</code></th><td>提取文本，支持 offset 和 limit 分页。<code translate="no">pypdf</code>，完整发行版自带。</td></tr>
 </tbody></table>
 <p class="note">服务商不可用、请求失败或图片无法保存时，图片工具返回错误。</p>
+<p class="note">有密码保护的文件和旧的 .doc、.xls、.ppt 格式读不出文字。要生成 Office 文件，Agent 使用内置的 <a href="skills.zh.html#built-in-skills"><code translate="no">office-files</code> 技能</a>。</p>
 <h2 id="session-and-collaboration">会话和协作</h2>
 <table class="stack">
 <thead><tr><th scope="col">领域</th><th scope="col">工具</th><th scope="col">作用</th></tr></thead>

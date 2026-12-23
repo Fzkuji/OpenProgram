@@ -128,14 +128,15 @@ def test_gc_abandoned_worktrees_and_idle_resource_reaper(tmp_path, monkeypatch):
     stop_idle_reaper(timeout_s=1.0)
 
 
-def test_an_idle_mcp_server_stays_connected():
-    """Nothing starts one again when its tools are next needed."""
+def test_idle_mcp_servers_are_stopped_after_half_an_hour_unless_turned_off():
+    """Their tools stay listed and the next request starts them again."""
     asked = []
-    reaper = IdleResourceReaper(
-        lsp_reaper=lambda _idle: [], mcp_reaper=lambda idle: asked.append(idle),
+    others = dict(
+        lsp_reaper=lambda _idle: [], mcp_reaper=lambda idle: asked.append(idle) or ["jobs"],
         docker_reaper=lambda *, idle_seconds: [], worktree_reaper=lambda *, max_age_seconds: [],
         retention_reaper=lambda: None, approval_escalator=lambda: None,
         mcp_token_refresher=lambda: None, sandbox_reaper=lambda: None,
     )
-    assert reaper.run_once().mcp_disconnected == 0
-    assert asked == []
+    assert IdleResourceReaper(**others).run_once().mcp_disconnected == 1
+    assert IdleResourceReaper(mcp_idle_seconds=None, **others).run_once().mcp_disconnected == 0
+    assert asked == [1800.0]

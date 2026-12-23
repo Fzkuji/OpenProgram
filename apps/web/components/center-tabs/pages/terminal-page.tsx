@@ -19,6 +19,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import { useCurrentProject } from "@/lib/files/files-shared";
+import { LOCAL_ID, ensureMachines, findMachine, projectMachineId, useMachines, wslDistribution } from "@/lib/machines/store";
 import styles from "./pages.module.css";
 import { replayTerminalHistory } from "@/lib/desktop/terminal-replay";
 import { TerminalContextMenu } from "./terminal-context-menu";
@@ -108,10 +109,20 @@ export function TerminalPage({ preset, tab, shell }: {
   const [hasSelection, setHasSelection] = useState(false);
   const [restartNonce, setRestartNonce] = useState(0);
   const [startCwd, setStartCwd] = useState<string | null | undefined>(undefined);
+  // The WSL distribution the folder is in; undefined for a folder of this computer.
+  const [startWsl, setStartWsl] = useState<string | undefined>(undefined);
+  const machineId = projectMachineId(project);
+  const machineKnown = useMachines((s) => machineId === LOCAL_ID || s.loaded);
+  const wsl = useMachines((s) => wslDistribution(findMachine(s.items, machineId)));
 
   useEffect(() => {
     if (startCwd !== undefined) return;
     if (project !== undefined) {
+      if (!machineKnown) {
+        void ensureMachines();
+        return;
+      }
+      setStartWsl(wsl ?? undefined);
       setStartCwd(project?.path ?? null);
       return;
     }
@@ -119,7 +130,7 @@ export function TerminalPage({ preset, tab, shell }: {
       setStartCwd((current) => current === undefined ? null : current);
     }, PROJECT_RESOLVE_GRACE_MS);
     return () => window.clearTimeout(timer);
-  }, [project, startCwd]);
+  }, [machineKnown, project, startCwd, wsl]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -223,6 +234,7 @@ export function TerminalPage({ preset, tab, shell }: {
       const result = await api.start({
         id,
         cwd: startCwd ?? undefined,
+        ...(startWsl ? { wsl: startWsl } : {}),
         preset,
         ...(shell ? { shell } : {}),
         cols: terminal.cols,
@@ -280,7 +292,7 @@ export function TerminalPage({ preset, tab, shell }: {
       if (terminalRef.current === terminal) terminalRef.current = null;
       delete host.dataset.processId;
     };
-  }, [api, id, preset, restartNonce, shell, startCwd]);
+  }, [api, id, preset, restartNonce, shell, startCwd, startWsl]);
 
   const focusTerminal = () => terminalRef.current?.focus();
   const clearTerminal = () => {
@@ -346,7 +358,7 @@ export function TerminalPage({ preset, tab, shell }: {
           : typeof exitCode === "number"
             ? text(`Exited ${exitCode}`, `已退出 ${exitCode}`)
             : text("Stopped", "已停止");
-  const pathLabel = startCwd ?? text("Home directory", "主目录");
+  const pathLabel = startWsl ? `${startWsl}:${startCwd}` : startCwd ?? text("Home directory", "主目录");
   const errorText = error === "clipboard_write_failed"
     ? text("Clipboard copy failed", "复制到剪贴板失败")
     : error === "clipboard_read_failed"

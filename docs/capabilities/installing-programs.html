@@ -60,7 +60,7 @@ git remote add work /path/to/your/Program-Checkout</code></pre>
 <details>
 <summary>Platform notes</summary>
 <ul>
-<li>CLI and server releases run on macOS and Linux, and on Windows x64 from v1.2.0, as does the Windows App. Sandboxed commands on Windows use optional WSL2 plus bubblewrap.</li>
+<li>CLI and server releases run on macOS and Linux, and on Windows x64 from v1.2.0, as does the Windows App. Sandboxed commands on Windows use WSL2 plus bubblewrap where they are installed; without them the sandbox limits writing only.</li>
 <li>On Windows a <code translate="no">file://</code> source names the drive with forward slashes: <code translate="no">file:///C:/path/to/Program-Name</code>.</li>
 <li>No symlinks are needed: the installer records a real checkout.</li>
 <li>A program can be platform-specific in its own code; check its README and dependencies.</li>

@@ -77,15 +77,29 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 </tbody>
 </table>
 <p class="note">只在回复还没有任何文本时切换。认证错误、无效请求、上下文已满和内容策略拒绝不重试。<code translate="no">OPENPROGRAM_FALLBACK_MODELS</code> 覆盖此设置。</p>
+<h2 id="after-a-usage-limit">用量限制之后</h2>
+<p>套餐用量或速率限制中断回复时，卡片会写明限制何时重置，对话到时间后自动继续。模型服务里的模型，以及在对话中运行的 Claude Code、Codex 等 agent 都适用。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">点卡片上的<strong>取消</strong></th><td>这条回复不再自动继续。点<strong>重置后继续</strong>可以重新开启</td></tr>
+<tr><th scope="row">你自己先继续了</th><td>发送新消息、重新发送这条消息或回退，都会放弃这次自动继续</td></tr>
+<tr><th scope="row">再次遇到限制</th><td>最多连续自动继续三次，之后卡片显示<strong>重置后继续</strong></td></tr>
+<tr><th scope="row">OpenProgram 重启</th><td>自动继续保留。超过重置时间一天以上时，等你点<strong>现在继续</strong></td></tr>
+<tr><th scope="row"><a href="../capabilities/goal.zh.html">Goal</a> 遇到限制</th><td>Goal 以它的下一轮继续</td></tr>
+<tr><th scope="row">没有给出重置时间，或重置在八天以后</th><td>不会自动继续。余额用完也不会</td></tr>
+</tbody>
+</table>
+<p class="note">自动继续的一轮使用中断那一轮的模型、工具和权限。在设置 → 模型服务 → 行为里关闭，或运行 <code translate="no">openprogram config set limits.auto_continue false</code>。</p>
 <h2 id="redacting-secrets-in-requests">请求脱敏</h2>
-<p>默认关闭。设置 → 模型服务 → 行为里的 <strong>Redact secrets in requests</strong>，或 <code translate="no">openprogram config set privacy.redact_requests true</code>。每次请求前，这些内容换成 <code translate="no">[[SECRET_1]]</code>、<code translate="no">[[EMAIL_2]]</code> 这样的占位符：</p>
+<p>默认开启。每次向模型服务商发送请求前，包括通过模型网关接入的 Agent 的请求，这些内容换成 <code translate="no">[[SECRET_3f9a1c2b]]</code> 这样的占位符：</p>
 <ul>
-<li>形状可识别的 API 密钥和 token：Anthropic、OpenAI、GitHub、AWS、Google、Slack、JWT</li>
+<li>形状可识别的 API 密钥和 token：Anthropic、OpenAI、GitHub、GitLab、AWS、Google、Slack、Stripe、Hugging Face、JWT 等</li>
 <li>私钥块</li>
-<li><code translate="no">password=…</code>、<code translate="no">api_key: …</code>、<code translate="no">Authorization: Bearer …</code> 等赋值里的值</li>
-<li>邮箱地址</li>
+<li><code translate="no">DB_PASSWORD=…</code>、<code translate="no">api_key: …</code>、<code translate="no">Authorization: Bearer …</code>、<code translate="no">postgres://user:password@host</code> 等写法里看起来随机的值</li>
 </ul>
-<p class="note">回复及其工具调用先还原真实值，所以用 <code translate="no">[[SECRET_1]]</code> 写的命令会带着真密钥运行。映射只在内存里保留一次请求。自由文本里没有赋值形式的密码会原样发送。</p>
+<p class="note">回复及其工具调用先还原真实值，所以用 <code translate="no">[[SECRET_3f9a1c2b]]</code> 写的命令或编辑使用的是密钥本身。真实值只保存在内存里。自由文本里前面没有名字的密码，以及由普通单词组成的密码，会原样发送。</p>
+<p>要关闭它，使用设置 → 模型服务 → 行为里的 <strong>隐去请求里的密钥</strong>，或 <code translate="no">openprogram config set privacy.redact_requests false</code>。<strong>隐去请求里的邮箱地址</strong>（<code translate="no">privacy.redact_emails</code>）默认关闭，开启后也包含邮箱地址。</p>
 <h2>作为库使用</h2>
 <pre translate="no"><code>from openprogram.runtime.agent.runtime.factory import create_runtime
 

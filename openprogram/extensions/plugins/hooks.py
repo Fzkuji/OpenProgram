@@ -294,7 +294,8 @@ def _sandbox_missing(hook: CommandHook) -> str:
     from openprogram.host import sandbox
     from openprogram.runtime.events.shell_hooks import sandbox_shell_reason
 
-    if sys.platform != "win32" or sandbox.unavailable_policy() != sandbox.UNAVAILABLE_POLICY_WARN:
+    if sys.platform != "win32" or (sandbox.unavailable_policy() == sandbox.UNAVAILABLE_POLICY_REFUSE
+                                   and not sandbox.refuses_by_default()):
         return ""
     return sandbox.unavailable_reason() or sandbox_shell_reason(hook.shell, hook.args)
 

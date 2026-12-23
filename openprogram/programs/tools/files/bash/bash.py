@@ -7,7 +7,6 @@ this function's signature + docstring.
 from __future__ import annotations
 
 import json
-import sys
 
 from openprogram.host.machines import get_active_backend
 from openprogram.programs._host.runtime import function
@@ -164,8 +163,8 @@ def session_result(reply):
     denial = sandbox_denial(reply)
     if denial:
         text += "\n" + denial
-        details["sandbox"] = {"kind": "denied",
-                              "backend": "seatbelt" if sys.platform == "darwin" else "bubblewrap"}
+        from openprogram.host.sandbox import denial_backend
+        details["sandbox"] = {"kind": "denied", "backend": denial_backend()}
         if denial.startswith("sandbox blocked network"):
             details["sandbox"]["rule"] = "network"
         elif denial.startswith("sandbox blocked macOS system/GUI/GPU"):
@@ -245,7 +244,9 @@ def _run_once(command, workdir, *, tty=False, on_update=None, prepared=None):
         parts.append(f"--- stderr ---\n{result.stderr.rstrip()}")
     text = "\n".join(parts)
     if result.sandbox_error == "denied":
-        from openprogram.host.sandbox import host_service_denial_text, named_denial_text, network_denial_text
+        from openprogram.host.sandbox import (
+            denial_backend, host_service_denial_text, named_denial_text, network_denial_text,
+        )
         if result.sandbox_rule == "network":
             denial_msg = network_denial_text()
         elif result.sandbox_rule == "host_services":
@@ -255,8 +256,7 @@ def _run_once(command, workdir, *, tty=False, on_update=None, prepared=None):
         text = text + "\n" + denial_msg
         sandbox = {
             "kind": result.sandbox_error,
-            "backend": "seatbelt" if sys.platform == "darwin"
-            else "bubblewrap",
+            "backend": denial_backend(),
         }
         if result.sandbox_path:
             sandbox["path"] = result.sandbox_path

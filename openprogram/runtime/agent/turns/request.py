@@ -259,6 +259,12 @@ class TurnRequest:
     # The message sets a Goal (``/goal <objective>``): written on the turn's
     # user message as ``starts_goal``, which the chat labels Goal.
     starts_goal: bool = False
+    # The turn that goes on by itself after a usage limit reset
+    # (``conversation/limit_continuation.py``): ``{"message_id", "count"}``,
+    # the continuation's own user message and how many ran in a row. It
+    # counts only while ``message_id`` is this turn's: a later turn may be
+    # admitted from a copy of this request.
+    limit_continuation: Optional[dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.profile_snapshot is not None:

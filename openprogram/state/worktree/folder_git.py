@@ -31,18 +31,27 @@ request and is kept for ``_PR_CACHE_TTL_S``, and where ``gh`` is for
 ``_GH_CACHE_TTL_S``.
 All git calls run with ``GIT_OPTIONAL_LOCKS=0`` so a status read never
 contends with the user's own git commands.
+
+A folder on a machine that keeps its own files (an SSH host, a WSL
+distribution) is read by the git there: inside :func:`on_machine` every git
+command goes through the machine's shell. Its status, its branches and a
+switch of branch in place work so. Worktrees and pull requests are for this
+computer's folders; ``remote`` in such a status says so.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from contextvars import ContextVar
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Iterator, NamedTuple, Optional
 
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
@@ -149,7 +158,43 @@ def _env() -> dict[str, str]:
     return env
 
 
+#: ``shell(command, data, timeout) -> (exit code, stdout, stderr)`` in bytes:
+#: a machine's shell, as ``host.machines.remote.RemoteFS.run`` is.
+MachineShell = Callable[[str, "bytes | None", float], "tuple[int, bytes, bytes]"]
+_machine_shell: ContextVar[Optional[MachineShell]] = ContextVar("folder_git_machine_shell", default=None)
+
+
+@contextlib.contextmanager
+def on_machine(shell: Optional[MachineShell]) -> Iterator[None]:
+    """Run git through ``shell`` in this block; None is this computer."""
+    token = _machine_shell.set(shell)
+    try:
+        yield
+    finally:
+        _machine_shell.reset(token)
+
+
+def _run_there(shell: MachineShell, argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    # 127 and 255 mean a failed connection to the caller's shell; here they are git's.
+    command = ("GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C; export GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT LC_ALL\n"
+               f"{shlex.join(argv)}\nc=$?; case $c in 127|255) exit 1;; esac; exit $c")
+    try:
+        code, out, err = shell(command, None, timeout)
+    except ConnectionError as exc:
+        # Like a git that does not answer: it says nothing about the folder.
+        raise subprocess.TimeoutExpired(argv, timeout) from exc
+    return subprocess.CompletedProcess(argv, code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+
+
+def _refuse_on_machine(what: str) -> None:
+    if _machine_shell.get() is not None:
+        raise FolderGitError(f"{what} is only for folders on this computer; ask the agent to do it there")
+
+
 def _run(argv: list[str], timeout: float, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    shell = _machine_shell.get()
+    if shell is not None:
+        return _run_there(shell, argv, timeout)
     return run_with_deadline(
         argv, cwd=cwd, text=True, encoding="utf-8", errors="replace",
         timeout=timeout, env=_env(),
@@ -188,6 +233,10 @@ def _git_ok(cwd: str, *args: str, timeout: int = _GIT_TIMEOUT) -> str:
 def _folder(path: object) -> str:
     if not isinstance(path, str) or not path.strip():
         raise FolderGitError("a folder path is required")
+    if _machine_shell.get() is not None:
+        if not path.startswith("/"):
+            raise FolderGitError("the folder path must be absolute")
+        return path  # git there says whether it exists
     p = Path(path).expanduser()
     if not p.is_absolute():
         raise FolderGitError("the folder path must be absolute")
@@ -314,6 +363,9 @@ def _untracked_lines(root: str, names: list[str]) -> int:
 
     Bounded: at most 500 files, each at most 1 MiB; binary files skipped.
     """
+    shell = _machine_shell.get()
+    if shell is not None:
+        return _untracked_lines_there(shell, root, names[:_MAX_UNTRACKED_FILES])
     total = 0
     for rel in names[:_MAX_UNTRACKED_FILES]:
         path = Path(root) / rel
@@ -327,6 +379,18 @@ def _untracked_lines(root: str, names: list[str]) -> int:
             continue
         total += data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
     return total
+
+
+def _untracked_lines_there(shell: MachineShell, root: str, names: list[str]) -> int:
+    if not names:
+        return 0
+    count = ('find "$@" -maxdepth 0 -type f -size -2049 -exec grep -Ihc "" {} +')
+    try:
+        _code, out, _err = shell(f"cd {shlex.quote(root)} && xargs -0 sh -c {shlex.quote(count)} sh 2>/dev/null",
+                                 b"".join(b"./" + name.encode("utf-8") + b"\0" for name in names), _SCAN_TIMEOUT)
+    except ConnectionError:
+        return 0
+    return sum(int(line) for line in out.split() if line.isdigit())
 
 
 def _worktrees(root: str) -> list[dict[str, Any]]:
@@ -474,6 +538,7 @@ def open_pull_request(path: object, branch: object) -> Optional[dict[str, Any]]:
     takes a URL or a number there, which would read a pull request of any
     repository the owner can see.
     """
+    _refuse_on_machine("looking up a pull request")
     root = _require_repo(path)
     name = branch.strip() if isinstance(branch, str) else ""
     if not name or name.startswith("-"):
@@ -520,13 +585,15 @@ def _status(folder: str, *, include_branches: bool, include_pr: bool, summary: b
     info = _parse_status_v2(out, prefix)
     insertions, deletions = _line_counts(root, prefix, info["tracked_names"], has_head=info["head"] is not None)
     insertions += _untracked_lines(root, info["untracked_names"])
-    repo_dir = str(Path(place.common).parent) if place.common.endswith("/.git") else root
+    remote = _machine_shell.get() is not None
+    path_type = PurePosixPath if remote else Path
+    repo_dir = str(path_type(place.common).parent) if place.common.endswith("/.git") else root
     status: dict[str, Any] = {
         "path": folder,
         "is_repo": True,
         "root": root,
         "repo": repo_dir,
-        "repo_name": Path(repo_dir).name,
+        "repo_name": path_type(repo_dir).name,
         "branch": info["branch"],
         "head": info["head"],
         "upstream": info["upstream"],
@@ -542,7 +609,9 @@ def _status(folder: str, *, include_branches: bool, include_pr: bool, summary: b
         },
         "is_worktree": place.git_dir != place.common,
     }
-    if not summary:
+    if remote:
+        status["remote"] = True
+    elif not summary:
         status["worktrees"] = [{**row, "folder": _folder_in(row["path"], prefix)} for row in _worktrees(root)]
         status["default_branch"] = _default_branch(root)
         status["has_remote"] = _has_remote(root)
@@ -550,7 +619,7 @@ def _status(folder: str, *, include_branches: bool, include_pr: bool, summary: b
         status["gh_asks_keychain"] = status["gh_available"] and gh_asks_keychain()
     if include_branches:
         status["branches"] = _branches(root)
-    if include_pr and info["branch"] and status.get("has_remote"):
+    if include_pr and not remote and info["branch"] and status.get("has_remote"):
         status["pr"] = _open_pr(root, info["branch"])
     return status
 
@@ -657,6 +726,7 @@ def create_worktree(path: object, branch: object) -> dict[str, Any]:
     Returns the status of the folder that opens in it: the one at the same
     place as ``path`` (:func:`_folder_in`).
     """
+    _refuse_on_machine("creating a worktree")
     place = _require_place(path)
     root, prefix = place.root, place.prefix
     name = _check_branch_name(root, branch)
@@ -683,6 +753,7 @@ def create_pull_request(path: object, *, base: object = None) -> dict[str, Any]:
     Only committed work is included; the PR title and body come from the
     commits (``gh pr create --fill``). Returns ``{"url", "number"?}``.
     """
+    _refuse_on_machine("creating a pull request")
     root = _require_repo(path)
     gh = shutil.which("gh")
     if not gh:

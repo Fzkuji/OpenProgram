@@ -41,6 +41,7 @@
 <tr><th scope="row"><code translate="no">memory.backend</code></th><td><code translate="no">local</code>, or <code translate="no">none</code>: no prompt memory, recall, automatic writes, organizer or memory threads</td><td>local</td><td>next start</td></tr>
 <tr><th scope="row"><code translate="no">memory.writer.model</code></th><td><code translate="no">provider/model</code> for background writing and organizing; empty writes each conversation on its own model</td><td>empty</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">tools.disabled.&lt;name&gt;</code></th><td>Per-tool switch</td><td>all enabled</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">limits.auto_continue</code></th><td>Continue a conversation by itself when the <a href="../models/providers.html#after-a-usage-limit">usage limit</a> that stopped it resets</td><td>true</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.prevent_idle_sleep</code></th><td>Keep the system awake during agent execution; Linux needs <code translate="no">systemd-inhibit</code></td><td>false</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>Delete for good instead of moving to the <a href="../capabilities/permissions.html#deleted-files">trash</a></td><td>false</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>Days a run's deleted files are kept; 0 keeps them</td><td>30</td><td>live</td></tr>

@@ -327,17 +327,19 @@ async def sync_mcp_prompts(clients: Any) -> None:
     """Re-snapshot MCP prompts from ``clients``, the connected MCP
     servers. Runs in an event loop so it can await
     ``client.list_prompts()`` against live sessions. Called from the
-    MCP registry after a server reaches ready state."""
+    MCP registry after a server reaches ready state. A server in standby
+    is not started for it: its prompts are known from its last run."""
     with _lock:
         _buckets["mcp"] = {}
         _aliases["mcp"] = {}
 
     for client in list(clients or ()):
-        if not getattr(client, "is_ready", False):
+        standby = bool(getattr(client, "standby", False))
+        if not standby and not getattr(client, "is_ready", False):
             continue
         server_name = client.config.name
         try:
-            prompts = await client.list_prompts()
+            prompts = client.prompts if standby else await client.list_prompts()
         except Exception:
             prompts = []
         for p in prompts or []:

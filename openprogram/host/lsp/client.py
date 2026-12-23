@@ -632,6 +632,7 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
     # client uses for its child. ``LocalBackend.spawn`` is not usable
     # here: it merges stderr into stdout, and a server's log lines in
     # the middle of a Content-Length frame desynchronize the protocol.
+    from openprogram.host import sandbox
     from openprogram.host.backend.local import _invocation
     from openprogram.host._platform.process_ownership import no_window_creation_flags
 
@@ -650,6 +651,11 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
             env = dict(os.environ if env is None else env)
             # The server's script starts node, java or python by name.
             env["PATH"] = os.pathsep.join([env.get("PATH", ""), *_new_windows_folders()])
+            if sandboxed and sandbox.limits_writing_only():
+                # Without the shell, which would read and write the server's messages as text.
+                from openprogram.host._platform.terminal import executable_cmd
+                args, variables = sandbox.limit_writes(executable_cmd(argv), workspace, sandbox.resolve_policy())
+                env.update(variables)
             if not sandboxed:
                 # Git Bash cannot start a batch file with blanks in both its path and an argument.
                 from openprogram.host._platform.terminal import executable_cmd

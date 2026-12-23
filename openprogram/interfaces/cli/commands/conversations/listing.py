@@ -25,6 +25,7 @@ NARROW = 60
 _AGENTS = {
     "openprogram": "OpenProgram", "codex": "Codex", "claude-code": "Claude Code", "antigravity": "Antigravity",
     "cursor": "Cursor", "gemini-cli": "Gemini CLI", "deepseek-harness": "DeepSeek", "hermes": "Hermes",
+    "grok": "Grok Build", "opencode": "OpenCode", "pi": "Pi", "goose": "Goose", "copilot": "Copilot CLI",
 }
 
 

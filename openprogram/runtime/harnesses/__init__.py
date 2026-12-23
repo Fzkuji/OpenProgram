@@ -1,4 +1,4 @@
-"""Outside coding agents that run a conversation's turns (Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes over ACP, Antigravity's app or its headless ``agy``, Cursor's CLI).
+"""Outside coding agents that run a conversation's turns (Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes over ACP, any other agent with an ACP server, Antigravity's app or its headless ``agy``, Cursor's CLI).
 
 A conversation whose model belongs to a harness provider (``codex-harness``)
 hands each turn to that agent's engine instead of OpenProgram's agent loop:
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional, Protocol
 
+from .acp.agents import BUILT_IN as _ACP_AGENTS, CUSTOM_PREFIX as _CUSTOM_PREFIX
 from .capabilities import ENGINES as _ENGINES
 
 
@@ -38,6 +39,9 @@ def harness_providers() -> tuple[str, ...]:
 
 
 def is_harness_provider(provider: Optional[str]) -> bool:
+    if provider and provider not in _ENGINES and provider.startswith(_CUSTOM_PREFIX):
+        from .acp.agents import sync
+        sync()  # an agent the person added, in a process that has not read them yet
     return bool(provider) and provider in _ENGINES
 
 
@@ -50,7 +54,8 @@ def engine_for(provider: Optional[str]) -> Optional[HarnessEngine]:
         import importlib
         definition = _ENGINES[provider]  # type: ignore[index]
         module = importlib.import_module(f"{__name__}.{definition.module}.engine")
-        engine = getattr(module, definition.class_name)()
+        made = getattr(module, definition.class_name)
+        engine = made(definition.agent) if definition.agent else made()
         _loaded[provider] = engine  # type: ignore[index]
     return engine
 
@@ -67,11 +72,15 @@ def split_ref(model_ref: Optional[str]) -> tuple[Optional[str], Optional[str]]:
 HARNESS_IDS: dict[str, str] = {"codex-harness": "codex", "deepseek-harness": "deepseek-harness",
                                "claude-code-harness": "claude-code", "gemini-cli-harness": "gemini-cli",
                                "antigravity-harness": "antigravity", "hermes-harness": "hermes",
-                               "cursor-harness": "cursor"}
+                               "cursor-harness": "cursor",
+                               **{agent.provider: agent.id for agent in _ACP_AGENTS.values()}}
 
 
 def provider_of(harness: Optional[str]) -> Optional[str]:
     """The provider id of the harness setting ``harness`` (``codex`` → ``codex-harness``)."""
+    if harness and harness.startswith(_CUSTOM_PREFIX):
+        provider = f"{harness}-harness"
+        return provider if is_harness_provider(provider) else None
     return next((provider for provider, name in HARNESS_IDS.items() if name == harness), None)
 
 

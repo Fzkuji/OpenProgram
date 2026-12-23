@@ -67,6 +67,23 @@ test("manual presets reject arbitrary programs and foreign IDs", async t => {
   assert.equal((await f.handlers.get("terminal:start")(f.event, { preset: "shell", id: "terminal:other:shell" })).ok, false);
   assert.equal(f.pties.length, 0);
 });
+test("a project in WSL opens its distribution's login shell in the Linux folder", async t => {
+  const f = setup(t, { platform: "win32", env: { SystemRoot: "C:\\Windows" },
+    windowsKill() {}, waitForPid: async pty => pty.pid });
+  const open = request => f.handlers.get("terminal:start")(f.event,
+    { id: "terminal:main:shell", preset: "shell", cwd: "/home/me/my app", wsl: "Ubuntu-24.04", ...request });
+  for (const refused of [{ wsl: "--shutdown" }, { wsl: "a b" }, { cwd: "relative" }, { cwd: "/a\0b" }]) {
+    assert.equal((await open(refused)).ok, false);
+  }
+  assert.equal(f.pties.length, 0);
+  const opened = await open({});
+  assert.equal(opened.ok, true); assert.equal(opened.start_cwd, "/home/me/my app");
+  assert.equal(f.pties[0].command, "C:\\Windows\\System32\\wsl.exe");
+  const { args, options } = f.pties[0];
+  assert.deepEqual(args.slice(0, 5), ["--distribution", "Ubuntu-24.04", "--exec", "sh", "-c"]);
+  assert.deepEqual(args.slice(-2), ["sh", "/home/me/my app"]);
+  assert.equal(args[5].includes("my app"), false); assert.equal(options.cwd, "/workspace");
+});
 test("raw renderer plans cannot reach Agent dispatch", async t => {
   const f = setup(t);
   assert.equal((await f.handlers.get("terminal:agent-ticket")(f.event, { action: "open", command: "untrusted" })).ok, false);

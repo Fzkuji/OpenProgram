@@ -13,6 +13,7 @@
 <tr><th scope="row">不在 Git 检出内</th><td>无</td></tr>
 <tr><th scope="row">更大检出里的文件夹</th><td>分支和 PR 属于整个检出。数字只算这个文件夹，和 <a href="../workspace/review-pane.zh.html#special-cases">Review</a> 是同一批文件；移进或移出这个文件夹的文件两边都算。</td></tr>
 <tr><th scope="row">同一检出内的两个文件夹</th><td>只有一个 git 半边，数字是它自己文件夹的：项目优先，然后按列表顺序（<code translate="no">git-chip-registry.ts</code>）。不同 worktree 根不同，各有各的。</td></tr>
+<tr><th scope="row">SSH 主机上或 WSL 里的文件夹</th><td>有，由那里的 git 读取（<code translate="no">machine_id</code>、<code translate="no">folder_git.on_machine</code>）：显示数字，就地切换分支。没有 Review 行、worktree 和 PR。</td></tr>
 </tbody>
 </table>
 

@@ -7,8 +7,10 @@
 network access.
 
 macOS: sandbox-exec (Seatbelt). Linux: bubblewrap (bwrap). Windows delegates
-the same bubblewrap policy to the default WSL2 distribution; it never rewrites
-Windows ACLs.
+the same bubblewrap policy to the default WSL2 distribution. Without one, a
+command whose sandbox is on runs in a weaker sandbox that limits writing only
+(``windows_write_limit``, :func:`limits_writing_only`); what needs the whole
+policy, such as the hooks of a community plugin, does not run there.
 
 The policy is resolved from ``~/.openprogram/config.json`` (the
 ``sandbox.*`` keys in ``state.settings.SETTINGS``, whose modes and defaults
@@ -22,7 +24,7 @@ skipped by an approval-layer bypass either, because it is read below the
 approval layer. Callers that already hold a policy pass it explicitly to
 ``wrap_command``.
 
-What the boundary is for every available platform backend:
+What the boundary is for every platform backend that enforces the whole policy:
 
 * writes are confined to the working directory plus configured roots
 * inside them, files that something outside the sandbox runs later (shell
@@ -39,7 +41,7 @@ What the boundary is for every available platform backend:
 ## Files in this directory
 
 - **`credential_proxy.py`** — Zero-secret-exposure credential placeholder injection & egress exfiltration guard
-- **`native_isolation.py`** — Native OS sandbox isolation backends: Linux Landlock (ABI v1–v5) and Windows Job Object
+- **`native_isolation.py`** — Kernel isolation without a container: Linux Landlock (ABI v1–v5), and the Windows Job Object
 - **`network_policy.py`** — Destination policy and declarative egress evaluator for managed sandboxes
 - **`network_runner.py`** — Per-command authenticated HTTP proxy with a proxy-only macOS child sandbox
 - **`protected_writes.py`** — Writes a sandboxed command may never make, whatever its writable roots
@@ -47,5 +49,6 @@ What the boundary is for every available platform backend:
 - **`remote_delete.py`** — Recoverable deletion on a machine reached over SSH or in a Docker container
 - **`trash_retention.py`** — How long recoverable deletions are kept, and how much of them
 - **`windows_entries.py`** — Folder entries only Windows has, as the trash names, recognises and copies them
+- **`windows_write_limit.py`** — Windows command sandbox: a lowered integrity level and temporary labels
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

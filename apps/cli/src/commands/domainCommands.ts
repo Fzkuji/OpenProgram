@@ -511,7 +511,9 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
         const source = data.sandbox_source ? ` (${data.sandbox_source})` : '';
         const unavailable = data.sandbox_available === false ?
           ` — unavailable: ${data.sandbox_unavailable_reason || 'no runtime'}` : '';
-        ctx.pushSystem(`Sandbox: ${data.sandbox ? 'on' : 'off'}${source}${unavailable}`);
+        const limits = data.sandbox && data.sandbox_limits_writing_only ?
+          ' — limits writing only; reading and the network are open' : '';
+        ctx.pushSystem(`Sandbox: ${data.sandbox ? 'on' : 'off'}${source}${unavailable}${limits}`);
       });
       return true;
     }

@@ -71,7 +71,7 @@
 <thead><tr><th scope="col">Stops or pauses</th><th scope="col">How</th></tr></thead>
 <tbody>
 <tr><th scope="row">Budget depleted</th><td>Raise or remove with <code translate="no">/goal budget</code>, then resume. Waiting time is not active time.</td></tr>
-<tr><th scope="row">Failed execution</th><td>After a passing failure (a provider error, a lost connection, a short rate limit) the Goal waits a few seconds, then longer, and continues by itself, at most three failures in a row. A failure that would repeat at once (a rejected key, no credit, a spent quota or budget) keeps the pause and its reason until you continue.</td></tr>
+<tr><th scope="row">Failed execution</th><td>After a passing failure (a provider error, a lost connection, a short rate limit) the Goal waits a few seconds, then longer, and continues by itself, at most three failures in a row. A failure that would repeat at once (a rejected key, no credit, a spent budget) keeps the pause and its reason until you continue. A <a href="../models/providers.html#after-a-usage-limit">usage limit</a> keeps the pause until it resets.</td></tr>
 <tr><th scope="row">Cancelled execution</th><td>Automatic continuation stops; a turn you stopped is never restarted. An <a href="always-on-agents.html">always-on</a> wake may restart a Goal the Agent itself started after a failed turn.</td></tr>
 <tr><th scope="row">Two idle automatic turns in a row (no tool call)</th><td><strong>Stalled</strong>. The first is warned. Any tool call or user turn resets; Resume starts over.</td></tr>
 <tr><th scope="row">Paused</th><td>Shows why: failed turn, Plan mode, unmet verification prerequisite, restart limit</td></tr>

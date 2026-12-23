@@ -36,9 +36,12 @@ def _request(method: str, path: str,
 # Rendering helpers — plain-text aligned columns (no markdown tables)
 # ---------------------------------------------------------------------------
 
-def _fmt_state(ready: bool, error: Optional[str]) -> str:
-    if ready:
+def _fmt_state(server: dict) -> str:
+    error: Optional[str] = server["error"]
+    if server["ready"]:
         return "ready"
+    if server.get("standby"):
+        return "standby"
     if error == "disabled":
         return "disabled"
     if error:
@@ -56,13 +59,13 @@ def _render_list(servers: list[dict]) -> str:
     if not servers:
         return "No MCP servers configured."
     name_w = max(4, max(len(s["name"]) for s in servers))
-    state_w = max(7, max(len(_fmt_state(s["ready"], s["error"])) for s in servers))
+    state_w = max(7, max(len(_fmt_state(s)) for s in servers))
     lines = [
         f"{'NAME':<{name_w}}  {'STATE':<{state_w}}  {'TOOLS':>5}  COMMAND",
     ]
     for s in servers:
         cmd = " ".join(s.get("command", [])) or s.get("url") or "—"
-        state = _fmt_state(s["ready"], s["error"])
+        state = _fmt_state(s)
         lines.append(
             f"{s['name']:<{name_w}}  {state:<{state_w}}  "
             f"{s['tool_count']:>5}  {cmd}"
@@ -99,7 +102,7 @@ def _render_env(env: dict | None) -> str:
 def _render_detail(server: dict) -> str:
     lines = [
         f"name:           {server['name']}",
-        f"state:          {_fmt_state(server['ready'], server['error'])}",
+        f"state:          {_fmt_state(server)}",
         f"type:           {server['type']}",
         *([f"url:            {server['url']}"] if server.get("url") else [
             f"command:        {' '.join(server.get('command', []))}",
@@ -108,6 +111,7 @@ def _render_detail(server: dict) -> str:
         f"enabled:        {server.get('enabled')}",
         f"timeout_sec:    {server.get('timeout_seconds')}",
         f"tool_timeout:   {server.get('call_limit_seconds')}",
+        f"keep_running:   {server.get('keep_running', False)}",
         f"tool_count:     {server['tool_count']}",
     ]
     if server.get("error") and server["error"] != "disabled":

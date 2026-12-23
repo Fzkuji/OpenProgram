@@ -16,6 +16,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from openprogram.runtime.conversation import cache_refresh
+
 from .turn_writer import beside_conversation, mark_session_finished
 from .types import TurnResult
 
@@ -153,6 +155,7 @@ def complete_turn(
     # Only the exception path lacks a completed stream to offer.
     if not cancelled:
         runtime._memory_jobs.submit(sid, runtime._memory_write)
+        cache_refresh.turn_ended(req, user_msg_id)
     emit_safe("turn.end", "system", {
         "session_id": sid, "user_msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
         "usage": {} if cancelled else {

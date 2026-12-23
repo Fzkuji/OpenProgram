@@ -48,6 +48,9 @@ _DESCRIPTION = (
     "- PDF files are read as extracted text, one `[page N]` block per page. "
     "For PDFs `offset` and `limit` are PAGES (1-based; default: first "
     f"{PDF_PAGES_DEFAULT} pages).\n"
+    "- Word files are read as Markdown lines, PowerPoint files as one block per slide with speaker notes "
+    "(`offset` and `limit` are SLIDES), Excel files as rows with each cell's value and formula (`cells` "
+    "picks a sheet and range).\n"
     "- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the "
     "result says its original size; `region` then shows one part in full size.\n"
     "- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents."
@@ -299,7 +302,8 @@ def _mark_read_baseline(file_path: str) -> None:
 def execute(file_path: str,
             offset: int | None = 1,
             limit: int | None = MAX_LINES_DEFAULT,
-            region: list[int] | None = None) -> Any:
+            region: list[int] | None = None,
+            cells: str | None = None) -> Any:
     """Read a file and return its contents with line numbers.
 
     Args:
@@ -310,6 +314,8 @@ def execute(file_path: str,
             For PDF files this is the number of PAGES (default 20).
         region: For an image: [left, top, right, bottom] in pixels of the
             original, to see that part in full size. Null shows it all.
+        cells: For an Excel file: "Sheet1", "A1:F40" or "Sheet1!A1:F40".
+            Null shows every sheet from its first row.
     """
     if region is not None and len(region) != 4:
         return "Error: region is [left, top, right, bottom], in pixels of the image"
@@ -323,7 +329,7 @@ def execute(file_path: str,
     _remote_fs = remote_target()
     if _remote_fs is not None:
         from . import _remote
-        return _remote.read(_remote_fs, file_path, offset, limit, region)
+        return _remote.read(_remote_fs, file_path, offset, limit, region, cells)
     if is_mesh_uri(file_path):
         if region is not None:
             return _NO_REGION.format(file_path)
@@ -381,6 +387,14 @@ def execute(file_path: str,
         return numbered_page(
             fifo_out.splitlines(), offset, limit,
             shown=file_path, path=file_path, warning=outside_warning)
+
+    from . import _office
+    if _office.is_office(file_path):
+        _mark_read_baseline(file_path)
+        return _office.read_office(native, st.st_size, offset, limit, cells,
+                                   shown=file_path, path=file_path, warning=outside_warning)
+    if cells:
+        return _office.NO_CELLS.format(file_path)
 
     if _is_pdf(file_path):
         _mark_read_baseline(file_path)

@@ -208,6 +208,18 @@
 </tbody>
 </table>
 <p>选中的模型只固定在当前窗格显示的分支上，并在那里重新发送失败的这一轮；其他分支和对话保持原来的模型。不会自动切换；故障转移链仍把额度用尽当作终止。</p>
+<h3 id="limit-continuation">重置后继续</h3>
+<p>失败的回复给出了重置时间（额度用尽的 <code translate="no">resets_at</code>，或速率限制的 Retry-After）时，Worker 到时间继续这段对话（<code translate="no">openprogram/runtime/conversation/limit_continuation.py</code>）。做法与 Claude Code 相同。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">重置时间的来源</th><td>供应商的响应体或响应头，没有时用最近一次读到的额度。Claude Code：它的 <code translate="no">rate_limit_event</code>。Codex：最近一次 <code translate="no">rateLimits</code> 快照中用尽的窗口。其他 agent：它的报错文字（<code translate="no">failures/limit_reset.py</code>）</td></tr>
+<tr><th scope="row">记录</th><td>状态目录下的 <code translate="no">limit_continuations.json</code>，每条失败的回复一项，在这一轮结束时写入。状态：等待、已取消、已停止（连续三次）、过期（晚了一天以上）、失败</td></tr>
+<tr><th scope="row">继续的一轮</th><td>由失败那一轮自己的请求在同一分支上准入，占用该分支的运行槽。它的提示词是聊天不绘制的运行时行（<code translate="no">trigger: "limit_reset"</code>），失败回复的卡片变成一行说明</td></tr>
+<tr><th scope="row">放弃的条件</th><td>分支上有更新的一轮、消息被重新发送、回退离开了这条回复，或对话已归档</td></tr>
+<tr><th scope="row">计数</th><td>随继续的请求传递（<code translate="no">TurnRequest.limit_continuation</code>），其他任何一轮都会重新计数。Goal 用自己的自动恢复次数计数，并通过 <code translate="no">limit_reset</code> 时刻继续</td></tr>
+</tbody>
+</table>
 
 <h2 id="usage">Token 用量</h2>
 <table class="stack even">
@@ -237,6 +249,7 @@
 <tr><th scope="row"><code translate="no">GET</code>、<code translate="no">POST /api/sessions/{sid}/credentials</code></th><td>一个对话在每个供应商上的绑定和固定</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/models/enabled</code></th><td>选择器的模型和每个供应商的选择器状态</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/fallback</code></th><td>额度用尽卡片推荐的模型，另加最多四个</td></tr>
+<tr><th scope="row"><code translate="no">GET</code>、<code translate="no">POST /api/sessions/{sid}/limit-continuation</code></th><td>一条失败回复的自动继续（<code translate="no">reply_id</code>）；用 <code translate="no">cancel</code> 或 <code translate="no">continue</code> 更改。WebSocket 帧 <code translate="no">limit_continuation</code> 通知它变了</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider_quota</code></th><td>一个密钥的新额度和它所属供应商的选择器状态</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider.credentials.changed</code>、<code translate="no">session.credentials.changed</code></th><td>供应商的列表变了；对话的绑定或固定变了</td></tr>
 </tbody>

@@ -1,6 +1,6 @@
 # `openprogram/runtime/harnesses/`
 
-> Outside coding agents that run a conversation's turns (Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes over ACP, Antigravity's app or its headless ``agy``, Cursor's CLI).
+> Outside coding agents that run a conversation's turns (Codex, Claude Code, DeepSeek Harness, Gemini CLI and Hermes over ACP, any other agent with an ACP server, Antigravity's app or its headless ``agy``, Cursor's CLI).
 
 ## Overview
 
@@ -24,6 +24,7 @@ it does, asks the person its approvals and keeps the record.
 
 ## Sub-packages
 
+- **`acp/`** — Any agent with an Agent Client Protocol server run as a conversation engine (Grok Build, OpenCode, Pi, Goose, GitHub Copilot CLI, and the person's own entries)
 - **`antigravity/`** — Google Antigravity run as a conversation's engine: the person's own Antigravity app, or its ``agy`` CLI run headless, answers
 - **`claude_code/`** — Claude Code as a conversation's engine: the person's own installed Claude Code runs the turns
 - **`codex/`** — Codex (OpenAI's coding agent) driven through ``codex app-server``

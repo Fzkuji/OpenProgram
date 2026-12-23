@@ -189,6 +189,11 @@ class MCPServerConfig:
     # Per-tool ``_meta['anthropic/alwaysLoad'] == true`` overrides
     # server policy for individual tools (matches claude-code semantics).
     always_load: bool = False
+    # A local server whose tools are known starts at its first request and is
+    # stopped when nothing used it for a while. True starts it with
+    # OpenProgram and keeps it running: for one that works on its own or
+    # holds state between calls, such as an open browser.
+    keep_running: bool = False
 
     def __post_init__(self) -> None:
         if not self.sandbox:
@@ -219,6 +224,8 @@ class MCPServerConfig:
             "timeout_seconds": self.timeout_seconds,
             "always_load": self.always_load,
         }
+        if self.keep_running:
+            out["keep_running"] = True
         if self.tool_timeout_seconds is not None:
             out["tool_timeout_seconds"] = self.tool_timeout_seconds
         if self.source_catalog_url:
@@ -564,6 +571,7 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
     timeout = float(entry.get("timeout_seconds", 30.0))
     tool_timeout = _tool_timeout(name, entry.get("tool_timeout_seconds"))
     always_load = bool(entry.get("always_load", False))
+    keep_running = bool(entry.get("keep_running", False))
     source_catalog_url = entry.get("source_catalog_url")
     source_entry_hash = entry.get("source_entry_hash")
     if not isinstance(source_catalog_url, str):
@@ -620,6 +628,7 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
             timeout_seconds=timeout,
             tool_timeout_seconds=tool_timeout,
             always_load=always_load,
+            keep_running=keep_running,
             source_catalog_url=source_catalog_url,
             source_entry_hash=source_entry_hash,
         )
@@ -668,6 +677,7 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
         timeout_seconds=timeout,
         tool_timeout_seconds=tool_timeout,
         always_load=always_load,
+        keep_running=keep_running,
         source_catalog_url=source_catalog_url,
         source_entry_hash=source_entry_hash,
     )
@@ -685,7 +695,7 @@ def _opt_str(v: Any) -> Optional[str]:
 # To detect "the upstream catalog changed this server's config", we
 # hash only the *config-relevant* keys — everything else (UI hints
 # like description / tags / homepage, plus the user-local toggles
-# ``enabled`` / ``always_load`` / ``source_*``) is excluded so a
+# ``enabled`` / ``always_load`` / ``keep_running`` / ``source_*``) is excluded so a
 # user enabling/disabling a local copy never makes it look outdated.
 
 _CATALOG_HASHED_KEYS: tuple[str, ...] = (
@@ -724,7 +734,7 @@ def catalog_entry_hash(entry: dict) -> str:
 def config_to_catalog_dict(cfg: "MCPServerConfig") -> dict:
     """Render a local config in the same shape catalogs use, so
     :func:`catalog_entry_hash` produces the same digest on both
-    sides. Drops local-only state (enabled / always_load /
+    sides. Drops local-only state (enabled / always_load / keep_running /
     source_*) — they aren't part of the catalog identity.
 
     Hashes the *storage* form: the digest has to change when a secret
@@ -734,6 +744,7 @@ def config_to_catalog_dict(cfg: "MCPServerConfig") -> dict:
     out = cfg.to_storage_dict()
     out.pop("enabled", None)
     out.pop("always_load", None)
+    out.pop("keep_running", None)
     out.pop("source_catalog_url", None)
     out.pop("source_entry_hash", None)
     return out

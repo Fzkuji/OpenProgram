@@ -522,6 +522,7 @@ export interface ControlReplies {
   sandbox_changed: {
     session_id: string; branch_id?: string; sandbox?: boolean; sandbox_source?: string;
     sandbox_available?: boolean; sandbox_unavailable_reason?: string;
+    sandbox_limits_writing_only?: boolean;
   };
   branches_list: { session_id: string; branches?: unknown[]; active?: string };
   branch_renamed: BranchReply & { name?: string };

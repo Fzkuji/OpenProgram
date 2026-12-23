@@ -161,6 +161,8 @@ describe("session-ui-snapshot", () => {
       available: false,
       reason: "Container missing",
     });
+    seedSandboxState("s-sandbox", "b1", { sandbox: true, sandbox_available: true, sandbox_limits_writing_only: true });
+    assert.deepEqual(readSeededSandboxState("s-sandbox", "b1"), { available: true, reason: null, writesOnly: true });
 
     assert.equal(isSessionPermissionSeeded("s-perm", "b1"), false);
     seedSessionPermissionLoaded("s-perm", "b1");

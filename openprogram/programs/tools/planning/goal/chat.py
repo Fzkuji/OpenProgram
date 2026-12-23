@@ -1510,6 +1510,52 @@ def continue_after_failure(session_id: str, goal: dict | None = None) -> bool:
     return True
 
 
+def _waits_for_limit(goal: dict | None, execution_id: str) -> bool:
+    """A Goal paused because this turn of its met a usage limit. One nobody
+    typed is restarted by its Agent's wake, under the Agent's daily budget."""
+    from openprogram.programs.tools.planning.goal.standing import UNATTENDED_GOAL_ORIGINS
+    return bool(goal and goal.get("execution_mode") == "chat" and goal.get("status") == "paused_recoverable"
+                and goal.get("origin") not in UNATTENDED_GOAL_ORIGINS
+                and goal.get("pause_reason") == "execution_failed" and goal.get("execution_id") == execution_id
+                and ((goal.get("failure") or {}).get("cause") == "quota_exhausted"
+                     or (goal.get("failure") or {}).get("reason") == "rate_limit"))
+
+
+def limit_attempts(session_id: str, execution_id: str) -> int | None:
+    """How many times in a row the Goal whose turn met a usage limit went on
+    by itself; None when no Goal waits on that turn."""
+    goal = goals.load_goal(session_id)
+    return int(goal.get("automatic_resumes") or 0) if _waits_for_limit(goal, execution_id) else None
+
+
+@serialized
+def _resume_after_limit(session_id: str, execution_id: str) -> dict | None:
+    """Under the lock: the resumed Goal's identity for its next turn, or None."""
+    goal = goals.load_goal(session_id)
+    if not _waits_for_limit(goal, execution_id):
+        return None
+    count = int(goal.get("automatic_resumes") or 0)
+    goal = resume(session_id)
+    goal["automatic_resumes"] = count + 1
+    publish(session_id, goal)
+    return identity(goal) if goal.get("status") == "active" else None
+
+
+def continue_after_limit(session_id: str, execution_id: str) -> bool:
+    """Go on with the Goal whose turn a usage limit ended, now that the limit
+    has reset (``conversation/limit_continuation.py`` counts and waits).
+    False when that Goal was continued, edited, ended or spent meanwhile."""
+    from openprogram.runtime.execution import default_store
+    try:
+        expected = _resume_after_limit(session_id, execution_id)
+    except ValueError:
+        return False
+    if expected is None:
+        return False
+    start_next(default_store(), execution_id, expected=expected)
+    return True
+
+
 @serialized
 def close_exhausted(session_id: str) -> None:
     """A Goal out of budget before a turn could notice ends the way a turn's end would end it."""

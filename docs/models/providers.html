@@ -77,15 +77,29 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 </tbody>
 </table>
 <p class="note">A switch happens only before any reply text. Authentication errors, invalid requests, a full context window and content-policy refusals are not retried. <code translate="no">OPENPROGRAM_FALLBACK_MODELS</code> overrides the setting.</p>
+<h2 id="after-a-usage-limit">After a usage limit</h2>
+<p>When a plan or rate limit ends a reply, its card says when the limit resets, and the conversation continues by itself at that time. This holds for models in Model Services and for agents that run in a conversation, such as Claude Code and Codex.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Cancel</strong> on the card</th><td>This reply is not continued. <strong>Continue after the reset</strong> turns it on again</td></tr>
+<tr><th scope="row">You go on yourself</th><td>A new message, sending the message again or a rewind drops the continuation</td></tr>
+<tr><th scope="row">The limit comes back</th><td>At most three continuations in a row, then the card offers <strong>Continue after the reset</strong></td></tr>
+<tr><th scope="row">OpenProgram restarts</th><td>The continuation is kept. After more than a day past the reset, it waits for <strong>Continue now</strong></td></tr>
+<tr><th scope="row">A <a href="../capabilities/goal.html">Goal</a> met the limit</th><td>The Goal continues with its next turn</td></tr>
+<tr><th scope="row">No reset time given, or more than eight days away</th><td>Nothing continues by itself. A spent balance never does</td></tr>
+</tbody>
+</table>
+<p class="note">The continued turn has the model, tools and permissions of the turn that stopped. Turn it off under Settings → Model Services → Behavior, or with <code translate="no">openprogram config set limits.auto_continue false</code>.</p>
 <h2 id="redacting-secrets-in-requests">Redacting secrets in requests</h2>
-<p>Off by default. <strong>Redact secrets in requests</strong> under Settings → Model Services → Behavior, or <code translate="no">openprogram config set privacy.redact_requests true</code>. Before each request these become placeholders such as <code translate="no">[[SECRET_1]]</code>, <code translate="no">[[EMAIL_2]]</code>:</p>
+<p>On by default. Before each request to a model provider, also one of an agent connected through the model gateway, these become placeholders such as <code translate="no">[[SECRET_3f9a1c2b]]</code>:</p>
 <ul>
-<li>API keys and tokens with a recognizable shape: Anthropic, OpenAI, GitHub, AWS, Google, Slack, JWTs</li>
+<li>API keys and tokens with a recognizable shape: Anthropic, OpenAI, GitHub, GitLab, AWS, Google, Slack, Stripe, Hugging Face, JWTs and others</li>
 <li>Private key blocks</li>
-<li>The value in <code translate="no">password=…</code>, <code translate="no">api_key: …</code>, <code translate="no">Authorization: Bearer …</code> and similar</li>
-<li>Email addresses</li>
+<li>A random-looking value in <code translate="no">DB_PASSWORD=…</code>, <code translate="no">api_key: …</code>, <code translate="no">Authorization: Bearer …</code>, <code translate="no">postgres://user:password@host</code> and similar</li>
 </ul>
-<p class="note">The reply and its tool calls get real values back first, so a command written with <code translate="no">[[SECRET_1]]</code> runs with the key. The mapping lives in memory for one request. A password in free text with no assignment is sent as is.</p>
+<p class="note">The reply and its tool calls get real values back first, so a command or an edit written with <code translate="no">[[SECRET_3f9a1c2b]]</code> uses the key itself. The real values are kept in memory only. A password in free text with no name before it, or one made of plain words, is sent as is.</p>
+<p>To turn it off, use <strong>Redact secrets in requests</strong> under Settings → Model Services → Behavior, or <code translate="no">openprogram config set privacy.redact_requests false</code>. <strong>Redact email addresses in requests</strong> (<code translate="no">privacy.redact_emails</code>), off by default, includes email addresses.</p>
 <h2>Library use</h2>
 <pre translate="no"><code>from openprogram.runtime.agent.runtime.factory import create_runtime
 

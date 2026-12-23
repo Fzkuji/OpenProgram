@@ -247,3 +247,9 @@ def test_mcp_serve_authenticates_before_stdio_and_sanitizes_failure(
     assert entered == []
     assert "secret-value" not in caplog.text
     assert "secret-value" not in output.err
+
+
+def test_the_list_tells_standby_from_starting():
+    server = {"name": "files", "ready": False, "error": None, "tool_count": 2, "command": ["uvx", "files"]}
+    assert "standby" in mcp_commands._render_list([{**server, "standby": True}])
+    assert "starting" in mcp_commands._render_list([server])

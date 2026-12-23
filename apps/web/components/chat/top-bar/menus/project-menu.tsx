@@ -481,12 +481,15 @@ export function ProjectBadge({
   sessionId,
   chatKey: activeChatKey,
   folderHere,
+  gitMachine,
   onAddFolder,
 }: {
   project: Project | undefined;
   sessionId: string | null;
   chatKey: string | null;
   folderHere: boolean;
+  /** The machine that keeps the folder and whose git reads it. */
+  gitMachine?: string;
   onAddFolder: (path: string) => void;
 }) {
   const { text } = useTranslation();
@@ -592,9 +595,9 @@ export function ProjectBadge({
       </PopoverContent>
     </Popover>
     <GitChip
-      // Git runs on this computer's folders: a project on a machine that
-      // keeps its own files has no git pill or worktrees here.
-      path={folderHere ? gitPath : null}
+      // Git runs where the folder is: here, or on the machine that keeps it.
+      path={folderHere || gitMachine ? gitPath : null}
+      machineId={gitMachine}
       order={0}
       onUseFolder={moveOntoWorktree}
       useFolderLabel={sessionId ? {

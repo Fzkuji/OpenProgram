@@ -34,6 +34,7 @@ tests/component/store/test_backup_staged_restore.py
 tests/component/store/file_history/test_long_windows_paths.py
 tests/component/programs/tools/test_command_sessions_windows.py
 tests/component/agent/security/test_find_delete_windows.py
+tests/component/security/test_windows_write_limit.py
 tests/component/agent/security/test_trash_long_paths.py
 tests/component/agent/security/test_trash_entries.py
 tests/component/operations/test_mesh_sync_refused_names.py
@@ -69,6 +70,7 @@ tests/component/cli/test_stdio_servers.py
 tests/component/core/test_hook_processes.py
 tests/component/host/test_folder_copies_with_junctions.py
 tests/component/host/test_ssh_long_command.py
+tests/component/host/test_wsl_projects.py
 tests/component/models/test_resume_command.py
 tests/component/operations/test_forge_git_network.py
 tests/component/operations/test_local_sandbox_commands_and_files.py

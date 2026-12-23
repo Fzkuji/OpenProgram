@@ -81,6 +81,8 @@ export interface ControlsClusterProps {
   sandboxEnabled: boolean;
   sandboxAvailable: boolean;
   sandboxReason: string | null;
+  /** This computer's sandbox limits writing, but not reading or the network. */
+  sandboxWritesOnly?: boolean;
   toggleSandbox(): void;
   chatAgent: { locked?: boolean; provider?: string; model?: string };
   chatModel: string | undefined;
@@ -117,6 +119,7 @@ export const ControlsCluster = memo(function ControlsCluster({
   sandboxEnabled,
   sandboxAvailable,
   sandboxReason,
+  sandboxWritesOnly,
   toggleSandbox,
   chatAgent,
   chatModel,
@@ -239,7 +242,10 @@ export const ControlsCluster = memo(function ControlsCluster({
                   active={sandboxEnabled && sandboxAvailable}
                   keepOpen
                   disabled={!sandboxAvailable}
-                  title={sandboxReason || undefined}
+                  title={sandboxReason || (sandboxWritesOnly ? text(
+                    "Commands write only in the project folder and a temporary folder. Reading and the network are not limited.",
+                    "命令只能写入项目文件夹和一个临时文件夹。读取和网络不受限制。",
+                  ) : undefined)}
                   icon={<SandboxIcon size={16} />}
                   label={
                     sandboxAvailable
@@ -287,7 +293,9 @@ export const ControlsCluster = memo(function ControlsCluster({
                 </HoverTip>
               )}
               {sandboxEnabled && sandboxAvailable && !outside && (
-                <HoverTip label={<TipBody title={text("Sandbox on", "沙箱已开启")} detail={text("Commands run in an isolated sandbox. Click to turn off.", "命令在隔离的沙箱里运行。点击关闭。")} />}>
+                <HoverTip label={<TipBody title={text("Sandbox on", "沙箱已开启")} detail={sandboxWritesOnly
+                  ? text("Commands write only in the project folder and a temporary folder; reading and the network are not limited. Click to turn off.", "命令只能写入项目文件夹和一个临时文件夹；读取和网络不受限制。点击关闭。")
+                  : text("Commands run in an isolated sandbox. Click to turn off.", "命令在隔离的沙箱里运行。点击关闭。")} />}>
                   <ToolChip
                     icon={<SandboxIcon size={16} />}
                     label={text("Sandbox", "沙箱")}

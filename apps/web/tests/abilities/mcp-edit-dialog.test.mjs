@@ -102,3 +102,11 @@ test("an edit is tested as a change of the stored server, and the cause of a fai
   assert.match(run.text, /Test failed: HTTP 503 Service Unavailable/);
   assert.match(run.text, /stands for stored credentials/);
 });
+
+test("keep running is sent for a local server only", async () => {
+  assert.equal((await sent({ keepRunning: true }, "Save")).requests[0].body.keep_running, true);
+  assert.equal((await sent({ keepRunning: false }, "Save")).requests[0].body.keep_running, false);
+  const remote = await sent({ keepRunning: true, transport: "http", url: "https://mcp.example/mcp" }, "Save");
+  assert.equal(remote.requests[0].body.keep_running, false);
+  assert.doesNotMatch(remote.text, /Keep running/);
+});

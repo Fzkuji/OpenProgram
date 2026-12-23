@@ -33,6 +33,7 @@ import { api } from "@/lib/net/api";
 import { showToast } from "@/lib/format-utils/toast";
 import { cn } from "@/lib/utils";
 import { bareModel, continueWith, fetchFallback } from "@/lib/models/fallback";
+import { agentName } from "@/lib/models/harnesses";
 import {
   PICKER_QUERY_KEY,
   fixLink,
@@ -43,9 +44,11 @@ import {
 import type { FallbackModel } from "@/lib/settings/provider-status.generated";
 import { ModelMark } from "../../top-bar/chips/model-mark";
 import { AgentSelector, PICKER_PANEL } from "../../top-bar/menus/agent-selector";
+import { LimitContinuation } from "./limit-continuation";
 
 /** The whole card: icon, title and reset line, the raw error (`children`,
- *  the bubble's collapsed details), the buttons, then `after`. */
+ *  the bubble's collapsed details), the buttons, then `after`. Under the
+ *  reset line, whether the conversation continues by itself then. */
 export function QuotaErrorCard({ msg, cause, sessionId, embedded, after, children }: {
   msg: ChatMsg;
   cause: FailureCause;
@@ -59,6 +62,7 @@ export function QuotaErrorCard({ msg, cause, sessionId, embedded, after, childre
       <span className="turn-error-icon"><QuotaIcon cause={cause} /></span>
       <div className="turn-error-body">
         <QuotaCardHead cause={cause} />
+        {embedded ? null : <LimitContinuation sessionId={sessionId} replyId={msg.id} />}
         {children}
         {embedded ? null : <QuotaActions msg={msg} cause={cause} sessionId={sessionId} />}
         {after}
@@ -85,7 +89,8 @@ export function QuotaCardHead({ cause }: { cause: FailureCause }) {
   const { text } = useTranslation();
   const picker = usePicker();
   const provider = cause.provider ?? "";
-  const label = picker?.models.find((m) => m.provider === provider)?.providerLabel || provider || text("This provider", "该服务商");
+  const label = picker?.models.find((m) => m.provider === provider)?.providerLabel
+    || agentName(provider) || provider || text("This provider", "该服务商");
   const { title, detail } = quotaCardText(cause, label, text, { picker: picker?.providers[provider] });
   return (
     <>

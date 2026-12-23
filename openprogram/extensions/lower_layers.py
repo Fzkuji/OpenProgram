@@ -91,11 +91,12 @@ def _mcp_bearer_token(cfg) -> str:
 
 def _mcp_hub_servers():
     from openprogram.extensions.mcp import registry
+    from openprogram.extensions.mcp.client import available
 
     out = []
     for client in registry.list_clients():
         cfg = client.config
-        if not client.is_ready or not getattr(cfg, "enabled", True):
+        if not available(client) or not getattr(cfg, "enabled", True):
             continue
         out.append({
             "name": cfg.name,
@@ -110,9 +111,10 @@ def _mcp_hub_servers():
 
 async def _mcp_call_tool(server: str, tool: str, arguments):
     from openprogram.extensions.mcp import registry
+    from openprogram.extensions.mcp.client import available
 
     client = registry.get_client(server)
-    if client is None or not client.is_ready:
+    if client is None or not available(client):
         raise LookupError(f"OpenProgram isn't connected to an MCP server called {server}")
     result = await client.call_tool(tool, arguments or {})
     return result.model_dump(by_alias=True, exclude_none=True, mode="json")

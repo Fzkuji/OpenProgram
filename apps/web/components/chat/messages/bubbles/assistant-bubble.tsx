@@ -71,6 +71,7 @@ import { continuedRows, fallbackBlocks as flatBlocks, joinedReply } from "@/lib/
 import { useRowSessionId } from "../list/transcript-view-scope";
 
 const QuotaErrorCard = lazy(() => import("./quota-reply-card").then((m) => ({ default: m.QuotaErrorCard })));
+const LimitContinuation = lazy(() => import("./limit-continuation").then((m) => ({ default: m.LimitContinuation })));
 
 function SteeringInput({block, sessionId, viewKey}: {block: AssistantBlock; sessionId?: string; viewKey?: string}) {
   const user = useSessionStore(selectRow(viewKey, block.message_id));
@@ -176,6 +177,15 @@ function harnessSignIn(msg: ChatMsg, text: (en: string, zh: string) => string): 
   }
   if (agent === "DeepSeek Harness") {
     return text("DeepSeek Harness isn't signed in — sign in in its app.", "DeepSeek Harness 还没登录 —— 在它的 App 里登录。");
+  }
+  // An agent the general ACP engine runs names its own sign-in (runtime/harnesses/acp/client.py).
+  const acp = /^(?:\[error\] LLMError: )?([^:\n]+): not signed in\. (.+?), then send the message again/.exec(said);
+  if (acp) {
+    const commands = [...acp[2].matchAll(/`[^`]+`/g)].map(([command]) => command);
+    const zh = commands.length
+      ? `在终端运行 ${commands[0]}${commands[1] ? `，然后输入 ${commands[1]}` : ""}`
+      : "用它自己的命令登录";
+    return text(`${acp[1]} isn't signed in. ${acp[2]}, then send the message again.`, `${acp[1]} 还没登录 —— ${zh}，然后重新发送消息。`);
   }
   return null;
 }
@@ -367,7 +377,14 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   const followed = useSessionStore((s) => !embedded && !!bubbleView
     && !isLastPrompt(s.messageOrder?.[bubbleView], selectViewRows(bubbleView)(s), ownMsg.id)
     && !!s.messageOrder?.[bubbleView]?.includes(ownMsg.id));
-  const answered = msg.status === "error" && followed;
+  // The turn a limit's reset started goes on with this reply: a line says so.
+  const continuedAfterLimit = useSessionStore((s) => {
+    if (embedded || !bubbleView || ownMsg.status !== "error") return false;
+    const rows = selectViewRows(bubbleView)(s);
+    const order = s.messageOrder?.[bubbleView] ?? [];
+    return order.some((id) => rows[id]?.trigger === "limit_reset" && rows[id]?.calledBy === ownMsg.id);
+  });
+  const answered = msg.status === "error" && (followed || continuedAfterLimit);
   const quotaCause = msg.status === "error" && msg.errorCause?.cause === "quota_exhausted" ? msg.errorCause : null;
   const { text } = useTranslation();
   const operationText = useSessionStore((s) =>
@@ -666,6 +683,9 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                 <div className="turn-error-body">
                   <div className="turn-error-title">{errorHeadline(msg, text, rewindOffered && !embedded)
                     || text("This reply could not be completed.", "本次回复未能完成。")}</div>
+                  {msg.errorReason === "rate_limit" && !embedded ? (
+                    <Suspense fallback={null}><LimitContinuation sessionId={bubbleSessionId} replyId={msg.id} /></Suspense>
+                  ) : null}
                   {details}
                   {rewind}
                 </div>
@@ -681,6 +701,11 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               </Suspense>
             ) : plain;
           })() : null}
+          {continuedAfterLimit ? (
+            <p className="m-0 text-fs-xs text-text-muted" role="status" data-limit-continued>
+              {text("A usage limit ended this reply. It continued after the reset.", "用量限制中断了这条回复，重置后已自动继续。")}
+            </p>
+          ) : null}
           {/* The reader's own stop needs no note: they know they stopped it.
               An interruption they did not cause is noted until they send a
               newer message, like an answered failure. */}

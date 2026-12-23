@@ -26,7 +26,9 @@ installLoader({
     "@/lib/i18n": STUBS.i18n,
     "@/lib/machines/store": [
       "export const LOCAL_ID = 'local';",
-      "export const useMachines = (sel) => sel({ items: globalThis.__domain03Test.machines });",
+      "const snapshot = () => ({ items: globalThis.__domain03Test.machines, wsl: globalThis.__domain03Test.wsl });",
+      "export const useMachines = (sel) => sel(snapshot());",
+      "useMachines.getState = snapshot;",
       "export const ensureMachines = async () => {};",
       "export const environmentMachines = (items) => items;",
       "export const findMachine = (items, id) => items.find((m) => m.id === id) ?? null;",
@@ -45,6 +47,13 @@ installLoader({
     "@/components/chat/top-bar/chips/model-mark": [
       "import { createElement as h } from 'react';",
       "export const ModelMark = ({ provider, size }) => h('span', { 'data-model-mark': provider, 'data-size': String(size) });",
+    ].join("\n"),
+    "@/lib/net/ws/ws-request": [
+      "export const wsRequest = async (action, payload) => {",
+      "  (globalThis.__domain03Requests ??= []).push([action, payload]);",
+      "  return action === 'save_machine' ? { ok: true, id: 'ubuntu-24-04' } : null;",
+      "};",
+      "export const wsFire = () => true; export const wsListen = () => () => {};",
     ].join("\n"),
     "@/components/ui/folder-picker": "export const useFolderPicker = () => ({ pickFolder: async () => null, folderPickerDialog: null, manualOpen: false });",
   },
@@ -108,6 +117,26 @@ test("TASK-14: MachineChoiceRows uses semantic buttons, shows icon on local row,
   assert.ok(offlineView.container.querySelector("mask"), "fallback offline icon uses SVG <mask>");
   assert.doesNotMatch(offlineView.container.innerHTML, /--color-sidebar/);
   await offlineView.unmount();
+});
+
+test("MachineChoiceRows lists a WSL distribution that is no machine yet; choosing it adds it, then picks it", async () => {
+  const picked = [];
+  state.wsl = ["Ubuntu-24.04"];
+  globalThis.__domain03Requests = [];
+  try {
+    const view = await render(h(MachineChoiceRows, { onPick: (m) => picked.push(m.id), onAddMachine: () => {} }));
+    const row = view.container.querySelector("button[data-wsl-choice='Ubuntu-24.04']");
+    assert.match(row.textContent, /Ubuntu-24\.04 \(WSL\)/);
+    state.machines = [...state.machines, { id: "ubuntu-24-04", name: "Ubuntu-24.04", kind: "wsl", status: { state: "connecting" } }];
+    await view.act(async () => { row.click(); await settle(); await settle(); });
+    assert.deepEqual(globalThis.__domain03Requests, [
+      ["save_machine", { machine: { name: "Ubuntu-24.04", connection: { kind: "wsl", distro: "Ubuntu-24.04" } } }]]);
+    assert.deepEqual(picked, ["ubuntu-24-04"]);
+    await view.unmount();
+  } finally {
+    delete state.wsl;
+    state.machines = state.machines.filter((m) => m.id !== "ubuntu-24-04");
+  }
 });
 
 test("TASK-10 & TASK-22: ModelPicker uses provider ModelMark icons and widened Thinking effort trigger", async () => {

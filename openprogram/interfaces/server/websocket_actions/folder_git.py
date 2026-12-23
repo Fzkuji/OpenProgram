@@ -34,6 +34,10 @@ every refusal frame may carry them.
     out  {"type": "git_pr_created",
           "data": {"path", "ok", "url"?, "number"?, "existing"?, "error"?}}
 
+Every request may carry ``machine_id``: the folder is then one on that machine,
+read by the git there when the machine keeps its own files (an SSH host, a WSL
+distribution). ``status`` and ``switch`` work there; the others are refused.
+
 The logic lives in :mod:`openprogram.state.worktree.folder_git`; this module
 only moves it off the event loop (:mod:`.git_reads`) and frames the replies.
 """
@@ -50,15 +54,45 @@ async def _reply(ws, frame_type: str, data: dict[str, Any]) -> None:
     await ws.send_text(json.dumps({"type": frame_type, "data": data}, default=str))
 
 
+def _machine_id(cmd: dict) -> str:
+    machine_id = str(cmd.get("machine_id") or "").strip()
+    return "" if machine_id == "local" else machine_id
+
+
+def _there(cmd: dict, call):
+    """``call`` with git run where the request's folder is."""
+    machine_id = _machine_id(cmd)
+    if not machine_id:
+        return call
+
+    def run():
+        from openprogram.host.machines import get_environment
+        from openprogram.host.machines.remote import RefusedFS, RemoteFS
+        from openprogram.state.worktree import folder_git
+
+        machine = get_environment(machine_id)
+        if machine is not None and not machine.remote_files:
+            return call()  # it mounts this computer's folders
+        fs = RemoteFS(machine) if machine is not None else RefusedFS(f"machine {machine_id!r} runs no commands")
+        with folder_git.on_machine(fs.run):
+            return call()
+
+    return run
+
+
 async def handle_git_folder_status(ws, cmd: dict) -> None:
     from openprogram.state.worktree import folder_git
 
     path = cmd.get("path")
     branches = bool(cmd.get("include_branches"))
     pr = bool(cmd.get("include_pr"))
-    status = await shared_git_read(("status", str(path), branches, pr), str(path), lambda: folder_git.folder_status(
-        path, include_branches=branches, include_pr=pr and not folder_git.gh_asks_keychain(), summary=not (branches or pr),
-    ))
+    machine_id = _machine_id(cmd)
+    status = await shared_git_read(
+        ("status", machine_id, str(path), branches, pr), f"{machine_id}\x00{path}" if machine_id else str(path),
+        _there(cmd, lambda: folder_git.folder_status(
+            path, include_branches=branches, include_pr=pr and not folder_git.gh_asks_keychain(),
+            summary=not (branches or pr),
+        )))
     await _reply(ws, "git_folder_status", {"path": path, "status": status, **_echo(cmd)})
 
 
@@ -77,7 +111,8 @@ async def handle_git_folder_pull_request(ws, cmd: dict) -> None:
         except folder_git.FolderGitError:
             return {"pr": None}
 
-    found = await shared_git_read(("pull_request", str(path), str(branch), asked), f"{path}\x00github", read)
+    found = await shared_git_read(("pull_request", _machine_id(cmd), str(path), str(branch), asked), f"{path}\x00github",
+                                  _there(cmd, read))
     await _reply(ws, "git_folder_pull_request", {"path": path, "branch": branch, **found, **_echo(cmd)})
 
 
@@ -92,7 +127,7 @@ async def _mutation(ws, cmd: dict, frame_type: str, call, *, network: bool = Fal
     try:
         # A lane of its own: a switch does not wait for the folder's status
         # reads, nor either of them for a push.
-        result = await run_git(f"{path}\x00{'github' if network else 'change'}", call)
+        result = await run_git(f"{path}\x00{'github' if network else 'change'}", _there(cmd, call))
     except FolderGitError as exc:
         await _reply(ws, frame_type, {"path": path, "ok": False, **exc.as_dict()})
         return

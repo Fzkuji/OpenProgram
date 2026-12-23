@@ -183,8 +183,9 @@ export interface ChatMsg {
    *  (agent/job/notices.py ``notice_items``). */
   notice?: NoticeItem[];
   /** What started a runtime turn: "restart" for the turn that carries on
-   *  work a worker restart cut off (turn_runtime/prep.py). */
-  trigger?: "restart";
+   *  work a worker restart cut off (turn_runtime/prep.py), "limit_reset"
+   *  for the one that goes on after a usage limit reset. */
+  trigger?: "restart" | "limit_reset";
   /** User rows: the message that set a Goal (``/goal <objective>``); the
    *  bubble labels it Goal. Its content is the objective alone. */
   startsGoal?: boolean;

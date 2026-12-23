@@ -5,13 +5,13 @@ import { FileText } from "lucide-react";
 import { FileTree } from "@/components/files/tree/file-tree";
 import { useTranslation } from "@/lib/i18n";
 import { useCurrentProject } from "@/lib/files/files-shared";
-import { projectFolderHere, useMachines } from "@/lib/machines/store";
+import { projectFilesReadable, useMachines } from "@/lib/machines/store";
 import styles from "../pages/pages.module.css";
 
 export function FilesPage() {
   const { text } = useTranslation();
   const project = useCurrentProject();
-  const folderHere = useMachines((s) => projectFolderHere(project, s.items));
+  const filesReadable = useMachines((s) => projectFilesReadable(project, s.items));
 
   if (project === undefined) return <div className={styles.filesPage} />;
   if (!project) {
@@ -22,7 +22,7 @@ export function FilesPage() {
       </div>
     );
   }
-  if (!folderHere) {
+  if (!filesReadable) {
     return (
       <div className={styles.filesPageEmpty}>
         <FileText size={24} aria-hidden="true" />

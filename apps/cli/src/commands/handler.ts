@@ -128,6 +128,8 @@ type McpServer = {
   name: string;
   enabled: boolean;
   ready: boolean;
+  /** Not running; the first call of one of its tools starts it. */
+  standby?: boolean;
   error: string | null;
   /** What is known of the error's cause. */
   error_detail?: string | null;
@@ -145,6 +147,7 @@ type SettingRow = {
 const mcpState = (server: McpServer): string => {
   if (!server.enabled || server.error === 'disabled') return 'disabled';
   if (server.ready) return 'ready';
+  if (server.standby) return 'standby';
   return server.error ? `error: ${server.error_detail || server.error}` : 'starting';
 };
 
@@ -881,7 +884,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
             const servers = data.servers ?? [];
             ctx.pushSystem(servers.length
               ? `MCP servers:\n${servers.map((server) =>
-                `${mcpState(server) === 'ready' ? '✓' : '✗'} ${server.name} — ${mcpState(server)} (${server.tool_count} tools)`,
+                `${server.ready || server.standby ? '✓' : '✗'} ${server.name} — ${mcpState(server)} (${server.tool_count} tools)`,
               ).join('\n')}`
               : 'MCP servers: none configured.');
           })

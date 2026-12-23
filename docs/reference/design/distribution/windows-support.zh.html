@@ -9,7 +9,7 @@
 <tr><th scope="row">W1</th><td>原生 CLI 和服务器、Ink 和浏览器 UI、MCP token、Windows CI 契约。没有原始输入时回退到 Rich。沙箱执行和 Desktop 不在 W1 内</td></tr>
 <tr><th scope="row">W2</th><td>发布归档、PowerShell 和命令提示符安装器、Windows <code translate="no">doctor</code> 检查。不依赖证书，也是智能应用控制拒绝 App 安装包时的路径</td></tr>
 <tr><th scope="row">W3</th><td>带更新的 Electron Desktop。有证书时签名。否则发布 <code translate="no">-unsigned.exe</code> 安装包，并事先告诉用户它的限制：SmartScreen 需要<strong>更多信息 → 仍要运行</strong>，智能应用控制没有单个应用的例外</td></tr>
-<tr><th scope="row">W4</th><td>可选的 WSL2 和 bubblewrap 隔离。原生 CLI 从不依赖 WSL</td></tr>
+<tr><th scope="row">W4</th><td>可选的 WSL2 和 bubblewrap 隔离；没有 WSL2 时使用只限制写入的沙箱。原生 CLI 从不依赖 WSL</td></tr>
 <tr><th scope="row">薄壳</th><td>外壳、seed、<code translate="no">openprogram-launcher.exe</code>（同时通过 <code translate="no">GetAsyncKeyState</code> 原生处理 <code translate="no">--shift-held</code>，冷启动不经过 PowerShell）、<code translate="no">install-release.ps1</code> 的 seed 分支</td></tr>
 <tr><th scope="row">本地刷新</th><td>带补偿回滚的原生发布</td></tr>
 </tbody>
@@ -168,12 +168,29 @@
 <thead class="sr"><tr><th scope="col"><code translate="no">sandbox.mode</code></th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">off</code>（默认）</th><td>只在打开沙箱开关的对话中启用</td></tr>
-<tr><th scope="row"><code translate="no">auto</code></th><td>探测成功后所有对话都启用；否则原生、无沙箱</td></tr>
-<tr><th scope="row"><code translate="no">workspace-write</code></th><td>在入口报告缺少 WSL2 或 bubblewrap；<code translate="no">sandbox.unavailable_policy=refuse</code>，或策略把网络限制在指定域名时，拒绝执行；否则在主机 shell 里运行，并在结果里写明没有使用沙箱</td></tr>
+<tr><th scope="row"><code translate="no">auto</code></th><td>WSL2 探测成功后所有对话都启用；否则原生、无沙箱。只限制写入的沙箱在这里不算</td></tr>
+<tr><th scope="row"><code translate="no">workspace-write</code></th><td>WSL2 可用时使用 WSL2，否则使用只限制写入的沙箱。无法在其中启动的命令不运行，结果给出原因；策略把网络限制在指定域名的命令也一样</td></tr>
 </tbody>
 </table>
-<p class="note">探测不改 ACL、所有权、权限、Defender 或 WSL 设置。AppContainer 需要按应用做能力和 ACL 工作。Job Object 能限 CPU 和进程，但没有文件系统和网络边界。</p>
-<p>没有 WSL2 时，沙箱开关不可用，它的提示写 <strong>Sandbox unavailable: needs WSL2</strong>、缺什么和 <code translate="no">wsl --install</code>；<code translate="no">doctor</code> 也这样写。<code translate="no">sandbox.unavailable_policy</code> 在 Windows 上默认 <code translate="no">warn</code>，其他平台默认 <code translate="no">refuse</code>，所以命令在主机 shell 里运行，不会全部失败。沙箱开着时，启动文件夹和 PowerShell 的配置文件夹始终只读。</p>
+<p class="note">探测不改 ACL、所有权、权限、Defender 或 WSL 设置。</p>
+<h3 id="w4-write-limit">没有 WSL2：限制写入</h3>
+<p><code translate="no">host/sandbox/windows_write_limit.py</code> 在单独的进程里启动命令。获准离开沙箱的命令在主机 shell 里运行。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">令牌</th><td>用户令牌的副本，完整性级别为 <code translate="no">S-1-16-7936</code>，在 Low 和 Medium 之间，没有管理员权限和特权。Windows 不允许它写入级别更高的文件、注册表项和进程，普通的都属于这一类。<code translate="no">CreateRestrictedToken</code> 和 <code translate="no">CreateProcessAsUser</code> 为此不需要特权</td></tr>
+<tr><th scope="row">标签</th><td>可写根里已有的文件和文件夹得到这一级别的强制标签，新建的会继承。逐个文件修改，不做继承传播，所以不会重新计算任何访问列表。这个级别没有别处使用，移除时不需要文件清单，浏览器沙箱等 Low 完整性程序也得不到访问权</td></tr>
+<tr><th scope="row">不加标签</th><td><code translate="no">protected_writes</code> 和 <code translate="no">sandbox.deny_write</code> 指定的路径；已有的 <code translate="no">.exe</code>、<code translate="no">.com</code>、<code translate="no">.scr</code> 文件，因为 Windows 按程序文件的级别运行程序；有多个硬链接的文件。文件夹带标签期间构建的程序会继承标签，在标签移除前以较低级别运行</td></tr>
+<tr><th scope="row">受保护文件上方的文件夹</th><td>得到一个访问条目，拒绝只有沙箱令牌才有的 SID 删除和移动，所以 <code translate="no">.git</code> 不能被移走再重建</td></tr>
+<tr><th scope="row">存续时间</th><td>在写第一个标签之前，先在状态文件夹的 <code translate="no">sandbox/windows-labels</code> 里写记录。文件夹保留标签的时间是添加标签所用时间的 20 倍，最短 5 秒，最长 10 分钟，然后由启动命令的进程移除；该进程结束时也会移除，进程被强制结束的情况由 Worker 在启动时处理。一个有记录的文件夹位于另一个之内时（例如仓库的 objects 之于它的 linked worktree），两者都需要的标签保留到最后一个释放为止</td></tr>
+<tr><th scope="row">第二个驱动器上的文件</th><td>所有者往往没有修改标签的权限。所有者可以修改访问列表，所以只在打开文件的那一刻把这项权限写进去</td></tr>
+<tr><th scope="row">Shell</th><td>PowerShell。所有 MSYS 程序共享由第一个程序创建的内存；沙箱外有一个在运行时，较低级别的程序打不开它</td></tr>
+<tr><th scope="row">Job Object</th><td>结束命令留下的进程，并用 <code translate="no">OPENPROGRAM_SANDBOX_MAX_*</code> 限制进程数、内存和处理器时间</td></tr>
+<tr><th scope="row">不限制</th><td>读取、网络、沙箱外应请求执行操作的程序、FAT 和 exFAT 卷、网络共享。另一个项目带有标签时，沙箱里的命令可以写入它。带标签时移出项目的文件会保留标签</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_WINDOWS_SANDBOX=off</code></th><td>只保留 WSL2 沙箱。此时 <code translate="no">sandbox.unavailable_policy</code> 默认为 <code translate="no">warn</code>，开关说明 WSL2 缺什么</td></tr>
+</tbody>
+</table>
+<p>需要限制读取和网络的部分不接受这个沙箱：community 插件的钩子、带 <code translate="no">sandbox</code> 条目的 MCP 服务器和 <code translate="no">ptc_execute</code> 的行为与没有沙箱的电脑上相同。使用任一沙箱时，启动文件夹和 PowerShell 的配置文件夹始终只读。</p>
 <table class="stack fixed" id="not-isolated">
 <caption>不经过命令工具运行的代码</caption>
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
@@ -185,8 +202,17 @@
 </table>
 <details>
 <summary>为什么这样设计</summary>
-<p>Claude Code（srt-win 加 WFP sublayer）和 Codex（<code translate="no">windows-sandbox-rs</code>，RestrictedToken 和 Elevated 两级）都做原生沙箱，MiniMax Code 内置了 srt-win。原生沙箱是 ACL、令牌和过滤规则组成的 Rust 或 C 子系统，所以暂时保留 WSL2，原生沙箱以后照 Codex 的 RestrictedToken 级别做。</p>
-<p>大多数 Windows 机器没有 WSL2，默认 <code translate="no">refuse</code> 让这个开关等于“所有命令都失败”。原因写在开关上，它只和这个控件有关。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">方式</th><th scope="col">采用或不采用的原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">写入受限令牌，加上为自造 SID 添加的访问条目（Codex 非提升模式、DeepSeek Harness）</th><td>同样不需要管理员权限。在这里试过：Node 无法启动需要读取输出的子进程（<code translate="no">EPERM</code>），<code translate="no">tempfile.mkdtemp</code> 建的文件夹也无法写入，因为两者都没有列出这个 SID。这些条目还会改变项目的访问权限</td></tr>
+<tr><th scope="row">在项目上加 Low 完整性标签</th><td>用户的所有 Low 程序都能写入；使用单独的级别可以避免</td></tr>
+<tr><th scope="row">Microsoft MXC（Codex、Maka）</th><td>还限制读取和网络。它需要较新的 Windows 11 版本，没有 Python 包，并向 Microsoft 发送诊断数据</td></tr>
+<tr><th scope="row">AppContainer</th><td>命令读取的每个工具链都需要访问条目</td></tr>
+<tr><th scope="row">Codex 提升模式、srt-win（Claude Code、MiniMax Code）</th><td>用防火墙规则或账户限制网络，需要管理员权限</td></tr>
+<tr><th scope="row">只用 Job Object</th><td>限制进程数、内存和时间，但不限制文件</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="command-shell">命令 shell</h2>
@@ -211,7 +237,7 @@
 <table class="stack fixed" id="host-feature-table">
 <thead><tr><th scope="col">功能</th><th scope="col">macOS</th><th scope="col">Windows</th><th scope="col">Linux</th></tr></thead>
 <tbody>
-<tr><th scope="row">命令沙箱</th><td>Seatbelt</td><td>默认 WSL2 发行版里的 bubblewrap；没有时各模式的行为见 <a href="#w4">W4</a></td><td>bubblewrap；用户命名空间被禁用时说明原因并拒绝</td></tr>
+<tr><th scope="row">命令沙箱</th><td>Seatbelt</td><td>默认 WSL2 发行版里的 bubblewrap；没有时使用<a href="#w4-write-limit">只限制写入的沙箱</a></td><td>bubblewrap；用户命名空间被禁用时说明原因并拒绝</td></tr>
 <tr><th scope="row">沙箱按域名的网络规则</th><td>可用</td><td>拒绝：需要 macOS</td><td>拒绝：需要 macOS</td></tr>
 <tr><th scope="row">电脑操作：应用窗口</th><td>辅助功能与 ScreenCaptureKit</td><td>UI Automation 与 <code translate="no">PrintWindow</code>；需要 <code translate="no">comtypes</code></td><td>X11 下的 AT-SPI 与 <code translate="no">xdotool</code>。Wayland 和无桌面会话拒绝</td></tr>
 <tr><th scope="row">电脑操作：整个屏幕</th><td>ScreenCaptureKit，指针和按键事件发到 HID 层</td><td>GDI 截图和 <code translate="no">SendInput</code>，需 Windows 10 2004 或更高版本；打开 <code translate="no">computer_use.whole_screen</code> 前关闭</td><td>X11 会话里用 GDK 截图、<code translate="no">xdotool</code> 输入；Wayland 拒绝。打开同一设置前关闭</td></tr>
@@ -290,7 +316,7 @@
 <tr><th scope="row">W1</th><td>已有。契约测试在 Release 工作流构建 Windows 包之前运行，也和全部单元测试一起在 <code translate="no">ci.yml</code> 的 Windows 任务里运行。停止请求、Ctrl-Break 处理、终端、批处理文件和钩子在测试里以真实进程运行。登录启动脚本经真实的控制台宿主和 <code translate="no">cmd.exe</code> 运行；没有测试注册这个任务，注册命令只按文本检查</td></tr>
 <tr><th scope="row">W2</th><td>已实现并发布。Release 任务在 Windows PowerShell 5.1 下用 <code translate="no">install-release.ps1</code> 安装 x64 ZIP，并做一次工具调用；安装冒烟工作流在 x64 和 Arm runner 上都从它启动过健康的 worker。在 Restricted 策略下用管道运行公开的 <code translate="no">install.ps1</code>，这一步只用于已发布的版本，还没有运行过</td></tr>
 <tr><th scope="row">W3</th><td>已实现并发布，x64，未签名。Release 任务在上传前安装 App、启动它、做一次工具调用并卸载。冒烟脚本比较版本时去掉 electron-builder 加上的为零的第四段</td></tr>
-<tr><th scope="row">W4</th><td>已实现；原生 AppContainer 是未来工作。<code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX=1</code>（默认关闭）在缺少 WSL2 时改用 Job Object：清理环境变量，结束命令留下的进程，并限制进程数、内存和处理器时间（<code translate="no">OPENPROGRAM_SANDBOX_MAX_*</code>）。此时 OpenProgram 视沙箱为可用，但文件和网络不受限制</td></tr>
+<tr><th scope="row">W4</th><td>已实现。没有 WSL2 时还能限制读取和网络的沙箱是未来工作</td></tr>
 <tr><th scope="row">签名</th><td>从未实际运行：仓库没有 Windows 证书，至今所有安装包都未签名。已决定用 Azure Trusted Signing，等账号开通；要加的是 <code translate="no">release.yml</code> Windows 分支里的 <code translate="no">azure/trusted-signing-action</code>，凭据放 secrets</td></tr>
 <tr><th scope="row">Windows on Arm</th><td>原生构建默认关闭，从未在 Release 运行中构建。锁定的依赖里有三个包没有 arm64 Windows wheel（<code translate="no">cryptography</code>、<code translate="no">httptools</code>、<code translate="no">tiktoken</code>，见 <code translate="no">product-runtime.json</code> 的 <code translate="no">sourceBuilds</code>），构建时要编译它们。命令行安装器在 Windows 11 on Arm 上安装 x64 包</td></tr>
 <tr><th scope="row">Arm 上的 x64</th><td>安装冒烟工作流在 Arm runner 上安装 x64 的 ZIP 和 App；两者在模拟下都通过，包括工具调用和卸载</td></tr>
@@ -308,7 +334,7 @@
 <tr><th scope="row">命令 shell</th><td>见 <a href="windows-command-shell.zh.html#implementation-status">Windows 命令 shell</a></td></tr>
 <tr><th scope="row">托盘</th><td>显示图标，按任务栏的深浅使用白色或黑色。状态行只说在不在运行；正在跑的任务数需要带认证的读取，没有显示。任务栏按钮按 App 各窗口的报告显示有会话在运行和等待处理的对话数（<code translate="no">apps/desktop/main/windows/taskbar.js</code>）</td></tr>
 <tr><th scope="row">资源管理器菜单</th><td>安装程序为当前用户写入传统菜单项。Windows 11 的精简菜单只接受带身份的签名软件包提供的菜单项，App 没有这样的软件包</td></tr>
-<tr><th scope="row">没有 WSL2 时的沙箱</th><td><code translate="no">warn</code> 默认值、WSL2 原因和 community 插件缺少的钩子都有测试。在 WSL2 里运行、使用插件文件夹 Linux 路径的插件钩子，只用替身沙箱测试过。原生沙箱照 Codex 的 RestrictedToken 级别做，是未来工作；<code translate="no">ptc_execute</code> 的隔离要等它</td></tr>
+<tr><th scope="row">没有 WSL2 时的沙箱</th><td>WSL2 原因和 community 插件缺少的钩子都有测试。在 WSL2 里运行、使用插件文件夹 Linux 路径的插件钩子，只用替身沙箱测试过。只限制写入的沙箱在 Windows 上用普通文件、硬链接、受保护文件和标签的移除测试过；<code translate="no">ptc_execute</code> 的隔离要等能限制读取的沙箱</td></tr>
 <tr><th scope="row">浏览器里的快捷键</th><td>被浏览器留用的键在 Windows 和 Linux 上没有第二套绑定，语音输入也没有一个 Windows 不占用的键。尚未决定</td></tr>
 <tr><th scope="row">权限规则里的路径</th><td>在 Windows 上测试过。macOS 上允许规则按写下的大小写比较，大小写不同的规则会再次询问</td></tr>
 <tr><th scope="row">已配对的电脑</th><td>命令、终端和会话移交的测试，接收方在同一台 Windows 电脑上，没有在两台电脑之间测过。没有 Git Bash 的接收方不能用远程文件工具</td></tr>

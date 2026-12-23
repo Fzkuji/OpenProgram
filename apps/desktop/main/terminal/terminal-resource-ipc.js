@@ -5,7 +5,7 @@ const http = require("node:http");
 const { execFile } = require("node:child_process");
 const { prepareShellIntegration } = require("./terminal-shell-integration");
 const { createTerminalResourceManager } = require("./terminal-resource-manager");
-const { resolveTerminalCommand, waitForTerminalPid, killWindowsProcessTree } = require("./terminal-command");
+const { resolveTerminalCommand, resolveWslTerminalCommand, waitForTerminalPid, killWindowsProcessTree } = require("./terminal-command");
 const { createTerminalShells } = require("./terminal-shells");
 const { createTerminalHistory } = require("./terminal-history");
 
@@ -142,6 +142,13 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     },
     waitForPid: (pty, options) => platform === "win32" ? waitForPid(pty, options) : pty.pid,
     resolveLaunch(request) {
+      if (request.wsl) {
+        // The folder is in the distribution: only its shell can look at it.
+        return { ...resolveWslTerminalCommand(request.preset, { distribution: request.wsl, folder: request.cwd },
+          { platform, env, existsSync: fileSystem.existsSync }),
+          cwd: app.getPath("home"), startCwd: request.cwd || "~", env: { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" },
+          integrationReason: "unsupported_launch" };
+      }
       const cwd = fileSystem.realpathSync(request.cwd || app.getPath("home"));
       if (!fileSystem.statSync(cwd).isDirectory()) throw Error("invalid_cwd");
       const command = request.preset === "shell" ? shells.launch(request.shell)
@@ -190,7 +197,7 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     const cols = Number.isInteger(request.cols) ? Math.min(500, Math.max(20, request.cols)) : 80;
     const rows = Number.isInteger(request.rows) ? Math.min(200, Math.max(5, request.rows)) : 24;
     const shell = typeof request.shell === "string" ? request.shell : undefined;
-    const result = await manager.open({ id: request.id, preset, shell, cwd: request.cwd, shared: true, cols, rows }, event.sender);
+    const result = await manager.open({ id: request.id, preset, shell, cwd: request.cwd, wsl: request.wsl, shared: true, cols, rows }, event.sender);
     if (result.ok && result.reused) {
       manager.human("resize", { terminal_id: request.id, generation: result.generation, cols, rows }, event.sender);
       // Reattaching a view does not launch or change the shell's cwd.

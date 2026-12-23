@@ -71,6 +71,7 @@ globalThis.getComputedStyle = (element) => ({
 
 const { createElement } = await import("react");
 const { TerminalPage } = await import("@/components/center-tabs/pages/terminal-page");
+const { useMachines } = await import("@/lib/machines/store");
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -142,6 +143,16 @@ describe("starting", () => {
     assert.deepEqual(terminal.calls.start, [{ id: "terminal:w1:claude", cwd: "/work/repo", preset: "claude", cols: 80, rows: 24 }]);
     assert.equal(statusText(view.container), "Running");
     assert.equal(view.container.querySelector("[aria-label='Claude Code terminal']").dataset.processId, "4321");
+    await view.unmount();
+  });
+
+  test("a project in WSL starts in its distribution, once the machines are known", async () => {
+    useMachines.getState().setSnapshot({ kinds: [], items: [
+      { id: "ubuntu", name: "Ubuntu", enabled: true, connection: { kind: "wsl", label: "WSL distribution", where: "Ubuntu-24.04", known: true, distro: "Ubuntu-24.04" }, shell: { remote_files: true, instance_scope: "machine" } },
+    ] });
+    const { view, terminal } = await mount({ project: { path: "/home/me/app", is_default: false, machine_id: "ubuntu" } });
+    assert.deepEqual(terminal.calls.start, [{ id: "terminal:w1:shell", cwd: "/home/me/app", wsl: "Ubuntu-24.04", preset: "shell", cols: 80, rows: 24 }]);
+    assert.match(view.container.textContent, /Ubuntu-24\.04:\/home\/me\/app/);
     await view.unmount();
   });
 

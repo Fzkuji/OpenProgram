@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from openprogram.runtime.harnesses.acp.agents import BUILT_IN as _ACP_AGENTS
+
 
 @dataclass(frozen=True)
 class EngineCapabilities:
@@ -23,6 +25,8 @@ class EngineCapabilities:
     steer: bool = False
     compact: bool = False
     confirms_stop: bool = False
+    #: The agent an engine that runs several is made for (its argument).
+    agent: str = ""
 
     @property
     def controls(self) -> frozenset[str]:
@@ -52,3 +56,11 @@ ENGINES: dict[str, EngineCapabilities] = {
         "cursor", "CursorEngine", "engine", "stop_process", "unavailable",
     ),
 }
+
+
+def acp_engine(agent_id: str) -> EngineCapabilities:
+    """The registration of an agent the general ACP engine runs."""
+    return EngineCapabilities("acp", "AcpEngine", "acp", "cancel_prompt", "result", confirms_stop=True, agent=agent_id)
+
+
+ENGINES.update({agent.provider: acp_engine(agent.id) for agent in _ACP_AGENTS.values()})

@@ -9,13 +9,14 @@
  *   the link it shows), or let it use this one (show this one's code).
  * - Server over SSH: a host from ~/.ssh/config, or ``user@host`` (Claude
  *   desktop's Add SSH connection); saved, then tested.
+ * - Linux in WSL (Windows): an installed distribution no machine reaches yet.
  * - Something else: described in a sentence and handed to the agent in a
  *   new chat, which finds the details and adds and tests it with
  *   ``openprogram machines``.
  * - Set up by hand: the full form.
  */
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronRight, Globe, Monitor, Server, Smartphone, Sparkles, Wifi } from "lucide-react";
+import { ChevronRight, Globe, Monitor, Server, Smartphone, Sparkles, SquareTerminal, Wifi } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -23,15 +24,16 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useTranslation } from "@/lib/i18n";
+import { useMachines } from "@/lib/machines/store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import styles from "../settings-page.module.css";
 import { host, type Ways } from "./access-section";
-import { machineRequest, SAVE_WAIT_MS, sshHosts, TEST_WAIT_MS, type Text } from "./device-requests";
+import { addWslDistribution, machineRequest, SAVE_WAIT_MS, sshHosts, TEST_WAIT_MS, type Text } from "./device-requests";
 import { PairingCode } from "./pairing-code";
 
-type Step = "choose" | "phone" | "computer" | "ssh" | "agent";
+type Step = "choose" | "phone" | "computer" | "ssh" | "wsl" | "agent";
 
 function Choice({
   icon,
@@ -189,12 +191,14 @@ export function AddDeviceDialog({
 }) {
   const { text } = useTranslation();
   const [step, setStep] = useState<Step>("choose");
+  const distributions = useMachines((s) => s.wsl);
 
   const titles: Record<Step, string> = {
     choose: text("Add device", "添加设备"),
     phone: text("Add a phone or tablet", "添加手机或平板"),
     computer: text("Add another computer", "添加另一台电脑"),
     ssh: text("Add a server over SSH", "添加 SSH 服务器"),
+    wsl: text("Add a WSL distribution", "添加 WSL 发行版"),
     agent: text("Let the agent set it up", "交给智能体设置"),
   };
 
@@ -226,6 +230,14 @@ export function AddDeviceDialog({
               sub={text("Run conversations in a folder on it.", "在它上面的文件夹里运行对话。")}
               onClick={() => setStep("ssh")}
             />
+            {distributions.length ? (
+              <Choice
+                icon={<SquareTerminal />}
+                title={text("Linux in WSL", "WSL 里的 Linux")}
+                sub={text("Run conversations in a Linux folder on this computer.", "在这台电脑的 Linux 文件夹里运行对话。")}
+                onClick={() => setStep("wsl")}
+              />
+            ) : null}
             <Choice
               icon={<Sparkles />}
               title={text("Something else — let the agent set it up", "其他设备，交给智能体")}
@@ -263,6 +275,7 @@ export function AddDeviceDialog({
         ) : null}
         {step === "computer" ? <AnotherComputer ways={ways} change={change} onBack={() => setStep("choose")} onDone={onClose} /> : null}
         {step === "ssh" ? <SshServer onBack={() => setStep("choose")} onDone={onClose} /> : null}
+        {step === "wsl" ? <WslDistributions names={distributions} onBack={() => setStep("choose")} onDone={onClose} /> : null}
         {step === "agent" ? <AskAgent onBack={() => setStep("choose")} onDone={onClose} /> : null}
       </DialogContent>
     </Dialog>
@@ -437,6 +450,39 @@ function SshServer({ onBack, onDone }: { onBack: () => void; onDone: () => void 
         <Button type="submit" disabled={state.busy || !target.trim()}>{text("Add", "添加")}</Button>
       </DialogFooter>
     </form>
+  );
+}
+
+function WslDistributions({ names, onBack, onDone }: { names: string[]; onBack: () => void; onDone: () => void }) {
+  const { text } = useTranslation();
+  const [state, setState] = useState<{ busy: boolean; error: string }>({ busy: false, error: "" });
+
+  async function add(name: string) {
+    setState({ busy: true, error: "" });
+    const res = await addWslDistribution(name, text);
+    if (res.ok) onDone();
+    else setState({ busy: false, error: res.error || "" });
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+        {names.map((name) => (
+          <Choice
+            key={name}
+            icon={<SquareTerminal />}
+            title={name}
+            sub={text("Commands, files and Git run there; paths are its Linux paths.", "命令、文件和 Git 都在里面运行，路径是它的 Linux 路径。")}
+            disabled={state.busy}
+            onClick={() => void add(name)}
+          />
+        ))}
+        {state.error ? <p role="alert" className={`${styles.rowStatusError} [overflow-wrap:anywhere]`}>{state.error}</p> : null}
+      </div>
+      <DialogFooter className="shrink-0 sm:justify-start">
+        <Button type="button" variant="elevated" disabled={state.busy} onClick={onBack}>{text("Back", "返回")}</Button>
+      </DialogFooter>
+    </div>
   );
 }
 

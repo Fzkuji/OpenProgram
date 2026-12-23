@@ -7,7 +7,9 @@ conversation. ``POST /api/sessions/{id}/harness`` switches a branch's engine
 (to the ``model`` the pane read from the conversation's machine, else this
 computer's default) and ``POST /api/sessions/{id}/harness_agent`` its agent
 choice; both write the branch the pane shows (``branch_id``), like the
-other run settings.
+other run settings. ``GET``, ``POST`` and ``DELETE /api/harnesses/acp-agents``
+list, add and remove the ACP agents the person names by their command
+(``runtime/harnesses/acp/agents.py``).
 """
 from __future__ import annotations
 
@@ -129,6 +131,36 @@ def choose_agent(session_id: str, body: dict) -> tuple[int, dict]:
                  "active_branch_id": row.get("active_branch_id"), "settings": snapshot(row)}
 
 
+def _added_agent(agent) -> dict:
+    """An added agent as the settings page shows it: the names of its environment variables only."""
+    from openprogram.runtime.harnesses.acp.client import binary_path
+    return {"id": agent.id, "name": agent.label, "command": [agent.command, *agent.args],
+            "env": [name for name, _ in agent.env], "installed": binary_path(agent) is not None}
+
+
+def added_agents() -> dict:
+    from openprogram.runtime.harnesses.acp.agents import custom_agents
+    return {"agents": [_added_agent(agent) for agent in custom_agents().values()]}
+
+
+def add_agent(body: dict) -> tuple[int, dict]:
+    from openprogram.runtime.harnesses.acp.agents import AcpAgentError, add
+    try:
+        agent = add(body.get("name"), body.get("command"), body.get("env"))
+    except AcpAgentError as exc:
+        return 400, {"error": exc.code, "code": exc.code}
+    emit_ws_frame({"type": "agent_settings_changed", "data": {}})
+    return 200, _added_agent(agent)
+
+
+def remove_agent(agent_id: str) -> tuple[int, dict]:
+    from openprogram.runtime.harnesses.acp.agents import remove
+    if not remove(agent_id):
+        return 404, {"error": "unknown_harness"}
+    emit_ws_frame({"type": "agent_settings_changed", "data": {}})
+    return 200, {"ok": True}
+
+
 def register(app):
     @app.get("/api/harnesses")
     async def list_harnesses(request: Request, refresh: bool = False):
@@ -139,6 +171,35 @@ def register(app):
         if auth_err is not None:
             return auth_err
         return JSONResponse(content={"harnesses": await asyncio.to_thread(read, refresh=refresh)})
+
+    @app.get("/api/harnesses/acp-agents")
+    async def list_acp_agents(request: Request):
+        from openprogram.interfaces.server.rbac import require_owner_route
+
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
+        return JSONResponse(content=await asyncio.to_thread(added_agents))
+
+    @app.post("/api/harnesses/acp-agents")
+    async def add_acp_agent(request: Request, body: dict | None = None):
+        from openprogram.interfaces.server.rbac import require_owner_route
+
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
+        status, payload = await asyncio.to_thread(add_agent, body or {})
+        return JSONResponse(content=payload, status_code=status)
+
+    @app.delete("/api/harnesses/acp-agents/{agent_id}")
+    async def remove_acp_agent(agent_id: str, request: Request):
+        from openprogram.interfaces.server.rbac import require_owner_route
+
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
+        status, payload = await asyncio.to_thread(remove_agent, agent_id)
+        return JSONResponse(content=payload, status_code=status)
 
     @app.post("/api/harnesses/{harness}/update")
     async def update_harness(harness: str, request: Request):

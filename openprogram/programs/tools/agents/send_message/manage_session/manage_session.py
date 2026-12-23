@@ -79,7 +79,7 @@ _DESCRIPTION = (
 
 def _norm_harness(value: str) -> str:
     folded = " ".join(str(value or "").split()).casefold()
-    return _HARNESS_ALIASES.get(folded, folded)
+    return _HARNESS_ALIASES.get(folded, folded.removesuffix("-harness"))
 
 
 def _broadcast_session(session_id: str, row: dict | None = None) -> None:

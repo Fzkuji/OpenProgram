@@ -62,6 +62,35 @@ def stored_form(snapshot: dict) -> dict:
     return out
 
 
+def spent_plan(server: Any, message: str = "") -> dict[str, Any]:
+    """The failure cause (``errors.failure_cause``) of a turn the plan's limit ended.
+
+    The window is the spent one of the last snapshot Codex sent, the one that
+    resets last when both are spent; without one, what Codex's sentence says.
+    """
+    from openprogram.models.providers.failures.errors import CAUSE_QUOTA
+    from openprogram.models.providers.failures.limit_reset import limit_name, reset_from_text
+    from openprogram.models.usage.quota import window_label
+    with _lock:
+        snapshot = dict(_last.get(_home(server), {})) if server is not None else {}
+    now = time.time()
+    spent: list[tuple[float, str]] = []
+    others: list[dict[str, Any]] = []
+    for slot in ("primary", "secondary"):
+        window = _window(snapshot.get(slot))
+        if window is None or not isinstance(window["resets_at"], (int, float)) or window["resets_at"] <= now:
+            continue
+        label = window_label(window["window_minutes"], secondary=slot == "secondary")
+        if window["used_percent"] >= 100:
+            spent.append((float(window["resets_at"]), label))
+        else:
+            others.append({"label": label, "left_fraction": round(1 - window["used_percent"] / 100, 4),
+                           "resets_at": window["resets_at"]})
+    resets_at, limit = max(spent) if spent else (reset_from_text(message, now), limit_name(message))
+    return {"cause": CAUSE_QUOTA, "http_status": None, "provider": "codex-harness", "limit": limit,
+            "resets_at": resets_at, "account": None, "other_limits": others if spent else []}
+
+
 def _merge(home: str, update: dict) -> dict:
     """Merge a sparse update into ``home``'s last snapshot: a missing or null value keeps the old one."""
     with _lock:
@@ -125,4 +154,4 @@ def watch(server: Any) -> None:
     threading.Thread(target=read, args=(server,), name="codex-rate-limits", daemon=True).start()
 
 
-__all__ = ["is_plan_family", "listener", "read", "stored_form", "watch"]
+__all__ = ["is_plan_family", "listener", "read", "spent_plan", "stored_form", "watch"]

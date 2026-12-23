@@ -271,14 +271,14 @@ def execute(
         ]
     text = "\n".join(parts)
     if sandbox_error == "denied":
+        from openprogram.host.sandbox import WRITE_LIMIT_DENIAL, denial_backend, limits_writing_only
         return ToolReturn(
-            text=text,
+            text=f"{text}\n{WRITE_LIMIT_DENIAL}" if limits_writing_only() else text,
             is_error=True,
             json_data={
                 "sandbox": {
                     "kind": sandbox_error,
-                    "backend": "seatbelt" if sys.platform == "darwin"
-                    else "bubblewrap",
+                    "backend": denial_backend(),
                 }
             },
         )

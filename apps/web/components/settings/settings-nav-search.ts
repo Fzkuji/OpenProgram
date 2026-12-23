@@ -71,7 +71,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "rewrite selected text", "语音", "听写", "改写", "语音转文字", "麦克风", "识别", "朗读", "文字转语音",
   ],
   machines: [
-    "devices", "ssh", "docker", "remote", "tailscale", "lan", "wifi", "phone",
+    "devices", "ssh", "wsl", "docker", "remote", "tailscale", "lan", "wifi", "phone",
     "pairing", "qr", "computer", "设备", "远程", "电脑", "手机", "配对", "局域网",
   ],
   browser: [

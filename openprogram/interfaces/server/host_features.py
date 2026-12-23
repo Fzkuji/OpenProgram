@@ -20,7 +20,7 @@ Probe = Callable[[], dict]
 
 def _sandbox() -> dict:
     from openprogram.host import sandbox
-    reason = sandbox.unavailable_reason()
+    reason = sandbox.command_sandbox_reason()
     return {"available": reason is None, "reason": reason or ""}
 
 

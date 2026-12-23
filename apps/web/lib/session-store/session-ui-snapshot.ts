@@ -362,6 +362,8 @@ export function clearSeededPermissionLoaded(): void {
 export interface SeededSandboxAvailability {
   available: boolean;
   reason: string | null;
+  /** The sandbox of this computer limits writing, but not reading or the network. */
+  writesOnly?: true;
 }
 
 const seededSandboxByKey = new Map<string, SeededSandboxAvailability>();
@@ -370,13 +372,17 @@ const sandboxListeners = new Map<string, Set<(state: SeededSandboxAvailability) 
 export function seedSandboxState(
   sessionId: string,
   branchId: string | null,
-  data: { sandbox?: boolean; sandbox_available?: boolean; sandbox_unavailable_reason?: string | null },
+  data: {
+    sandbox?: boolean; sandbox_available?: boolean; sandbox_unavailable_reason?: string | null;
+    sandbox_limits_writing_only?: boolean;
+  },
 ): void {
   if (!sessionId) return;
   const k = seedKey(sessionId, branchId);
   const next: SeededSandboxAvailability = {
     available: data.sandbox_available !== false,
     reason: data.sandbox_unavailable_reason ?? null,
+    ...(data.sandbox_limits_writing_only ? { writesOnly: true as const } : {}),
   };
   if (seededSandboxByKey.has(k)) seededSandboxByKey.delete(k);
   seededSandboxByKey.set(k, next);

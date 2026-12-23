@@ -127,6 +127,7 @@ GROUPS = {
         "tests/component/runtime/harnesses/test_codex_engine.py",
         "tests/component/runtime/harnesses/test_cursor_engine.py",
         "tests/component/runtime/harnesses/test_deepseek_engine.py",
+        "tests/component/runtime/harnesses/test_acp_engine.py",
         "tests/component/runtime/harnesses/test_gemini_cli_engine.py",
         "tests/component/runtime/harnesses/test_hermes_engine.py",
         "tests/component/runtime/harnesses/test_harness_routing_and_resumes.py",

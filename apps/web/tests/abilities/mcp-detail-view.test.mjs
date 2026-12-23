@@ -27,7 +27,7 @@ installLoader({
 installDom();
 
 const { createElement: h } = await import("react");
-const { DetailView } = await import("../../components/mcp/mcp-detail-view.tsx");
+const { DetailView, stateBadge } = await import("../../components/mcp/mcp-detail-view.tsx");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
 
@@ -133,4 +133,16 @@ test("a server that is not connected says why, and the call limit says whether i
   assert.match(broken, /Tool call timeout300sdefault/);
   assert.match(await show({ call_limit_seconds: 900, tool_timeout_seconds: 900 }), /Tool call timeout900s(?!default)/);
   assert.doesNotMatch(await show({ ready: false, enabled: false, error: "disabled" }), /Error|failed/);
+});
+
+test("a server in standby is neither starting nor failed, and a local one says when it runs", async () => {
+  assert.equal(stateBadge({ ...baseServer, ready: false, standby: true }).label, "standby");
+  assert.equal(stateBadge({ ...baseServer, ready: false }).label, "starting");
+  globalThis.fetch = async () => new Response("{}", { status: 200 });
+  for (const [keepRunning, said] of [[false, /Runningwhen used/], [true, /Runningalways/]]) {
+    const server = { ...baseServer, type: "local", command: ["uvx", "files"], keep_running: keepRunning };
+    const view = await render(h(DetailView, { server, detail: null, onRestart() {} }));
+    assert.match(view.container.textContent, said);
+    await view.unmount();
+  }
 });

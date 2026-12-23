@@ -578,9 +578,9 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
 # --- Sandbox toggle --------------------------------------------------------
 
 def _handle_sandbox(console) -> bool:
-    from openprogram.host.sandbox import is_enabled, set_mode, unavailable_reason
+    from openprogram.host.sandbox import command_sandbox_reason, is_enabled, limits_writing_only, set_mode
     current = is_enabled()
-    reason = unavailable_reason()
+    reason = command_sandbox_reason()
     if not current and reason:
         console.print(f"[yellow]System sandbox not available.[/]  ({reason})")
         return False
@@ -589,7 +589,9 @@ def _handle_sandbox(console) -> bool:
     set_mode(not current)
     console.print(f"[bold]Sandbox:[/] {'ON' if not current else 'OFF'}")
     if not current:
-        console.print("[dim]Bash writes confined to the working directory; "
+        console.print("[dim]Commands write only in the working directory and a temporary folder; "
+                      "reading and the network are not limited.[/]" if limits_writing_only() else
+                      "[dim]Bash writes confined to the working directory; "
                       "credential paths unreadable; no network.[/]")
     return False
 
