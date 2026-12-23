@@ -315,6 +315,9 @@ include = ["openprogram", "openprogram.*"]
     "programs/tools/computer_use/computer_use/guides/*.md",
     # Base prompt and on-demand channel guides (runtime/context/prompt_assembly/components.py).
     "runtime/context/prompt_assembly/guides/*.md",
+    # The skills every installation has (extensions/skills/loader.py).
+    "extensions/skills/builtin/*/SKILL.md",
+    "extensions/skills/builtin/*/scripts/*.py",
     # Provider registry — endpoints/model metadata read by
     # models/providers/catalog/metadata.py and enabled_models.py.
     "models/providers/adapters/*/provider.json",
@@ -412,6 +415,7 @@ extend-immutable-calls = [
 # `openprogram worker ...` commands (worker_print is the worker's own status
 # line format) and the upgrade commands.
 "openprogram/interfaces/cli/**" = ["T201"]
+"openprogram/extensions/skills/builtin/**" = ["T201"]
 "openprogram/operations/self_update/control/dev_release.py" = ["T201"]
 "openprogram/operations/worker/lifecycle.py" = ["T201"]
 "openprogram/operations/worker/runner.py" = ["T201"]

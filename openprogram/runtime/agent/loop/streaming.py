@@ -491,7 +491,8 @@ def _build_stream_dispatch(
         )
     )
     assert fn is not None
-    if redaction_enabled():
+    if stream_fn is not None and redaction_enabled():
+        # The provider path of the other branch redacts by itself (stream.py).
         fn = redacting_stream_fn(fn)
     return fn, dispatch_models, dispatch_snapshots, provider_supports_idempotency_key
 

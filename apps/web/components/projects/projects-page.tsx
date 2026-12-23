@@ -518,7 +518,7 @@ export function ProjectsPage({
   }, [openOn, refresh]);
 
   const addProject = useCallback(() => {
-    if (environmentMachines(machines).length > 1) setChoosingMachine(true);
+    if (environmentMachines(machines).length > 1 || useMachines.getState().wsl.length) setChoosingMachine(true);
     else void addProjectOn(findMachine(machines, LOCAL_ID) ?? machines[0]);
   }, [addProjectOn, machines]);
 

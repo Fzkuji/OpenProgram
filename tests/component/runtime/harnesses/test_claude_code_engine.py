@@ -203,6 +203,19 @@ def test_a_failed_result_is_the_providers_error(claude):
     assert "usage limit" in str(raised.value) and raised.value.reason == ErrorReason.RATE_LIMIT
 
 
+def test_a_plan_limit_carries_its_window_and_reset(claude):
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+    claude.script([[
+        {"send": {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "rejected", "resetsAt": 1900000000, "rateLimitType": "five_hour"}}},
+        {"fail": "You've hit your session limit · resets 3pm"}]])
+    with pytest.raises(LLMError) as raised:
+        _run(_request())
+    assert raised.value.reason == ErrorReason.RATE_LIMIT
+    assert raised.value.failure["cause"] == "quota_exhausted"
+    assert (raised.value.failure["limit"], raised.value.failure["resets_at"]) == ("5h", 1900000000.0)
+
+
 @pytest.mark.parametrize("outcome,behavior", [("allow", "allow"), ("deny", "deny")])
 def test_a_permission_prompt_waits_for_the_person(claude, monkeypatch, outcome, behavior):
     from openprogram.runtime.permissions.approvals import live

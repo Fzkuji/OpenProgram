@@ -363,6 +363,12 @@ describe('Worker session controls', () => {
     } });
     expect(system.join('\n')).toContain('Sandbox: off');
     expect(system.join('\n')).toContain('missing runtime');
+    handleDomainSlash('/sandbox', ctx);
+    emit({ type: 'sandbox_changed', data: {
+      ...base, request_id: sent[2]!.request_id, branch_id: 'chosen', sandbox: true,
+      sandbox_available: true, sandbox_limits_writing_only: true,
+    } });
+    expect(system.join('\n')).toContain('Sandbox: on — limits writing only');
   });
 
   it.each(['session_delete_result', 'operation_error', 'action_error', 'error'])('keeps the conversation on %s rejection', type => {

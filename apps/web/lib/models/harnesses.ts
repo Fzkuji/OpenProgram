@@ -58,26 +58,35 @@ const PROVIDERS: Record<string, string> = {
   codex: "codex-harness", "claude-code": "claude-code-harness", "deepseek-harness": "deepseek-harness",
   "gemini-cli": "gemini-cli-harness", antigravity: "antigravity-harness",
   hermes: "hermes-harness", cursor: "cursor-harness",
+  grok: "grok-harness", opencode: "opencode-harness", pi: "pi-harness", goose: "goose-harness",
+  copilot: "copilot-harness",
 };
+/** An ACP agent the person added: harness `acp-<id>`, provider `acp-<id>-harness`
+ *  (runtime/harnesses/acp/agents.py). */
+const ADDED = /^acp-.+$/;
+const ADDED_PROVIDER = /^(acp-.+)-harness$/;
 /** The provider whose logo a harness shows. */
 const MARKS: Record<string, string> = {
   "codex-harness": "openai", codex: "openai", "claude-code-harness": "anthropic", "claude-code": "anthropic",
   "deepseek-harness": "deepseek", "gemini-cli-harness": "google", "gemini-cli": "google",
   antigravity: "google", "antigravity-harness": "google", cursor: "cursor", hermes: "hermes",
   "hermes-harness": "hermes", "cursor-harness": "cursor",
+  grok: "xai", "grok-harness": "xai", "opencode-harness": "opencode", "pi-harness": "pi", "goose-harness": "goose",
+  copilot: "github-copilot", "copilot-harness": "github-copilot",
 };
 
 export function isHarnessProvider(provider: string | null | undefined): boolean {
-  return !!provider && Object.values(PROVIDERS).includes(provider);
+  return !!provider && (Object.values(PROVIDERS).includes(provider) || ADDED_PROVIDER.test(provider));
 }
 
 export function harnessProvider(harness: string): string | undefined {
-  return PROVIDERS[harness];
+  return PROVIDERS[harness] ?? (ADDED.test(harness) ? `${harness}-harness` : undefined);
 }
 
 /** The harness setting a provider's models belong to (`codex-harness` → `codex`). */
 export function harnessOf(provider: string | null | undefined): string | null {
-  return Object.entries(PROVIDERS).find(([, id]) => id === provider)?.[0] ?? null;
+  return Object.entries(PROVIDERS).find(([, id]) => id === provider)?.[0]
+    ?? provider?.match(ADDED_PROVIDER)?.[1] ?? null;
 }
 
 /** The agent's own logo for a harness or its provider: the Harness chip,
@@ -91,6 +100,9 @@ const AGENT_LOGOS: Record<string, string> = {
   "deepseek-harness": "deepseek", "gemini-cli-harness": "google", "gemini-cli": "google",
   antigravity: "google", "antigravity-harness": "google", cursor: "cursor", hermes: "hermes",
   "hermes-harness": "hermes", "cursor-harness": "cursor",
+  grok: "xai", "grok-harness": "xai", opencode: "opencode", "opencode-harness": "opencode",
+  pi: "pi", "pi-harness": "pi", goose: "goose", "goose-harness": "goose",
+  copilot: "github-copilot", "copilot-harness": "github-copilot",
 };
 /** Agent names as people know them, for marks, hover cards and the
  *  History page's Source filter. */
@@ -98,6 +110,7 @@ const AGENT_NAMES: Record<string, string> = {
   codex: "Codex", "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness",
   "gemini-cli": "Gemini CLI", antigravity: "Antigravity",
   cursor: "Cursor", hermes: "Hermes",
+  grok: "Grok Build", opencode: "OpenCode", pi: "Pi", goose: "Goose", copilot: "GitHub Copilot CLI",
 };
 
 /** The agents whose own apps' conversations are synced here, by the
@@ -117,7 +130,10 @@ export function agentLogo(id: string | null | undefined): string | undefined {
 }
 
 export function agentName(id: string | null | undefined): string | undefined {
-  return id ? AGENT_NAMES[id] ?? AGENT_NAMES[harnessOf(id) ?? ""] : undefined;
+  if (!id) return undefined;
+  const harness = harnessOf(id) ?? id;
+  // An added agent's own name is in the harness listing; its id is made from that name.
+  return AGENT_NAMES[harness] ?? (ADDED.test(harness) ? harness.slice(4) : undefined);
 }
 
 /** The provider whose logo stands for `id` (a harness or its provider). */

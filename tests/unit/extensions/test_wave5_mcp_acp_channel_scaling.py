@@ -42,7 +42,7 @@ def test_mcp_log_history_thread_safety():
             mcp_client._log_history[:] = orig_history
 
 
-def test_mcp_refresh_tools_and_disconnect_idle_servers(monkeypatch):
+def test_mcp_refresh_tools_and_stop_idle_servers(monkeypatch):
     async def _scenario() -> None:
         cfg = MCPServerConfig(name="dyn-srv", type=LOCAL, command="echo")
         cli = mcp_client.MCPClient(cfg)
@@ -65,7 +65,7 @@ def test_mcp_refresh_tools_and_disconnect_idle_servers(monkeypatch):
         assert [t.name for t in updated] == ["alpha", "beta"]
         assert seen_names == [["alpha", "beta"]]
 
-        # Idle eviction removes idle ready server while leaving active ones intact.
+        # An idle server is stopped and stays listed; an active one keeps running.
         active_cfg = MCPServerConfig(name="active-srv", type=LOCAL, command="echo")
         active_cli = mcp_client.MCPClient(active_cfg)
         active_cli._session = _FakeSession()
@@ -74,27 +74,27 @@ def test_mcp_refresh_tools_and_disconnect_idle_servers(monkeypatch):
         cli.last_used_at = time.monotonic() - 120.0
         stopped: list[str] = []
 
-        async def _fake_stop():
+        async def _fake_end():
             stopped.append("dyn-srv")
             cli._session = None
 
-        monkeypatch.setattr(cli, "stop", _fake_stop)
+        monkeypatch.setattr(cli, "_end_supervisor", _fake_end)
         monkeypatch.setitem(mcp_registry._clients, "dyn-srv", cli)
         monkeypatch.setitem(mcp_registry._clients, "active-srv", active_cli)
         monkeypatch.setitem(mcp_registry._registered_tool_names, "dyn-srv", [])
         monkeypatch.setitem(mcp_registry._registered_tool_names, "active-srv", [])
         monkeypatch.setattr(mcp_registry, "signal", lambda *_args: None)
 
-        evicted = await mcp_registry.disconnect_idle_servers(60.0)
-        assert evicted == ["dyn-srv"]
+        assert await mcp_registry.stop_idle_servers(60.0) == ["dyn-srv"]
         assert stopped == ["dyn-srv"]
-        assert "dyn-srv" not in mcp_registry._clients
-        assert "active-srv" in mcp_registry._clients
+        assert mcp_registry._clients["dyn-srv"].standby and not cli.is_ready
+        assert [t.name for t in cli.tools] == ["alpha", "beta"]
+        assert active_cli.is_ready
 
         # Inflight calls protect server even if idle threshold elapsed
         active_cli.last_used_at = time.monotonic() - 120.0
         active_cli._inflight_calls = 1
-        assert await mcp_registry.disconnect_idle_servers(60.0) == []
+        assert await mcp_registry.stop_idle_servers(60.0) == []
         mcp_registry._clients.pop("active-srv", None)
         mcp_registry._registered_tool_names.pop("active-srv", None)
 

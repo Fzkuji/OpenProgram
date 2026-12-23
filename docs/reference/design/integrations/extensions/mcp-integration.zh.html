@@ -105,6 +105,8 @@
 <tr><th scope="row"><code translate="no">adapter.py</code></th><td>MCP 类型与 <code translate="no">AgentTool</code> 的无状态转换</td></tr>
 <tr><th scope="row"><code translate="no">disclosure.py</code></th><td>server 的地址和故障可以显示哪些内容</td></tr>
 <tr><th scope="row"><code translate="no">progress.py</code></th><td>把一次调用的进度通知变成其工具行上有上限的更新</td></tr>
+<tr><th scope="row"><code translate="no">background.py</code></th><td>超过轮次等待时间后继续运行的长调用</td></tr>
+<tr><th scope="row"><code translate="no">tool_cache.py</code></th><td>每个本地服务最近一次列出的工具、prompt 和说明</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>全局管理器</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE 授权和回环回调</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>：token、客户端注册、服务元数据</td></tr>
@@ -121,6 +123,8 @@
 <tr><th scope="row">App lifespan 和 <code translate="no">/healthz</code></th><td>MCP 传输、npm 下载或 OAuth 未完成时也就绪；标准执行恢复仍是就绪门槛</td></tr>
 <tr><th scope="row">状态和工具注册表</th><td>启动中和失败的客户端显示真实的就绪、错误、认证字段，密钥已掩码，不提前出现工具</td></tr>
 <tr><th scope="row">连接成功</th><td>带命名空间的工具和 prompt 变为可用</td></tr>
+<tr><th scope="row">已保存工具列表的本地服务</th><td>不启动：由 <code translate="no">tool_cache.py</code> 注册其工具和 prompt，状态为 <code translate="no">standby</code>。首个请求启动它（<code translate="no">MCPClient._wake</code>），随后它对 <code translate="no">tools/list</code> 的回答替换已保存的列表。<code translate="no">keep_running</code> 让它随 worker 启动。</td></tr>
+<tr><th scope="row">空闲的本地服务</th><td><code translate="no">stop_idle_servers</code> 在 30 分钟后结束进程，客户端回到 standby。进行中的请求、正在跟踪的 task 和资源更新的监听者都算作使用。</td></tr>
 <tr><th scope="row">用包运行器启动的服务</th><td>沙箱里主目录是只读的，所以 <code translate="no">npx</code>、<code translate="no">uvx</code> 等会在状态目录的 <code translate="no">mcp/cache/</code> 下得到自己可写的下载缓存。</td></tr>
 <tr><th scope="row">启动中关闭</th><td>启动被取消并排空；客户端、supervisor、回调资源和注册都释放；不会迟到注册</td></tr>
 <tr><th scope="row">所有者删除或停用排队中的服务</th><td>保持缺失或停用；没有新进程或工具；管理操作的替换优先于启动快照</td></tr>
@@ -220,6 +224,7 @@
 <ul>
 <li><code translate="no">start()</code> 创建任务并等待 <code translate="no">_ready</code>；<code translate="no">call_tool()</code> 复用 <code translate="no">_session</code>；<code translate="no">stop()</code> 设置 <code translate="no">_shutdown</code>，子进程随之关闭。</li>
 <li>启动失败同样设置 <code translate="no">_ready</code> 并记录 <code translate="no">error</code>；管理器跳过注册，记一行日志。</li>
+<li>会话属于打开它的事件循环，即 worker 的事件循环。聊天轮次在自己的事件循环里运行，所以无论由哪个循环发起，<code translate="no">MCPClient</code> 都在会话的循环上执行请求、启动和停止；进度回到调用方的循环。</li>
 </ul>
 </details>
 <details>
@@ -236,6 +241,15 @@
 <p><code translate="no">config.py</code> 用 <code translate="no">from openprogram.state import paths as _paths</code>，每次实时调用 <code translate="no">_paths.get_state_dir()</code>。<code translate="no">from … import get_state_dir</code> 会绑定 <code translate="no">tests/integration/store/test_attach_lazy_session.py</code> 打补丁的 lambda，因为该测试经 <code translate="no">_start_mcp_servers</code> 触发首次导入，补丁会泄漏。新增 paths 补丁时仍要走模块引用。</p>
 </details>
 
+<h2 id="background-calls">后台调用</h2>
+<p>MCP 用两种方式报告耗时长的工具调用：普通 <code translate="no">tools/call</code> 上的进度通知，或由客户端轮询的 task（工具声明 <code translate="no">execution.taskSupport</code>，服务声明 <code translate="no">tasks.requests.tools.call</code>）。<code translate="no">background.py</code> 在会话的事件循环上运行两者，轮次对普通调用等待 120 秒，对 task 等待 5 秒；之后调用脱离该轮次继续运行。</p>
+<ul>
+<li>后台调用是受管进程存储中的一条记录，带 <code translate="no">kind: "mcp"</code>，其 supervisor 是 worker。因此运行面板、<code translate="no">write_stdin</code>、停止以及结束时的通知轮次都与后台命令一致。</li>
+<li>停止会取消请求（<code translate="no">notifications/cancelled</code>）或 task（<code translate="no">tasks/cancel</code>）。</li>
+<li>worker 结束时，远程服务上的 task 继续运行，记录保留 task 的 id；<code translate="no">resume</code> 在下次启动时继续跟踪。其他调用随连接结束，其通知说明结果未知。</li>
+<li>只有会话自己的轮次会把调用转到后台。子 agent 的运行随其轮次结束，所以它会等待；worker 之外的脚本也会等待。</li>
+</ul>
+
 <h2 id="implementation-status">实现状态</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">状态</th></tr></thead>
@@ -245,6 +259,7 @@
 <tr><th scope="row">MCP Apps</th><td><code translate="no">ui://</code> 资源提供的工具视图显示在网页工具卡片里：<a href="mcp-apps.zh.html">MCP Apps</a>。</td></tr>
 <tr><th scope="row">管理</th><td>添加、移除、重启作用于选中的客户端，不必重启 worker。<code translate="no">server_status()</code> 和服务详情给出就绪、错误及其原因、认证状态、工具数、调用时限、掩码地址和掩码凭据。</td></tr>
 <tr><th scope="row">并发限制</th><td>本地 server 最多同时 2 个调用，远程 4 个（<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>）；其余等待。</td></tr>
+<tr><th scope="row">后台调用</th><td>通知携带文本；结果中的图片只写出类型，不显示。</td></tr>
 <tr><th scope="row">工具列表</th><td>每次连接时和收到 <code translate="no">notifications/tools/list_changed</code> 时读取全部分页，并同步注册表。</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>模块全局变量；测试通过 <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code> 重置。</td></tr>
 </tbody>

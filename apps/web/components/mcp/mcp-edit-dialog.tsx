@@ -61,6 +61,8 @@ export interface EditTarget {
   /** As typed; empty is the default (DEFAULT_CALL_SECONDS). */
   toolTimeout: string;
   alwaysLoad: boolean;
+  /** Local only: start with OpenProgram and do not stop when idle. */
+  keepRunning: boolean;
 }
 
 /** How long a call may stay silent when the server's entry does not say
@@ -166,6 +168,7 @@ export function EditDialog({
       timeout_seconds: state.timeout_seconds,
       tool_timeout_seconds: toolTimeout,
       always_load: state.alwaysLoad,
+      keep_running: state.transport === "local" && state.keepRunning,
     };
     if (state.transport === "local") {
       const cmd = splitCommand(state.command);
@@ -517,6 +520,27 @@ export function EditDialog({
               </div>
             </div>
           </div>
+
+          {state.transport === "local" && (
+            <div className="flex items-start gap-3 rounded-md border border-border bg-bg-secondary p-3">
+              <Switch
+                id="mcp-keep-running"
+                checked={state.keepRunning}
+                onCheckedChange={(c) => setState({ ...state, keepRunning: c })}
+              />
+              <div className="flex-1">
+                <Label htmlFor="mcp-keep-running" className="cursor-pointer">
+                  {text("Keep running", "始终运行")}
+                </Label>
+                <div className="mt-0.5 text-fs-xs text-text-muted">
+                  {text(
+                    "Off (default): the server starts at the first call of one of its tools and stops after 30 minutes without use; its tools stay available. On: it starts with OpenProgram and is not stopped. Use this for a server that holds state between calls, such as an open browser.",
+                    "关闭（默认）：首次调用它的工具时启动服务器，30 分钟没有使用后停止，工具始终可用。开启：随 OpenProgram 启动，空闲时也不停止；适合在调用之间保存状态的服务器，例如保持打开的浏览器。",
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {err && (

@@ -1461,6 +1461,9 @@ def run_foreground() -> int:
             worker_print(f"control-plane daemons failed to start: {exc}")
     from openprogram.operations.worker import subsystems as _boot_subsystems
     _boot_subsystems.mark_boot_complete()
+    if sys.platform == "win32":
+        from openprogram.host.sandbox import windows_write_limit
+        windows_write_limit.clear_after_restart()
 
     # Start provider warm-up after all worker boot imports finish so it does not
     # contend on the global import lock while subsystems come up, and after

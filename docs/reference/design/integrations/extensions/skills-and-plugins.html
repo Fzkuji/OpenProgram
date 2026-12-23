@@ -27,6 +27,7 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Precedence, lowest first</th><th scope="col">Location</th></tr></thead>
 <tbody>
+<tr><th scope="row">Built in</th><td><code translate="no">openprogram/extensions/skills/builtin/&lt;name&gt;/</code>, part of the package, read-only and not watched. Its scripts use the standard library only and import nothing of <code translate="no">openprogram</code></td></tr>
 <tr><th scope="row">Remote cache</th><td><code translate="no">~/.openprogram/cache/skills/&lt;name&gt;/</code>, pulled from a remote index</td></tr>
 <tr><th scope="row">Plugin</th><td>Contributed by enabled plugins</td></tr>
 <tr><th scope="row">Another OpenProgram's Library</th><td><code translate="no">~/.openprogram/cache/openprogram-remotes/&lt;id&gt;/</code>, the user's own skills of a remote OpenProgram provider with <code translate="no">library</code> on, replaced on each read (<code translate="no">remote_library.py</code>, <a href="../model-gateway.html#remote">remote OpenProgram</a>)</td></tr>

@@ -66,7 +66,7 @@ def normalize_harness_id(value: str | None) -> str:
     folded = " ".join(str(value or "").split()).casefold()
     if not folded:
         return ""
-    return _HARNESS_ALIASES.get(folded, folded)
+    return _HARNESS_ALIASES.get(folded, folded.removesuffix("-harness"))
 
 
 def validate_known_harness(harness_norm: str) -> str | None:

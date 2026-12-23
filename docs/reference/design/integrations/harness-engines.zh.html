@@ -4,7 +4,7 @@
 <h1>Harness 引擎</h1>
 
 <p>对话可以交给外部编码智能体运行。引擎负责调用模型和工具，并决定哪些操作需要提交审批。OpenProgram 展示和保存引擎报告的活动，处理它发来的审批请求。</p>
-<p>现有引擎是 Codex、Claude Code、（通过 ACP 的）DeepSeek Harness、Gemini CLI 和 Hermes、Cursor 的 <code translate="no">cursor-agent</code>，以及 Antigravity（经它的 App，或无头运行它的 <code translate="no">agy</code> CLI）；其他 ACP 智能体沿用同样的结构。</p>
+<p>现有引擎是 Codex、Claude Code、（通过 ACP 的）DeepSeek Harness、Gemini CLI 和 Hermes、Cursor 的 <code translate="no">cursor-agent</code>，以及 Antigravity（经它的 App，或无头运行它的 <code translate="no">agy</code> CLI）。其他有 ACP 服务的智能体，包括 Grok Build、OpenCode、Pi、Goose 和 GitHub Copilot CLI，都由<a href="#acp">一个通用 ACP 引擎</a>运行。</p>
 <p>用户本人的消息按原文交给智能体。经频道来的消息（包括主人在频道里发的）保留 OpenProgram 的说话人信封，让智能体分得清是谁说的，也没人能冒充主人；智能体自己的 App 里看到的就是信封。</p>
 
 <figure>
@@ -74,6 +74,7 @@
 <tr><th scope="row">Claude Code</th><td>模型列出它自己的别名；同步来的记录里的完整 id 显示成对应别名。Through OpenProgram 用 <code translate="no">--settings</code> 加一份指向网关的专用文件启动它。Agent 列出默认和它的具名 agent。权限有跳过授权、自动、自动接受编辑、询问和 Plan；批准它的计划后，菜单回到 Plan 之前的模式，和 OpenProgram 自己的计划模式一样。</td></tr>
 <tr><th scope="row">DeepSeek Harness</th><td>模型列出会话提供的模型，不带 provider 前缀。没有 Through OpenProgram。权限有完全访问和询问。</td></tr>
 <tr><th scope="row">Gemini CLI</th><td>某一轮看到模型后列出会话提供的模型，之前只有 Default。没有 Through OpenProgram，也没有思考强度。权限有完全访问和询问。</td></tr>
+<tr><th scope="row">其他 ACP 智能体</th><td>某一轮看到会话提供的模型后列出它们，之前只有 Default；某一轮看到过模型的档位后，该模型才显示力度。没有 Through OpenProgram。权限有完全访问（自动同意智能体请求批准的操作）和询问（询问用户）；哪些操作需要请求批准由智能体自己的设置决定。</td></tr>
 <tr><th scope="row">力度</th><td>没有思考力度档位的 Harness 模型不显示力度控件，也不发送力度。Harness 第一次读取之前控件先等着；读完后刷新每个会话的设置。Codex 和 DeepSeek Harness 的力度跟着线程走，所以选 Auto 时发送模型的默认档位；Codex 的 Default 智能体同样发送 <code translate="no">config.toml</code> 里设的人格。</td></tr>
 <tr><th scope="row">选项</th><td>不提供网页搜索和沙箱，选项的提示也只说添加文件：智能体用自己的方式搜索和运行命令。开了无人值守时，智能体的提问会被告知没人可问。</td></tr>
 <tr><th scope="row">芯片</th><td>Agent 芯片用 Agent 图标，Harness 的标只在 Harness 芯片上。它只显示模型接受的选项，默认和 Codex 的性格按界面语言显示。手机上，对话的设置菜单有 Harness 一行。</td></tr>
@@ -92,6 +93,7 @@
 <tr><th scope="row">DeepSeek Harness</th><td>ACP 权限请求</td><td>不支持</td><td>取消提示请求</td><td>上下文占用量</td></tr>
 <tr><th scope="row">Gemini CLI</th><td>ACP 权限请求</td><td>不支持</td><td>取消提示请求</td><td>提示请求中可选的用量</td></tr>
 <tr><th scope="row">Hermes</th><td>ACP 权限请求</td><td>不支持</td><td>取消提示请求</td><td>提示请求中可选的用量</td></tr>
+<tr><th scope="row">其他 ACP 智能体</th><td>ACP 权限请求</td><td>不支持</td><td>取消提示请求</td><td>提示请求中可选的用量</td></tr>
 <tr><th scope="row">Cursor</th><td>仅引擎设置</td><td>不支持</td><td>停止 CLI 进程</td><td>无令牌回执</td></tr>
 <tr><th scope="row">Antigravity</th><td>仅引擎设置</td><td>支持</td><td>在应用内取消或停止 CLI 进程</td><td>步骤或结果中可选的用量</td></tr>
 </tbody>
@@ -266,6 +268,35 @@
 </tbody>
 </table>
 
+<h2 id="acp">其他 ACP 智能体</h2>
+<p>一个引擎（<code translate="no">runtime/harnesses/acp/</code>）运行其他所有在 stdio 上提供 <a href="https://agentclientprotocol.com">Agent Client Protocol</a> 服务的智能体。每个智能体只有一条登记，即启动它的服务的命令；其余都从智能体发来的内容读取。登录、调用模型、运行工具和保存会话都由智能体自己完成。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Harness</th><th scope="col">命令</th><th scope="col">登录方式</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="https://docs.grok.com/build/cli/headless-scripting">Grok Build</a></th><td><code translate="no">grok agent stdio</code></td><td><code translate="no">grok login</code> 或 <code translate="no">XAI_API_KEY</code></td></tr>
+<tr><th scope="row"><a href="https://opencode.ai/docs/acp/">OpenCode</a></th><td><code translate="no">opencode acp</code></td><td><code translate="no">opencode auth login</code></td></tr>
+<tr><th scope="row"><a href="https://github.com/svkozak/pi-acp">Pi</a></th><td><code translate="no">pi-acp</code>，运行 <code translate="no">pi --mode rpc</code> 的适配器；Pi 自己没有 ACP 服务</td><td>在 <code translate="no">pi</code> 里输入 <code translate="no">/login</code></td></tr>
+<tr><th scope="row"><a href="https://goose-docs.ai/docs/gdk/acp/">Goose</a></th><td><code translate="no">goose acp</code></td><td><code translate="no">goose configure</code></td></tr>
+<tr><th scope="row"><a href="https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server">GitHub Copilot CLI</a></th><td><code translate="no">copilot --acp</code></td><td><code translate="no">copilot login</code></td></tr>
+<tr><th scope="row">用户添加的</th><td>在“设置 → 第三方客户端 → 其他 ACP 智能体”里填写的命令</td><td>智能体自己的命令</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">用哪个程序</th><td>先用 <code translate="no">GROK_ACP_BINARY</code>（各 Harness id 的大写形式），否则用 PATH 上、登录 shell 里的命令，Windows 上还有新终端会得到的 PATH。VS Code 自带的 <code translate="no">copilot</code> 启动器会跳过</td></tr>
+<tr><th scope="row">Cursor 的 CLI</th><td>已并入 Grok Build 2。有 <code translate="no">grok</code> 的安装是 Grok Build 这个 Harness；有 <code translate="no">cursor-agent</code> 的安装仍是 <a href="#cursor">Cursor</a> 这个 Harness</td></tr>
+<tr><th scope="row">添加的智能体</th><td>存在配置的 <code translate="no">harnesses.acp_agents</code> 下，按短 id 记录 <code translate="no">name</code>、<code translate="no">command</code>、<code translate="no">args</code> 和 <code translate="no">env</code>。Harness 是 <code translate="no">acp-&lt;id&gt;</code>，provider 是 <code translate="no">acp-&lt;id&gt;-harness</code>，客户端凭这个格式就能识别，不需要列表。<code translate="no">/api/harnesses/acp-agents</code> 只允许所有者查看、添加和移除，从不返回环境变量的值</td></tr>
+<tr><th scope="row">会话</th><td>每个对话分支一个进程，一轮结束就关闭。智能体提供 <code translate="no">session/resume</code> 时用它重新打开保存的会话，否则用 <code translate="no">session/load</code> 并略去它重放的历史；两者都没有的智能体，每条消息都附上此前的对话</td></tr>
+<tr><th scope="row">模型和力度</th><td>会话中类别为 <code translate="no">model</code> 和 <code translate="no">thought_level</code> 的配置选项，用 <code translate="no">session/set_config_option</code> 设置；只提供 <code translate="no">models</code> 的智能体用 <code translate="no">session/set_model</code>。智能体只给出当前模型的档位，所以每个模型的档位在某一轮看到后保存。智能体拒绝所选模型时，这一轮失败。保存在 <code translate="no">cache/acp/</code></td></tr>
+<tr><th scope="row">登录</th><td>不读取任何凭据，所以列出的智能体都视为可用；智能体用 <code translate="no">auth_required</code> 拒绝某一轮时，提示登录用的命令。只对 Grok Build 调用 <code translate="no">authenticate</code>，它的文档要求客户端选择 <code translate="no">xai.api_key</code> 或 <code translate="no">cached_token</code>；不启动需要打开浏览器的登录</td></tr>
+<tr><th scope="row">审批</th><td>权限请求用智能体给出的单次选项回答，由对话的权限模式或用户决定。与工具无关、带有多个单次选项的请求是提问（Pi 的扩展这样提问），任何模式下都交给用户。Goose、OpenCode 和 Pi 请求多少批准取决于它们自己的设置</td></tr>
+<tr><th scope="row">卡片</th><td>参数未知就先宣布的调用，得到参数后才打开卡片。更新只写变化的部分，所以最后一次发来的内容就是结果</td></tr>
+<tr><th scope="row">文件和终端</th><td>不提供给智能体（<code translate="no">fs</code> 和 <code translate="no">terminal</code> 为 false）：它用自己的工具，和在自己的终端里一样</td></tr>
+<tr><th scope="row">它自己的对话</th><td>不同步到这里</td></tr>
+</tbody>
+</table>
+
 <h2 id="claude-code">Claude Code</h2>
 <p>由用户自己的 Claude Code 跑这一轮（<code translate="no">runtime/harnesses/claude_code/</code>）：stream-JSON 模式的 <code translate="no">claude -p</code>，也就是 Anthropic 的 Agent SDK 和它说话用的协议。Claude Code 自己登录、自己调用模型；OpenProgram 不读它的凭据，也不替它调用 Anthropic。</p>
 <p>它自己没有登录时，启动时交给它模型服务里设置的 Anthropic API 密钥，按那个 API 账户计费。每一轮都重新检查：运行 <code translate="no">claude auth login</code> 之后，或者密钥变了，这个对话的 Claude Code 会重新启动，不再带密钥或换成新密钥。</p>
@@ -346,4 +377,5 @@
 <p>Codex 已能运行对话，用它自己的模型或 OpenProgram 的模型；Codex App 的对话双向同步。DeepSeek Harness 通过 ACP 运行对话，它 App 里的对话接着各自的会话聊。Gemini CLI 通过 ACP 运行对话，用它自己的登录或模型服务里的密钥；已用模拟的 ACP 服务验证，还没在登录了的 Gemini CLI 上验证。</p>
 <p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。</p>
 <p>Antigravity 在用户自己的 App 里运行对话，已在登录了的 App 上验证；也能无头运行 agy，用模拟的 <code translate="no">agy</code> 验证过：测试电脑上没装 agy。</p>
-<p>Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。下一步，引擎结构相同：其他 ACP 智能体（OpenCode）。</p>
+<p>Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。</p>
+<p>通用 ACP 引擎用模拟的智能体验证过；还没有真实的 Grok Build、OpenCode、Pi、Goose 或 GitHub Copilot CLI 运行过一轮。待确认：Grok Build 2 的文档给出了 <code translate="no">grok agent stdio</code>，但没有写明模型和会话的调用，这些从它发来的内容读取。</p>

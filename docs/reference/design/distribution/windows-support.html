@@ -9,7 +9,7 @@
 <tr><th scope="row">W1</th><td>Native CLI and server, Ink and browser UI, MCP tokens, Windows CI contracts. Rich fallback without raw input. Sandbox execution and Desktop are outside W1</td></tr>
 <tr><th scope="row">W2</th><td>Release archives, PowerShell and Command Prompt installers, Windows <code translate="no">doctor</code> checks. Works without a certificate and where Smart App Control refuses the App installer</td></tr>
 <tr><th scope="row">W3</th><td>Electron Desktop with updates. Signed when a certificate exists. Otherwise an <code translate="no">-unsigned.exe</code> installer whose limits the user is told up front: SmartScreen needs <strong>More info → Run anyway</strong>, and Smart App Control has no per-app exception</td></tr>
-<tr><th scope="row">W4</th><td>Optional WSL2 and bubblewrap isolation. The native CLI never depends on WSL</td></tr>
+<tr><th scope="row">W4</th><td>Optional WSL2 and bubblewrap isolation, and without WSL2 a sandbox that limits writing. The native CLI never depends on WSL</td></tr>
 <tr><th scope="row">Thin shell</th><td>Shell, seed, <code translate="no">openprogram-launcher.exe</code> (also handles native <code translate="no">--shift-held</code> via <code translate="no">GetAsyncKeyState</code> with no PowerShell cold start), the seed branch of <code translate="no">install-release.ps1</code></td></tr>
 <tr><th scope="row">Local refresh</th><td>Native publication with compensating rollback</td></tr>
 </tbody>
@@ -168,12 +168,29 @@
 <thead class="sr"><tr><th scope="col"><code translate="no">sandbox.mode</code></th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">off</code> (default)</th><td>Sandboxed only in a conversation with Sandbox on</td></tr>
-<tr><th scope="row"><code translate="no">auto</code></th><td>Every conversation, once the probe succeeds; otherwise native and unsandboxed</td></tr>
-<tr><th scope="row"><code translate="no">workspace-write</code></th><td>Reports the missing WSL2 or bubblewrap at the entry point; refuses the command with <code translate="no">sandbox.unavailable_policy=refuse</code> or when the policy limits the network to named domains, otherwise runs it in the host shell, and the result says that it ran without a sandbox</td></tr>
+<tr><th scope="row"><code translate="no">auto</code></th><td>Every conversation, once the WSL2 probe succeeds; otherwise native and unsandboxed. The sandbox that limits writing does not count here</td></tr>
+<tr><th scope="row"><code translate="no">workspace-write</code></th><td>WSL2 where it can run, otherwise the sandbox that limits writing. A command that cannot start in it does not run, and its result has the reason; so does one whose policy limits the network to named domains</td></tr>
 </tbody>
 </table>
-<p class="note">No probe changes ACLs, ownership, modes, Defender or WSL settings. AppContainer needs per-application capability and ACL work. Job Objects give CPU and process limits but no filesystem or network boundary.</p>
-<p>Without WSL2 the Sandbox switch is disabled and its hint says <strong>Sandbox unavailable: needs WSL2</strong>, what is missing and <code translate="no">wsl --install</code>; <code translate="no">doctor</code> says the same. <code translate="no">sandbox.unavailable_policy</code> defaults to <code translate="no">warn</code> on Windows and <code translate="no">refuse</code> elsewhere, so commands run in the host shell instead of all failing. With the sandbox on, the Startup folder and PowerShell's profile folders are always read-only.</p>
+<p class="note">No probe changes ACLs, ownership, modes, Defender or WSL settings.</p>
+<h3 id="w4-write-limit">Without WSL2: writing is limited</h3>
+<p><code translate="no">host/sandbox/windows_write_limit.py</code> starts the command from a process of its own. A command approved to leave the sandbox runs in the host shell.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Token</th><td>A copy of the user's token at integrity level <code translate="no">S-1-16-7936</code>, between Low and Medium, without administrator rights and privileges. Windows refuses it writing to files, registry keys and processes of a higher level, which are the ordinary ones. <code translate="no">CreateRestrictedToken</code> and <code translate="no">CreateProcessAsUser</code> need no privilege for it</td></tr>
+<tr><th scope="row">Labels</th><td>Existing files and folders of the writable roots get a mandatory label of that level; new ones inherit it. Files are changed one by one, without inheritance propagation, so no access list is recomputed. The level is used by nothing else, so removing it needs no list of files, and Low-integrity programs such as a browser's sandbox get no access</td></tr>
+<tr><th scope="row">Not labelled</th><td>What <code translate="no">protected_writes</code> and <code translate="no">sandbox.deny_write</code> name; existing <code translate="no">.exe</code>, <code translate="no">.com</code> and <code translate="no">.scr</code> files, because Windows runs a program at the level of its file; files with more than one hard link. A program built while the folder has labels inherits one and runs at the lower level until it is removed</td></tr>
+<tr><th scope="row">Folders above a protected file</th><td>Get one access entry that denies removing and moving to a SID that only the sandbox's token carries, so that <code translate="no">.git</code> cannot be moved away and made anew</td></tr>
+<tr><th scope="row">Lifetime</th><td>A record in <code translate="no">sandbox/windows-labels</code> of the state folder is written before the first label. A folder keeps its labels for 20 times what adding them took, from 5 seconds to 10 minutes, then the process that starts the commands removes them; it also does so when it ends, and the Worker at its start for a process that was killed. Where one recorded folder lies in another, as a repository's objects do for its linked worktrees, the labels both need stay until the last one is released</td></tr>
+<tr><th scope="row">Files on a second drive</th><td>Their owner often lacks the right to change a label. As owner the user may change the access list, so the right is named there for the moment in which the file is opened</td></tr>
+<tr><th scope="row">Shell</th><td>PowerShell. MSYS programs share memory across all of them, made by the first one; one that runs outside closes it to the lower level</td></tr>
+<tr><th scope="row">Job Object</th><td>Ends what the command left running, and limits processes, memory and processor time with <code translate="no">OPENPROGRAM_SANDBOX_MAX_*</code></td></tr>
+<tr><th scope="row">Not limited</th><td>Reading, the network, programs outside that act on request, FAT and exFAT volumes, network shares. A sandboxed command can write into another project while that one has labels. A file moved out of the project while it has a label keeps the label</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_WINDOWS_SANDBOX=off</code></th><td>Leaves WSL2 as the only sandbox. Then <code translate="no">sandbox.unavailable_policy</code> defaults to <code translate="no">warn</code>, and the switch says what WSL2 lacks</td></tr>
+</tbody>
+</table>
+<p>What needs reading and the network limited does not accept this sandbox: community plugin hooks, MCP servers with a <code translate="no">sandbox</code> entry and <code translate="no">ptc_execute</code> behave as on a computer without one. With either sandbox, the Startup folder and PowerShell's profile folders are always read-only.</p>
 <table class="stack fixed" id="not-isolated">
 <caption>Code that runs outside the command tool</caption>
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
@@ -185,8 +202,17 @@
 </table>
 <details>
 <summary>Why this design</summary>
-<p>Claude Code (srt-win with a WFP sublayer) and Codex (<code translate="no">windows-sandbox-rs</code>, RestrictedToken and Elevated) sandbox natively; MiniMax Code vendors srt-win. A native sandbox is a Rust or C subsystem of ACLs, tokens and filters, so WSL2 stays for now and a native one follows Codex's RestrictedToken level later.</p>
-<p>Most Windows machines have no WSL2, and a <code translate="no">refuse</code> default made the switch mean "every command fails". The reason sits on the switch, the one control it concerns.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Way</th><th scope="col">Why it is or is not used</th></tr></thead>
+<tbody>
+<tr><th scope="row">Write-restricted token with access entries for a made-up SID (Codex unelevated, DeepSeek Harness)</th><td>Needs no administrator either. Tried here: Node cannot start a child process whose output it reads (<code translate="no">EPERM</code>), and a folder made with <code translate="no">tempfile.mkdtemp</code> cannot be written to, because neither lists the SID. The entries also change who may access the project</td></tr>
+<tr><th scope="row">Low integrity label on the project</th><td>Every Low program of the user could write there; a level of its own avoids that</td></tr>
+<tr><th scope="row">Microsoft MXC (Codex, Maka)</th><td>Also limits reading and the network. It needs a recent Windows 11 build, has no Python package, and sends diagnostic data to Microsoft</td></tr>
+<tr><th scope="row">AppContainer</th><td>Needs access entries for every toolchain a command reads</td></tr>
+<tr><th scope="row">Codex Elevated, srt-win (Claude Code, MiniMax Code)</th><td>Limit the network with firewall rules or accounts, which need an administrator</td></tr>
+<tr><th scope="row">Job Object alone</th><td>Limits processes, memory and time, but no file</td></tr>
+</tbody>
+</table>
 </details>
 
 <h2 id="command-shell">The command shell</h2>
@@ -211,7 +237,7 @@
 <table class="stack fixed" id="host-feature-table">
 <thead><tr><th scope="col">Feature</th><th scope="col">macOS</th><th scope="col">Windows</th><th scope="col">Linux</th></tr></thead>
 <tbody>
-<tr><th scope="row">Command sandbox</th><td>Seatbelt</td><td>bubblewrap inside the default WSL2 distribution; see <a href="#w4">W4</a> for what each mode does without it</td><td>bubblewrap; refuses with the reason when user namespaces are blocked</td></tr>
+<tr><th scope="row">Command sandbox</th><td>Seatbelt</td><td>bubblewrap inside the default WSL2 distribution; without it a <a href="#w4-write-limit">sandbox that limits writing only</a></td><td>bubblewrap; refuses with the reason when user namespaces are blocked</td></tr>
 <tr><th scope="row">Sandbox network rules by domain</th><td>Works</td><td>Refuses: needs macOS</td><td>Refuses: needs macOS</td></tr>
 <tr><th scope="row">Computer use, application windows</th><td>Accessibility and ScreenCaptureKit</td><td>UI Automation and <code translate="no">PrintWindow</code>; needs <code translate="no">comtypes</code></td><td>AT-SPI and <code translate="no">xdotool</code> on X11. Wayland and headless sessions refuse</td></tr>
 <tr><th scope="row">Computer use, whole screen</th><td>ScreenCaptureKit, and pointer and key events posted at the HID tap</td><td>GDI capture and <code translate="no">SendInput</code>, on Windows 10 version 2004 and later; off until <code translate="no">computer_use.whole_screen</code> is on</td><td>GDK capture and <code translate="no">xdotool</code> input on X11 sessions; Wayland refuses. Off until the same setting is on</td></tr>
@@ -290,7 +316,7 @@
 <tr><th scope="row">W1</th><td>Present. The contracts run in the Release workflow before a Windows package is built and, with all unit tests, in the Windows jobs of <code translate="no">ci.yml</code>. The stop request, Ctrl-Break handling, terminals, batch files and hooks run as real processes in tests. The logon launcher runs through the real console host and <code translate="no">cmd.exe</code>; no test registers the task, so the registration command is checked as text</td></tr>
 <tr><th scope="row">W2</th><td>Implemented and published. The Release job installs the x64 ZIP with <code translate="no">install-release.ps1</code> under Windows PowerShell 5.1 and makes one tool call; the install smoke workflow has started a healthy worker from it on x64 and Arm runners. The public <code translate="no">install.ps1</code> piped under a Restricted policy, a step for published releases only, has not run</td></tr>
 <tr><th scope="row">W3</th><td>Implemented and published, unsigned, for x64. The Release job installs the App, starts it, makes one tool call and uninstalls it before the upload. The smoke compares versions without the zero fourth part electron-builder adds</td></tr>
-<tr><th scope="row">W4</th><td>Implemented; a native AppContainer is future work. <code translate="no">OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX=1</code>, off by default, puts a Job Object in the place of a missing WSL2: it cleans the environment, ends what the command left running and limits processes, memory and processor time (<code translate="no">OPENPROGRAM_SANDBOX_MAX_*</code>). OpenProgram then counts the sandbox as available, although files and network stay open</td></tr>
+<tr><th scope="row">W4</th><td>Implemented. A sandbox without WSL2 that also limits reading and the network is future work</td></tr>
 <tr><th scope="row">Signing</th><td>Never exercised: the repository has no Windows certificate, so every installer so far is unsigned. Azure Trusted Signing is decided and waits for the account; the step to add is <code translate="no">azure/trusted-signing-action</code> in the Windows legs of <code translate="no">release.yml</code>, with its credentials in secrets</td></tr>
 <tr><th scope="row">Windows on Arm</th><td>The native build is off by default and was never built in a Release run. Three locked packages have no arm64 Windows wheel (<code translate="no">cryptography</code>, <code translate="no">httptools</code>, <code translate="no">tiktoken</code>: <code translate="no">sourceBuilds</code> in <code translate="no">product-runtime.json</code>), so that build compiles them. On Windows 11 on Arm the command-line installer takes the x64 package</td></tr>
 <tr><th scope="row">x64 on Arm</th><td>The install smoke workflow installs the x64 ZIP and App on an Arm runner; both passed there under emulation, tool call and uninstall included</td></tr>
@@ -307,7 +333,7 @@
 <tr><th scope="row">Local refresh</th><td>Primitive only: orchestration, crash recovery, installed-App acceptance open</td></tr>
 <tr><th scope="row">Command shell</th><td>See <a href="windows-command-shell.html#implementation-status">Windows command shell</a></td></tr>
 <tr><th scope="row">Tray</th><td>Shown with its icon, black or white by the taskbar's mode. The status line says running or not; the number of running tasks needs an authenticated read and is not shown</td></tr>
-<tr><th scope="row">Sandbox without WSL2</th><td>The <code translate="no">warn</code> default, the WSL2 reason and the missing hooks of a community plugin are tested. Plugin hooks inside WSL2, with the plugin folder's Linux path, are tested with a stand-in sandbox only. A native sandbox, following Codex's RestrictedToken level, is future work; <code translate="no">ptc_execute</code> waits for it</td></tr>
+<tr><th scope="row">Sandbox without WSL2</th><td>The WSL2 reason and the missing hooks of a community plugin are tested. Plugin hooks inside WSL2, with the plugin folder's Linux path, are tested with a stand-in sandbox only. The sandbox that limits writing is tested on Windows with files, hard links, protected files and the removal of its labels; <code translate="no">ptc_execute</code> waits for one that also limits reading</td></tr>
 <tr><th scope="row">Shortcut keys in a browser</th><td>The keys the browser keeps have no second binding on Windows and Linux, and dictation has no key that Windows leaves free. Undecided</td></tr>
 <tr><th scope="row">Paths in permission rules</th><td>Tested on Windows. Allow rules on macOS compare case as typed, so a rule in another case asks again</td></tr>
 <tr><th scope="row">Paired computers</th><td>Commands, terminals and handoffs are tested against a receiver on the same Windows computer, not between two computers. Without Git Bash the receiver has no remote file tools</td></tr>

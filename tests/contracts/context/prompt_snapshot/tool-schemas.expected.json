@@ -609,7 +609,7 @@
   },
   {
     "name": "read",
-    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the result says its original size; `region` then shows one part in full size.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
+    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Word files are read as Markdown lines, PowerPoint files as one block per slide with speaker notes (`offset` and `limit` are SLIDES), Excel files as rows with each cell's value and formula (`cells` picks a sheet and range).\n- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the result says its original size; `region` then shows one part in full size.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -640,6 +640,13 @@
             "type": "integer"
           },
           "description": "For an image: [left, top, right, bottom] in pixels of the original, to see that part in full size. Null shows it all."
+        },
+        "cells": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For an Excel file: \"Sheet1\", \"A1:F40\" or \"Sheet1!A1:F40\". Null shows every sheet from its first row."
         }
       },
       "required": [

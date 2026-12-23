@@ -390,7 +390,7 @@ def test_a_library_writes_nothing_outside_its_folder_on_windows(fake, tmp_path):
     (_pid, folder), = remote_library.taken_dirs()
     assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()) == [
         "good/SKILL.md", "good/notes/a.md"]
-    assert [s.name for s in loader.list_skills()] == ["good"]
+    assert [s.name for s in loader.list_skills() if s.source != "builtin"] == ["good"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="other systems keep a dot at the end of a name")

@@ -1332,6 +1332,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
             from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
             from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_external_changes
+            from openprogram.runtime.conversation.limit_continuation import run_limit_continuations
             from openprogram.runtime.conversation.process_notices import run_exit_notices
             from openprogram.runtime.harnesses import archive_sync
             from openprogram.runtime.jobs.notices import run_job_notices
@@ -1357,6 +1358,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             return [
                 lambda: follow("process-exit-notices", run_exit_notices(checkpoint_stop)),
                 lambda: follow("job-notices", run_job_notices(checkpoint_stop)),
+                lambda: follow("limit-continuations", run_limit_continuations(checkpoint_stop)),
                 lambda: follow("memory-checkpoints", run_checkpoints(checkpoint_stop)),
                 lambda: follow("project-discovery", run_discovery(checkpoint_stop, projects_changed)),
                 lambda: follow("frontend-watch", watch_frontend(
@@ -1680,6 +1682,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Durable Goal projection and pause/edit/resume/cancel actions.
     from openprogram.interfaces.server.routes.execution import goal as _routes_goal
     _routes_goal.register(app)
+    # The continuation a usage limit's reset starts: read, cancel, continue.
+    from openprogram.interfaces.server.routes.execution import limit_continuation as _routes_limit_continuation
+    _routes_limit_continuation.register(app)
 
     # Pending user-input questions list/reply/reject — routes.questions
     # (REST parity for runtime.ask; WS is the live path). Reconnect recovery.

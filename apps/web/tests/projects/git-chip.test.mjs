@@ -336,3 +336,18 @@ test("gh runs only as the person asks where it would read the macOS keychain", a
   assert.match(host.textContent, /View pull request #9/);
   await unmount();
 });
+
+test('a folder on another machine is read there: branches switch in place, no worktrees or pull requests', async () => {
+  const { worktrees, default_branch, has_remote, gh_available, ...summary } = STATUS;
+  const calls = setup(() => ({ ...summary, remote: true }));
+  const { host, unmount } = await mount([
+    h(GitChip, { key: 'a', path: '/home/me/app', machineId: 'ubuntu', order: 0, onUseFolder: () => {} }),
+  ]);
+  assert.deepEqual(calls[0], ['git_folder_status', { path: '/home/me/app', machine_id: 'ubuntu', include_branches: false }]);
+  assert.doesNotMatch(host.textContent, /Create pull request|worktree/);
+  const main = [...host.querySelectorAll('.git-menu-branches > div')].find((row) => row.textContent === 'main');
+  await act(async () => { main.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  const switched = calls.find(([action]) => action === 'git_switch_branch');
+  assert.deepEqual(switched[1], { path: '/home/me/app', machine_id: 'ubuntu', branch: 'main', create: false, carry: false });
+  await unmount();
+});

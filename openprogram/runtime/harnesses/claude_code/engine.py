@@ -94,8 +94,10 @@ def claude_effort(effort: Optional[str], supported: Optional[list[str]] = None) 
 
 def _error_reason(message: str):
     from openprogram.models.providers.failures.errors import ErrorReason
+    from openprogram.models.providers.failures.limit_reset import is_plan_limit
     text = message.lower()
-    if "rate limit" in text or "usage limit" in text or "credit balance" in text or "429" in text:
+    if "rate limit" in text or "usage limit" in text or "credit balance" in text or "429" in text \
+            or is_plan_limit(message):
         return ErrorReason.RATE_LIMIT
     if "log in" in text or "login" in text or "authenticat" in text or "401" in text:
         return ErrorReason.AUTHENTICATION
@@ -104,6 +106,29 @@ def _error_reason(message: str):
     if "overloaded" in text or "529" in text or "500" in text:
         return ErrorReason.PROVIDER_INTERNAL
     return ErrorReason.UNKNOWN
+
+
+#: The plan windows of a ``rate_limit_event``, in the words the quota rows use.
+_LIMIT_WINDOWS = {"five_hour": "5h", "seven_day": "Weekly", "seven_day_opus": "Weekly Opus",
+                  "seven_day_sonnet": "Weekly Sonnet"}
+
+
+def plan_limit_failure(message: str, info: Optional[dict]) -> Optional[dict]:
+    """The failure cause of a turn Claude Code's plan limit ended, or None for any other error.
+
+    ``info`` is the ``rate_limit_info`` of the last ``rate_limit_event`` Claude Code sent in
+    the turn: its reset is exact, the sentence's is a clock time."""
+    from openprogram.models.providers.failures.errors import CAUSE_QUOTA
+    from openprogram.models.providers.failures.limit_reset import is_plan_limit, limit_name, reset_from_text
+    rejected = isinstance(info, dict) and info.get("status") == "rejected"
+    if not is_plan_limit(message) and not (rejected and "limit" in message.lower()):
+        return None
+    resets_at = info.get("resetsAt") if rejected else None
+    if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
+        resets_at = reset_from_text(message, time.time())
+    limit = _LIMIT_WINDOWS.get(str(info.get("rateLimitType") or "")) if rejected else None
+    return {"cause": CAUSE_QUOTA, "http_status": None, "provider": PROVIDER, "limit": limit or limit_name(message),
+            "resets_at": float(resets_at) if resets_at else None, "account": None, "other_limits": []}
 
 
 def _config_dir(session_id: Optional[str]) -> Optional[str]:
@@ -203,6 +228,7 @@ class ClaudeTurn:
         self.foreground: dict[str, dict] = {}  # tasks a tool call waits for; they can move there
         self.background_listed = False  # Claude Code sends the whole set, so single events are not counted
         self.unanswered = 0  # background work that ended and Claude Code has not answered yet
+        self.rate_limit: Optional[dict] = None  # the last ``rate_limit_event`` of this turn
         self.answer_by = 0.0  # when a turn that answers it should have begun
 
     # -- frames and blocks ------------------------------------------------
@@ -631,7 +657,8 @@ class ClaudeTurn:
                     if "ANTHROPIC_API_KEY" not in (live.env or {}) and "claude auth login" not in message.lower():
                         message = f"{message} Sign in with `claude auth login` or add an Anthropic key in Model Services."
                 raise LLMError(message=f"Claude Code: {message}", reason=reason,
-                               provider=PROVIDER, model=self.model_id)
+                               provider=PROVIDER, model=self.model_id,
+                               failure=plan_limit_failure(message, self.rate_limit))
             else:
                 finished = True
             if self.session_id and live.identity[0] != self.session_id:
@@ -820,7 +847,10 @@ class ClaudeTurn:
             if ended is not None and not message.get("parent_tool_use_id") and (
                     kind in ("assistant", "stream_event") or kind == "system" and message.get("subtype") == "init"):
                 ended = None  # the turn that follows began
-            if kind == "control_request":
+            if kind == "rate_limit_event":
+                if isinstance(message.get("rate_limit_info"), dict):
+                    self.rate_limit = message["rate_limit_info"]
+            elif kind == "control_request":
                 self._answer(message)
             elif kind == "system" and message.get("subtype") == "init" and message.get("session_id"):
                 self.session_id = str(message["session_id"])

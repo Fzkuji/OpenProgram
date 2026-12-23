@@ -22,7 +22,7 @@ import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import { useTranslation } from "@/lib/i18n";
-import { projectFolderHere, useMachines } from "@/lib/machines/store";
+import { projectFilesReadable, useMachines } from "@/lib/machines/store";
 import { agentName } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { setSessionTranscriptView, type TranscriptView } from "@/lib/prefs/transcript-view";
@@ -94,7 +94,7 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
     setTimeout(() => window.history.replaceState(null, "", "/chats"), 0);
   }, sessionId);
   const project = useCurrentProject({ sessionId, chatKey: sessionId });
-  const folderHere = useMachines((s) => projectFolderHere(project, s.items));
+  const filesReadable = useMachines((s) => projectFilesReadable(project, s.items));
   const [previewFile, setPreviewFile] = useState<string | null>(null);
   const activePreviewFile = page === "files" ? previewFile : null;
   const title = (conv && displayTitle(conv as LegacyConv)) || text("New chat", "新对话");
@@ -124,7 +124,7 @@ export function PhoneDetails({ sessionId, page }: { sessionId: string; page: Det
           {page === "files" ? (
             !project?.id ? (
               <p className="phone-details-empty">{text("This chat has no project folder", "这个对话没有绑定项目文件夹")}</p>
-            ) : !folderHere ? (
+            ) : !filesReadable ? (
               <p className="phone-details-empty">{text("Files live on the remote machine", "文件位于远程机器上")}</p>
             ) : activePreviewFile ? (
               <FileTabPane projectId={project.id} path={activePreviewFile} sessionId={sessionId} readOnly />

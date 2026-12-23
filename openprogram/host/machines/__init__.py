@@ -1,15 +1,15 @@
 """Machines: the devices OpenProgram reaches, and the one a conversation runs on.
 
 A device is a computer with its own operating system: this computer, an
-SSH host, a Docker machine, a virtual machine, another computer's own
+SSH host, a WSL distribution, a Docker machine, a virtual machine, another computer's own
 OpenProgram. It is an id, a name, a switch, and exactly one connection:
 how it is reached. The connection's kind is its connection method
-(``openprogram.host.machines.kinds``): ``local``, ``ssh``, ``docker``,
+(``openprogram.host.machines.kinds``): ``local``, ``ssh``, ``wsl``, ``docker``,
 ``openprogram`` or ``osworld``.
 
 The device layer knows nothing about what can be done once connected. Each
 feature decides that from the method: commands and files
-(``openprogram.host.backend``) run through ``local``, ``ssh`` and
+(``openprogram.host.backend``) run through ``local``, ``ssh``, ``wsl`` and
 ``docker``; ``computer_use`` operates this computer's windows, screen and
 browsers through ``local``, a virtual machine's screen through ``osworld``
 and another computer through ``openprogram``; another computer's
@@ -111,7 +111,7 @@ class Machine:
 
     @property
     def method(self) -> str:
-        """The connection method's name: ``local``, ``ssh``, ``docker``, ``openprogram``, ``osworld``."""
+        """The connection method's name: ``local``, ``ssh``, ``wsl``, ``docker``, ``openprogram``, ``osworld``."""
         return self.connection.kind if self.connection is not None else ""
 
     @property

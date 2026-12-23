@@ -6,7 +6,9 @@ an API key is asked on that provider's own ``/responses/compact``, with
 OpenProgram's API key for it (``resolve_store_api_key_sync``: keys only, a
 sign-in token never goes out); nothing the client sent beyond the body goes
 on. Any other model is answered 400, on which Codex compacts on
-``/responses`` itself. The request is checked as ``/responses`` checks one,
+``/responses`` itself. So is a request that holds a secret while request
+redaction is on (``masking.py``): the body goes out as it came, and there
+the turn is masked and its summary gets the real values back. The request is checked as ``/responses`` checks one,
 and the call is recorded in the usage ledger as the agent's.
 
 The ``compaction`` items of the answer are sealed by that provider for the
@@ -117,6 +119,11 @@ async def compact(body: Any, *, harness: str = "openai-responses") -> tuple[int,
     key = resolve_store_api_key_sync(model.provider)
     if not key:
         raise _refused(name, "OpenProgram holds no API key for its provider")
+    import asyncio
+
+    from .masking import holds_secret
+    if await asyncio.to_thread(holds_secret, body):
+        raise _refused(name, "the conversation holds secrets that are not sent to a provider")
     import httpx
 
     base = (getattr(model, "base_url", None) or _DEFAULT_BASE).rstrip("/")

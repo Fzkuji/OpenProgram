@@ -18,7 +18,21 @@ openprogram mcp show drawio</code></pre>
 <tr><th scope="row"><code translate="no">openprogram mcp edit</code></th><td>Compatibility only: reports that raw editing was removed because it exposed stored secrets. Use <code translate="no">add</code>, <code translate="no">rm</code> or the MCP settings page.</td></tr>
 </tbody>
 </table>
-<p class="note">Management commands talk to the background worker: <code translate="no">openprogram worker start</code>, <code translate="no">openprogram status</code>. Servers connect in the background when the worker starts; the App and core API stay available meanwhile. Until ready its tools are unavailable; <code translate="no">mcp list</code> and the settings page show the status.</p>
+<p class="note">Management commands talk to the background worker: <code translate="no">openprogram worker start</code>, <code translate="no">openprogram status</code>. Servers connect in the background when the worker starts; the App and core API stay available meanwhile. Until a new server has listed its tools once they are unavailable; <code translate="no">mcp list</code> and the settings page show the status.</p>
+<h2 id="when-servers-run">When servers run</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">A local server that listed its tools before</th><td>Its tools are offered at once from the kept list, and it starts at the first call. Until then its state is <code translate="no">standby</code>.</td></tr>
+<tr><th scope="row">Not used for 30 minutes</th><td>A local server is stopped. Its tools stay available and the next call starts it again.</td></tr>
+<tr><th scope="row"><code translate="no">"keep_running": true</code> ("Keep running")</th><td>The server starts with OpenProgram and is not stopped. Use it for one that holds state between calls, such as an open browser.</td></tr>
+<tr><th scope="row">The connection drops</th><td>The tools stay listed; the server is connected again and a call waits for that.</td></tr>
+<tr><th scope="row">A remote server</th><td>Connects when OpenProgram starts and stays connected</td></tr>
+</tbody>
+</table>
+<p>The kept list is used for the same command and environment only, and for 7 days after the server last ran.</p>
+<h2 id="long-calls">Long calls</h2>
+<p>A call that takes longer than 2 minutes goes on in the background, and one the server runs as an MCP task does so after 5 seconds. The agent continues with other work and gets the result when the call ends. Meanwhile the Running panel lists the call with its progress and a Stop button. A task of a remote server is followed again after a restart of OpenProgram, if the server still knows it. A sub-agent waits for its calls.</p>
 <h2 id="where-the-config-lives">Configuration</h2>
 <p><code translate="no">~/.openprogram/mcp_servers.json</code> (with <code translate="no">--profile &lt;name&gt;</code>, <code translate="no">~/.openprogram-&lt;name&gt;/mcp_servers.json</code>):</p>
 <pre translate="no" tabindex="0"><code>{

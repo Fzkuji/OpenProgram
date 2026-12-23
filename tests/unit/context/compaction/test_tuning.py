@@ -130,3 +130,33 @@ def test_the_cache_lifetime_setting_lengthens_only_a_plain_cache(monkeypatch, se
     monkeypatch.setattr(settings.user_config, "read_config",
                         lambda: {"models": {"prompt_cache_ttl": setting}})
     assert with_lifetime_setting(asked) == expected
+
+
+def test_a_cache_is_refreshed_as_often_as_the_pauses_make_worthwhile():
+    soon, never = [600.0] * 30, [float("inf")] * 30
+    assert tuning.refreshes_for(soon, 0.1, 1.25) == 2
+    assert tuning.refreshes_for(never, 0.1, 1.25) == 0
+    assert tuning.refreshes_for([1800.0] * 30, 0.05, 1.25) == 6  # thirty minutes at most
+    # one in five comes back: worth it only where reading the cache is cheap
+    rare = [600.0] * 6 + [float("inf")] * 24
+    assert tuning.refreshes_for(rare, 0.1, 1.25) == 2 and tuning.refreshes_for(rare[3:], 0.2, 1.25) == 0
+    # with too few pauses, a quarter of what an expired cache costs
+    assert tuning.refreshes_for([], 0.1, 1.25) == 2
+    assert tuning.refreshes_for([], 1.0, 1.0) == 0
+
+
+def test_a_long_tool_is_no_pause_and_an_open_conversation_not_a_lost_one():
+    def call(ts, turn):
+        return Call(ts=ts, stream="s", model="m", api="anthropic-messages", prompt=1, out=1, turn=turn)
+
+    s = [call(0, "a"), call(900, "a"), call(1500, "b")]
+    assert tuning.pauses([s], now=1600) == [600]
+    assert tuning.pauses([s], now=9000) == [600, float("inf")]
+
+
+def test_refreshed_caches_are_counted_in_the_five_minute_cost():
+    away = _conversation("a", calls=80, grow=500, gap=10 * 60)
+    now = away[-1].ts + 7200
+    plain = advise_cache(away, current="5m", weigh=_weigh)
+    kept = advise_cache(away, current="5m", weigh=_weigh, refreshed_until=now)
+    assert kept.five_minutes < plain.five_minutes and kept.one_hour == plain.one_hour

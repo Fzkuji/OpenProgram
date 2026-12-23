@@ -114,9 +114,9 @@ def _escalation_needed(tool_name: str, args) -> bool:
 
 
 def _escalation_args(args: dict) -> dict:
-    import sys
+    from openprogram.host.sandbox import denial_backend
     escalation = {
-        "from": "seatbelt" if sys.platform == "darwin" else "bubblewrap",
+        "from": denial_backend(),
         "to": "hard-constraints-only",
     }
     justification = str(args.get("justification") or "").strip()

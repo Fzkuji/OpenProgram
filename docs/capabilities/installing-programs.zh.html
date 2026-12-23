@@ -60,7 +60,7 @@ git remote add work /path/to/your/Program-Checkout</code></pre>
 <details>
 <summary>平台说明</summary>
 <ul>
-<li>CLI 和服务器 release 运行在 macOS、Linux 上，v1.2.0 起也运行在 Windows x64 上，Windows App 同样从 v1.2.0 起提供。Windows 上的沙箱命令可选用 WSL2 加 bubblewrap。</li>
+<li>CLI 和服务器 release 运行在 macOS、Linux 上，v1.2.0 起也运行在 Windows x64 上，Windows App 同样从 v1.2.0 起提供。Windows 上装有 WSL2 和 bubblewrap 时，沙箱命令使用它们；没有时沙箱只限制写入。</li>
 <li>在 Windows 上，<code translate="no">file://</code> 来源写盘符并用正斜杠：<code translate="no">file:///C:/path/to/Program-Name</code>。</li>
 <li>不需要符号链接：安装器记录真实检出。</li>
 <li>程序自身代码可以限定平台，请查看其 README 和依赖。</li>

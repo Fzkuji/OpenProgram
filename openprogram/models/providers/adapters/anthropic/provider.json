@@ -89,7 +89,8 @@
   "long_ttl_endpoints": [
    "api.anthropic.com"
   ],
-  "max_breakpoints": 4
+  "max_breakpoints": 4,
+  "lifetime_seconds": 300
  },
  "tool_search": {
   "anthropic-messages": "anthropic-reference",

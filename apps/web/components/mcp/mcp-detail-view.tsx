@@ -64,7 +64,11 @@ export interface ServerStatus {
   /** The limit in force: how long a call may stay silent. */
   call_limit_seconds?: number;
   always_load: boolean;        // ship full schemas on turn 1 (vs defer via tool_search)
+  /** Started with OpenProgram and never stopped when idle (a local server). */
+  keep_running?: boolean;
   ready: boolean;
+  /** Not running; its tools are listed and the first call starts it. */
+  standby?: boolean;
   error: string | null;
   /** What is known of the error's cause: "HTTP 503 Service Unavailable (https://…)". */
   error_detail?: string | null;
@@ -94,8 +98,9 @@ export interface ServerDetail extends ServerStatus {
 
 export type BusyAction = null | "enable" | "disable" | "restart" | "delete";
 
-export function stateBadge(s: ServerStatus): { label: "ready" | "disabled" | "error" | "starting"; variant: BadgeVariant } {
+export function stateBadge(s: ServerStatus): { label: "ready" | "standby" | "disabled" | "error" | "starting"; variant: BadgeVariant } {
   if (s.ready) return { label: "ready", variant: "success" };
+  if (s.standby) return { label: "standby", variant: "muted" };
   if (s.error === "disabled") return { label: "disabled", variant: "muted" };
   if (s.error) return { label: "error", variant: "destructive" };
   return { label: "starting", variant: "warning" };
@@ -242,6 +247,12 @@ export function DetailView({
             />
           </>
         )}
+        {server.type === "local" && (
+          <ConfigChip
+            k={text("Running", "运行方式")}
+            v={server.keep_running ? text("always", "始终运行") : text("when used", "使用时运行")}
+          />
+        )}
         <ConfigChip k={text("Start timeout", "启动超时")} v={`${server.timeout_seconds}s`} />
         {server.call_limit_seconds !== undefined && (
           <ConfigChip
@@ -295,7 +306,7 @@ export function DetailView({
             ? text("Tool list will appear here after you enable the server.", "启用服务器后，工具列表会显示在这里。")
             : server.error
               ? text("Tool list unavailable. See error above.", "工具列表不可用。请查看上方错误。")
-              : !server.ready
+              : !server.ready && !server.standby
                 ? text("Server starting. Tools will load shortly.", "服务器正在启动，工具稍后会加载。")
                 : text("This server exposes no tools.", "这个服务器没有提供工具。")}
         </div>

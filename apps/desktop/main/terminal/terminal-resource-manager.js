@@ -138,7 +138,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
         name: "xterm-256color", cwd: launch.cwd, env: launch.env,
         cols: request.cols || 100, rows: request.rows || 30, useConpty: launch.useConpty === true,
       });
-      entry = { id: request.id, host, pty, preset: request.preset, cwd: launch.cwd,
+      entry = { id: request.id, host, pty, preset: request.preset, cwd: launch.startCwd || launch.cwd,
         generation: randomId(), status: "starting", buffer: "", end: 0,
         shared: request.shared === true, privateSession: request.session_id || "",
         associations: new Set(request.session_id ? [request.session_id] : []),

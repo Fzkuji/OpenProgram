@@ -332,6 +332,22 @@ def test_a_failed_turn_says_why(codex):
         _run(_request())
     assert raised.value.reason is ErrorReason.RATE_LIMIT
     assert "usage limit" in raised.value.message
+    assert raised.value.failure["cause"] == "quota_exhausted"
+
+
+def test_a_spent_plan_names_its_window_and_reset(monkeypatch):
+    from openprogram.runtime.harnesses.codex import rate_limits
+
+    now = time.time()
+    monkeypatch.setitem(rate_limits._last, "/codex-home", {
+        "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": now + 3600},
+        "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": now + 86400}})
+    monkeypatch.setattr(rate_limits, "_home", lambda _server: "/codex-home")
+    spent = rate_limits.spent_plan(object())
+    assert (spent["limit"], spent["resets_at"]) == ("5h", now + 3600)
+    assert spent["other_limits"] == [{"label": "Weekly", "left_fraction": 0.6, "resets_at": now + 86400}]
+    said = rate_limits.spent_plan(None, "You've hit your usage limit. Try again in 2 hours.")
+    assert said["limit"] is None and abs(said["resets_at"] - now - 7200) < 5
 
 
 def test_steering_goes_to_the_running_turn(codex, monkeypatch):

@@ -552,7 +552,7 @@ def _register_server_routes(app: FastAPI) -> None:
     @app.patch("/api/mcp/servers/{name}")
     async def patch_one(name: str, body: dict):
         """Body may include any of ``command`` / ``env`` / ``enabled``
-        / ``timeout_seconds`` / ``tool_timeout_seconds`` / ``type``. The server is restarted with
+        / ``timeout_seconds`` / ``tool_timeout_seconds`` / ``keep_running`` / ``type``. The server is restarted with
         the new config.
 
         Secret-bearing fields (``env`` and ``headers`` values, the
@@ -593,6 +593,8 @@ def _register_server_routes(app: FastAPI) -> None:
         await _loaded_registry()  # nothing may come between the file and the stop
         await asyncio.to_thread(_change_config, without_it)
         await remove_server(name)
+        from openprogram.extensions.mcp import tool_cache
+        await asyncio.to_thread(tool_cache.forget, name)
         return JSONResponse(content={"removed": name})
 
     @app.post("/api/mcp/servers/{name}/restart")
@@ -785,7 +787,7 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
     async def update_from_catalog(name: str):
         """Re-pull this server's catalog and apply the upstream entry.
 
-        Preserves user-local toggles (``enabled``, ``always_load``)
+        Preserves user-local toggles (``enabled``, ``always_load``, ``keep_running``)
         while overwriting the connection / auth fields with what the
         catalog now says. Equivalent to PATCH-ing the server with the
         fresh catalog entry's body and restarting.
@@ -842,6 +844,7 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
                                 detail="catalog entry no longer valid")
         new_cfg.enabled = match.enabled
         new_cfg.always_load = match.always_load
+        new_cfg.keep_running = match.keep_running
         new_cfg.source_catalog_url = match.source_catalog_url
         new_cfg.source_entry_hash = catalog_entry_hash(
             config_to_catalog_dict(new_cfg)
@@ -1023,7 +1026,8 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         if client is None:
             raise HTTPException(status_code=404,
                                 detail=f"server '{name}' not loaded")
-        if not client.is_ready:
+        from openprogram.extensions.mcp.client import available
+        if not available(client):
             raise HTTPException(
                 status_code=409,
                 detail={"code": "mcp_server_unavailable", "kind": "runtime"},
@@ -1294,7 +1298,7 @@ def _merged_entry(stored: MCPServerConfig, body: dict) -> dict:
     """The stored entry of a server with a PATCH body applied to it."""
     merged = stored.to_storage_dict()
     for k in ("type", "command", "url",
-              "enabled", "timeout_seconds", "tool_timeout_seconds", "always_load"):
+              "enabled", "timeout_seconds", "tool_timeout_seconds", "always_load", "keep_running"):
         if k in body:
             merged[k] = body[k]
     if "url" in body and merged["type"] == "local" and "type" not in body:
@@ -1412,6 +1416,7 @@ def _parse_body(body: dict) -> MCPServerConfig:
         "timeout_seconds": body.get("timeout_seconds", 30.0),
         "tool_timeout_seconds": body.get("tool_timeout_seconds"),
         "always_load": body.get("always_load", False),
+        "keep_running": body.get("keep_running", False),
     }
     # Catalog provenance — preserved so /api/mcp/catalog/diff can
     # detect upstream changes later. Both fields optional; only set

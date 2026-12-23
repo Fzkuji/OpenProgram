@@ -142,6 +142,30 @@
 </tbody>
 </table>
 
+<h2 id="resting">While a conversation rests</h2>
+<p>A plain Anthropic cache lasts five minutes from the start of the request that last wrote or read it. After a longer pause the next message writes the whole conversation again. <code translate="no">conversation/cache_refresh.py</code> therefore sends the last request again, unchanged and with one token of output, 270 seconds after the cache was last read. Setting: <code translate="no">models.prompt_cache_refresh</code>, on by default. The usage kind is <code translate="no">cache_refresh</code>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Whose cache</th><td>The provider declares <code translate="no">lifetime_seconds</code> under <code translate="no">cache</code> in <code translate="no">provider.json</code> (Anthropic, Amazon Bedrock), the catalog has the cache prices, and the lifetime is five minutes. The one-hour cache is not refreshed</td></tr>
+<tr><th scope="row">Which conversation</th><td>One a person types into. A sub-agent, a scheduled run, a check-in and an <code translate="no">openprogram --print</code> run are left alone</td></tr>
+<tr><th scope="row">At least $0.05</th><td>What the returning user saves, a cache write less a read and less every refresh, must reach <code translate="no">MIN_SAVED_USD</code></td></tr>
+<tr><th scope="row">How often</th><td><code translate="no">tuning.refreshes_for</code> replays the user's pauses of the last 30 days and takes the count that would have saved most, from none to six (30 minutes). With fewer than 20 pauses it spends at most a quarter of what an expired cache costs</td></tr>
+<tr><th scope="row">When it stops</th><td>The next request on the branch, a compaction, a deleted conversation, an error, a wake after the cache expired. A refresh that reads less than half the prompt from the cache is the last for that model until the Worker restarts</td></tr>
+<tr><th scope="row">Thinking budgets</th><td>A model that thinks within a token budget is not refreshed: the budget does not fit in one token, and a request without it misses the cached messages</td></tr>
+</tbody>
+</table>
+<p>Replayed on generated conversations (200 each, prices of December 2026; change of the whole bill against a five-minute cache without refreshes):</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Cache read price, against input</th><th scope="col">Median pause 1.5 min</th><th scope="col">6 min</th><th scope="col">45 min</th></tr></thead>
+<tbody>
+<tr><th scope="row">0.05</th><td>−15.6%</td><td>−39.6%</td><td>−8.8%</td></tr>
+<tr><th scope="row">0.025</th><td>−24.9%</td><td>−52.8%</td><td>−19.4%</td></tr>
+<tr><th scope="row">0.10</th><td>−7.5%</td><td>−22.0%</td><td>0%</td></tr>
+</tbody>
+</table>
+<p class="note">No summary is made before the cache expires. In the same replay its saving is that of a shorter conversation, which <code translate="no">context.auto_compact_percent</code> already gives: compacting at 100K tokens saves 27% to 49% whether or not anyone pauses, and a summary at each pause adds 0 to 6 points, for details lost in every conversation that pauses. For pauses of up to an hour the one-hour cache (<code translate="no">models.prompt_cache_ttl</code>) can cost less; <code translate="no">GET /api/usage/tuning</code> compares both, refreshes included.</p>
+
 <h2 id="program-calls">What a Program's calls share</h2>
 <p>A Program asks a model many times. Its requests differ in the prompt; what stands in front of it is the same, whichever Runtime makes the call.</p>
 <pre translate="no"><code>tools · instructions · docstring · named content | prompt

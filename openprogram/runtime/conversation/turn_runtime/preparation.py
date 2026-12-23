@@ -31,6 +31,13 @@ _code_context_failures: set[str] = set()
 RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit"})
 
 
+def continues_after_limit(req: "TurnRequest") -> bool:
+    """Whether this turn goes on by itself after a usage limit reset
+    (``conversation/limit_continuation.py``)."""
+    mark = getattr(req, "limit_continuation", None)
+    return bool(isinstance(mark, dict) and mark.get("message_id") and mark["message_id"] == req.user_msg_id)
+
+
 def is_runtime_prompt(req: "TurnRequest") -> bool:
     """Whether the turn's prompt was written by the runtime, not a person.
 
@@ -38,7 +45,7 @@ def is_runtime_prompt(req: "TurnRequest") -> bool:
     as a message: a restart resume, for one, reads as the interrupted reply
     simply carrying on."""
     return bool(req.source in RUNTIME_SOURCES or req.goal_trigger
-                or req.restart_resume)
+                or req.restart_resume or continues_after_limit(req))
 
 
 def _own_branch_tip(session: dict, req: "TurnRequest") -> str | None:
@@ -350,6 +357,9 @@ def prepare_turn(
         # restart cut off, with no row for the prompt (Codex likewise keeps
         # a recovered turn under its original one).
         user_msg["trigger"] = "restart"
+    elif continues_after_limit(req):
+        # The chat draws no message for it and takes the limit's card away.
+        user_msg["trigger"] = "limit_reset"
     if req.notice:
         user_msg["notice"] = req.notice
     if req.starts_goal:

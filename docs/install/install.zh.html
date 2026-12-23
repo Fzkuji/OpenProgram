@@ -184,7 +184,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>需要 Node.js 22.12 或更高；验证过的主版本是 Node.js 22 LTS。<code translate="no">-Minimal</code> 只装 Python CLI 和服务器，不安装也不构建前端依赖。</li>
 <li>安装可编辑的 CLI、服务器源码和浏览器 UI。Windows Desktop 由 Desktop workspace 的 <code translate="no">dist:win</code> 命令单独打包。</li>
 <li>release 和开发安装都包含 Ink 终端 UI，并以 Python Rich 界面作为能力回退。</li>
-<li>Windows 沙箱可选：缺少 WSL2 和 bubblewrap 时，<code translate="no">auto</code> 让原生命令继续可用；<code translate="no">workspace-write</code> 也一样，除非 <code translate="no">sandbox.unavailable_policy</code> 为 <code translate="no">refuse</code>。</li>
+<li>Windows 沙箱可选，默认关闭。有 WSL2 和 bubblewrap 时限制写入、读取和网络；没有时<a href="../capabilities/permissions.zh.html#windows-write-limit">只限制写入</a>。</li>
 </ul>
 </details>
 

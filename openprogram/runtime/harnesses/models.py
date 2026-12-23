@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Any, Optional
 
+from openprogram.runtime.harnesses.acp.agents import BUILT_IN as _ACP_AGENTS
+
 _log = logging.getLogger(__name__)
 
 #: How long one reading of a harness is reused.
@@ -333,8 +335,44 @@ _READERS = {"codex": read_codex, "claude-code": read_claude_code, "deepseek-harn
             "gemini-cli": read_gemini_cli, "antigravity": read_antigravity, "hermes": read_hermes, "cursor": read_cursor}
 
 
+def register(agent_id: str) -> None:
+    """List an ACP agent (``harnesses.acp.agents``)."""
+    def read() -> dict:
+        from openprogram.runtime.harnesses.acp.client import read_agent
+        return read_agent(agent_id)
+    _READERS[agent_id] = read
+
+
+def unregister(agent_id: str) -> None:
+    _READERS.pop(agent_id, None)
+    with _cache_lock:
+        _cache.pop(agent_id, None)
+
+
+for _agent_id in _ACP_AGENTS:
+    register(_agent_id)
+
+
+def remember_models(harness_id: str, models: list[dict]) -> None:
+    """Show the models a session offered in the kept reading of an ACP agent."""
+    with _cache_lock:
+        cached = _cache.get(harness_id)
+        if cached and models:
+            _cache[harness_id] = (cached[0], {**cached[1], "models": models})
+
+
+def _read_added_agents() -> None:
+    """Register the ACP agents in the config; an unreadable config leaves the others listed."""
+    try:
+        from openprogram.runtime.harnesses.acp.agents import sync
+        sync()
+    except Exception:  # noqa: BLE001
+        _log.warning("added ACP agents not read", exc_info=True)
+
+
 def list_harnesses(*, refresh: bool = False) -> list[dict]:
     """Every harness OpenProgram can drive, as this computer has it."""
+    _read_added_agents()
     harness_ids = tuple(_READERS)
     with ThreadPoolExecutor(max_workers=len(harness_ids), thread_name_prefix="harness-list") as pool:
         return list(pool.map(lambda hid: read_harness(hid, refresh=refresh), harness_ids))
@@ -371,6 +409,8 @@ def read_harness(harness_id: str, *, refresh: bool = False) -> dict:
 def _read_harness(harness_id: str, *, refresh: bool = False) -> dict:
     """The harness as last read. An old reading is returned at once and read
     again in the background, so only the very first reading waits."""
+    if harness_id not in _READERS:
+        _read_added_agents()
     now = time.monotonic()
     with _cache_lock:
         cached = _cache.get(harness_id)
@@ -401,7 +441,7 @@ def read_listing_again(harness_id: str) -> None:
 
 def harness_model(provider: str, model_id: Optional[str]) -> Optional[dict]:
     """The listed model ``model_id`` of the harness behind ``provider`` (cached reading only)."""
-    for harness_id in _READERS:
+    for harness_id in tuple(_READERS):
         with _cache_lock:
             cached = _cache.get(harness_id)
         entry = cached[1] if cached else None
@@ -444,7 +484,7 @@ def warm(provider: str) -> None:
         from openprogram.runtime.events import emit_ws_frame
         emit_ws_frame({"type": "agent_settings_changed", "data": {}})
 
-    for harness_id in _READERS:
+    for harness_id in tuple(_READERS):
         if harness_id == HARNESS_IDS.get(provider):
             threading.Thread(target=read_then_tell, args=(harness_id,), daemon=True,
                              name=f"harness-read-{harness_id}").start()
@@ -452,7 +492,8 @@ def warm(provider: str) -> None:
 
 def warm_all() -> None:
     """Read every harness in the background, as the Worker starts."""
-    for harness_id in _READERS:
+    _read_added_agents()
+    for harness_id in tuple(_READERS):
         threading.Thread(target=read_harness, args=(harness_id,), daemon=True,
                          name=f"harness-read-{harness_id}").start()
 

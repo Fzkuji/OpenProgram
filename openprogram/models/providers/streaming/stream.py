@@ -125,8 +125,19 @@ async def _prepare_and_deliver(
     opts,
     get_api_key: Callable[[str], str | None | Awaitable[str | None]] | None = None,
 ) -> AsyncGenerator[AssistantMessageEvent, None]:
-    """Reserve budget/usage, optionally resolve a key, and stream through ``_delivered``."""
+    """Reserve budget/usage, optionally resolve a key, and stream through ``_delivered``.
+
+    Every model call passes here, so its secrets become placeholders here and
+    the reply gets the real values back (``request_hygiene/redaction.py``)."""
     from .local_server import ensure_running
+    from ..request_hygiene import redaction
+
+    vault = None
+    if redaction.redaction_enabled():
+        vault = redaction.new_vault()
+        context = redaction.redact_context(context, vault)
+        if redaction.nothing_to_restore(vault):
+            vault = None
 
     check_dispatch(opts.signal)
     await ensure_running(model)
@@ -157,8 +168,13 @@ async def _prepare_and_deliver(
         raise
 
     async with aclosing(_delivered(stream_fn, provider, model, context, opts, budget, receipt)) as events:
-        async for event in events:
-            yield event
+        if vault is None:
+            async for event in events:
+                yield event
+            return
+        async with aclosing(redaction.restored_events(events, vault)) as restored:
+            async for event in restored:
+                yield event
 
 
 async def stream_simple_with_provider(

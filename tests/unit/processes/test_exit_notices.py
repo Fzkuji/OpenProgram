@@ -229,3 +229,16 @@ def test_deliver_drops_notice_and_releases_slot_if_cancelled_before_reserve(stor
     assert runtime.admitted == []
     assert store.get(record["id"])["reported"] is True
     assert calls == [("reserve", "conversation"), ("release", "conversation")]
+
+
+def test_a_background_tool_call_hands_over_its_result(store, runtime):
+    record = store.create(session_id="conversation", execution_id=None, tool_call_id=None,
+                          command="tracker__sync {}", cwd=None, backend_id="mcp")
+    store.append_output(record["id"], b"first row\n" + b"x" * 30_000 + b"\n")
+    store.update(record["id"], status="exited", exit_code=1, ended_at=record["started_at"] + 90, background=True,
+                 kind="mcp", mcp={"server": "tracker", "tool": "sync", "task_id": None})
+    notices.sweep(store)
+    (call,) = runtime.admitted
+    text = call["payload"]["request"]["user_text"]
+    assert "server: tracker" in text and "tool: sync" in text and "status: failed after 90 s" in text
+    assert "first row" in text and "more characters" in text and len(text) < 21_000

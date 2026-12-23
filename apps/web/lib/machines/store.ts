@@ -2,7 +2,7 @@
 
 /**
  * Machines — the computers OpenProgram reaches: this computer, SSH hosts,
- * Docker machines, virtual machines, another computer's OpenProgram. Each
+ * WSL distributions, Docker machines, virtual machines, another computer's OpenProgram. Each
  * has one connection: how it is reached.
  *
  * The list comes from the worker (`list_machines`) and refreshes on every
@@ -29,6 +29,8 @@ export * from "./machine-form";
 interface MachinesState {
   items: MachineInfo[];
   kinds: KindInfo[];
+  /** Installed WSL distributions no machine reaches yet. */
+  wsl: string[];
   loaded: boolean;
   setSnapshot(snapshot: MachinesSnapshot): void;
 }
@@ -46,6 +48,7 @@ const LOCAL: MachineInfo = {
 export const useMachines = create<MachinesState>((set) => ({
   items: [LOCAL],
   kinds: [],
+  wsl: [],
   loaded: false,
   setSnapshot: (snapshot) => {
     const items = snapshot.items?.length ? snapshot.items : [LOCAL];
@@ -54,6 +57,7 @@ export const useMachines = create<MachinesState>((set) => ({
     set({
       items,
       kinds: snapshot.kinds ?? [],
+      wsl: snapshot.wsl ?? [],
       loaded: true,
     });
   },
@@ -69,6 +73,7 @@ export function onMachinesMessage(data: unknown): void {
   useMachines.getState().setSnapshot({
     items: d.items as MachineInfo[],
     kinds: Array.isArray(d.kinds) ? (d.kinds as KindInfo[]) : [],
+    wsl: Array.isArray(d.wsl) ? d.wsl.filter((name) => typeof name === "string") : [],
   });
 }
 
@@ -147,8 +152,8 @@ export function machineKeepsFiles(machine: MachineInfo | null | undefined): bool
 /** The project's folder is on this computer's disk: the home project, a
  *  project on this computer, or one on a machine that mounts this
  *  computer's folders (Docker). False for a machine that keeps its own
- *  files (an SSH host) and for a machine no longer configured. Git, the
- *  file manager and worktrees work only on such a folder. */
+ *  files (an SSH host, a WSL distribution) and for a machine no longer
+ *  configured. The file manager and worktrees work only on such a folder. */
 export function projectFolderHere(
   project: { is_default?: boolean; machine_id?: string | null } | null | undefined,
   items: MachineInfo[],
@@ -157,6 +162,15 @@ export function projectFolderHere(
   if (id === LOCAL_ID) return true;
   const machine = findMachine(items, id);
   return !!machine && !machineKeepsFiles(machine);
+}
+
+/** The worker reads the project's files: on this computer's disk, or
+ *  through the shell of the machine that keeps them. */
+export function projectFilesReadable(
+  project: { is_default?: boolean; machine_id?: string | null } | null | undefined,
+  items: MachineInfo[],
+): boolean {
+  return projectFolderHere(project, items) || machineKeepsFiles(findMachine(items, projectMachineId(project)));
 }
 
 /** This computer, a machine each conversation gets its own instance of, or any other machine. */

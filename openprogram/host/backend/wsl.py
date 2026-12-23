@@ -1,0 +1,209 @@
+"""WSL backend — ``wsl.exe --distribution <name> --exec sh -c "..."`` per call.
+
+Commands of a project in a WSL distribution run inside that distribution, as
+its default user, and paths are the distribution's own. ``workdir`` is where
+commands start when the caller gives no cwd: the machine's folder, else the
+user's home.
+
+A command of the agent runs in a login shell (bash where the distribution has
+it, else sh), so that programs its profile puts on ``PATH`` are found. The
+file tools' reads and writes (``run_bytes``) skip the profile: what a profile
+prints would become part of the file.
+
+A long command is written to the client's stdin (``base.long_command``), as
+for an SSH host. ``WSL_UTF8`` has ``wsl.exe`` write its own messages as UTF-8
+instead of UTF-16. When it cannot start the distribution it exits with -1,
+which no Linux program can: that is reported as exit code 255, the code
+``ssh`` uses for a failed connection.
+
+The registry is read before each call (``unavailable``): without a
+distribution ``wsl.exe`` can wait for its interactive setup.
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+
+from openprogram.host._platform import environment
+from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host.backend.base import (
+    Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, write_script,
+)
+
+#: Exit code of a connection that could not be made, as ``ssh`` reports it.
+UNREACHABLE = 255
+#: What ``wsl.exe`` exits with when it failed itself: -1, as Windows and Python spell it.
+_CLIENT_FAILED = frozenset({-1, 0xFFFFFFFF})
+#: Runs ``$1`` in a login shell.
+_LOGIN = 'if command -v bash >/dev/null 2>&1; then exec bash -lc "$1"; fi; exec sh -lc "$1"'
+
+
+def client() -> list[str]:
+    """The ``wsl.exe`` to start. Tests put a stand-in here."""
+    return [environment._windows_wsl_executable() or "wsl.exe"]
+
+
+def distributions() -> list[str]:
+    """The installed distributions, the default one first."""
+    return environment.windows_wsl_distributions()
+
+
+def _same(a: str, b: str) -> bool:
+    return a.casefold() == b.casefold()
+
+
+def unavailable(distro: str) -> str | None:
+    """Why commands cannot run in ``distro``, or None. Starts nothing."""
+    names = distributions()
+    if any(_same(distro, name) for name in names):
+        return None
+    if not names:
+        return ("WSL has no Linux distribution on this computer." if sys.platform == "win32"
+                else "WSL distributions exist on Windows only.")
+    return f"WSL has no distribution named {distro!r}; installed: {', '.join(names)}."
+
+
+def is_running(distro: str) -> bool:
+    """Whether ``distro`` runs now. Asking does not start it."""
+    try:
+        proc = run_client([*client(), "--list", "--running", "--quiet"], None, timeout=20,
+                          env=_env(), creationflags=no_window_creation_flags())
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(_same(line.strip(), distro) for line in _plain(proc.stdout).splitlines())
+
+
+def _env() -> dict[str, str]:
+    return {**os.environ, "WSL_UTF8": "1"}
+
+
+def _plain(text: str) -> str:
+    """A message of ``wsl.exe``: a version without ``WSL_UTF8`` writes UTF-16."""
+    return text.replace("\0", "").strip()
+
+
+class WslBackend(Backend):
+    backend_id = "wsl"
+
+    def __init__(self, distro: str, workdir: str = "") -> None:
+        if not distro:
+            raise RuntimeError(
+                "wsl backend: no distribution. Add one in Settings > Devices or with "
+                "`openprogram machines add <id> wsl distro=<name>`."
+            )
+        self.distro = distro
+        self.workdir = workdir
+
+    def _in_folder(self, command: str, cwd: str | None) -> str:
+        """``command`` after a ``cd``: without one it starts in the Windows folder of the client."""
+        start = cwd or self.workdir or "~"
+        if start == "~":
+            folder = "~"
+        elif start.startswith("~/"):
+            folder = "~/" + shlex.quote(start[2:])
+        else:
+            folder = shlex.quote(start)
+        return f"cd {folder} || exit\n{command}"
+
+    def _agent_command(self, command: str, cwd: str | None) -> str:
+        """The command line; while agent work is bound, deletions in it go to
+        the distribution's own trash (``host.sandbox.remote_delete``)."""
+        from openprogram.host.sandbox import remote_delete
+        return remote_delete.wrap(self._in_folder(command, cwd), remote_delete.SSH_TRASH_BASE,
+                                  origin={"machine": self.machine_id or self.distro})
+
+    def _argv(self, *program: str) -> list[str]:
+        return [*client(), "--distribution", self.distro, "--exec", *program]
+
+    def _login_argv(self, command: str, cwd: str | None) -> list[str]:
+        return self._argv("sh", "-c", _LOGIN, "sh", self._agent_command(command, cwd))
+
+    def run(self, command: str, timeout: float,
+            cwd: str | None = None) -> RunResult:
+        with running_on(self.machine_id):
+            return self._run(command, timeout, cwd)
+
+    def _run(self, command: str, timeout: float, cwd: str | None) -> RunResult:
+        reason = unavailable(self.distro)
+        if reason:
+            return RunResult(exit_code=UNREACHABLE, stdout="", stderr=reason)
+        try:
+            proc = run_client(
+                *long_command(self._login_argv(command, cwd)),
+                timeout=timeout,
+                env=_env(),
+                creationflags=no_window_creation_flags(),
+            )
+        except subprocess.TimeoutExpired as e:
+            return RunResult(
+                exit_code=-1,
+                stdout=decode_maybe(e.stdout),
+                stderr=decode_maybe(e.stderr),
+                timed_out=True,
+            )
+        except FileNotFoundError:
+            return RunResult(exit_code=127, stdout="", stderr="wsl.exe is not on PATH")
+        if proc.returncode in _CLIENT_FAILED:
+            return RunResult(UNREACHABLE, "", _plain(proc.stderr) or _plain(proc.stdout) or "wsl.exe failed")
+        return RunResult(proc.returncode, proc.stdout, proc.stderr)
+
+    def run_bytes(self, command: str, *, data: bytes | None = None,
+                  timeout: float = 60.0) -> tuple[int, bytes, bytes]:
+        """Run ``command`` in the distribution with raw bytes in and out.
+
+        Starts in the user's home. Returns ``(exit_code, stdout, stderr)``;
+        exit code 255 means that
+        ``wsl.exe`` could not start the distribution.
+        """
+        with running_on(self.machine_id):
+            return self._run_bytes(command, data, timeout)
+
+    def _run_bytes(self, command: str, data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+        reason = unavailable(self.distro)
+        if reason:
+            return UNREACHABLE, b"", reason.encode("utf-8")
+        argv, script = long_command(self._argv("sh", "-c", f"cd 2>/dev/null\n{command}"))
+        try:
+            proc = subprocess.run(
+                argv,
+                input=(script or b"") + (data or b""),
+                capture_output=True,
+                timeout=timeout,
+                env=_env(),
+                creationflags=no_window_creation_flags(),
+            )
+        except subprocess.TimeoutExpired:
+            return -1, b"", f"wsl.exe timed out after {timeout:.0f}s".encode()
+        except FileNotFoundError:
+            return 127, b"", b"wsl.exe is not on PATH"
+        if proc.returncode in _CLIENT_FAILED:
+            said = _plain(decode_maybe(proc.stderr)) or _plain(decode_maybe(proc.stdout)) or "wsl.exe failed"
+            return UNREACHABLE, b"", said.encode("utf-8")
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def spawn_spec(self, command: str, cwd: str | None = None) -> dict:
+        reason = unavailable(self.distro)
+        if reason:
+            raise RuntimeError(reason)
+        argv, script = long_command(self._login_argv(command, cwd))
+        spec = {"args": argv, "env": _env(), "creationflags": no_window_creation_flags()}
+        if script is not None:
+            spec["_stdin"] = script.decode("utf-8")
+        return spec
+
+    def spawn(self, command: str,
+              cwd: str | None = None) -> subprocess.Popen:
+        spec = self.spawn_spec(command, cwd=cwd)
+        script = spec.pop("_stdin", None)
+        return write_script(spawned_on(self.machine_id, subprocess.Popen(
+            **spec,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )), script)

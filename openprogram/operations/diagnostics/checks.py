@@ -204,12 +204,14 @@ def _check_command_shell() -> tuple[bool, str, str]:
     if profile.sandboxed and profile.host is not None:
         host = profile.host
         host_name = f"{host.name} {host.edition}" if host.edition else host.name
-        parts.append(f"sandboxed; outside the sandbox {host_name} ({host.path})")
+        from openprogram.host.sandbox import limits_writing_only
+        limited = "sandboxed (writing only)" if limits_writing_only() else "sandboxed"
+        parts.append(f"{limited}; outside the sandbox {host_name} ({host.path})")
     else:
         parts.append("not sandboxed")
         try:
             from openprogram.host import sandbox
-            reason = sandbox.unavailable_reason() if sandbox.resolve_policy() is not None else None
+            reason = sandbox.command_sandbox_reason() if sandbox.resolve_policy() is not None else None
         except Exception:  # noqa: BLE001 - the row still reports the shell
             reason = None
         if reason:

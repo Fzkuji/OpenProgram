@@ -123,6 +123,8 @@ def _validate_tool_output_result(tool: Any, result: AgentToolResult) -> AgentToo
     """Validate structured tool output against ``tool.output_schema`` and record details['output_validation']."""
     if tool is None or result.is_error:
         return result
+    if isinstance(result.details, dict) and result.details.get("background_session"):
+        return result  # the call goes on; this says so and is not its output
     output_schema = getattr(tool, "output_schema", None)
     if not isinstance(output_schema, dict) or not output_schema:
         return result

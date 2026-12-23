@@ -2207,7 +2207,12 @@ final class TelegramWorld {
         case "deepseek-harness": return "deepseek-harness"
         case "hermes-harness": return "hermes"
         case "cursor-harness": return "cursor"
-        default: return ""
+        case "grok-harness", "opencode-harness", "pi-harness", "goose-harness", "copilot-harness":
+            return String(provider.dropLast("-harness".count))
+        default:
+            // An ACP agent the person added: provider "acp-<id>-harness", harness "acp-<id>".
+            return provider.hasPrefix("acp-") && provider.hasSuffix("-harness")
+                ? String(provider.dropLast("-harness".count)) : ""
         }
     }
 

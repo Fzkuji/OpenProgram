@@ -75,8 +75,9 @@ def _emit(path: str, op: str) -> None:
 # ---- read ---------------------------------------------------------------
 
 
-def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int] | None = None) -> Any:
-    from . import read as local
+def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int] | None = None,
+         cells: str | None = None) -> Any:
+    from . import _office, read as local
     from ._edit_match import line_texts
     from openprogram.models.providers.shared.image_scaling import mime_of
 
@@ -106,6 +107,10 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int
         return local._read_image(path, len(data), lambda: data, region, shown=f"{host}:{path}")
     if region is not None:
         return local._NO_REGION.format(f"{host}:{path}")
+    if _office.is_office(path):
+        return _office.read_office(data, len(data), offset, limit, cells, shown=f"{host}:{path}", path=path)
+    if cells:
+        return _office.NO_CELLS.format(f"{host}:{path}")
     if (posixpath.splitext(path)[1].lower() in local._BINARY_EXTENSIONS
             or b"\0" in data[:8192]):
         import mimetypes

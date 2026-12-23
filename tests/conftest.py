@@ -39,6 +39,11 @@ from tests.support import host_guard as _host_guard  # noqa: E402
 for _var in _host_guard.GIT_LOCATION_VARIABLES:
     os.environ.pop(_var, None)
 
+# Tests that replace what the sandbox reports about WSL2 mean the only sandbox
+# there is; the one that limits writing would run in its place on Windows.
+# tests/component/security/test_windows_write_limit.py turns it on.
+os.environ["OPENPROGRAM_WINDOWS_SANDBOX"] = "off"
+
 from tests.support import patched_imports as _patched_imports  # noqa: E402
 
 _patched_imports.install()

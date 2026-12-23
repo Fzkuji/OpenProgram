@@ -40,7 +40,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional
 
 from openprogram.runtime.context import request_history
@@ -68,6 +68,12 @@ class ForkSource:
     recorded_at: float
     options: Any = None
     size: int = 0
+    # The model and every option it was sent with, and when it went out: what
+    # sending the same request again to keep its cache needs
+    # (``conversation/cache_refresh.py``).
+    model: Any = None
+    sent: Any = None
+    sent_at: float = 0.0
 
 
 _lock = threading.Lock()
@@ -128,6 +134,7 @@ def remember_request(
     turn, and what its branch sent before goes too."""
     if not session_id or not anchor_id or context is None:
         return
+    from openprogram.models.providers.types import SimpleStreamOptions
     source = ForkSource(
         anchor_id,
         model_key(model),
@@ -136,11 +143,16 @@ def remember_request(
         time.time(),
         options=_fork_option_snapshot(options),
         size=_request_bytes(context),
+        model=model,
+        sent=options.model_copy(update={"signal": None}) if isinstance(options, SimpleStreamOptions) else None,
+        sent_at=time.time(),
     )
     drop_expired()
     branch = (session_id, branch_id or "")
     with _lock:
-        _requests.pop((*branch, anchor_id), None)
+        begun = _requests.pop((*branch, anchor_id), None)
+        if ended and begun is not None:  # The reply of the request recorded when it went out.
+            source = replace(source, sent_at=begun.sent_at)
         before = [other for other in _requests if other[:2] == branch]
         for other in before if ended else before[:-1]:
             del _requests[other]
@@ -163,6 +175,14 @@ def forget(session_id: Optional[str] = None, *, anchor_ids: Optional[Iterable[st
                    if session_id in (None, key[0]) and (chain is None or source.anchor_id in chain)]
     for source in dropped:
         request_history.forget(getattr(source.context, "messages", None) or [])
+
+
+def last_request(session_id: str, anchor_id: str) -> Optional[ForkSource]:
+    """The remembered request of the turn ``anchor_id``, while its branch has
+    sent none since: None once a later turn has, or it was dropped."""
+    with _lock:
+        newest = {key[1]: key for key in _requests if key[0] == session_id}
+        return next((_requests[key] for key in newest.values() if key[2] == anchor_id), None)
 
 
 def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
@@ -263,4 +283,4 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
     raise SummaryIncomplete("Summary is missing sections after a reminder")
 
 
-__all__ = ["ForkSource", "remember_request", "forget", "drop_expired", "fork_source", "summarize_by_fork", "model_key"]
+__all__ = ["ForkSource", "remember_request", "forget", "drop_expired", "last_request", "fork_source", "summarize_by_fork", "model_key"]

@@ -6,6 +6,12 @@ Owns one ``ClientSession`` per server, held open by a supervisor
 ``call_tool()`` reuses the live session; ``stop()`` flags the
 supervisor to exit, releasing the underlying transport.
 
+A server whose tools are known can be in *standby*: it does not run, its
+tools are listed, and the first request starts it (``enter_standby``,
+``rest``). A session belongs to the event loop that opened it, and a chat
+turn runs in a loop of its own, so every request is carried out on the
+session's loop, whichever loop asks.
+
 Why a supervisor task instead of opening ``async with`` per call:
 the official Python SDK exposes the session as a nested async-context-
 manager (``async with stdio_client(...) as (r, w): async with
@@ -18,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import datetime
 import errno
 import logging
@@ -174,6 +181,31 @@ _STABLE_SECONDS = 60.0
 _RECONNECT_WAIT_SECONDS = 15.0
 #: The longest time between two pings of a connection.
 _PING_SECONDS = 30.0
+#: How long a task may stay out of reach before it is given up.
+_TASK_UNREACHABLE_SECONDS = 600.0
+#: How long the server is asked to keep a task and its result.
+_TASK_TTL_MS = 24 * 3600 * 1000
+
+
+def available(client: Any) -> bool:
+    """Whether a request to ``client`` can be answered: its server is connected,
+    starts with the request (also when its last start failed), or is being
+    connected again."""
+    return bool(client.is_ready or getattr(client, "starts_on_request", False)
+                or getattr(client, "reconnecting", False))
+
+
+def _unreachable(exc: BaseException) -> bool:
+    """The request got no answer because there is no connection."""
+    return isinstance(exc, MCPCallUnanswered) or str(exc).startswith("mcp_server_unavailable:")
+
+
+def _serves_task_calls(capabilities: Any) -> bool:
+    """Whether the server runs ``tools/call`` as a task (``tasks.requests.tools.call``)."""
+    found = capabilities
+    for name in ("tasks", "requests", "tools", "call"):
+        found = getattr(found, name, None)
+    return found is not None
 
 
 async def _every_page(list_page: Callable[..., Any], field: str) -> list:
@@ -449,6 +481,8 @@ class MCPClient:
         self._task_status_callbacks: list[Callable[[dict[str, Any]], Any]] = []
         self._refresh_lock = asyncio.Lock()
         self._inflight_calls: int = 0
+        #: Tasks followed to their end: between two polls no request is under way.
+        self._followed_tasks: int = 0
         # Coarse classifier for the UI / management API:
         #   None             — healthy or never connected
         #   "transient"      — connection / session dropped; supervisor
@@ -476,6 +510,17 @@ class MCPClient:
         self._health_checks: set[asyncio.Task] = set()
         #: What the server says about using its tools (``initialize``).
         self.instructions: str = ""
+        #: ``prompts/list`` as last answered, for the slash commands of a server in standby.
+        self.prompts: list[dict] = []
+        #: Whether the server runs a tool call as a task when asked to.
+        self.serves_tasks: bool = False
+        #: The loop that holds the connection; None before the first start.
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        #: The next request starts the server when it does not run.
+        self._starts_on_request = False
+        self._start_lock = asyncio.Lock()
+        #: What a start from standby runs in: not the turn whose call caused it.
+        self._start_context: Optional[contextvars.Context] = None
         self._ready = asyncio.Event()
         self._shutdown = asyncio.Event()
         self._warned_sandbox_fallback = False
@@ -496,6 +541,89 @@ class MCPClient:
     @property
     def is_ready(self) -> bool:
         return self._session is not None and self.error is None
+
+    @property
+    def _running(self) -> bool:
+        return self._supervisor_task is not None and not self._supervisor_task.done()
+
+    @property
+    def standby(self) -> bool:
+        """Not running, its tools known: the next request starts it."""
+        return self._starts_on_request and self.config.enabled and not self._running and self.error is None
+
+    @property
+    def starts_on_request(self) -> bool:
+        """The next request starts the server when it does not run, also after a failed start."""
+        return self._starts_on_request and self.config.enabled and self.error_kind != "needs_reauth"
+
+    @property
+    def reconnecting(self) -> bool:
+        """The connection dropped and is being made again; the tools stay listed."""
+        return bool(self.tools) and self._running and self.error_kind in ("transient", "circuit_open")
+
+    def task_support(self, tool: Any) -> str:
+        """``"required"`` or ``"optional"`` when ``tool`` can run as a task, else ``""``."""
+        declared = getattr(getattr(tool, "execution", None), "taskSupport", None)
+        return declared if self.serves_tasks and declared in ("required", "optional") else ""
+
+    def enter_standby(self, tools: list[Tool], *, instructions: str = "", prompts: list[dict] | None = None,
+                      serves_tasks: bool = False) -> None:
+        """List ``tools``, known from an earlier run, without starting the server."""
+        self._loop = asyncio.get_running_loop()
+        self.tools = list(tools)
+        self.instructions = instructions
+        self.prompts = list(prompts or ())
+        self.serves_tasks = serves_tasks
+        self._start_on_request()
+
+    def _start_on_request(self) -> None:
+        from .oauth_flow import unattended
+        self._start_context = contextvars.copy_context()
+        self._start_context.run(unattended.set, True)
+        self._starts_on_request = True
+
+    def _on_own_loop(self) -> bool:
+        return self._loop is None or self._loop is asyncio.get_running_loop()
+
+    async def _on_session_loop(self, request: Callable[[], Any]) -> Any:
+        """Carry out ``request`` on the session's loop and wait for it on this one."""
+        if self._loop is None or not self._loop.is_running():
+            raise self._connection_failure()
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request(), self._loop))
+
+    async def _wake(self) -> None:
+        """Start a server in standby, or one whose last start failed."""
+        self.touch()
+        if not self._starts_on_request or (self._running and not self._shutdown.is_set()):
+            return
+        async with self._start_lock:
+            if not self._starts_on_request or self._running or self.error_kind == "needs_reauth":
+                return
+            self._supervisor_task = None
+            for event in (self._shutdown, self._reconnect_signal, self._ready, self._end_known):
+                event.clear()
+            self.error = self.error_kind = self.error_detail = None
+            self._announce()
+            await self.start()
+
+    async def rest(self, idle_seconds: float) -> bool:
+        """Stop the server if nothing used it for ``idle_seconds``; whether it was.
+
+        Its tools stay listed and the next request starts it again. A server
+        with a request under way, or one whose resource updates somebody
+        listens to, is not idle.
+        """
+        if not self._on_own_loop():
+            return await self._on_session_loop(lambda: self.rest(idle_seconds))
+        async with self._start_lock:
+            if (not self.is_ready or self._inflight_calls or self._followed_tasks or self._resource_updated_callbacks
+                    or time.monotonic() - self.last_used_at < idle_seconds):
+                return False
+            self._start_on_request()
+            # A request that arrives from here on waits for the lock and starts it again.
+            await self._end_supervisor()
+        self._announce()
+        return True
 
     def touch(self) -> None:
         """Record recent client activity for idle lifecycle tracking."""
@@ -565,9 +693,11 @@ class MCPClient:
         """
         if self._supervisor_task is not None:
             return
+        self._loop = asyncio.get_running_loop()
         self._supervisor_task = asyncio.create_task(
             self._supervisor(),
             name=f"mcp-supervisor:{self.config.name}",
+            context=None if self._start_context is None else self._start_context.copy(),
         )
         try:
             # Bound the wait so a hung subprocess / unresponsive server
@@ -597,6 +727,12 @@ class MCPClient:
 
     async def stop(self) -> None:
         """Trigger shutdown and wait for the supervisor to clean up."""
+        if self._loop is not None and self._loop.is_running() and not self._on_own_loop():
+            return await self._on_session_loop(self.stop)
+        self._starts_on_request = False
+        await self._end_supervisor()
+
+    async def _end_supervisor(self) -> None:
         self._shutdown.set()
         task = self._supervisor_task
         if task is not None:
@@ -619,6 +755,9 @@ class MCPClient:
         resources, so the listing tool can join across N servers
         without each having to support resources.
         """
+        if not self._on_own_loop():
+            return await self._on_session_loop(self.list_resources)
+        await self._wake()
         if self._session is None:
             raise self._connection_failure()
         try:
@@ -676,6 +815,10 @@ class MCPClient:
         nothing, or the same a second time. One without an answer in time
         (``limit`` seconds of silence) never is.
         """
+        if not self._on_own_loop():
+            return await self._on_session_loop(lambda: self._run_with_reconnect(
+                op_fn, repeatable=repeatable, limit=limit, heard=heard))
+        await self._wake()
         limit = float(self.config.timeout_seconds if limit is None else limit)
         for attempt in range(2):
             if self.error_kind == "circuit_open":
@@ -768,6 +911,9 @@ class MCPClient:
 
         Returns ``[]`` for servers without prompt support.
         """
+        if not self._on_own_loop():
+            return await self._on_session_loop(self.list_prompts)
+        await self._wake()
         if self._session is None:
             raise self._connection_failure()
         try:
@@ -777,8 +923,9 @@ class MCPClient:
             )
         except Exception:  # noqa: BLE001
             return []
-        return [p.model_dump(mode="json", exclude_none=True)
-                for p in prompts]
+        self.prompts = [p.model_dump(mode="json", exclude_none=True)
+                        for p in prompts]
+        return list(self.prompts)
 
     async def get_prompt(self, name: str,
                          arguments: Optional[dict] = None) -> dict:
@@ -834,14 +981,27 @@ class MCPClient:
         The server may take ``tool_timeout_seconds`` between two signs of
         life; a progress notification is one. A call whose connection ended
         is sent again only when the server declares the tool as read-only or
-        idempotent. ``on_progress`` hears every notification.
+        idempotent. ``on_progress`` hears every notification, on the loop
+        that called. A tool that runs only as a task is followed to its end.
         """
         heard: list[float] = []
+        caller = asyncio.get_running_loop()
 
         async def progressed(progress: float, total: float | None, message: str | None) -> None:
             heard[:] = [time.monotonic()]
-            if on_progress is not None:
+            if on_progress is None:
+                return
+            if caller is asyncio.get_running_loop():
                 await on_progress(progress, total, message)
+            elif caller.is_running():
+                asyncio.run_coroutine_threadsafe(on_progress(progress, total, message), caller)
+
+        if self.task_support(self._tool(tool_name)) == "required":
+            async def said(_status: str, message: str | None) -> None:
+                if message:
+                    await progressed(0, None, message)
+
+            return await self.call_tool_task(tool_name, arguments, timeout_s=math.inf, on_status=said)
 
         return await self._run_with_reconnect(
             lambda session: session.call_tool(
@@ -851,9 +1011,11 @@ class MCPClient:
             heard=heard,
         )
 
+    def _tool(self, tool_name: str) -> Optional[Tool]:
+        return next((tool for tool in self.tools if tool.name == tool_name), None)
+
     def _declared_repeatable(self, tool_name: str) -> bool:
-        annotations = next((getattr(tool, "annotations", None) for tool in self.tools
-                            if tool.name == tool_name), None)
+        annotations = getattr(self._tool(tool_name), "annotations", None)
         return (getattr(annotations, "readOnlyHint", None) is True
                 or getattr(annotations, "idempotentHint", None) is True)
 
@@ -895,8 +1057,9 @@ class MCPClient:
             lambda session: session.send_request(req, CancelTaskResult),
         )
 
-    async def get_task_result(self, task_id: str) -> CallToolResult:
-        """Retrieve completed tool call payload for an MCP task (``tasks/result``)."""
+    async def get_task_result(self, task_id: str, *, limit: float | None = None) -> CallToolResult:
+        """The tool result of an MCP task (``tasks/result``); the server answers
+        once the task has ended, within ``limit`` seconds."""
         from mcp.types import (
             ClientRequest,
             GetTaskPayloadRequest,
@@ -907,6 +1070,7 @@ class MCPClient:
         req = ClientRequest(GetTaskPayloadRequest(params=GetTaskPayloadRequestParams(taskId=str(task_id))))
         raw = await self._run_with_reconnect(
             lambda session: session.send_request(req, GetTaskPayloadResult),
+            limit=limit,
         )
         dumped = raw.model_dump(by_alias=True, mode="json", exclude_none=True)
         return CallToolResult.model_validate(dumped)
@@ -919,15 +1083,20 @@ class MCPClient:
         ttl_ms: Optional[int] = None,
         poll_interval_s: float = 0.5,
         timeout_s: Optional[float] = None,
+        on_created: Optional[Callable[[str], None]] = None,
+        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]] = None,
     ) -> CallToolResult:
-        """Invoke a tool as an MCP 2025-11-25 durable task and poll until terminal."""
+        """Invoke a tool as an MCP 2025-11-25 durable task and poll until terminal.
+
+        ``on_created`` is given the task's id, by which :meth:`follow_task`
+        finds it again; ``on_status`` hears each state and its message.
+        """
         from mcp.types import (
             CallToolRequest,
             CallToolRequestParams,
             ClientRequest,
             CreateTaskResult,
             TaskMetadata,
-            TextContent,
         )
 
         req = ClientRequest(
@@ -935,7 +1104,7 @@ class MCPClient:
                 params=CallToolRequestParams(
                     name=tool_name,
                     arguments=arguments or {},
-                    task=TaskMetadata(ttl=ttl_ms),
+                    task=TaskMetadata(ttl=_TASK_TTL_MS if ttl_ms is None else ttl_ms),
                 )
             )
         )
@@ -945,26 +1114,65 @@ class MCPClient:
                 CreateTaskResult,
             ),
             repeatable=self._declared_repeatable(tool_name),
+            limit=self.config.call_limit_seconds,
         )
-        task_info = created.task
-        task_id = task_info.taskId
-        eff_timeout = float(timeout_s if timeout_s is not None else max(30.0, float(self.config.timeout_seconds)))
-        deadline = time.monotonic() + eff_timeout
-        status = task_info.status
-        poll_ms = task_info.pollInterval
-        status_msg = task_info.statusMessage
+        if on_created is not None:
+            on_created(created.task.taskId)
+        return await self.follow_task(
+            created.task.taskId, first=created.task, poll_interval_s=poll_interval_s, on_status=on_status,
+            timeout_s=timeout_s if timeout_s is not None else max(30.0, float(self.config.timeout_seconds)))
 
-        while status in ("working", "input_required"):
+    async def follow_task(
+        self,
+        task_id: str,
+        *,
+        first: Any = None,
+        poll_interval_s: float = 0.5,
+        timeout_s: float = math.inf,
+        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]] = None,
+    ) -> CallToolResult:
+        """Poll the task ``task_id`` until it ends and give its result.
+
+        ``first`` is what is known of it already. A server out of reach is
+        asked again for ``_TASK_UNREACHABLE_SECONDS``: the task goes on there.
+        """
+        self._followed_tasks += 1
+        try:
+            return await self._until_task_ends(task_id, first, poll_interval_s, float(timeout_s), on_status)
+        finally:
+            self._followed_tasks -= 1
+
+    async def _until_task_ends(
+        self, task_id: str, first: Any, poll_interval_s: float, timeout_s: float,
+        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]],
+    ) -> CallToolResult:
+        from mcp.types import TextContent
+
+        deadline = time.monotonic() + timeout_s
+        latest = first if first is not None else await self.get_task(task_id)
+        unreachable_since: float | None = None
+        while True:
+            status, status_msg = latest.status, latest.statusMessage
+            if on_status is not None:
+                await on_status(status, status_msg)
+            if status not in ("working", "input_required"):
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"MCP task {task_id} timed out in state {status}")
-            interval = (float(poll_ms) / 1000.0) if poll_ms else float(poll_interval_s)
-            sleep_s = min(remaining, min(5.0, max(0.1, interval)))
-            await asyncio.sleep(sleep_s)
-            latest = await self.get_task(task_id)
-            status = latest.status
-            poll_ms = latest.pollInterval
-            status_msg = latest.statusMessage
+            if status == "input_required":
+                # The server asks its question while somebody waits for the result.
+                return await self.get_task_result(task_id, limit=min(remaining, 24 * 3600.0))
+            interval = (float(latest.pollInterval) / 1000.0) if latest.pollInterval else float(poll_interval_s)
+            await asyncio.sleep(min(remaining, min(5.0, max(0.1, interval))))
+            try:
+                latest = await self.get_task(task_id)
+                unreachable_since = None
+            except Exception as exc:  # noqa: BLE001
+                now = time.monotonic()
+                unreachable_since = now if unreachable_since is None else unreachable_since
+                if not _unreachable(exc) or now - unreachable_since > _TASK_UNREACHABLE_SECONDS:
+                    raise
 
         if status == "cancelled":
             raise RuntimeError(f"MCP task {task_id} was cancelled: {status_msg or ''}".strip())
@@ -1064,6 +1272,7 @@ class MCPClient:
         except Exception:  # noqa: BLE001
             _REAUTH_ERRORS = ()
 
+        first_generation = self._session_generation
         backoff = self._reconnect_backoff_s
         attempt = 0
         max_transient_attempts = 6     # ~63s cumulative across the back-offs
@@ -1125,7 +1334,7 @@ class MCPClient:
                     return
                 self.error_detail = status_detail(self.config, exc)
                 self._end_known.set()
-                if (self._ready.is_set() and self._session is not None) or self._session_generation > 0:
+                if (self._ready.is_set() and self._session is not None) or self._session_generation > first_generation:
                     ever_healthy = True
                 self._session = None
                 if time.monotonic() - self._connected_at >= _STABLE_SECONDS:
@@ -1632,6 +1841,7 @@ class MCPClient:
                 initialized = await session.initialize()
                 tools = await _every_page(session.list_tools, "tools")
             self.instructions = str(getattr(initialized, "instructions", None) or "").strip()
+            self.serves_tasks = _serves_task_calls(getattr(initialized, "capabilities", None))
             ended = getattr(session, "ended", None) or asyncio.Event()
             self._session_ended = ended
             self._connected_at = time.monotonic()

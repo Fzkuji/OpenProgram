@@ -1,7 +1,7 @@
 """``openprogram machines`` — the computers OpenProgram reaches.
 
 A machine has one connection: how it is reached. Its kind is the
-connection method (ssh, docker, osworld, ...). This command names no
+connection method (ssh, wsl, docker, osworld, ...). This command names no
 method: ``add`` takes the method followed by ``KEY=VALUE`` settings, and
 the method's own schema checks them.
 """

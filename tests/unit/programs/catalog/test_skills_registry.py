@@ -43,6 +43,7 @@ def sources(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "user_dir", lambda: roots["user"])
     monkeypatch.setattr(current, "current_folder", lambda session_id=None: tmp_path / "work")
     monkeypatch.setattr(L, "_PLUGIN_SKILL_DIRS", {})
+    monkeypatch.setattr(L, "BUILTIN_DIR", tmp_path / "builtin")
     return roots
 
 
@@ -68,15 +69,15 @@ def test_one_entry_per_name_across_sources(sources):
     assert L.format_skills_for_prompt(skills).count("<skill>") == 1
 
 
-def test_only_external_skill_sources_are_registered(sources):
+def test_the_skill_sources_in_their_order(sources):
     assert [source for source, _ in L._source_dirs(_work(sources))] == [
+        "builtin",
         "remote-cache",
         "user",
         "project",
     ]
     # Without a project there is none: the process's own folder is no source.
-    assert [source for source, _ in L._source_dirs()] == ["remote-cache", "user"]
-    assert "bundled" not in L.SOURCES
+    assert [source for source, _ in L._source_dirs()] == ["builtin", "remote-cache", "user"]
 
 
 @pytest.mark.parametrize(

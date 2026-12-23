@@ -59,7 +59,7 @@ type Props = Pick<ControlsClusterProps,
   | "webSearchEnabled" | "toggleWebSearch"
   | "fastEnabled" | "fastSupported" | "toggleFast"
   | "unattended" | "toggleUnattended"
-  | "sandboxEnabled" | "sandboxAvailable" | "toggleSandbox"
+  | "sandboxEnabled" | "sandboxAvailable" | "sandboxWritesOnly" | "toggleSandbox"
   | "chatAgent" | "chatModel" | "noEnabledModels"
   | "thinking" | "thinkingOptions" | "setThinking"> & {
   /** False while a saved chat is still being read: its settings are not
@@ -175,7 +175,7 @@ export function PhoneNewChatSettings({ open, setOpen }: {
   const setSettings = useBoundSetComposerSettings();
   // A draft has no session to tell yet: its first message carries these.
   const { unattended, toggleUnattended } = useUnattendedMode(null, () => false);
-  const { sandbox, sandboxAvailable, toggleSandbox } = useSandboxToggle(sid, false);
+  const { sandbox, sandboxAvailable, sandboxWritesOnly, toggleSandbox } = useSandboxToggle(sid, false);
   const model = useChatModel(chatAgent.provider, chatAgent.model, open);
   const permission = usePermissionMode();
   const permissionLabel = permission.options.find((o) => o.value === permission.mode)?.label ?? permission.mode;
@@ -195,6 +195,7 @@ export function PhoneNewChatSettings({ open, setOpen }: {
       toggleUnattended={toggleUnattended}
       sandboxEnabled={sandbox}
       sandboxAvailable={sandboxAvailable}
+      sandboxWritesOnly={sandboxWritesOnly}
       toggleSandbox={toggleSandbox}
       chatAgent={chatAgent}
       chatModel={chatAgent.model}
@@ -265,9 +266,9 @@ function PickRow({ title, value, current, groups, onPick, disabled }: {
 PickRow.displayName = "f7-list-item-pick";
 
 /** An on/off row: Framework7's toggle. */
-function ToggleRow({ title, on, flip }: { title: string; on: boolean; flip: () => void }) {
+function ToggleRow({ title, note, on, flip }: { title: string; note?: string; on: boolean; flip: () => void }) {
   return (
-    <ListItem title={title}>
+    <ListItem title={title} footer={note}>
       <Toggle slot="after" checked={on} onToggleChange={() => { haptic("selection"); flip(); }} />
     </ListItem>
   );
@@ -421,7 +422,10 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         {props.fastSupported ? <ToggleRow title={text("Fast mode", "高速模式")} on={props.fastEnabled} flip={props.toggleFast} /> : null}
         {/* An outside agent searches and runs commands its own way. */}
         {harness.harness ? null : <ToggleRow title={text("Web search", "网页搜索")} on={props.webSearchEnabled} flip={props.toggleWebSearch} />}
-        {props.sandboxAvailable && !harness.harness ? <ToggleRow title={text("Sandbox", "沙箱")} on={props.sandboxEnabled} flip={props.toggleSandbox} /> : null}
+        {props.sandboxAvailable && !harness.harness ? <ToggleRow title={text("Sandbox", "沙箱")} note={props.sandboxWritesOnly ? text(
+          "Commands write only in the project folder and a temporary folder. Reading and the network are not limited.",
+          "命令只能写入项目文件夹和一个临时文件夹。读取和网络不受限制。",
+        ) : undefined} on={props.sandboxEnabled} flip={props.toggleSandbox} /> : null}
         <ToggleRow title={text("Unattended", "无人值守")} on={props.unattended} flip={props.toggleUnattended} />
       </List>
     </Page>

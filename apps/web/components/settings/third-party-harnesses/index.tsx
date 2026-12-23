@@ -17,6 +17,7 @@ import { catColor, fmtCost, fmtNum } from "../token-usage";
 import { StackedBarChart, type StackPoint } from "../token-usage/stacked-bar-chart";
 import { ProviderIcon } from "../providers/icons/provider-icon";
 import local from "./harnesses.module.css";
+import { AcpAgents } from "./acp-agents";
 import { HarnessModels } from "./harness-models";
 import { RestoreOnQuit } from "./restore-on-quit";
 import { ICON, SelectionBar, SessionList, TrashList, sessionKey, type Session, type Totals, type Trashed } from "./sessions";
@@ -117,7 +118,7 @@ export function ThirdPartyHarnessesSection() {
         </ToggleGroup>
       }
     >
-      {section === "clients" ? <><HarnessModels /><RestoreOnQuit /></> : <HarnessHistory />}
+      {section === "clients" ? <><HarnessModels /><AcpAgents /><RestoreOnQuit /></> : <HarnessHistory />}
     </SettingsPage>
   );
 }

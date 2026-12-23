@@ -34,6 +34,7 @@ A host that runs conversation turns from Python imports what it needs here:
 - **`chat.py`** — ChatAgent: a configured Agent that runs turns of saved conversations
 - **`checkpoint.py`** — Resuming an Agent turn from its record
 - **`event_parsing.py`** — Agent-event → chat envelope translation + usage extraction
+- **`limit_continuation.py`** — Go on by itself with a turn that a usage limit ended, once the limit resets
 - **`memory_agent.py`** — Synchronous memory-writer adapter over OpenProgram's normal Agent
 - **`memory_execution.py`** — Bind a turn's memory policy for the length of its execution
 - **`model_tools.py`** — Agent-profile → Model + tools + history resolution

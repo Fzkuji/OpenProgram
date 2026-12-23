@@ -105,6 +105,8 @@
 <tr><th scope="row"><code translate="no">adapter.py</code></th><td>Stateless translation between MCP types and <code translate="no">AgentTool</code></td></tr>
 <tr><th scope="row"><code translate="no">disclosure.py</code></th><td>What of a server's address and failure is shown</td></tr>
 <tr><th scope="row"><code translate="no">progress.py</code></th><td>Progress notifications of a call as bounded updates of its tool row</td></tr>
+<tr><th scope="row"><code translate="no">background.py</code></th><td>Long calls that go on after the turn's wait</td></tr>
+<tr><th scope="row"><code translate="no">tool_cache.py</code></th><td>The tools, prompts and instructions each local server last listed</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>Global manager</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE consent and loopback callback</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>: tokens, client registration, server metadata</td></tr>
@@ -121,6 +123,8 @@
 <tr><th scope="row">App lifespan and <code translate="no">/healthz</code></th><td>Ready while MCP transport, npm download or OAuth is pending; canonical execution recovery still gates readiness</td></tr>
 <tr><th scope="row">Status and tool registry</th><td>Starting and failed clients show actual ready, error and auth fields, masked secrets, no premature tools</td></tr>
 <tr><th scope="row">Successful connection</th><td>Namespaced tools and prompts become available</td></tr>
+<tr><th scope="row">Local server with a kept tool list</th><td>Not started: its tools and prompts are registered from <code translate="no">tool_cache.py</code> and its status is <code translate="no">standby</code>. The first request starts it (<code translate="no">MCPClient._wake</code>); its answer to <code translate="no">tools/list</code> then replaces the kept one. <code translate="no">keep_running</code> starts it with the worker.</td></tr>
+<tr><th scope="row">Idle local server</th><td><code translate="no">stop_idle_servers</code> ends the process after 30 minutes and returns the client to standby. A running request, a followed task or a listener for resource updates counts as use.</td></tr>
 <tr><th scope="row">A server started by a package runner</th><td>In the sandbox the home directory is read-only, so <code translate="no">npx</code>, <code translate="no">uvx</code> and the like get a download cache of their own under <code translate="no">mcp/cache/</code> in the state directory, which they may write.</td></tr>
 <tr><th scope="row">Shutdown during startup</th><td>Startup cancelled and drained; clients, supervisors, callback resources and registrations released; no late registration</td></tr>
 <tr><th scope="row">Owner deletes or disables a queued server</th><td>Stays absent or disabled; no new process or tools; a management replacement wins over the startup snapshot</td></tr>
@@ -220,6 +224,7 @@
 <ul>
 <li><code translate="no">start()</code> creates the task and waits on <code translate="no">_ready</code>; <code translate="no">call_tool()</code> reuses <code translate="no">_session</code>; <code translate="no">stop()</code> sets <code translate="no">_shutdown</code> and the subprocess closes.</li>
 <li>A startup failure also sets <code translate="no">_ready</code> and records <code translate="no">error</code>; the manager skips registration and logs one line.</li>
+<li>A session belongs to the event loop that opened it: the worker's. A chat turn runs in a loop of its own, so <code translate="no">MCPClient</code> carries every request, start and stop out on the session's loop, whichever loop asks; progress returns to the loop of the caller.</li>
 </ul>
 </details>
 <details>
@@ -236,6 +241,15 @@
 <p><code translate="no">config.py</code> uses <code translate="no">from openprogram.state import paths as _paths</code> and calls <code translate="no">_paths.get_state_dir()</code> live. <code translate="no">from … import get_state_dir</code> would bind the lambda that <code translate="no">tests/integration/store/test_attach_lazy_session.py</code> monkeypatches, because that test triggers the first import through <code translate="no">_start_mcp_servers</code>, and leak it. A new paths monkeypatch must still go through the module reference.</p>
 </details>
 
+<h2 id="background-calls">Background calls</h2>
+<p>MCP reports a long tool call in two ways: progress notifications on an ordinary <code translate="no">tools/call</code>, or a task (<code translate="no">execution.taskSupport</code> on the tool and <code translate="no">tasks.requests.tools.call</code> on the server) that the client polls. <code translate="no">background.py</code> runs both on the session's loop and lets the turn wait 120 s for a call and 5 s for a task. After that the call goes on without the turn.</p>
+<ul>
+<li>A background call is a record in the managed process store with <code translate="no">kind: "mcp"</code> and the worker as its supervisor. The Running panel, <code translate="no">write_stdin</code>, Stop and the notice turn at its end therefore work as for a background command.</li>
+<li>Stop cancels the request (<code translate="no">notifications/cancelled</code>) or the task (<code translate="no">tasks/cancel</code>).</li>
+<li>When the worker ends, a remote server's task goes on and its record keeps the task's id; <code translate="no">resume</code> follows it at the next start. Other calls end with the connection, and their notice says that the outcome is unknown.</li>
+<li>Only the turn of a conversation hands calls over. A sub-agent's run ends with its turn, so it waits; so does a script outside the worker.</li>
+</ul>
+
 <h2 id="implementation-status">Implementation status</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">State</th></tr></thead>
@@ -245,6 +259,7 @@
 <tr><th scope="row">MCP Apps</th><td>Tool views from <code translate="no">ui://</code> resources render in the Web tool card: <a href="mcp-apps.html">MCP Apps</a>.</td></tr>
 <tr><th scope="row">Management</th><td>Add, remove and restart act on the selected client with no worker restart. <code translate="no">server_status()</code> and server details give ready, error with its cause, and auth status, tool count, call limit, masked address and masked credentials.</td></tr>
 <tr><th scope="row">Concurrency limit</th><td>At most 2 calls at once to a local server, 4 to a remote one (<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>); more wait.</td></tr>
+<tr><th scope="row">Background calls</th><td>The notice carries text; images of a result are named, not shown.</td></tr>
 <tr><th scope="row">Tool list</th><td>All pages, at each connection and on <code translate="no">notifications/tools/list_changed</code>; the registry is brought in line.</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>Module global; tests reset it through <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code>.</td></tr>
 </tbody>

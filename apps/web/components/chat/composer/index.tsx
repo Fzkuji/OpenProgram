@@ -375,7 +375,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     currentSessionId,
     send,
   );
-  const { sandbox, sandboxAvailable, sandboxReason, toggleSandbox } =
+  const { sandbox, sandboxAvailable, sandboxReason, sandboxWritesOnly, toggleSandbox } =
     useSandboxToggle(activeChatKey ?? currentSessionId, !!currentSessionId);
 
   // Slash-menu state lives in its own hook (./use-slash-menu).
@@ -722,6 +722,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       sandboxEnabled={sandbox}
       sandboxAvailable={sandboxAvailable}
       sandboxReason={sandboxReason}
+      sandboxWritesOnly={sandboxWritesOnly}
       toggleSandbox={toggleSandbox}
       chatAgent={chatAgent}
       chatModel={chatModel}
@@ -874,6 +875,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             toggleUnattended={toggleUnattended}
             sandboxEnabled={sandbox}
             sandboxAvailable={sandboxAvailable}
+            sandboxWritesOnly={sandboxWritesOnly}
             toggleSandbox={toggleSandbox}
             chatAgent={chatAgent}
             chatModel={chatModel}

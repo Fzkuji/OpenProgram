@@ -328,3 +328,13 @@ def test_a_turn_names_its_branch_with_the_request_it_sends(frozen):
     for user_id in ("u1", "u2"):
         asyncio.run(turn(user_id))
     assert list(fork._requests) == [("c", "main", "u2")]
+
+
+def test_a_turn_s_request_is_the_last_one_until_its_branch_sends_another():
+    fork.remember_request("c", "u1", MODEL, _request(), branch_id="main")
+    begun = fork.last_request("c", "u1")
+    fork.remember_request("c", "u1", MODEL, _request(), branch_id="main", ended=True)
+    fork.remember_request("c", "s1", MODEL, _request(), branch_id="side")
+    assert fork.last_request("c", "u1").sent_at == begun.sent_at
+    fork.remember_request("c", "u2", MODEL, _request(), branch_id="main")
+    assert fork.last_request("c", "u1") is None and fork.last_request("c", "s1") is not None

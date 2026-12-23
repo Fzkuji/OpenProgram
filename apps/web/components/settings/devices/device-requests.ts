@@ -43,6 +43,11 @@ export async function machineRequest(
   }
 }
 
+/** Add an installed WSL distribution of this computer as a machine, under its own name. */
+export function addWslDistribution(name: string, text: Text): Promise<MachineResult> {
+  return machineRequest("save_machine", { machine: { name, connection: { kind: "wsl", distro: name } } }, text, SAVE_WAIT_MS);
+}
+
 export async function readPairedDevices(): Promise<{ devices: PairedDevice[]; current: string | null }> {
   return jsonFetch<{ devices: PairedDevice[]; current: string | null }>("/api/auth/devices");
 }

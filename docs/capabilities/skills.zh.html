@@ -21,6 +21,7 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">来源</th><th scope="col">路径</th></tr></thead>
 <tbody>
+<tr><th scope="row">内置</th><td>随 OpenProgram 提供，只读</td></tr>
 <tr><th scope="row">远程缓存</th><td><code translate="no">~/.openprogram/cache/skills/</code></td></tr>
 <tr><th scope="row">插件</th><td><a href="plugins.zh.html">插件</a></td></tr>
 <tr><th scope="row">用户</th><td><code translate="no">~/.openprogram/skills/</code></td></tr>
@@ -29,7 +30,17 @@ description: 一行说明什么时候该用它——模型靠这句话做匹配�
 <h3 id="project-skills">随项目而来的技能</h3>
 <p>项目的技能由写这个仓库的人编写，所以在你信任它之前，Agent 用不到它。从该项目的对话打开<strong>技能</strong>，点<strong>阅读并信任</strong>，读过原文后点<strong>信任这个技能</strong>。</p>
 <p>在终端里，在项目文件夹中运行 <code translate="no">openprogram skills trust &lt;name&gt;</code>。文件变化后（例如拉取之后），技能重新等待你的信任。<code translate="no">SKILL.md</code> 旁边的文件不检查。</p>
-<p class="note">OpenProgram 不自带默认技能；产品工作流是 Program。</p>
+<h3 id="built-in-skills">内置技能：Office 文件</h3>
+<p><code translate="no">office-files</code> 生成 Word、Excel、PowerPoint 和 PDF 文件：直接要一份报告、工作簿、演示文稿或 PDF。它的脚本不需要安装任何东西，能写 Word 的标题、列表、表格和页码，Excel 的公式、数字格式和图表，PowerPoint 的版式、图表和演讲者备注。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">用途</th><th scope="col">电脑上需要</th></tr></thead>
+<tbody>
+<tr><th scope="row">.docx、.xlsx、.pptx</th><td>不需要其他程序</td></tr>
+<tr><th scope="row">Office 文件转 PDF</th><td>Windows 上的 Microsoft Office，或 LibreOffice</td></tr>
+<tr><th scope="row">自行设计的页面转 PDF</th><td>Edge、Chrome 或 Chromium</td></tr>
+<tr><th scope="row">页面图片，供 Agent 检查外观</th><td>Windows；其他系统需要 <code translate="no">pdftoppm</code>（Poppler）</td></tr>
+</tbody></table>
+<p>可在<strong>技能</strong>页关闭。要替换它，创建一个同名的自己的技能。</p>
 <h2 id="use-a-skill-in-chat">在聊天中使用</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">输入</th><th scope="col">效果</th></tr></thead>

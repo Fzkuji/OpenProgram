@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 from openprogram.runtime.harnesses import handoff, split_ref, steering
-from openprogram.runtime.harnesses.codex import items as codex_items
+from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
 
 _log = logging.getLogger(__name__)
@@ -99,7 +99,7 @@ def _usage_limit_message(info: Any, message: str) -> str:
     return message
 
 
-def _raise_turn_error(error: Optional[dict], model: Optional[str]) -> None:
+def _raise_turn_error(error: Optional[dict], model: Optional[str], server: Any = None) -> None:
     from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
     error = error or {}
@@ -116,6 +116,9 @@ def _raise_turn_error(error: Optional[dict], model: Optional[str]) -> None:
     }.get(kind, ErrorReason.UNKNOWN)
     if reason == ErrorReason.AUTHENTICATION:
         message = f"Codex: {message}"  # names whose sign-in it is
+    if kind == "usageLimitExceeded":
+        failure = {**rate_limits.spent_plan(server, str(error.get("message") or "")), "codex_error": kind}
+        raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model, failure=failure)
     raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model,
                    failure={"codex_error": kind} if kind else None)
 
@@ -632,7 +635,7 @@ class CodexTurn:
                     break
                 status = completed.get("status")
                 if status == "failed":
-                    _raise_turn_error(completed.get("error") or self.last_error, self.model_id)
+                    _raise_turn_error(completed.get("error") or self.last_error, self.model_id, server)
                 if status == "interrupted" or self.cancel_event.is_set() or not self.followups:
                     break
                 inputs = [entry for followup in self.followups for entry in followup]

@@ -11,7 +11,9 @@ conversations then appear in this computer's lists.
 Replies: ``machines`` (the snapshot: ``items``, each with its one
 ``connection``, its connection ``status`` and, when commands run on it,
 ``shell`` with what the shell feature says of it; and ``kinds`` with every
-connection method, this computer's own included), ``machine_result`` (``ok``, ``id``, ``error`` or ``machine``)
+connection method, this computer's own included; ``wsl``: the names of the
+installed WSL distributions no machine reaches yet, left out when there are
+none), ``machine_result`` (``ok``, ``id``, ``error`` or ``machine``)
 and ``machine_test`` (``id``, ``ok``, ``message``); both carry the request's
 ``action`` and ``request_id``.
 
@@ -43,10 +45,14 @@ def _snapshot() -> dict:
     except Exception:
         # Discovery is optional: the configured machines are listed without it.
         _log.debug("machine discovery failed", exc_info=True)
-    return {
+    snapshot = {
         "items": [_item(machine, state_of(machine)) for machine in items],
         "kinds": [kind.public() for kind in machines.kinds.all_kinds()],
     }
+    from openprogram.host.machines.shells import wsl_distributions_to_add
+    if names := wsl_distributions_to_add():
+        snapshot["wsl"] = names
+    return snapshot
 
 
 def _item(machine, status: dict) -> dict:

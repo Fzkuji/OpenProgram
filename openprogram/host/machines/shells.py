@@ -1,4 +1,4 @@
-"""The connection methods commands run through, ``ssh`` and ``docker``, as machine kinds.
+"""The connection methods commands run through, ``ssh``, ``wsl`` and ``docker``, as machine kinds.
 
 Their settings, check, labels and the refusal of an SSH target that is this
 computer. How commands run through them is ``openprogram.host.backend``'s
@@ -7,7 +7,9 @@ computer. How commands run through them is ``openprogram.host.backend``'s
 from __future__ import annotations
 
 import subprocess
+import sys
 
+from openprogram.host.backend import wsl
 from openprogram.host.backend import DEFAULT_DOCKER_IMAGE
 from openprogram.host.backend.mesh import MeshExecutionBackend
 from openprogram.host.backend.ssh import SshBackend
@@ -30,6 +32,75 @@ def _check_ssh(machine) -> tuple[bool, str]:
             lines.pop()
         return True, "Connected" + (f" · {lines[-1]}" if lines else "")
     return False, (result.stderr.strip() or f"ssh exited {result.exit_code}")[:500]
+
+
+def _check_wsl(machine) -> tuple[bool, str]:
+    """Whether the distribution is installed and, while it runs, answers.
+
+    A stopped distribution counts as connected and stays stopped: these checks
+    repeat, and each would start the virtual machine again. The first command
+    in it starts it.
+    """
+    distro = str(machine.connection.get("distro"))
+    reason = wsl.unavailable(distro)
+    if reason:
+        return False, reason
+    from openprogram.host.machines import note_host
+    note_host(machine.id, system="linux")
+    if not wsl.is_running(distro):
+        return True, "Installed; starts when it is used"
+    result = wsl.WslBackend(distro, machine.connection.get("workdir")).run("pwd", timeout=20)
+    if result.exit_code == 0:
+        lines = result.stdout.strip().splitlines()
+        return True, "Connected" + (f" · {lines[-1]}" if lines else "")
+    if result.timed_out:
+        return False, "the distribution did not answer within 20s"
+    return False, (result.stderr.strip() or f"wsl.exe exited {result.exit_code}")[:500]
+
+
+def _admit_wsl(settings: dict) -> None:
+    reason = wsl.unavailable(str(settings.get("distro") or ""))
+    if reason:
+        raise KindError(reason)
+
+
+def _wsl_where(settings: dict) -> str:
+    """The distribution, with the folder a conversation starts in when one is set."""
+    distro, workdir = str(settings.get("distro") or ""), str(settings.get("workdir") or "")
+    return f"{distro}:{workdir}" if distro and workdir else distro
+
+
+#: Offered on Windows only, where ``wsl.exe`` is.
+WSL = Kind(
+    name="wsl", label="WSL distribution", label_zh="WSL 发行版",
+    settings={
+        "type": "object",
+        "description": "Commands and files of a conversation are in a Linux distribution on this computer.",
+        "x-zh": {"description": "对话的命令和文件在这台电脑的一个 Linux 发行版里。"},
+        "properties": {
+            "distro": {"type": "string", "title": "Distribution", "pattern": r"^[A-Za-z0-9_][A-Za-z0-9._-]*$",
+                       "description": "A name that wsl --list shows",
+                       "x-zh": {"title": "发行版", "description": "wsl --list 显示的名称"},
+                       "examples": ["Ubuntu"]},
+            "workdir": {"type": "string", "title": "Linux folder", "pattern": r"^[/~]",
+                        "description": "The folder in it where choosing a project folder starts",
+                        "x-zh": {"title": "Linux 文件夹", "description": "在发行版里选择项目文件夹时的起始路径"},
+                        "examples": ["~/work"]},
+        },
+        "required": ["distro"],
+    },
+    check=_check_wsl, admit=_admit_wsl, where=_wsl_where)
+
+
+def wsl_distributions_to_add() -> list[str]:
+    """Installed distributions that no configured machine reaches, the default one first."""
+    from openprogram.host.machines import list_machines
+    names = wsl.distributions()
+    if not names:
+        return []
+    taken = {str(machine.connection.get("distro")).casefold()
+             for machine in list_machines() if machine.method == "wsl" and machine.connection}
+    return [name for name in names if name.casefold() not in taken]
 
 
 def _check_docker(machine) -> tuple[bool, str]:
@@ -121,6 +192,8 @@ def _register_methods() -> None:
             "required": ["target"],
         },
         check=_check_ssh, admit=_admit_ssh, where=_ssh_where))
+    if sys.platform == "win32":
+        register(WSL)
     register(Kind(
         name="docker", label="Docker container", label_zh="Docker 容器",
         settings={

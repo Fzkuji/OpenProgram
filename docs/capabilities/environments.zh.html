@@ -1,5 +1,5 @@
 <title>在另一台机器上运行会话</title>
-<meta name="description" content="项目是某台机器上的一个文件夹：这台电脑、SSH 主机或 Docker 容器。项目的会话就在那台机器的那个文件夹里运行。机器在设置 → 设备中添加。">
+<meta name="description" content="项目是某台机器上的一个文件夹：这台电脑、WSL 发行版、SSH 主机或 Docker 容器。项目的会话就在那台机器的那个文件夹里运行。机器在设置 → 设备中添加。">
 <h1>在另一台机器上运行会话</h1>
 <p>机器是 OpenProgram 能连到的任何电脑。项目是某台有 Shell 的机器上的一个文件夹，项目里的每个会话都在那台机器的那个文件夹里运行。</p>
 <table class="stack">
@@ -7,6 +7,7 @@
 <tbody>
 <tr><th scope="row">这台电脑（始终存在）</th><td>这台电脑</td><td>这台电脑</td></tr>
 <tr><th scope="row">SSH 主机</th><td>远程主机上项目的文件夹</td><td>远程主机</td></tr>
+<tr><th scope="row">WSL 发行版（Windows）</th><td>Linux 发行版里项目的文件夹</td><td>发行版；路径是它的 Linux 路径</td></tr>
 <tr><th scope="row">Docker 容器</th><td>这个会话专属的容器</td><td>这台电脑；项目的文件夹按相同路径挂载进容器</td></tr>
 </tbody>
 </table>
@@ -15,8 +16,14 @@
 <ol class="flow fig-narrow">
 <li>在新会话里打开顶栏的项目菜单，选<strong>在…上打开文件夹</strong>；或在项目页选<strong>添加项目文件夹…</strong>。</li>
 <li>选机器。未连接的机器显示为灰色；<strong>添加设备…</strong>打开设置 → 设备。</li>
-<li>选文件夹。这台电脑和 Docker 机器用平常的文件夹选择器。SSH 主机打开它的文件夹浏览框，从它的远程文件夹开始；可以输入路径或点进子文件夹。</li>
+<li>选文件夹。这台电脑和 Docker 机器用平常的文件夹选择器。SSH 主机和 WSL 发行版打开它的文件夹浏览框，从远程文件夹或 home 开始；可以输入路径或点进子文件夹。</li>
 </ol>
+<p id="wsl">在 Windows 上，机器列表还列出每个已安装的 WSL 发行版，例如 <strong>Ubuntu（WSL）</strong>。选中后打开它的文件夹，并以它自己的名称加入设备。</p>
+<ul>
+<li>agent 的命令、文件工具、搜索和 Git 都在里面运行，文件面板和 git 标签也一样。</li>
+<li><strong>终端</strong>页在项目的 Linux 文件夹里打开 Shell；其中的 <strong>Claude Code</strong> 启动发行版里安装的 <code translate="no">claude</code>。</li>
+<li>文件夹浏览框也接受 Windows 写法，如 <code translate="no">\\wsl.localhost\Ubuntu\home\me</code> 或 <code translate="no">C:\work</code>；后者打开为 <code translate="no">/mnt/c/work</code>，Linux 工具在那里比在 Linux 文件夹里慢。</li>
+</ul>
 <p>项目菜单按机器分组列出项目，这台电脑在最前。主项目总在这台电脑上。消息框上方的机器按钮显示项目的机器，在那里不能切换，因为由项目决定。要在另一台机器上运行，就在那台机器上打开项目。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">机器图标旁的点</th><th scope="col">含义</th></tr></thead>
@@ -34,6 +41,7 @@
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram machines add devbox --name "Dev box" ssh target=me@devbox workdir=~/work</code></th><td><code translate="no">target</code> 是 <code translate="no">user@host</code> 或 <code translate="no">~/.ssh/config</code> 里的主机名。<code translate="no">workdir</code> 是绝对路径或 <code translate="no">~</code> 路径；留空为远程 home。22 端口上的这台电脑会被拒绝；换成别的端口，如 <code translate="no">ssh://me@127.0.0.1:2222</code>，连到的是端口转发过来的虚拟机或容器。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram machines add ubuntu wsl distro=Ubuntu workdir=~/work</code></th><td>仅限 Windows。<code translate="no">distro</code> 是 <code translate="no">wsl --list</code> 显示的名称；<code translate="no">workdir</code> 是浏览文件夹的起点，留空为 home。用 <code translate="no">openprogram projects add /home/me/app --machine ubuntu</code> 在里面打开项目。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines add sandbox docker image=python:3.12</code></th><td>默认镜像 <code translate="no">ubuntu:24.04</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines list --kinds</code></th><td>列出全部机器（含已关闭的）；<code translate="no">--kinds</code> 另列出每种连接方式及其设置</td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines test devbox</code></th><td>检查机器能否响应</td></tr>
@@ -42,7 +50,7 @@
 </tbody>
 </table>
 <p class="note">ID 由小写字母、数字、<code translate="no">-</code> 或 <code translate="no">_</code> 组成，不会改变；只能改名称。旧配置里的 <code translate="no" data-claim="example">environments</code> 部分不再读取：请把那些地方重新添加为机器。</p>
-<p>每台机器只有一种连接方式，它决定这台机器用来做什么。SSH 主机和 Docker 容器跑命令。OSWorld 虚拟机（<code translate="no">openprogram machines add lab osworld url=http://192.168.64.2:5000</code>）给<a href="computer-use.zh.html">操控电脑</a>提供它的屏幕。</p>
+<p>每台机器只有一种连接方式，它决定这台机器用来做什么。SSH 主机、WSL 发行版和 Docker 容器运行命令。OSWorld 虚拟机（<code translate="no">openprogram machines add lab osworld url=http://192.168.64.2:5000</code>）给<a href="computer-use.zh.html">操控电脑</a>提供它的屏幕。</p>
 <p>另一台电脑的 OpenProgram 通过配对添加，它的对话显示在这里、在那边运行。那边打开<strong>允许已配对设备操作这台电脑</strong>后，操控电脑还能操作它的窗口、整屏和浏览器。</p>
 <h2 id="ssh-requirements">要求</h2>
 <span id="docker-requirements"></span>
@@ -51,15 +59,18 @@
 <tbody>
 <tr><th scope="row">SSH 登录</th><td>系统 <code translate="no">ssh</code> 加 <code translate="no">BatchMode=yes</code>：不能有任何提示。使用 SSH agent 或 <code translate="no">~/.ssh/config</code> 已提供的密钥。新主机密钥首次接受，之后校验。连接共享五分钟；Windows 上每次调用都新建连接。</td></tr>
 <tr><th scope="row">SSH 主机</th><td>POSIX shell、<code translate="no">find</code>、<code translate="no">grep</code>；安装了 <code translate="no">rg</code> 时使用</td></tr>
+<tr><th scope="row">WSL 发行版</th><td>用 <code translate="no">wsl --install</code> 安装并设置好用户；命令以它的默认用户在登录 Shell 里运行，因此能找到 profile 加到 PATH 上的程序。需要 <code translate="no">find</code>、<code translate="no">grep</code>；git 标签需要 <code translate="no">git</code>；安装了 <code translate="no">rg</code> 时使用。检查连接不会启动已停止的发行版，第一条命令才会启动它。</td></tr>
 <tr><th scope="row">Docker</th><td><code translate="no">docker</code> 在 PATH 上，daemon 正在运行</td></tr>
 <tr><th scope="row">Docker 容器</th><td>每个会话一个，名为 <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>。第一条命令启动，后续复用，安装的包保留。Docker 重启、<code translate="no">docker stop</code> 或手动删除之后，下一条命令会重新启动它。会话文件夹变化时重建。会话被删除时（单独删除或全部清除）连同其中的文件移除，机器被删除或关闭时也移除。共用同一个 Docker 的另一套 OpenProgram 安装保留自己的容器。</td></tr>
 </tbody>
 </table>
 <h2 id="limits">限制</h2>
 <ul>
-<li>一轮的撤销不覆盖 SSH 主机上改动的文件；这台电脑上的文件仍会恢复。</li>
-<li>SSH 主机上的项目没有 git 标签、工作树、自动提交和<strong>在文件管理器中显示</strong>；文件面板和 <code translate="no">@</code> 文件搜索读的是主机上的文件夹。</li>
-<li>在 SSH 主机上文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</li>
-<li>本地沙箱只作用于这台电脑。SSH 和 Docker 的权限是远程账号或容器的权限。</li>
+<li>一轮的撤销不覆盖 SSH 主机上或 WSL 发行版里改动的文件；这台电脑上的文件仍会恢复。</li>
+<li>SSH 主机上或 WSL 发行版里的项目没有工作树、自动提交和<strong>在文件管理器中显示</strong>。git 标签显示分支和改动，并能就地切换分支；PR 由 agent 在那里创建。文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹。</li>
+<li>Claude Code、Codex 等在 OpenProgram 里运行会话的第三方 agent 是这台电脑上的程序，不能在 SSH 主机或 WSL 发行版的文件夹里启动；OpenProgram 自己的 agent 可以。</li>
+<li>停止命令会断开它的连接。它在 SSH 主机上或 WSL 发行版里留下的进程可能继续运行。</li>
+<li>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</li>
+<li>本地沙箱只作用于这台电脑。SSH、WSL 和 Docker 的权限是远程账号、发行版用户或容器的权限。</li>
 <li>机器被删除或关闭后，即使在回合中途，会话的下一条命令或文件调用也会报错停止，绝不回退到这台电脑。用相同 ID 加回来、重新打开，或在另一台机器上打开项目的文件夹。</li>
 </ul>

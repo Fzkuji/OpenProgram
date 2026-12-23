@@ -40,6 +40,7 @@ from collections import OrderedDict
 
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.programs._host.runtime import ToolReturn, function
+from openprogram.runtime.harnesses.acp.agents import BUILT_IN as _ACP_AGENTS
 from openprogram.runtime.permissions import refusal
 from openprogram.runtime.jobs.chain_budgets import (
     delegation_budget_left as _delegation_budget_left,
@@ -306,8 +307,9 @@ def _resolve_agent(ref: str, parent_agent: str | None) -> tuple[str, object, str
     return spec.id, spec, None
 
 
-#: Outside agents a helper or standalone session can run on: all 7 supported
-#: external harnesses (`runtime/harnesses/`). A saved Agent of the same name wins.
+#: Outside agents a helper or standalone session can run on: the supported external
+#: harnesses (`runtime/harnesses/`; the general ACP engine's are added below).
+#: A saved Agent of the same name wins.
 OUTSIDE_HELPERS = {
     "codex": (("codex", "codex cli", "codex-harness"), "codex-harness/default"),
     "claude-code": (("claude-code", "claude code", "claude_code", "claude", "claude-code-harness"), "claude-code-harness/default"),
@@ -355,6 +357,12 @@ OUTSIDE_INSTALL_HINT = {
     "deepseek-harness": "Install `deepseek-harness` and configure it before delegating to it.",
     "hermes": "Install `hermes` CLI and configure a provider before delegating to it.",
 }
+for _agent in _ACP_AGENTS.values():
+    OUTSIDE_HELPERS[_agent.id] = ((_agent.id, *_agent.aliases, _agent.provider), f"{_agent.provider}/default")
+    OUTSIDE_LABELS[_agent.id] = _agent.label
+    OUTSIDE_ABOUT[_agent.id] = (f"{_agent.label} on this computer with the person's own setup: runs a "
+                                "self-contained task or standalone session in the target folder")
+    OUTSIDE_INSTALL_HINT[_agent.id] = _agent.install
 
 
 def _outside_installed(name: str, *, quick: bool = False) -> bool:
@@ -379,6 +387,9 @@ def _outside_installed(name: str, *, quick: bool = False) -> bool:
     if name == "hermes":
         from openprogram.runtime.harnesses.hermes import client
         return client.binary_path() is not None
+    if name in _ACP_AGENTS:
+        from openprogram.runtime.harnesses.acp import client
+        return client.binary_path(_ACP_AGENTS[name]) is not None
     return False
 
 

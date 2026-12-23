@@ -135,7 +135,8 @@
 <thead class="sr"><tr><th scope="col">设置或情况</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">sandbox.mode</code></th><td><code translate="no">off</code>（默认）：只在打开了 Sandbox 的对话中使用。<code translate="no">auto</code>：后端可用的地方都打开。<code translate="no">workspace-write</code>：强制使用。</td></tr>
-<tr><th scope="row">本机无法运行沙箱</th><td>由 <code translate="no">sandbox.unavailable_policy</code> 决定：<code translate="no">refuse</code>（默认）让命令失败；<code translate="no">warn</code>（Windows 上的默认值）不用沙箱运行，并在结果里说明。Windows 需要装有 bubblewrap 的 WSL2；没有时 Sandbox 开关不可用，并说明缺少什么。</td></tr>
+<tr><th scope="row">本机无法运行沙箱</th><td>由 <code translate="no">sandbox.unavailable_policy</code> 决定：<code translate="no">refuse</code>（默认）让命令失败并说明原因；<code translate="no">warn</code> 不用沙箱运行，并在结果里说明。</td></tr>
+<tr><th scope="row">没有 WSL2 的 Windows</th><td>沙箱只限制写入，见<a href="#windows-write-limit">下文</a>。<code translate="no">auto</code> 不会启用它；Sandbox 开关和 <code translate="no">workspace-write</code> 会启用。</td></tr>
 <tr><th scope="row">网络</th><td><code translate="no">sandbox.network</code> 打开才有</td></tr>
 <tr><th scope="row">写入</th><td>只能写工作区；没有项目文件夹时工作区是 home 目录</td></tr>
 <tr><th scope="row">始终只读</th><td>shell 启动文件、<code translate="no">.git/hooks</code>、<code translate="no">.git/config</code>、编辑器任务目录、OpenProgram 状态目录；所以 <code translate="no">~/.zshrc</code>、<code translate="no">~/.ssh</code> 和登录项碰不到，Windows 上还有启动文件夹和 PowerShell 的配置文件目录</td></tr>
@@ -145,6 +146,20 @@
 <tr><th scope="row">运行后被拦（包括域名解析失败）</th><td>说明返回给 Agent，让它这样申请，而不是重试</td></tr>
 <tr><th scope="row">Bypass permissions 下</th><td>不弹卡片直接离开。其他模式下普通审批不能授权它。</td></tr>
 </tbody></table>
+<details id="windows-write-limit">
+<summary>没有 WSL2 的 Windows：沙箱限制什么</summary>
+<p>默认 WSL2 发行版里装有 bubblewrap 时，Windows 上的沙箱具有上面的全部限制。没有时，命令以较低的完整性级别运行，Windows 不允许这样的进程写入普通文件。不需要管理员权限，也不需要下载。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row">可以写入</th><td>项目文件夹、<code translate="no">sandbox.writable_roots</code>，以及临时文件夹里的 <code translate="no">openprogram-sandbox</code>（命令的 <code translate="no">%TEMP%</code> 就是它）。上面列出的始终只读的文件仍然只读。项目里已有的程序（<code translate="no">.exe</code>）和有第二个名字的文件（硬链接）不会被覆盖。</td></tr>
+<tr><th scope="row">不限制</th><td><strong>读取和网络。</strong>命令可以读取你能读取的所有文件，并把内容发送出去。沙箱外应请求执行操作的程序（例如本地服务器）也不受约束。</td></tr>
+<tr><th scope="row">没有项目文件夹</th><td>用户主文件夹保持只读，只有临时文件夹可写。整个驱动器、系统文件夹和网络共享也一样。</td></tr>
+<tr><th scope="row">Shell</th><td>PowerShell。沙箱外有 Git Bash 运行时，Git Bash 及其工具无法在沙箱里启动，所以用 shell 脚本写的 git hook 会失败。</td></tr>
+<tr><th scope="row">无法启动</th><td>例如在 FAT 或 exFAT 驱动器上，或文件夹属于另一个账户：命令不会运行，结果说明原因。</td></tr>
+<tr><th scope="row">你的文件</th><td>会得到临时的完整性标签，在最后一条命令之后 5 秒到 10 分钟内、OpenProgram 结束时，或崩溃后下次启动时移除。访问权限保持不变。大项目里的第一条命令要等标签设好：10,000 个文件约 2 秒。标签移除之前，在项目里新构建的程序由你启动时受同样的限制。</td></tr>
+</tbody></table>
+</details>
 <details>
 <summary>将沙箱命令限制到公网域名</summary>
 <p>macOS：<code translate="no">sandbox.network</code> 设为 <code translate="no">true</code>，<code translate="no">sandbox.network_domains</code> 设为映射。</p>

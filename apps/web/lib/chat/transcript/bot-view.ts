@@ -111,7 +111,7 @@ export function botReplyFiles<File extends { path: string }>(
  *  server's word; a restart prompt and internal notes are not speech. */
 function isSaid(msg: ChatMsg): boolean {
   return (msg.rowKind === "user" || msg.rowKind === "received_message")
-    && msg.trigger !== "restart" && !msg.notice && !INTERNAL_SOURCES.has(msg.source ?? "");
+    && !msg.trigger && !msg.notice && !INTERNAL_SOURCES.has(msg.source ?? "");
 }
 
 /** Whether an assistant row is a reply, as opposed to a card or runtime record. */

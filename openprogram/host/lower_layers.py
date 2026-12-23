@@ -39,7 +39,7 @@ def _sandbox_in_force(policy: Any = None) -> bool:
 
     if policy is None:
         policy = sandbox.resolve_policy()
-    return policy is not None and sandbox.unavailable_reason() is None
+    return sandbox.confines(policy)
 
 
 def _sandbox_unavailable_reason() -> str | None:

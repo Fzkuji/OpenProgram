@@ -756,7 +756,7 @@ def _add_trash_and_backup_commands(sub):
     p_trash_restore.add_argument("entry_id", help="Deletion id from `trash list`")
     for p in (p_trash_list, p_trash_restore):
         p.add_argument("--machine", metavar="ID", default=None,
-                       help="An SSH machine, whose trash is kept on that host")
+                       help="An SSH or WSL machine, whose trash is kept there")
     trash_sub.add_parser(
         "clean", help="Remove deleted files past the retention settings now"
     )
@@ -1472,7 +1472,7 @@ def _add_machines_command(sub):
     p_add.add_argument("--name", default="",
         help="Display name (default: the id)")
     p_add.add_argument("connection", nargs="+", metavar="METHOD [KEY=VALUE ...]",
-        help="How the machine is reached: its connection method (ssh, docker, osworld, ...), then its "
+        help="How the machine is reached: its connection method (ssh, wsl, docker, osworld, ...), then its "
              "settings as KEY=VALUE; `machines list --kinds` shows them")
     p_remove = machines_sub.add_parser("remove", help="Remove a machine")
     p_remove.add_argument("id", help="Machine id")

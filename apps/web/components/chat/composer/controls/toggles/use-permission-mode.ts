@@ -198,6 +198,22 @@ function antigravityLabels(preset: string | null): typeof MODE_LABELS {
 
 /** The outside agents whose only modes are running every tool or asking before each. */
 const ASK_OR_RUN = new Set(["deepseek-harness", "gemini-cli", "hermes", "cursor"]);
+/** The agents the general ACP engine runs (runtime/harnesses/acp): each decides by its own
+ *  settings which tools it asks about, and this menu decides who answers. */
+const ACP_AGENTS = new Set(["grok", "opencode", "pi", "goose", "copilot"]);
+const isAcpAgent = (harness: string | null) => !!harness && (ACP_AGENTS.has(harness) || harness.startsWith("acp-"));
+const ACP_LABELS: typeof MODE_LABELS = [
+  {
+    value: "bypass", en: "Full access", zh: "完全访问", key: "1",
+    enDesc: "Approves what the agent asks about",
+    zhDesc: "智能体请求批准时自动同意",
+  },
+  {
+    value: "ask", en: "Ask", zh: "询问", key: "2",
+    enDesc: "Asks you when the agent requests approval",
+    zhDesc: "智能体请求批准时询问你",
+  },
+];
 
 // cursor-agent's: it cannot ask from a script, so what it may not run is refused
 // (runtime/harnesses/cursor/engine.py).
@@ -215,6 +231,7 @@ function labelsFor(harness: string | null, externalPreset: string | null): typeo
   if (harness === "claude-code") return CLAUDE_CODE_LABELS;
   if (harness === "antigravity") return antigravityLabels(externalPreset);
   if (harness === "cursor") return CURSOR_LABELS;
+  if (isAcpAgent(harness)) return ACP_LABELS;
   if (harness && ASK_OR_RUN.has(harness)) return ASK_OR_RUN_LABELS;
   return harness ? HARNESS_LABELS : MODE_LABELS;
 }
@@ -222,7 +239,7 @@ function labelsFor(harness: string | null, externalPreset: string | null): typeo
 /** A stored mode as the engine's own menu shows it. */
 function shownMode(harness: string | null, stored: PermissionMode): PermissionMode {
   if (harness === "antigravity") return stored === "plan" ? "plan" : "bypass";
-  if (harness && ASK_OR_RUN.has(harness)) return stored === "bypass" ? "bypass" : "ask";
+  if (harness && (ASK_OR_RUN.has(harness) || isAcpAgent(harness))) return stored === "bypass" ? "bypass" : "ask";
   if (harness && harness !== "claude-code" && stored === "plan") return "ask";
   return stored;
 }

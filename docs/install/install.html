@@ -184,7 +184,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>Needs Node.js 22.12 or newer; Node.js 22 LTS is the validated major version. <code translate="no">-Minimal</code> installs only the Python CLI and server, with no frontend dependencies or build.</li>
 <li>Installs editable CLI and server sources and the browser UI. Windows Desktop is packaged separately with the Desktop workspace's <code translate="no">dist:win</code> command.</li>
 <li>Release and development installs include the Ink terminal UI, with the Python Rich interface as a capability fallback.</li>
-<li>Windows sandboxing is optional: <code translate="no">auto</code> keeps native commands usable without WSL2 and bubblewrap, and so does <code translate="no">workspace-write</code> unless <code translate="no">sandbox.unavailable_policy</code> is <code translate="no">refuse</code>.</li>
+<li>Windows sandboxing is optional and off by default. With WSL2 and bubblewrap it limits writing, reading and the network; without them it <a href="../capabilities/permissions.html#windows-write-limit">limits writing only</a>.</li>
 </ul>
 </details>
 

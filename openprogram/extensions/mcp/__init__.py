@@ -1,20 +1,21 @@
 """MCP (Model Context Protocol) client integration.
 
-External MCP servers — listed in ``~/.openprogram/mcp_servers.json`` — are
-spawned as stdio subprocesses on worker startup. Their ``tools/list``
-output is wrapped as :class:`~openprogram.agent.types.AgentTool` and
+External MCP servers are listed in ``~/.openprogram/mcp_servers.json``. A
+remote one is connected on worker startup; a local one is started then only
+if its tools are not known yet, otherwise at its first request. Their
+``tools/list`` output is wrapped as :class:`~openprogram.agent.types.AgentTool` and
 registered in the shared registry so the LLM sees them alongside
 ``@function``-decorated local tools.
 
 Design mirrors opencode's MCP client (TypeScript), translated to Python:
 
-  * Lazy-friendly but eagerly-loaded: ``load_mcp_servers()`` blocks
-    on each server's ``initialize`` + ``tools/list`` in a managed
-    background task. Core worker readiness does not wait for optional
-    MCP startup; tools become available only after their server is ready.
+  * Started when needed: ``load_mcp_servers()`` lists a local server from
+    its kept tool list (``tool_cache.py``) and waits in a managed
+    background task for ``initialize`` + ``tools/list`` of the others.
+    Core worker readiness does not wait for optional MCP startup.
   * Persistent connections: a supervisor task per server holds the
     ``stdio_client`` + ``ClientSession`` async-context-manager pair
-    for the worker's lifetime. Reduces per-call latency vs. respawn-
+    until the server is stopped or nothing used it for a while. Reduces per-call latency vs. respawn-
     on-every-call, and matches the protocol's intent (servers may
     push notifications, list_resources changes, etc.).
   * Namespaced tool names: ``{server}__{tool}`` (double underscore),

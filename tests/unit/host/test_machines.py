@@ -268,7 +268,7 @@ def test_methods_name_their_settings_and_validate_them():
 def test_the_shell_feature_decides_which_methods_run_commands():
     """The device layer knows no feature: the shell feature maps methods to how commands run."""
     from openprogram.host.backend import SHELLS
-    assert set(SHELLS) == {"local", "ssh", "docker", "mesh", "remote_sandbox"}
+    assert set(SHELLS) == {"local", "ssh", "wsl", "docker", "mesh", "remote_sandbox"}
     assert SHELLS["ssh"].remote_files and SHELLS["ssh"].instance_scope == "machine"
     assert SHELLS["docker"].instance_scope == "conversation" and not SHELLS["docker"].remote_files
     paired = Machine("studio", "Studio", Connection("openprogram", {"url": "http://10.0.0.9:18100"}))

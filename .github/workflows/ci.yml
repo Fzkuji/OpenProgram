@@ -319,6 +319,7 @@ jobs:
           tests/component/store/file_history/test_long_windows_paths.py
           tests/component/programs/tools/test_command_sessions_windows.py
           tests/component/agent/security/test_find_delete_windows.py
+          tests/component/security/test_windows_write_limit.py
           tests/component/agent/security/test_trash_long_paths.py
           tests/component/agent/security/test_trash_entries.py
           tests/component/operations/test_mesh_sync_refused_names.py

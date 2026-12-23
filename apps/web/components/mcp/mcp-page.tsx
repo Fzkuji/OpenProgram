@@ -256,6 +256,7 @@ export function McpPage({
       timeout_seconds: s.timeout_seconds,
       toolTimeout: s.tool_timeout_seconds == null ? "" : String(s.tool_timeout_seconds),
       alwaysLoad: !!s.always_load,
+      keepRunning: !!s.keep_running,
     });
   }
   function openAdd() {
@@ -285,14 +286,16 @@ export function McpPage({
       // flip this on for a small focused server whose tools the model
       // uses every turn (e.g. drawio) so its 3-5 schemas are immediate.
       alwaysLoad: false,
+      keepRunning: false,
     });
   }
 
   const selectedServer = servers.find((s) => s.name === selected) || null;
-  const readyCount = servers.filter((server) => server.ready).length;
+  const readyCount = servers.filter((server) => server.ready || server.standby).length;
   const issueCount = servers.filter((server) => server.enabled && !!server.error && server.error !== "disabled").length;
   const stateLabelFor = (label: string) => text(label, {
     ready: "就绪",
+    standby: "使用时启动",
     disabled: "已禁用",
     error: "错误",
     starting: "启动中",

@@ -284,7 +284,7 @@ class ProgramContext:
     # MCP, providers
 
     def mcp_server(self, name: str, config: dict[str, Any]) -> Callable[[], None]:
-        """Start an MCP server (``command``/``args``/``env`` or ``url``).
+        """Add an MCP server (``command``/``args``/``env`` or ``url``).
 
         It runs as ``<plugin>_<name>`` beside the servers in
         ``mcp_servers.json`` and is not written there: it lives exactly as
@@ -296,7 +296,7 @@ class ProgramContext:
         cfg = parse_entry(server, normalize_mcp_entry(config))
         if cfg is None:
             raise ValueError(f"MCP server {name!r} has no command or url")
-        if not _schedule(lambda: mcp_registry.add_server(cfg)):
+        if not _schedule(lambda: mcp_registry.add_server(cfg, from_cache=True)):
             self.log.info("MCP server %s starts when the worker runs this plugin", server)
         self._record("mcp", server)
         return self.effect(lambda: _schedule(lambda: mcp_registry.remove_server(server)),

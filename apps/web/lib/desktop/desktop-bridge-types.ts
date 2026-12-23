@@ -394,6 +394,8 @@ export interface DesktopTerminalApi {
   start(request: {
     id: string;
     cwd?: string;
+    /** The WSL distribution `cwd` is a folder of; absent for this computer. */
+    wsl?: string;
     preset: "shell" | "claude";
     cols: number;
     rows: number;

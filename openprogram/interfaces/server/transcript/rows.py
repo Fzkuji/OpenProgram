@@ -114,7 +114,7 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
         "display": "runtime" if row.get("display") == "runtime" else None,
         "status": "done", "timestamp": timestamp, "agentId": row.get("agent_id") or None,
         "source": _string(row.get("source")), "notice": read_notice(row.get("notice")),
-        "trigger": "restart" if row.get("trigger") == "restart" else None,
+        "trigger": row.get("trigger") if row.get("trigger") in ("restart", "limit_reset") else None,
         "startsGoal": True if row.get("starts_goal") is True else None,
         "speaker": read_speaker(row), "steering": row.get("steering") is True,
         "calledBy": _string(row.get("predecessor")), "pastedElements": read_pasted_elements(row),
