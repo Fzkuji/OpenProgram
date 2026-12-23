@@ -14,7 +14,10 @@ The shells are zsh (its ``.zshrc`` in ``ZDOTDIR`` when that is set), bash
 Linux, PowerShell 7 and Windows PowerShell on Windows, each only where its
 execution policy runs a profile. A profile that isn't there yet is made only
 for the shell a terminal opens, and only a profile inside the home is
-written, so a test's temporary home keeps it from the real one.
+written, so a test's temporary home keeps it from the real one. PowerShell
+finds its profiles in the Documents folder, which OneDrive's backup or the
+folder's Location tab moves, also to another drive: it counts as inside the
+home Windows keeps it for.
 """
 from __future__ import annotations
 
@@ -26,6 +29,9 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
+
+from openprogram.host._platform.command_shell import powershell_quoted
 
 _lock = threading.Lock()
 
@@ -132,6 +138,13 @@ def _runs_profile(policy: str) -> bool:
     return policy.lower() in ("remotesigned", "unrestricted", "bypass")
 
 
+def _documents(home: str) -> Path:
+    """The Documents folder PowerShell finds its profiles in: Windows' known
+    folder for ``home``, else ``home\\Documents``."""
+    from .user_folders import DOCUMENTS, user_folder
+    return user_folder(DOCUMENTS, Path(home))
+
+
 def _windows_profiles() -> list[Profile]:
     """PowerShell 7's and Windows PowerShell's profiles, each only where its
     execution policy runs a profile: Windows PowerShell's is Restricted
@@ -140,7 +153,7 @@ def _windows_profiles() -> list[Profile]:
     home = os.environ.get("USERPROFILE", "")
     if not home:
         return []
-    docs = Path(home) / "Documents"
+    docs = _documents(home)
     try:
         import winreg  # type: ignore[import-not-found]
         machine, user = winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER
@@ -160,24 +173,47 @@ def _windows_profiles() -> list[Profile]:
     return out
 
 
+def _unread_profiles(profiles: list[Profile]) -> list[Profile]:
+    """The PowerShell profiles that may hold a function beside ``profiles``:
+    one whose execution policy no longer runs it, and one in the home's own
+    ``Documents`` while the Documents folder is elsewhere. None is made."""
+    home = _home()
+    if sys.platform != "win32" or not os.path.isabs(home):
+        return []
+    seen = {os.path.normcase(p.path) for p in profiles}
+    out = []
+    for docs in (_documents(home), Path(home) / "Documents"):
+        for shell in ("PowerShell", "WindowsPowerShell"):
+            path = docs / shell / "Microsoft.PowerShell_profile.ps1"
+            if os.path.normcase(path) not in seen:
+                seen.add(os.path.normcase(path))
+                out.append(Profile("powershell", path, False))
+    return out
+
+
 def shell_profiles() -> list[Profile]:
     """This machine's shells' profiles (a test sets it)."""
     return _windows_profiles() if sys.platform == "win32" else _posix_profiles()
 
 
 def _in_home(path: Path) -> bool:
+    """``path`` is inside the home, or on Windows inside its Documents folder."""
     home = _home()
     if not home or not os.path.isabs(home) or not path.is_absolute():
         return False
-    try:
-        rel = os.path.relpath(path, home)
-    except ValueError:
-        return False
-    return rel != "." and not rel.startswith("..")
+    for folder in [home, _documents(home)] if sys.platform == "win32" else [home]:
+        try:
+            rel = os.path.relpath(path, folder)
+        except ValueError:
+            # on another drive
+            continue
+        if rel != "." and not rel.startswith(".."):
+            return True
+    return False
 
 
 def home_profiles() -> list[Profile]:
-    """This machine's shells' profiles inside the user's home."""
+    """This machine's shells' profiles inside the user's home (:func:`_in_home`)."""
     return [p for p in shell_profiles() if _in_home(p.path)]
 
 
@@ -230,6 +266,11 @@ def _set_block(profile: Profile, name: str, body: str) -> bool:
     out = with_fn_block(text, name, body, profile.kind == "powershell")
     if out == text and raw is not None:
         return bool(body)
+    if not out and profile.kind == "powershell" and not profile.path.is_symlink():
+        # nothing is left in it, and PowerShell reports an error in each
+        # terminal for a profile its execution policy doesn't run, an empty one too
+        profile.path.unlink()
+        return False
     data = out.encode("utf-8", errors="surrogateescape")
     if raw is None:
         # Windows PowerShell reads a profile without a byte order mark in the
@@ -285,6 +326,18 @@ def shell_function_in_at(profiles: list[Profile], name: str) -> list[str]:
     return out
 
 
+def console_python() -> str:
+    """The Python a terminal's command runs. The packaged Windows worker runs
+    on ``pythonw.exe``, a GUI program, which PowerShell doesn't wait for and
+    which has no console to give the agent; ``python.exe`` is beside it."""
+    exe = Path(sys.executable)
+    if sys.platform == "win32" and exe.name.lower() == "pythonw.exe":
+        console = exe.with_name("python.exe")
+        if console.is_file():
+            return str(console)
+    return sys.executable
+
+
 def cli_program() -> list[str]:
     """The command that runs this OpenProgram, by a path that stays put
     (magpie ``cliExe``): its Python with ``-I -m openprogram``, and the profile
@@ -306,19 +359,42 @@ def shell_function(name: str, body: Callable[[str, list[str]], str]) -> list[str
     """Put the function ``name``, as ``body(kind, program)`` gives it for each
     shell, in the profile of every shell the user has, or bring one there up
     to date (magpie ``ShellFunction``); the profiles that have it now. A
-    profile that can't be read or written is left as it is."""
+    profile that can't be read or written is left as it is, and one PowerShell
+    doesn't read loses it."""
     prog = cli_program()
-    return shell_function_at(home_profiles(), name, lambda kind: body(kind, prog))
+    profiles = home_profiles()
+    held = shell_function_at(profiles, name, lambda kind: body(kind, prog))
+    drop_shell_function_at(_unread_profiles(profiles), name)
+    return held
 
 
 def drop_shell_function(name: str) -> None:
-    """Take the function ``name`` out of every profile OpenProgram put it in."""
-    drop_shell_function_at(home_profiles(), name)
+    """Take the function ``name`` out of every profile OpenProgram put it in,
+    those PowerShell doesn't read now too."""
+    profiles = home_profiles()
+    drop_shell_function_at([*profiles, *_unread_profiles(profiles)], name)
 
 
 def shell_function_in(name: str) -> list[str]:
-    """The profiles that hold the function ``name``."""
+    """The profiles a shell reads that hold the function ``name``."""
     return shell_function_in_at(home_profiles(), name)
+
+
+def powershells_without(name: str) -> list[str]:
+    """The PowerShells on this computer whose profile doesn't hold the
+    function ``name``. Each has an execution policy and a profile of its own,
+    and Windows PowerShell is part of Windows."""
+    held = {os.path.basename(os.path.dirname(path)).lower() for path in shell_function_in(name)}
+    here = [("powershell", "PowerShell 7")] if shutil.which("pwsh") else []
+    return [label for folder, label in [*here, ("windowspowershell", "Windows PowerShell")] if folder not in held]
+
+
+def shell_function_unread(name: str) -> bool:
+    """Whether PowerShell reads a profile here, and the function ``name`` is
+    only in one it doesn't read (:func:`_unread_profiles`)."""
+    profiles = home_profiles()
+    return bool(profiles) and not shell_function_in_at(profiles, name) \
+        and bool(shell_function_in_at(_unread_profiles(profiles), name))
 
 
 def tilde_home(path: str) -> str:
@@ -345,17 +421,37 @@ def fish_quote(value: str) -> str:
 
 
 def ps_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    return powershell_quoted(value)
+
+
+def ps_escaped(value: str) -> str:
+    """``value`` in ASCII without a line break, for ``[uri]::UnescapeDataString``:
+    each byte of the UTF-8 of the rest, and ``%``, as ``%XX``."""
+    return quote(value, safe=_ASCII_KEPT)
+
+
+#: The ASCII characters :func:`ps_escaped` keeps: every printable one but ``%``.
+_ASCII_KEPT = "".join(chr(code) for code in range(32, 127) if chr(code) != "%")
+
+
+def ps_literal(value: str) -> str:
+    """``value`` as an expression for a profile, in ASCII: Windows PowerShell
+    reads a profile without a byte order mark, as one of the user's may be, in
+    the system's code page."""
+    if value.isascii():
+        return ps_quote(value)
+    return f"([uri]::UnescapeDataString({ps_quote(ps_escaped(value))}))"
 
 
 def ps_read_env(words: str, sub: str) -> str:
-    """The PowerShell line that fills ``$start`` from ``<words> <sub> env``
-    (magpie ``psReadEnv``). The call is piped on: PowerShell runs a Windows
+    """The PowerShell line that fills ``$start`` from ``<words> <sub> env
+    --escaped`` (magpie ``psReadEnv``), ASCII since PowerShell decodes what a
+    program prints in the console's code page. The call is piped on: PowerShell runs a Windows
     GUI program that ends its pipeline in the background, neither waiting for
     it nor reading what it prints (``foreach ($l in @(& …))`` left ``$start``
     empty), and never one in the middle of a pipeline."""
-    return (f"        & {words} {sub} env | ForEach-Object "
-            "{ $k, $v = \"$_\" -split '=', 2; if ($v) { $start[$k] = $v } }")
+    return (f"        & {words} {sub} env --escaped | ForEach-Object "
+            "{ $k, $v = \"$_\" -split '=', 2; if ($v) { $start[$k] = [uri]::UnescapeDataString($v) } }")
 
 
 def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
@@ -364,7 +460,9 @@ def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
     run``, which starts the real command on the gateway, and the command on
     PATH when ``prog`` is gone. PowerShell's asks ``prog sub env`` for the
     variables, the flags' values and the model, since a GUI program it would
-    run isn't waited for."""
+    run isn't waited for; it runs npm's ``.ps1`` before its ``.cmd``, as
+    typing the name does, since cmd.exe reads line breaks, ``%`` and ``&`` in
+    the arguments."""
     bin = start["bin"]
     exe = prog[0]
     if kind == "fish":
@@ -372,7 +470,7 @@ def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
         return (f"function {bin}\n    if test -x {fish_quote(exe)}\n        {words} {sub} run $argv\n"
                 f"    else\n        command {bin} $argv\n    end\nend")
     if kind == "powershell":
-        words = " ".join(ps_quote(p) for p in prog)
+        words = " ".join(ps_literal(p) for p in prog)
         names = ", ".join(ps_quote(n) for n in sorted(start.get("env") or {}))
         args = start.get("args") or []
         pre = "".join(f" {args[i]} $start['{args[i].lstrip('-')}']" for i in range(0, len(args) - 1, 2))
@@ -387,10 +485,10 @@ def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
             alts = "|".join(re.escape(a) for a in start["plain"])
             plain = f" -or @($args | Where-Object {{ \"$_\" -match '^({alts})(=|$)' }}).Count"
         return (f"function {bin} {{\n"
-                f"    $real = Get-Command {bin} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                f"    $real = Get-Command {bin} -CommandType ExternalScript,Application -ErrorAction SilentlyContinue | Select-Object -First 1\n"
                 f"    if (-not $real) {{ Write-Error '{bin} is not installed'; return }}\n"
                 "    $start = @{}\n"
-                f"    if (Test-Path -LiteralPath {ps_quote(exe)}) {{\n"
+                f"    if (Test-Path -LiteralPath {ps_literal(exe)}) {{\n"
                 f"{ps_read_env(words, sub)}\n"
                 "    }\n"
                 f"    if (-not $start.model{plain}) {{ & $real @args; return }}\n"
@@ -410,16 +508,18 @@ def launch_function(kind: str, prog: list[str], sub: str, start: dict) -> str:
             f"  if [ -x {posix_quote(exe)} ]; then {words} {sub} run \"$@\"; else command {bin} \"$@\"; fi\n}}")
 
 
-def launch_env_lines(start: dict) -> list[str]:
+def launch_env_lines(start: dict, escaped: bool = False) -> list[str]:
     """``openprogram <agent> env``: the variables, each flag's value
     (``settings=<file>``) and the model, a ``NAME=value`` a line; nothing
-    while the agent isn't on OpenProgram's models."""
+    while the agent isn't on OpenProgram's models. The values are ``escaped``
+    (:func:`ps_escaped`) for PowerShell's function."""
     if not start.get("model"):
         return []
     lines = [f"{k}={v}" for k, v in (start.get("env") or {}).items()]
     args = start.get("args") or []
     lines += [f"{args[i].lstrip('-')}={args[i + 1]}" for i in range(0, len(args) - 1, 2)]
-    return lines + [f"model={start['model']}"]
+    lines.append(f"model={start['model']}")
+    return [ps_escaped(line) for line in lines] if escaped else lines
 
 
 def run_launch(start: dict, args: list[str]) -> int:
@@ -448,6 +548,12 @@ def run_launch(start: dict, args: list[str]) -> int:
         args = [*(start.get("args") or []), *args]
     if sys.platform == "win32":
         import subprocess
-        return subprocess.call([path, *args], env=env)
+        from openprogram.host._platform.terminal import executable_cmd
+        try:
+            return subprocess.call(executable_cmd([path, *args]), env=env)
+        except ValueError as exc:
+            # a line break no batch file takes
+            sys.stderr.write(f"{bin}: {exc}\n")
+            return 1
     os.execve(path, [bin, *args], env)
     return 0  # not reached

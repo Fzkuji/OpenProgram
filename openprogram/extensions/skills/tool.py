@@ -16,9 +16,10 @@ from pathlib import Path
 import re
 import time
 from typing import Iterable
-import urllib.parse
 
-from .loader import get_skill, resolve
+from openprogram.host._platform.filesystem import filesystem_path, written_file_uri_path
+
+from .loader import get_skill, resolve, skill_text
 
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
@@ -29,15 +30,11 @@ def _read_skill_text(skill) -> str:
         return str(getattr(skill, "body", "") or "")
     if _URI_SCHEME_RE.match(raw_path):
         if raw_path.lower().startswith("file://"):
-            parsed = urllib.parse.urlparse(raw_path)
-            local_path = urllib.parse.unquote(parsed.path or "")
-            if os.name == "nt" and re.match(r"^/[A-Za-z]:", local_path):
-                local_path = local_path[1:]
-            p = Path(local_path)
-            if p.is_file():
-                return p.read_text(encoding="utf-8")
+            local_path = written_file_uri_path(raw_path)
+            if local_path and os.path.isfile(filesystem_path(local_path)):
+                return skill_text(local_path)
         return str(getattr(skill, "body", "") or "")
-    return Path(raw_path).read_text(encoding="utf-8")
+    return skill_text(raw_path)
 
 
 def _log_path() -> Path:

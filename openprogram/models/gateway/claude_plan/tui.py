@@ -3,7 +3,8 @@
 After yetone/magpie ``internal/claudetui`` (``tui.go``, ``whole.go``,
 ``transcript.go``, ``tap.go``, ``command.go``) and ``internal/tuidrive``
 (``screen.go``, ``term.go``, ``term_unix.go``, ``dialog.go``) (MIT License,
-Copyright (c) yetone). Run as a script by path, standard library only::
+Copyright (c) yetone). Run as a script by path, standard library only, but
+for the Windows pseudo console (``host._platform.terminal.InteractivePty``)::
 
     python claude_plan_tui.py <claude> <claude -p's arguments>
 
@@ -279,8 +280,12 @@ class Term:
         self.exit_code: int | None = None
         self.master = -1
         self.proc: subprocess.Popen | None = None
+        self.pty = None  # Windows: the pseudo console, in place of master and proc
 
     def start(self, argv: list[str], env: dict[str, str]) -> None:
+        if sys.platform == "win32":
+            self._start_windows(argv, env)
+            return
         import fcntl
         import pty
         import struct
@@ -295,6 +300,45 @@ class Term:
         self.master = master
         threading.Thread(target=self._read, name="claude-tui-read", daemon=True).start()
 
+    def _start_windows(self, argv: list[str], env: dict[str, str]) -> None:
+        from openprogram.host._platform.process_ownership import end_descendants_with_this_process
+        from openprogram.host._platform.terminal import InteractivePty, cmd_script_arguments
+        try:
+            if argv[0].lower().endswith((".cmd", ".bat")):
+                argv = cmd_script_arguments(argv[0], argv[1:], env)
+            # the bridge ends this helper outright: what Claude Code started ends with it
+            end_descendants_with_this_process()
+            self.pty = InteractivePty(argv, env=env, cols=COLS, rows=ROWS)
+        except OSError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an argument no batch file takes
+            raise OSError(str(exc)) from exc
+        threading.Thread(target=self._read_windows, name="claude-tui-read", daemon=True).start()
+
+    def _drawn(self, data: bytes) -> None:
+        self.nread += len(data)
+        # where the cursor is, and what terminal it is
+        if b"\x1b[6n" in data:
+            self.write("\x1b[1;1R")
+        if b"\x1b[c" in data or b"\x1b[0c" in data:
+            self.write("\x1b[?62;c")
+        self.feed(data)
+
+    def _read_windows(self) -> None:
+        # a pseudo console's output has no end of its own: it is read until
+        # Claude Code has ended and nothing is left
+        while True:
+            alive = self.pty.alive
+            text = self.pty.read_nonblocking(0.2)
+            if text:
+                self._drawn(text.encode("utf-8", "replace"))
+            elif not alive:
+                break
+        self.exit_code = self.pty.wait(timeout=5)
+        with self.cond:
+            self.exited.set()
+            self.cond.notify_all()
+
     def _read(self) -> None:
         while True:
             try:
@@ -303,13 +347,7 @@ class Term:
                 break
             if not data:
                 break
-            self.nread += len(data)
-            # where the cursor is, and what terminal it is
-            if b"\x1b[6n" in data:
-                self.write("\x1b[1;1R")
-            if b"\x1b[c" in data or b"\x1b[0c" in data:
-                self.write("\x1b[?62;c")
-            self.feed(data)
+            self._drawn(data)
         if self.proc is not None:
             try:
                 self.exit_code = self.proc.wait(timeout=5)
@@ -329,6 +367,9 @@ class Term:
             self.cond.notify_all()
 
     def write(self, text: str) -> None:
+        if self.pty is not None:
+            self.pty.write(text, raw=True)
+            return
         data = text.encode("utf-8")
         while data:
             n = os.write(self.master, data)
@@ -380,6 +421,11 @@ class Term:
         return rows
 
     def stop(self) -> None:
+        if self.pty is not None:
+            if self.pty.alive:
+                self.pty.kill()
+            self.pty.close()
+            return
         proc = self.proc
         if proc is None or proc.poll() is not None:
             return
@@ -788,12 +834,24 @@ def rate_limit_info(headers: dict[str, str]) -> dict | None:
     return info
 
 
+def _tap_parent() -> str:
+    """The temp folder, in its short (8.3) name where a Windows user name puts
+    a blank in it, which ``BUN_OPTIONS`` cannot carry."""
+    folder = tempfile.gettempdir()
+    if sys.platform == "win32" and " " in folder:
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(folder, short, len(short)):
+            return short.value
+    return folder
+
+
 class Tap:
     """What ``claude_plan_tap.js`` writes: the main turn's replies as Anthropic streams them."""
 
     def __init__(self, shim: "Shim") -> None:
         self.shim = shim
-        self.dir = tempfile.mkdtemp(prefix=f"{TAP_PREFIX}{os.getpid()}-")
+        self.dir = tempfile.mkdtemp(prefix=f"{TAP_PREFIX}{os.getpid()}-", dir=_tap_parent())
         self.out = os.path.join(self.dir, "tap.jsonl")
         js = os.path.join(self.dir, "tap.js")
         shutil.copyfile(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "claude_plan_tap.js"), js)
@@ -812,7 +870,8 @@ class Tap:
         # BUN_OPTIONS is split at white space, with no quoting
         if any(c in js for c in " \t\r\n"):
             raise OSError("the tap's path has a space")
-        opts = "--preload " + js
+        # a backslash there escapes the character after it; Bun takes / in a Windows path
+        opts = "--preload " + (js.replace("\\", "/") if sys.platform == "win32" else js)
         if os.environ.get("BUN_OPTIONS", "").strip():
             opts = os.environ["BUN_OPTIONS"].strip() + " " + opts
         self.env = {"BUN_OPTIONS": opts, TAP_ENV: self.out}
@@ -1587,6 +1646,9 @@ def main(argv: list[str]) -> int:
     if len(argv) < 1:
         sys.stderr.write("usage: claude_plan_tui.py <claude> [claude -p's arguments]\n")
         return 2
+    if sys.platform == "win32":
+        # the bridge reads UTF-8, and a pipe's stderr has the ANSI code page
+        sys.stderr.reconfigure(encoding="utf-8")
     shim = Shim(argv[0], argv[1:])
 
     def stop(*_args) -> None:
@@ -1601,4 +1663,14 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        # the pseudo console is OpenProgram's; this script's own folder stays
+        # off the path, where its mcp.py would hide the mcp package
+        sys.path[0] = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[os.pardir] * 4))
+        code = main(sys.argv[1:])
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # the thread that waits for the bridge's next line holds stdin, which
+        # makes the interpreter's own end a crash there
+        os._exit(code)
     sys.exit(main(sys.argv[1:]))

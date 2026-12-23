@@ -46,9 +46,10 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any, Callable
+
+from openprogram.state.store.session.external_import.hermes import default_home, home
 
 from .base import Agent, Field, Pick, Wiring, Write
 from .model_rows import PROVIDER_ID, dotted, fixed, read_doc, write_now
@@ -73,20 +74,6 @@ MODE_ALIASES = {
 #: A reference Hermes expands as it loads its config: ``${VAR}`` or ``${env:VAR}``.
 ENV_REF = re.compile(r"\$\{([^}]+)\}")
 SECRET_SOURCE = re.compile(r"^[a-z][a-z0-9_-]*:")
-
-
-def default_home() -> Path:
-    """Hermes's default folder, whatever HERMES_HOME says: the root of its
-    profiles (``%LOCALAPPDATA%\\hermes`` on Windows, ``~/.hermes`` elsewhere)."""
-    if sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(local) / "hermes"
-    return Path.home() / ".hermes"
-
-
-def home() -> Path:
-    env = os.environ.get("HERMES_HOME")
-    return Path(env).expanduser() if env else default_home()
 
 
 def root() -> Path:

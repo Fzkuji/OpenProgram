@@ -329,6 +329,9 @@ class Agent:
     it lists, and the OpenCode it runs sends none of its own)."""
     before_copy: bool = False                    # copy its files whole before the first write
     notice: Optional[Callable[[], str]] = None   # advice after a change
+    start_notice: Optional[Callable[[], str]] = None
+    """How to start it on its settings where typing its command doesn't,
+    ``""`` where it does; its row shows this for as long as it is connected."""
     notice_off: Optional[Callable[[], str]] = None
     """Advice right after a disconnect, shown until the next change (magpie's
     notice after any pick, Disconnect too: "restart Pencil", "quit and reopen
@@ -548,15 +551,16 @@ def taken(path: Path) -> bool:
 
 
 def _tool_dirs() -> list[Path]:
+    """The folders beside PATH where users' tools are."""
+    if sys.platform == "win32":
+        from openprogram.host._platform.tool_folders import registry_path, windows_user_tools
+        on_path = {os.path.normcase(folder.rstrip("\\")) for folder in os.environ.get("PATH", "").split(os.pathsep)}
+        return [Path(folder) for folder in dict.fromkeys((*registry_path(), *windows_user_tools()))
+                if os.path.normcase(folder.rstrip("\\")) not in on_path]
     home = Path.home()
-    dirs = [home / ".local" / "bin", home / ".npm-global" / "bin", home / ".bun" / "bin",
+    return [home / ".local" / "bin", home / ".npm-global" / "bin", home / ".bun" / "bin",
             home / ".volta" / "bin", home / "Library" / "pnpm", home / ".cargo" / "bin",
             Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
-    if sys.platform == "win32":
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            dirs.append(Path(appdata) / "npm")
-    return dirs
 
 
 def picked(agent_id: str) -> dict[str, str]:
@@ -576,11 +580,27 @@ def find_tool(name: str) -> str:
     found = shutil.which(name)
     if found:
         return found
+    if sys.platform == "win32":
+        # which knows the extensions of a program: npm's folder also holds a
+        # shell script without one, which Windows cannot start
+        folders = os.pathsep.join(map(str, _tool_dirs()))
+        return shutil.which(name, path=folders) or "" if folders else ""
     for folder in _tool_dirs():
         candidate = folder / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return ""
+
+
+def tool_env(**own: str) -> dict[str, str]:
+    """The environment to run a tool :func:`find_tool` found in, with ``own``
+    set. On Windows its PATH ends with the folders tools are looked for in:
+    npm's batch file runs ``node``, which a Worker started before Node was
+    installed doesn't have on its PATH."""
+    env = {**os.environ, **own}
+    if sys.platform == "win32":
+        env["PATH"] = os.pathsep.join([env.get("PATH", ""), *map(str, _tool_dirs())])
+    return env
 
 
 def app_bundles(app: App) -> list[Path]:

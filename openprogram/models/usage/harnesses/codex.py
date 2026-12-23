@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
-from .common import cut_prompt, parse_ts, real_homes
+from .common import cut_prompt, in_folder, parse_ts, real_homes, started_by
 from .store import Batch, Call
 
 
@@ -99,7 +99,7 @@ BUILTIN_PROVIDERS = ("openai", "amazon-bedrock", "amazon-bedrock-runtime", "gcp"
 def _config(home: Path) -> dict:
     try:
         import tomllib
-        return tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+        return tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
     except Exception:  # noqa: BLE001 - no config: Codex's defaults
         return {}
 
@@ -116,7 +116,7 @@ def resume_command(session_id: str, cwd: str | None) -> str:
         known = was in BUILTIN_PROVIDERS or was in (config.get("model_providers") or {})
         if was != (config.get("model_provider") or "openai") and known and re.fullmatch(r"[A-Za-z0-9_.-]+", was):
             run = f"codex resume -c model_provider={was} {shlex.quote(session_id)}"
-    return f"cd {shlex.quote(cwd)} && {run}" if cwd else run
+    return in_folder(cwd, run, started_by(AGENT))
 
 
 # Forks (magpie codex_fork.go)

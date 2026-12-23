@@ -32,7 +32,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file
 
 from . import store
 
@@ -501,8 +501,18 @@ CLAUDE_TOOLS = ("mcp__openprogram-artifacts", "mcp__openprogram-hub", "Read", "G
 
 def _run(argv: list[str], folder: str, stdin: str, key: str) -> tuple[str, str, int]:
     from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
-    proc = subprocess.Popen(argv, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            **process_tree_popen_kwargs())
+    from openprogram.host._platform.terminal import executable_cmd
+    from ..agents.base import tool_env
+    env = tool_env()
+    try:
+        # the page's author wrote part of the prompt: no cmd.exe may read it
+        # as a command, and its line breaks have to arrive
+        started = executable_cmd(argv, env)
+    except ValueError:
+        raise RuntimeError(f"Windows cannot pass a comment to the batch file {argv[0]}: install the agent with npm, "
+                           "or its own .exe") from None
+    proc = subprocess.Popen(started, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, **process_tree_popen_kwargs())
     with _sends_lock:
         _running[key] = proc
         cancelled = key in _cancelled
@@ -554,7 +564,7 @@ def run_agent(a: store.Artifact, t: dict[str, Any], agent: str, key: str) -> str
         folder = v.cwd if v is not None else ""
     if not folder or not os.path.isdir(folder):
         folder = str(store.root() / ".runs" / a.id)
-        os.makedirs(folder, mode=0o700, exist_ok=True)
+        os.makedirs(folder, mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
     prompt = prompt_of(a, t)
     if agent == "claude":
         argv = [exe, "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools",

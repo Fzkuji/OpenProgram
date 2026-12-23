@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from . import context_cap
 from .base import Agent, Wiring, Write
 
@@ -128,7 +129,7 @@ def models_config(at: Wiring, hidden: set[str]) -> dict[str, Any]:
 def _wire(at: Wiring) -> list[Write]:
     path = config_path()
     # made private, as the language server makes it when there is none
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.mkdir(mode=PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
     sets = {CONFIG: {"groupName": "openprogram", "apiType": "chatCompletions"}, KEY: at.key,
             MODELS: models_config(at, _hidden(path))}
     # the three keys are OpenProgram's whole (Write.owns): they go on

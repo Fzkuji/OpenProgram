@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
+from openprogram.host._platform.filesystem import publish_new_file
+
 #: The query parameter a probe's nonce goes in. A query, not a header: a
 #: cache in front of a proxy keys on it.
 PARAM = "self"
@@ -55,7 +57,7 @@ def _read(path: Path) -> Optional[bytes]:
 
 def secret() -> Optional[bytes]:
     """This gateway's secret, made the first time it is asked for: written to
-    a file of its own and linked into place, so two processes making it at
+    a file of its own and then published, so two processes making it at
     once agree on the one that got there first. ``None`` when it can't be
     read or made, which proves nothing."""
     global _secret
@@ -72,7 +74,7 @@ def secret() -> Optional[bytes]:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(secrets.token_bytes(32).hex() + "\n")
                 try:
-                    os.link(tmp, path)  # fails when another got there first
+                    publish_new_file(tmp, path)  # fails when another got there first
                 except OSError:
                     pass
                 finally:

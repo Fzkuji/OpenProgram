@@ -415,11 +415,12 @@ def rewire() -> list[str]:
             moved.append(agent.name)
         except AgentConfigError as exc:
             _log.info("%s not moved to %s: %s", agent.name, now, exc)
-    from .codex_cli import restore_function
-    try:
-        restore_function()
-    except (AgentConfigError, OSError) as exc:
-        _log.info("the codex function not put in a shell profile: %s", exc)
+    from . import agy, codex_cli
+    for name, put in (("codex", codex_cli.restore_function), ("agy", agy.move_function)):
+        try:
+            put()
+        except (AgentConfigError, OSError) as exc:
+            _log.info("the %s function not put in a shell profile: %s", name, exc)
     return moved
 
 

@@ -28,6 +28,8 @@ import os
 import shutil
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import read_text
+
 
 # ---------------------------------------------------------------------------
 # Codex configuration steps
@@ -96,8 +98,8 @@ def _codex_check_auth(ctx: dict) -> dict:
             "fix": "codex login --device-auth",
         }
     try:
-        data = json.loads(auth_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+        data = json.loads(read_text(auth_path))
+    except (OSError, ValueError) as e:
         return {"status": "error", "message": f"Cannot read {auth_path}: {e}"}
 
     if data.get("auth_mode") != "chatgpt":

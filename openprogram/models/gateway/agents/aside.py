@@ -179,15 +179,18 @@ _live: dict[int, bool] = {}
 def repl(account_id: int, expr: str) -> bool:
     """Run ``expr`` in the account's running Aside; whether it ran (magpie ``asideSet``)."""
     import subprocess
-    from .base import find_tool
+    from openprogram.host._platform.process_ownership import run_with_deadline
+    from openprogram.host._platform.terminal import executable_cmd
+    from .base import find_tool, tool_env
     command = find_tool("aside")
     if not command:
         return False
     try:
-        out = subprocess.run([command, "repl", "--account", f"u{account_id}", "--host", "local",
-                              f"{expr}console.log({json.dumps(OK)})"],
-                             capture_output=True, text=True, timeout=TIMEOUT).stdout
-    except (OSError, subprocess.SubprocessError):
+        env = tool_env()
+        out = run_with_deadline(executable_cmd([command, "repl", "--account", f"u{account_id}", "--host", "local",
+                                                f"{expr}console.log({json.dumps(OK)})"], env),
+                                text=True, errors="replace", timeout=TIMEOUT, env=env).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
         return False
     return OK in (out or "")
 

@@ -35,7 +35,9 @@ in ``models.part_ports``, so filling them loads none of the parts):
   as a provider: whether it is one, its list and the address each model is
   asked on, the addresses a turn is tried at in turn, whether it is this
   computer itself, and what adding it keeps (the gateway's
-  ``remote_openprogram``).
+  ``remote_openprogram``);
+* ``usage.harnesses.common`` — what starts Codex or Antigravity CLI on the
+  settings the gateway gave it.
 
 ``providers.catalog.enabled_models`` (the enabled models changed) is filled
 by the Worker alone as it starts (``interfaces/server/server.py``): only the
@@ -351,6 +353,14 @@ def _spec_row_for(provider_id: str, model_id: str):
     return listing.spec_row_for(provider_id, model_id)
 
 
+# --- usage.harnesses.common -------------------------------------------------
+
+def _agent_started_by(agent: str) -> list[str]:
+    from openprogram.models.gateway.agents import agy, codex_cli
+
+    return {"agy": agy, "codex": codex_cli}[agent].started_by()
+
+
 def _claude_app_dirs() -> list[Path]:
     from openprogram.models.gateway.agents import desktop_dirs
 
@@ -426,5 +436,6 @@ def register() -> None:
         bases=_remote_bases,
         answered=_remote_answered,
     )
+    part_ports.fill("openprogram.models.usage.harnesses.common", started_by=_agent_started_by)
 
 __all__ = ["register"]

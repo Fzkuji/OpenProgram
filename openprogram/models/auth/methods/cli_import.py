@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from openprogram.state.files.text_encoding import read_text
+
 from ..types import (
     Credential,
     CredentialData,
@@ -94,10 +96,9 @@ class CliImportMethod(LoginMethod):
                 f"external auth store {path} not found — "
                 "run that CLI's login command first"
             )
-        raw = path.read_text(encoding="utf-8")
         try:
-            data = json.loads(raw)
-        except json.JSONDecodeError as e:
+            data = json.loads(read_text(path))
+        except ValueError as e:
             raise RuntimeError(f"external auth file is not JSON: {e}") from e
 
         from ..account.account_labels import file_identity

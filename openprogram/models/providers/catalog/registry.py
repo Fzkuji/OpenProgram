@@ -59,8 +59,8 @@ PROVIDERS = {
         "credential": "openai",
         "credential_error": (
             "OpenAI API key is required. Add one in Settings → "
-            "Providers (or `openprogram providers login openai "
-            "--api-key`), or pass api_key=."
+            "Providers (or `openprogram providers login openai`), "
+            "or pass api_key=."
         ),
         "default_model": "gpt-4.1",
     },
@@ -69,8 +69,8 @@ PROVIDERS = {
         "credential": "google",
         "credential_error": (
             "Google API key is required. Add one in Settings → "
-            "Providers (or `openprogram providers login google "
-            "--api-key`), or pass api_key=."
+            "Providers (or `openprogram providers login google`), "
+            "or pass api_key=."
         ),
         "default_model": "gemini-2.5-flash",
     },
@@ -108,7 +108,7 @@ def _load_provider_config() -> tuple[str, str] | None:
         from openprogram.state.paths import get_config_path
         config_path = get_config_path()
         import json
-        with open(config_path, encoding="utf-8") as f:
+        with open(config_path, "rb") as f:
             config = json.load(f)
         from openprogram.models.providers.catalog.last_used import last_used_in_config
         last = last_used_in_config(config)
@@ -153,7 +153,7 @@ def detect_provider() -> tuple[str, str]:
         return "gemini-cli", "gemini-2.5-flash"
 
     # 5. API providers — a key saved in the AuthStore (settings UI or
-    #    ``openprogram providers login <provider> --api-key``).
+    #    ``openprogram providers login <provider>``).
     from openprogram.models.auth.env_api_keys import is_configured
     if is_configured("anthropic"):
         return "anthropic", "claude-sonnet-4-6"
@@ -166,13 +166,13 @@ def detect_provider() -> tuple[str, str]:
         "No LLM provider found. Set up one of the following:\n"
         "\n"
         "  CLI providers (no API key needed):\n"
-        "    1. Codex CLI:        npm install -g @openai/codex && codex auth\n"
+        "    1. Codex CLI:        npm install -g @openai/codex, then codex login\n"
         "    2. Gemini CLI:       npm install -g @google/gemini-cli\n"
         "\n"
         "  API providers (paste a key — stored under ~/.openprogram):\n"
         "    3. Web UI:   Settings -> Model Services -> pick one -> add a key\n"
-        "    4. CLI:      openprogram providers login <provider> --api-key\n"
-        "                 (e.g. openprogram providers login deepseek --api-key)\n"
+        "    4. CLI:      openprogram providers login <provider>\n"
+        "                 (e.g. openprogram providers login deepseek)\n"
         "\n"
     )
 

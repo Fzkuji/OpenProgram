@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from openprogram.state.files.text_encoding import read_text
+
 from . import local_api
 from .base import Agent, Live, Wiring
 from .model_rows import LISTED_KEY, listed_field, provider_field
@@ -165,7 +167,7 @@ def live_client(folder: Path) -> Optional[Client]:
 
 def sources() -> list[dict[str, Any]]:
     try:
-        doc = json.loads(config_path().read_text(encoding="utf-8"))
+        doc = json.loads(read_text(config_path()))
     except (OSError, ValueError):
         return []
     hub = doc.get("model_hub") if isinstance(doc, dict) else None

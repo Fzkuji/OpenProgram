@@ -69,6 +69,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable, get_path
 from . import desktop_dirs, desktop_managed
@@ -265,7 +266,7 @@ def _make_code_dir() -> None:
     it a Claude Code's folder and gives OpenProgram the file to write; one
     there already is left as it is (magpie ``desktopIsoClaudeMake``)."""
     folder = isolated_claude_dir()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.mkdir(mode=PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
     settings = folder / "settings.json"
     if not settings.exists() and not settings.is_symlink():
         settings.write_text("{}\n", encoding="utf-8")

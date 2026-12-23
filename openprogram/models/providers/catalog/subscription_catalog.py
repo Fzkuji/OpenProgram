@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file
 
 SUBSCRIPTION_PROVIDERS = frozenset({
     "openai-codex",
@@ -66,7 +66,7 @@ def save_catalog(provider_id: str, models: list[dict[str, Any]]) -> None:
     if len(encoded) > _MAX_CACHE_BYTES:
         return
     path = _cache_path(provider_id)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:

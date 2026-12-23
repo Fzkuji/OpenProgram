@@ -3,11 +3,12 @@ processes, asking them to close, whether one still shows a window, ending
 one with its tree, opening an app again.
 
 After yetone/magpie ``internal/agent/apprestart_windows.go`` (MIT License,
-Copyright (c) yetone). Processes are read from a Toolhelp snapshot, no child
-process and no WMI: each one's image path, start, command line
-(``NtQueryInformationProcess``'s ProcessCommandLineInformation) and, for a
-packaged app, its AppUserModelID. One whose image can't be read (another
-user's) is left out. Only ``running.py`` calls this, on Windows.
+Copyright (c) yetone). Processes are read from a Toolhelp snapshot
+(``windows_processes``), no child process and no WMI: each one's image path,
+start, command line (``NtQueryInformationProcess``'s
+ProcessCommandLineInformation) and, for a packaged app, its AppUserModelID.
+One whose image can't be read (another user's) is left out. ``running.py``,
+``agy_pick.py`` and ``codex/app.py`` call this, on Windows.
 """
 from __future__ import annotations
 
@@ -16,22 +17,14 @@ import os
 import subprocess
 from ctypes import wintypes
 
-TH32CS_SNAPPROCESS = 0x2
+from openprogram.host._platform.processes import console_text, windows_processes
+
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_COMMAND_LINE_INFORMATION = 60
 STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
 #: Seconds between 1601-01-01 (FILETIME's start) and 1970-01-01.
 EPOCH_DIFF = 11644473600
 CREATE_NO_WINDOW = 0x08000000
-
-
-class _ProcessEntry(ctypes.Structure):
-    _fields_ = [
-        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
-        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
-        ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
-        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260),
-    ]
 
 
 class _UnicodeString(ctypes.Structure):
@@ -42,31 +35,28 @@ def _kernel32():
     return ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
 
 
-def procs(exe: str) -> list:
-    """The processes named ``exe``, case aside."""
+def listed(*exes: str) -> list:
+    """The processes named one of ``exes``, case aside; ``OSError`` when the
+    processes can't be listed."""
     from .running import WinProc
+    kernel32 = _kernel32()
+    out = []
+    for pid, parent, _name in windows_processes(*exes):
+        read = _read(kernel32, pid)
+        if read is not None:
+            image, cmd, start, aumid = read
+            out.append(WinProc(pid, parent, image, cmd, start, aumid))
+    return out
+
+
+def procs(exe: str) -> list:
+    """The processes named ``exe``, case aside; none when they can't be listed."""
     if not exe:
         return []
-    kernel32 = _kernel32()
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if not snap or snap == wintypes.HANDLE(-1).value:
-        return []
-    out = []
     try:
-        entry = _ProcessEntry()
-        entry.dwSize = ctypes.sizeof(_ProcessEntry)
-        more = kernel32.Process32FirstW(snap, ctypes.byref(entry))
-        while more:
-            if entry.th32ProcessID and entry.szExeFile.lower() == exe.lower():
-                read = _read(kernel32, entry.th32ProcessID)
-                if read is not None:
-                    image, cmd, start, aumid = read
-                    out.append(WinProc(entry.th32ProcessID, entry.th32ParentProcessID, image, cmd, start, aumid))
-            more = kernel32.Process32NextW(snap, ctypes.byref(entry))
-    finally:
-        kernel32.CloseHandle(snap)
-    return out
+        return listed(exe)
+    except OSError:
+        return []
 
 
 def _read(kernel32, pid: int):
@@ -163,10 +153,11 @@ def shown(pids: list[int]) -> bool:
 
 def end(pid: int) -> None:
     """End ``pid`` and every process under it; ``OSError`` when it wasn't."""
-    done = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, text=True,
+    done = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
                           timeout=30, creationflags=CREATE_NO_WINDOW)
     if done.returncode != 0:
-        raise OSError((done.stdout + done.stderr).strip() or f"taskkill exited {done.returncode}")
+        said = (console_text(done.stdout) + console_text(done.stderr)).strip()
+        raise OSError(said or f"taskkill exited {done.returncode}")
 
 
 def launch(file: str, arguments: str = "") -> None:

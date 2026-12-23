@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.files.text_encoding import read_text
 
 @dataclass
 class PluginManifest:
@@ -104,7 +105,7 @@ def _lift_entrypoints(data: dict[str, Any]) -> dict[str, Any]:
 
 def _read_json_file(f: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads(f.read_text(encoding="utf-8"))
+        data = json.loads(read_text(f))
     except Exception:
         return None
     return data if isinstance(data, dict) else None
@@ -134,7 +135,7 @@ def _from_pyproject(p: Path) -> dict[str, Any] | None:
     if not f.is_file():
         return None
     try:
-        data = tomllib.loads(f.read_text(encoding="utf-8"))
+        data = tomllib.loads(read_text(f))
     except Exception:
         return None
     section = (data.get("tool", {}) or {}).get("openprogram", {}) or {}
@@ -186,7 +187,7 @@ def _from_plugin_yaml(p: Path) -> dict[str, Any] | None:
         return None
     try:
         import yaml  # type: ignore
-        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+        data = yaml.safe_load(read_text(f))
     except Exception:
         return None
     if not isinstance(data, dict):

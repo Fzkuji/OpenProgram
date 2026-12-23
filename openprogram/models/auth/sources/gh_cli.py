@@ -30,6 +30,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import read_text
+
 from ..types import (
     Credential,
     CredentialData,
@@ -59,8 +61,8 @@ class GhCliSource:
         if not path.exists():
             return []
         try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
+            text = read_text(path)
+        except (OSError, UnicodeError):
             return []
         parsed = _parse_hosts_yml(text)
         if not parsed:

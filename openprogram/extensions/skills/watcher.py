@@ -18,8 +18,10 @@ import time
 from typing import Callable
 
 from openprogram.host._platform import changes
+from openprogram.host._platform.filesystem import deep_directory
+from openprogram.state.paths import in_state_dir
 
-from .loader import _source_dirs, _unchanged
+from .loader import _source_dirs, _unchanged, change_time
 
 _log = logging.getLogger(__name__)
 
@@ -49,9 +51,9 @@ def _walk() -> tuple[dict[str, float], dict[str, int], dict[str, tuple[int, int]
         if not root.exists():
             absent.append(str(root))
             continue
-        for folder, _names, names in os.walk(root):
+        for folder, _names, names in os.walk(deep_directory(root)):
             try:
-                directories[folder] = os.stat(folder).st_mtime_ns
+                directories[folder] = change_time(os.stat(folder))
             except OSError:
                 continue
             if "SKILL.md" not in names:
@@ -62,7 +64,7 @@ def _walk() -> tuple[dict[str, float], dict[str, int], dict[str, tuple[int, int]
             except OSError:
                 continue
             out[path] = seen.st_mtime
-            files[path] = (seen.st_mtime_ns, seen.st_size)
+            files[path] = (change_time(seen), seen.st_size)
     return out, directories, files, absent
 
 
@@ -105,7 +107,7 @@ def _watch_roots(watched: set[str]) -> set[str]:
     try:
         roots = {str(root) for _src, root in _source_dirs()}
         for root in roots - watched:
-            changes.watch(root, TOPIC, recursive=True)
+            changes.watch(root, TOPIC, recursive=True, movable=not in_state_dir(root))
         for root in watched - roots:
             changes.unwatch(root, TOPIC)
     except Exception:  # noqa: BLE001 - the roots watched so far stay

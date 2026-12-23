@@ -17,6 +17,8 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+
 _log = logging.getLogger(__name__).warning
 
 
@@ -41,10 +43,8 @@ def codex_client_version() -> str:
     executable = shutil.which("codex")
     if executable:
         try:
-            completed = subprocess.run(
-                [executable, "--version"], capture_output=True, text=True,
-                timeout=2, check=False,
-            )
+            # npm's codex.cmd is a launcher: the limit has to end the node it starts too
+            completed = run_with_deadline([executable, "--version"], text=True, errors="replace", timeout=2)
             match = re.search(r"\b(\d+\.\d+\.\d+)\b", completed.stdout)
             if match:
                 return match.group(1)

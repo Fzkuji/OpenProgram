@@ -1137,6 +1137,7 @@ def status(agent_id: str) -> dict[str, Any]:
         "config": {"path": path, "applied": _applied(agent, record), "drift": [], "error": unreadable},
         "values": dict((record or {}).get("values") or {}),
         "notice": agent.notice() if agent.notice and record is not None else "",
+        "startNotice": agent.start_notice() if agent.start_notice and record is not None else "",
         "along": [],
         "restart": False, "gateway": agent.gateway, "launch": "",
         "switch": agent.switch, "link": False, "through": "",

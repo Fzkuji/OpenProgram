@@ -17,6 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 from .types import AuthConfigError, AuthCredentialProcessError, AuthError, Credential
 
 
@@ -123,8 +125,8 @@ def _read_delegated_token(payload) -> Optional[str]:
     if not store_path:
         return None
     try:
-        data = json.loads(Path(store_path).expanduser().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(read_text(Path(store_path).expanduser()))
+    except (OSError, ValueError):
         return None
     node: object = data
     for key in payload.data.get("access_key_path", []):

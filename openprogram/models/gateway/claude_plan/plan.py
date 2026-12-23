@@ -91,6 +91,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping, Optional
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+from openprogram.state.files.text_encoding import read_text
+
 _log = logging.getLogger(__name__)
 
 #: The OpenProgram API (and provider) a plan run is served as.
@@ -577,7 +580,7 @@ def _picked_ttl(env: Mapping[str, str], folder: Optional[Path]) -> str:
     an hour with none (magpie ``claudeRunTTL``)."""
     settings: dict[str, Any] = {}
     try:
-        settings = json.loads(((folder or _default_dir()) / "settings.json").read_text(encoding="utf-8"))
+        settings = json.loads(read_text((folder or _default_dir()) / "settings.json"))
     except (OSError, ValueError):
         settings = {}
     own_env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
@@ -603,7 +606,7 @@ def run_env(env: Mapping[str, str], ttl: str, folder: Optional[Path] = None) -> 
     out.update({"ENABLE_CLAUDEAI_MCP_SERVERS": "0", "DISABLE_AUTO_COMPACT": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                 "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1", "CLAUDE_CODE_PROMPT_CACHE_TTL": ttl})
     try:
-        own = json.loads(((folder or _default_dir()) / "settings.json").read_text(encoding="utf-8")).get("env") or {}
+        own = json.loads(read_text((folder or _default_dir()) / "settings.json")).get("env") or {}
     except (OSError, ValueError, AttributeError):
         own = {}
     for name in QUIET_ENV:
@@ -626,7 +629,7 @@ def work_dir() -> Path:
     if hasattr(os, "getuid"):
         name += f"-{os.getuid()}"
     folder = Path(tempfile.gettempdir()) / name
-    folder.mkdir(mode=0o700, exist_ok=True)
+    folder.mkdir(mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
     return folder
 
 
@@ -660,9 +663,11 @@ class _Process:
 
     def start(self) -> None:
         from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+        from .. import claude_code_port
         inner = self.inner
         inner._process = subprocess.Popen(
-            inner.argv, cwd=inner.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            claude_code_port.start_argv(inner.argv, self.env), cwd=inner.cwd,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=self.env, text=True, encoding="utf-8", errors="replace", bufsize=1, **process_tree_popen_kwargs())
         inner._stderr_reader = threading.Thread(target=inner._read_stderr, name="claude-plan-stderr", daemon=True)
         inner._stderr_reader.start()
@@ -682,6 +687,10 @@ UNPASTED_FOR = 600.0
 #: How long a caller's folder Claude Code asked to trust is passed over (magpie ``untrustedFor``).
 UNTRUSTED_FOR = 600.0
 TUI_HELPER = str(Path(__file__).with_name("tui.py"))
+#: How long runs are -p on Windows after the interactive mode didn't come up there,
+#: or didn't take a run's first message.
+NOT_UP_FOR = 600.0
+_not_up: dict[str, tuple[float, str]] = {}      # a row → when that was, and why
 _unpasted_at = 0.0
 _untrusted: dict[str, float] = {}
 
@@ -702,13 +711,26 @@ def print_why(agent: str, msgs: list[Msg]) -> str:
     without the interactive mode's cache (magpie ``claudePrint``)."""
     if not TUI_RUNS:
         return "no helper"
-    if os.name != "posix":
+    from . import pseudo_terminal
+    if not pseudo_terminal():
         return "no pseudo-terminal here"
     if _kept(agent).get("runs") == RUNS_PRINT:
         return "the interactive mode is turned off"
+    at, not_up = _not_up.get(agent, (0.0, ""))
+    if time.time() - at < NOT_UP_FOR:
+        return f"Claude Code's interactive mode didn't come up here: {not_up}"
     if count_images(msgs) and time.time() - _unpasted_at < UNPASTED_FOR:
         return "Claude Code's interactive mode here didn't take an image pasted into it"
     return ""
+
+
+def _not_up_now(agent: str, why: str) -> None:
+    """Windows: the interactive mode failed for ``agent``'s row, whose runs are
+    ``claude -p`` for a while. A computer's policy, its console or its Claude
+    Code can be the cause, and the plan stays usable."""
+    _not_up[agent] = (time.time(), why)
+    _log.warning("Claude plan: Claude Code's interactive mode didn't come up, so runs are claude -p for the next "
+                 "%d minutes, which the plan counts at about twice as much: %s", NOT_UP_FOR // 60, why)
 
 
 def lean_system(system: str, note: str, choice: Any) -> str:
@@ -936,6 +958,8 @@ class Run:
         self.idle_since = 0.0
         self.back_key = ""       # the conversation before the turn, for the turn to be taken back to
         self.turn_uuid = ""      # the turn's user message, as Claude Code was told it
+        self.up = False          # the interactive mode's helper said Claude Code shows its prompt
+        self.taken = False       # it said the transcript has the turn's message
         self.rewound = False
         self.replied = False
         self.ended = False
@@ -1005,7 +1029,7 @@ class Run:
             _runs[self.token] = self
         try:
             self.process.start()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.end()
             raise GatewayError(502, "api_error", f"Claude Code didn't start: {exc}") from None
         threading.Thread(target=self._read, name="claude-plan-run", daemon=True).start()
@@ -1014,12 +1038,32 @@ class Run:
             # the interactive mode is up once its helper says so (its init)
             self.started.wait(READY_WAIT + 15)
             if not self.started.is_set() or self.ended:
-                tail = self.process.inner.stderr_tail().strip().splitlines()
+                why = self._helper_why()
                 self.end()
-                why = next((line.removeprefix("claude-tui: ") for line in tail if line.startswith("claude-tui: ")
-                            and not line.startswith("claude-tui: screen|")), tail[-1] if tail else "")
                 raise _NotUp(why or "Claude Code's interactive mode didn't come up")
         self.tell(prompt)
+
+    def _helper_why(self) -> str:
+        """Why the interactive mode's helper ended, as its stderr says."""
+        assert self.process is not None
+        tail = self.process.inner.stderr_tail().strip().splitlines()
+        return next((line.removeprefix("claude-tui: ") for line in tail if line.startswith("claude-tui: ")
+                     and not line.startswith("claude-tui: screen|")), tail[-1] if tail else "")
+
+    def _ask_as_print(self) -> bool:
+        """Windows: a turn the interactive mode ended on before it had the
+        message is asked again as ``claude -p``. A run that never replied has
+        its row's runs stay ``-p`` for a while; False where the turn failed."""
+        if sys.platform != "win32" or not self.up or self.taken or self._state.started:
+            return False
+        why = self._helper_why() or "Claude Code's interactive mode ended before it took the message"
+        if self.replied:
+            _log.warning("Claude plan: a turn is asked again as claude -p, which the plan counts at about twice as "
+                         "much: %s", why)
+        else:
+            _not_up_now(self.agent, why)
+        self.finish(_PRINT_AGAIN)
+        return True
 
     def tell(self, content: list[dict[str, Any]]) -> None:
         assert self.process is not None
@@ -1027,11 +1071,15 @@ class Run:
         # a message of the run's own id: a turn the caller gives up on is
         # taken back to before it (magpie letGo, rewind)
         self.turn_uuid = str(uuid.uuid4())
+        self.taken = False
         try:
             self.process.inner.send({"type": "user", "uuid": self.turn_uuid,
                                      "message": {"role": "user", "content": content}})
         except process_error():
+            again = self._ask_as_print()
             self.end()
+            if again:
+                return
             from ..conversion import GatewayError
             raise GatewayError(502, "api_error", "Claude Code ended before it was told the turn") from None
 
@@ -1206,15 +1254,18 @@ class Run:
                 break
             if line.get("type") == "system" and line.get("subtype") == "init" and line.get("session_id"):
                 self.sid = str(line["session_id"])
+                self.up = self.tui
                 self.started.set()
                 continue
+            if line.get("type") == "command_lifecycle" and line.get("command_uuid") == self.turn_uuid:
+                self.taken = True
             try:
                 self._state.line(line)
             except Exception:  # noqa: BLE001 - one line not read is no reason to drop the run
                 _log.debug("a Claude plan run's line not read", exc_info=True)
         self._state.settle()
         from ..conversion import GatewayError
-        if self.segment is not None and not self.ended:
+        if self.segment is not None and not self.ended and not self._ask_as_print():
             tail = self.process.inner.stderr_tail().strip().splitlines()
             why = f": {tail[-1]}" if tail else ""
             self.finish(GatewayError(502, "api_error", f"Claude Code ended before its reply was whole{why}"))
@@ -1707,6 +1758,9 @@ def turn(model, context, options, force_print: bool = False) -> queue.Queue:
             # turn runs in the runs' own folder (magpie startTrusted)
             _untrusted[work] = time.time()
             return turn(model, context, options, force_print)
+        if sys.platform == "win32":
+            _not_up_now(agent, str(exc))
+            return turn(model, context, options, force_print=True)
         from ..conversion import GatewayError
         raise GatewayError(502, "api_error", f"Claude Code's interactive mode didn't run: {exc}") from None
     return segment

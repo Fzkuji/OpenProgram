@@ -52,8 +52,8 @@ threads moved when the route changes (``codex_app.py``).
 
 Beside ChatGPT (``login`` ``""`` or ``chatgpt``, magpie's ChatGPT and
 Always ChatGPT, its ``Join``): while Codex is signed in to ChatGPT (in its
-``auth.json``, ``codex_store.py``; one that keeps its sign-in in the keychain,
-which is never read, stays beside it or is put there by ``chatgpt``) and on OpenAI's
+``auth.json``, ``codex_store.py``; one that keeps its sign-in in the keychain
+or its encrypted auth storage, which are never read, stays beside it or is put there by ``chatgpt``) and on OpenAI's
 built-in provider (none of the user's own), connecting writes ``openai_base_url`` at the gateway's Codex path under the
 agent's path key (``codex_beside.join_url``) and the model, takes out a
 ``model_provider`` of OpenProgram's, and keeps the provider table for the
@@ -99,7 +99,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .base import Agent, App, Field, Wiring, Write, find_tool
+from .base import Agent, App, Field, Wiring, Write, find_tool, tool_env
 
 PROVIDER_ID = "openprogram"
 PROVIDER_TABLE = f"model_providers.{PROVIDER_ID}"
@@ -195,7 +195,7 @@ def openai_auth(doc: dict[str, Any]) -> tuple[bool, bool]:
     signed in to ChatGPT, so the Codex app keeps that account (its ChatGPT
     chats, remote control, cloud tasks) and still sends the gateway's key.
     A ``false`` the user wrote stays, as does a sign-in that can't be read
-    (the keychain); the sign-in is read here only, never sent."""
+    (the keychain, Codex's encrypted storage); the sign-in is read here only, never sent."""
     from ..codex.app import chatgpt_signed_in
     if _auth_value(doc) is False:
         return False, False
@@ -292,13 +292,13 @@ def _used_up() -> bool:
 def _beside_wanted(at: Wiring, doc: dict[str, Any]) -> bool:
     """Wire Codex beside its ChatGPT sign-in: asked for, signed in to ChatGPT
     in its ``auth.json`` (an API key or no sign-in leaves it a provider), or,
-    keeping its sign-in in the keychain, which isn't read, beside it already
+    keeping its sign-in where it isn't read, beside it already
     or by Always ChatGPT, the user's own word that it is signed in, on OpenAI's built-in provider or OpenProgram's (a
     provider of the user's is not taken down, magpie #4347), and not taken
     over for an account the Codex app holds."""
     from ..codex.app import chatgpt_signed_in
     from ..codex.beside import signin
-    from ..codex.store import in_keychain
+    from ..codex.store import kept_elsewhere
     login = at.values.get("login", "")
     if login not in BESIDE_LOGINS:
         return False
@@ -306,7 +306,7 @@ def _beside_wanted(at: Wiring, doc: dict[str, Any]) -> bool:
         return False
     if doc.get("model_provider") not in (None, "", "openai", PROVIDER_ID):
         return False
-    if in_keychain(home()) and str(doc.get("forced_login_method") or "").strip().lower() != "api":
+    if kept_elsewhere(home()) and str(doc.get("forced_login_method") or "").strip().lower() != "api":
         return login == "chatgpt" or bool((at.previous or {}).get("beside"))
     signed, known = chatgpt_signed_in(home())
     return signed and known and signin(home()) is not None
@@ -490,8 +490,10 @@ _PACKAGE_VERSION = re.compile(r'"version"\s*:\s*"([^"]+)"')
 
 
 def _cli_version(binary: str) -> str:
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10).stdout
+        out = run_with_deadline([binary, "--version"], text=True, errors="replace", timeout=10,
+                                env=tool_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     match = _VERSION.search(out or "")
@@ -1057,7 +1059,7 @@ def _notice() -> str:
     if _profile_only(record):
         return f"Start Codex with codex -p {PROVIDER_ID}; plain codex keeps its own provider."
     from ..codex import accounts as codex_accounts, projects as codex_projects
-    from ..codex.store import in_keychain
+    from ..codex.store import kept_elsewhere, setting
     notes = [problem()] if problem() else []
     login = (record.get("values") or {}).get("login", "")
     if record.get("beside"):
@@ -1066,8 +1068,8 @@ def _notice() -> str:
     elif record.get("out"):
         notes.append("The Codex app's ChatGPT account is out of its allowance with no credits left: OpenProgram "
                      "is Codex's provider till the account has room again.")
-    elif login in BESIDE_LOGINS and in_keychain(home()):
-        notes.append("Codex keeps its sign-in in the system's keychain, which OpenProgram doesn't read, so "
+    elif login in BESIDE_LOGINS and kept_elsewhere(home()):
+        notes.append(f"Codex keeps its sign-in in {setting(home()).where()}, which OpenProgram doesn't read, so "
                      "OpenProgram is its provider. If Codex is signed in to ChatGPT, pick Always ChatGPT as its "
                      "Sign-in; to switch among its accounts too, set cli_auth_credentials_store = \"file\" in "
                      "its config.toml and run codex login.")
@@ -1098,13 +1100,13 @@ def _notice() -> str:
         keys = ", ".join(dict.fromkeys(hold.key for hold in held))
         notes.append(f"Codex's config.toml sets {keys}, which comes before each model's own window; "
                      "take it out for Codex to compact where the model's window says.")
-    from . import codex_cli
-    # Last, so that the command ends the text and can be copied.
-    said = codex_cli.start_notice("the Codex app's settings too", "For the terminal's own settings") \
-        if codex_cli.installed() else ""
-    if said:
-        notes.append(said)
     return " ".join(notes)
+
+
+def _start_notice() -> str:
+    from . import codex_cli
+    return codex_cli.start_notice("the Codex app's settings too", "For the terminal's own settings") \
+        if codex_cli.installed() else ""
 
 
 def _held() -> list[Path]:
@@ -1170,7 +1172,8 @@ def agent() -> Agent:
                 # off, the row says to quit and reopen the app on its error page
                 Field("relaunch", "Restart the Codex App", quiet=True, options=_relaunch_options, kept=True)],
         ua=("codex", "acp-extension-codex"),
-        harness=False, wire=_wire, on_route=_on_route, notice=_notice, notice_off=_notice_off,
+        harness=False, wire=_wire, on_route=_on_route, notice=_notice, start_notice=_start_notice,
+        notice_off=_notice_off,
         held_at=_held, app=ROW_APP, check=_check, keep=_keep, loose=LOOSE,
         after=_after, apply_kept=_apply_kept, read_back=_read_back,
         detect=_app_here, detect_only=True,

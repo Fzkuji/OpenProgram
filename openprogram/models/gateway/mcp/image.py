@@ -59,6 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from . import serve as mcp_serve
 from .serve import Call, ToolFailed
 
@@ -387,7 +388,7 @@ def keep_file(raw: bytes, mime: str, agent: str) -> str:
     path = ""
     try:
         folder = _folder()
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        folder.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         target = folder / name
         target.write_bytes(raw)
         os.chmod(target, 0o600)

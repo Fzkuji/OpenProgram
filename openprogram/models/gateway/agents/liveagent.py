@@ -36,9 +36,8 @@ with the default.
 
 The backend reads the file once, as it starts, and writes the whole of it
 back whenever a setting changes, so a change made while it runs is lost:
-turning it on or off is refused then, where that can be told (not on
-Windows); a sync of the model list is written all the same, and written
-again after LiveAgent's next save. Disconnecting takes OpenProgram's
+turning it on or off is refused then; a sync of the model list is written
+all the same, and again after LiveAgent's next save. Disconnecting takes OpenProgram's
 providers out; one that leaves no provider puts K-brain's own ``demo`` back,
 since K-brain takes a config with none for written over and restores its
 ``config.json.bak``, which can still hold OpenProgram's.
@@ -52,8 +51,7 @@ file or LiveAgent is turned off and on here. A model new to the list is
 still added. LiveAgent's backend writes back what it holds, so one added
 while it ran is pending, with the processes then, and counts as had once
 other processes run (LiveAgent started again and read it), or, once none
-do, if it is still there. Where what runs can't be asked (Windows) each
-counts as had at once.
+do, if it is still there.
 """
 from __future__ import annotations
 
@@ -84,8 +82,10 @@ DEMO_PROVIDER = {"name": "demo", "baseUrl": "", "api": "openai-completions", "ap
                  "models": [{"id": "model1", "contextWindow": 128000, "maxTokens": 8192},
                             {"id": "model2", "contextWindow": 128000, "maxTokens": 8192}]}
 RUNNING = "LiveAgent writes its settings back over what OpenProgram writes now: quit LiveAgent, then try again"
-#: LiveAgent's processes: the app and the k-brain backend it starts.
+#: LiveAgent's processes: the app and the k-brain backend it starts, as ps
+#: lists them and, on Windows, by executable.
 PROCESSES = (r"^([^ ]*/)?(liveagent|k-brain)( |$)", r"LiveAgent\.app/Contents/MacOS/(liveagent|k-brain)( |$)")
+WIN_EXES = ("liveagent.exe", "k-brain.exe")
 
 
 def folder() -> Path:
@@ -193,10 +193,10 @@ def _merge(old: Any, key: str, api: str, typ: str, name: str, models: list[dict[
 
 
 def pids() -> str:
-    """LiveAgent's process ids, comma-joined; ``""`` for none, or where that
-    can't be told (Windows) (magpie ``liveAgentPIDs``)."""
+    """LiveAgent's process ids, comma-joined; ``""`` for none (magpie ``liveAgentPIDs``)."""
     if sys.platform == "win32":
-        return ""
+        from .running import win_pids
+        return ",".join(sorted(map(str, win_pids(*WIN_EXES))))
     import subprocess
     ids: list[str] = []
     for pattern in PROCESSES:
@@ -283,10 +283,10 @@ def wrote(kept: dict[str, Any], olds: dict[str, dict[str, Any]], grouped: dict[s
 
 
 def is_running() -> bool:
-    """LiveAgent is open, where that can be told; on Windows, where it can't,
-    no, and the notice asks to quit it first (magpie ``liveAgentRunning``)."""
-    from .running import any_running
-    return sys.platform != "win32" and any_running(*PROCESSES)
+    """LiveAgent is open (magpie ``liveAgentRunning``). On Windows one that
+    can't be read isn't seen, and the notice asks to quit it first."""
+    from .running import any_running, win_pids
+    return bool(win_pids(*WIN_EXES)) if sys.platform == "win32" else any_running(*PROCESSES)
 
 
 def _wire(at: Wiring) -> list[Write]:

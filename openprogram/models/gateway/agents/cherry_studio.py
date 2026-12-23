@@ -22,6 +22,8 @@ import threading
 from pathlib import Path
 from urllib.parse import quote_plus
 
+from openprogram.state.files.text_encoding import read_text
+
 from .base import Agent, App, Wiring, user_config_dir
 from .desktop_apps import removed as app_removed
 from . import appdb
@@ -61,7 +63,7 @@ def dirs(home: Path | None = None) -> tuple[list[Path], bool]:
     found = [user_data()]
     home = home if home is not None else Path.home()
     try:
-        raw = (home / ".cherrystudio" / "boot-config.json").read_text(encoding="utf-8")
+        raw = read_text(home / ".cherrystudio" / "boot-config.json")
     except FileNotFoundError:
         return found, True
     except OSError:

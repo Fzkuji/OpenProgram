@@ -29,11 +29,14 @@ the listing is for discovery, the ``skill`` tool loads the full body.
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Iterable
 
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path
 from openprogram.state.files import frontmatter as _h
+from openprogram.state.files.text_encoding import read_text, text_or_none
 
 
 SOURCES = ("playbook", "remote-cache", "plugin", "user", "project")
@@ -143,10 +146,21 @@ def _bool(v) -> bool:
     return s in ("true", "yes", "1", "on")
 
 
-def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
+def skill_text(path: str | os.PathLike) -> str:
+    """The whole ``SKILL.md`` as the model reads it.
+
+    A skill's pin is computed from this text, so a file that is valid UTF-8
+    keeps its byte order mark in it.
+    """
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+        return Path(filesystem_path(path)).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return read_text(path)
+
+
+def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
+    text = text_or_none(path)
+    if text is None:
         return None
     fm, body = _h.parse_frontmatter(text)
     # Hierarchical name from directory layout relative to the source root.
@@ -198,6 +212,22 @@ def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
 _walked: dict[tuple[str, str], tuple[dict[str, int], dict[str, tuple[int, int]], list[Skill]]] = {}
 
 
+#: The coarsest step of a file system's change times (FAT; NTFS and ext4 step
+#: by the system clock's tick). Two changes within one step leave one time.
+_TIME_STEP_NS = 2_000_000_000
+
+
+def change_time(info: os.stat_result) -> int:
+    """The change time a later look is compared with.
+
+    A time within one step of now can also be that of a change still to come,
+    so it is recorded as ``-1``, which no later look equals: the walk is
+    repeated until the time is old enough to tell.
+    """
+    changed = info.st_mtime_ns
+    return changed if abs(time.time_ns() - changed) > _TIME_STEP_NS else -1
+
+
 def _unchanged(directories: dict[str, int], files: dict[str, tuple[int, int]]) -> bool:
     """Whether a walk would find the same files with the same content.
 
@@ -227,7 +257,10 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
     The source is walked again only when a directory or a ``SKILL.md`` in it
     has changed since the last walk.
     """
-    if not root.exists() or not root.is_dir():
+    # Skills lie at any depth, past MAX_PATH on Windows too; each keeps the
+    # ordinary path the user and the model see.
+    top = deep_directory(root)
+    if not top.is_dir():
         return
     key = (source, str(root))
     known = _walked.get(key)
@@ -235,9 +268,9 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
         directories: dict[str, int] = {}
         files: dict[str, tuple[int, int]] = {}
         found: list[Path] = []
-        for folder, _names, names in os.walk(root):
+        for folder, _names, names in os.walk(top):
             try:
-                directories[folder] = os.stat(folder).st_mtime_ns
+                directories[folder] = change_time(os.stat(folder))
             except OSError:
                 continue
             if "SKILL.md" in names:
@@ -250,8 +283,8 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
                 seen = md.stat()
             except OSError:
                 continue
-            files[str(md)] = (seen.st_mtime_ns, seen.st_size)
-            skill = _parse_skill_md(md, source, root)
+            files[str(md)] = (change_time(seen), seen.st_size)
+            skill = _parse_skill_md(root / md.relative_to(top), source, root)
             if skill is not None:
                 skills.append(skill)
         known = _walked[key] = (directories, files, skills)
@@ -507,7 +540,7 @@ def format_skills_for_prompt(skills: list[Skill]) -> str:
 
 def skill_resource_tree(skill: Skill) -> list[str]:
     """Return relative file paths under the skill dir, excluding SKILL.md itself."""
-    root = Path(skill.path).parent
+    root = deep_directory(Path(skill.path).parent)
     if not root.exists():
         return []
     out: list[str] = []

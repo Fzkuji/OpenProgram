@@ -359,4 +359,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    # The line has an arrow and account names; ``-I`` ignores PYTHONUTF8, and
+    # the Windows code page cannot write every one of them.
+    from openprogram.host._platform.environment import ensure_utf8_stdio
+
+    ensure_utf8_stdio()
     sys.exit(main())

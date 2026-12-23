@@ -963,8 +963,9 @@ def use_library(pid: str) -> dict[str, Any]:
         _notes[pid] = f"the other OpenProgram's Library isn't readable: {exc}"
         return {"ok": False, "error": _notes[pid]}
     _tags[pid] = now
-    kept = result.get("kept") or []
-    _notes[pid] = ("kept as yours: " + ", ".join(kept)) if kept else ""
+    said = (("kept as yours: ", result.get("kept")),
+            ("left out, this computer cannot store a name in them: ", result.get("left_out")))
+    _notes[pid] = "; ".join(label + ", ".join(names) for label, names in said if names)
     return {"ok": True, **result}
 
 

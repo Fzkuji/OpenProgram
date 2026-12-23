@@ -49,7 +49,7 @@ from pydantic import BaseModel, Field
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
 from .loader import remote_cache_dir
-from openprogram.host._platform.filesystem import text_digest
+from openprogram.host._platform.filesystem import deep_directory, name_kept_by_windows, text_digest
 from openprogram.host._platform.lean_imports import on_use
 
 # Imported where first used: binding the Worker's port does not load an HTTP client.
@@ -212,15 +212,26 @@ def _safe_segment_path(rel: str) -> str:
     return str(pure)
 
 
+def _stored_parts(parts, given: str) -> list[str]:
+    """``parts`` as this system stores and opens them."""
+    names = [name_kept_by_windows(part) for part in parts]
+    if None in names:
+        raise ValueError(f"name not possible on this system: {given!r}")
+    return names
+
+
 def _safe_skill_dir(base: Path, name: str) -> Path:
-    """Resolve the destination directory for a skill safely inside ``base``."""
+    """Resolve the destination directory for a skill safely inside ``base``.
+
+    The result opens files at any depth below it, past MAX_PATH on Windows too.
+    """
     if not isinstance(name, str) or not name.strip() or "\x00" in name:
         raise ValueError(f"invalid skill name: {name!r}")
     parts = [p for p in name.replace("\\", "/").split("/") if p]
     if not parts or any(p in (".", "..") or ":" in p for p in parts):
         raise ValueError(f"unsafe skill name: {name!r}")
-    base_resolved = base.resolve()
-    dest = (base_resolved.joinpath(*parts)).resolve()
+    base_resolved = deep_directory(base).resolve()
+    dest = (base_resolved.joinpath(*_stored_parts(parts, name))).resolve()
     if dest == base_resolved or not dest.is_relative_to(base_resolved):
         raise ValueError(f"skill path escapes cache dir: {name!r}")
     return dest
@@ -230,7 +241,7 @@ def _safe_dest(target_dir: Path, rel: str) -> Path:
     """Resolve ``target_dir / rel`` ensuring containment and no symlink escapes."""
     clean = _safe_segment_path(rel)
     base_resolved = target_dir.resolve()
-    parts = PurePosixPath(clean).parts
+    parts = _stored_parts(PurePosixPath(clean).parts, rel)
     cur = base_resolved
     for part in parts[:-1]:
         cur = cur / part
@@ -825,13 +836,17 @@ def diff(url: str, namespace: str | None = None) -> dict:
 
     for e in entries:
         full = _apply_namespace(e["name"], ns)
-        local = cache / full / "SKILL.md"
+        try:
+            local = _safe_skill_dir(cache, full) / "SKILL.md"
+        except ValueError:  # a name that cannot be installed
+            missing.append(full)
+            continue
         if not local.exists():
             missing.append(full)
             continue
         installed.append(full)
         try:
-            local_hash = text_digest(local.read_text(encoding="utf-8"))
+            local_hash = text_digest(local.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             outdated.append(full)
             continue

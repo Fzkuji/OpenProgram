@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from openprogram.host._platform.process_ownership import ProcessTreeOwner
+from openprogram.host._platform.terminal import powershell_invocation
 from .server import ToolError, fields, from_bytes, root, to_bytes, utf8_start
 
 MAX_CHECKS = 8
@@ -127,19 +129,20 @@ def run_one(dir: str, c: Check, timeout: float) -> CheckResult:
     if c.cmd.strip() == "":
         r.err = "no command"
         return r
-    name, args = shell_args(c.cmd)
+    argv, env = shell_args(c.cmd)
     kw: dict[str, Any] = {}
-    if os.name == "nt":
-        kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    else:
+    # A job holds everything the command starts, also what outlives its shell.
+    tree = ProcessTreeOwner() if os.name == "nt" else None
+    if tree is None:
         # own_group: the command runs in a process group of its own, which
         # its timeout kills whole: a check's shell and every program it
         # started (a test binary, a watcher) end with it, not only the shell
         kw["process_group"] = 0
     began = time.monotonic()
     try:
-        p = subprocess.Popen([name, *args], cwd=dir, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+        start = subprocess.Popen if tree is None else tree.popen
+        p = start(argv, cwd=dir, env=env, stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
     except OSError as e:
         r.took = time.monotonic() - began
         r.err = str(e)
@@ -149,8 +152,14 @@ def run_one(dir: str, c: Check, timeout: float) -> CheckResult:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-        _end_tree(p)
-        out, _ = p.communicate()
+        _end_tree(p, tree)
+        try:
+            out, _ = p.communicate(timeout=5)
+        except subprocess.TimeoutExpired as e:
+            out = e.output  # a process that left the group or job still holds the pipe
+    else:
+        if tree is not None:
+            tree.release()
     r.took = time.monotonic() - began
     r.out = from_bytes(out or b"")
     if p.returncode == 0 and not timed_out:
@@ -163,13 +172,12 @@ def run_one(dir: str, c: Check, timeout: float) -> CheckResult:
     return r
 
 
-def _end_tree(p: subprocess.Popen) -> None:
-    """End p and everything it started: its process group on unix; its
-    tree on Windows, as magpie's proc does there."""
+def _end_tree(p: subprocess.Popen, tree: ProcessTreeOwner | None) -> None:
+    """End p and everything it started: its process group on unix; its job
+    on Windows."""
     try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if tree is not None:
+            tree.terminate()
         else:
             os.killpg(p.pid, signal.SIGKILL)
     except OSError:
@@ -232,12 +240,10 @@ def look_shell() -> str:
         return _shell[0]
 
 
-def shell_args(line: str) -> tuple[str, list[str]]:
-    """The program and arguments that run a command line in a shell:
-    PowerShell on Windows, as Antigravity runs its own commands there."""
+def shell_args(line: str) -> tuple[list[str], dict[str, str] | None]:
+    """The argv that runs a command line in a shell, and its environment
+    (None: this process's own). PowerShell on Windows, as Antigravity runs
+    its own commands there, with its output in UTF-8."""
     if os.name == "nt":
-        return "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", line]
-    sh = look_shell()
-    if sh:
-        return sh, ["-c", line]
-    return "/bin/sh", ["-c", line]
+        return powershell_invocation("powershell.exe", line)
+    return [look_shell() or "/bin/sh", "-c", line], None
