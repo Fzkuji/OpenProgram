@@ -55,6 +55,8 @@ _MAX_BYTES = 128 * 1024 * 1024
 #: Twice the longest prompt-cache lifetime (Anthropic's 1h): past it a fork
 #: reads nothing from the cache.
 _MAX_AGE_S = 2 * 60 * 60.0
+#: Output a summary request may think with, beside the summary itself.
+_THINKING_TOKENS = 16_000
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,20 @@ def forget(session_id: Optional[str] = None, *, anchor_ids: Optional[Iterable[st
         request_history.forget(getattr(source.context, "messages", None) or [])
 
 
+def _thinking_to_repeat(source: ForkSource, model: Any) -> dict[str, Any]:
+    """The thinking setting the request was sent with, where a summary request
+    must repeat it: it is part of what Claude caches, and a request without it
+    reads none of the messages from the cache. A model that thinks to a budget
+    is left out, because the budget depends on the output cap, which differs."""
+    from openprogram.models.providers.shared.simple_options import claude_supports_adaptive_thinking
+    from openprogram.models.providers.types import is_reasoning_enabled
+
+    reasoning = getattr(source.sent, "reasoning", None)
+    if not is_reasoning_enabled(reasoning) or not claude_supports_adaptive_thinking(model.id):
+        return {}
+    return {"reasoning": reasoning}
+
+
 def last_request(session_id: str, anchor_id: str) -> Optional[ForkSource]:
     """The remembered request of the turn ``anchor_id``, while its branch has
     sent none since: None once a later turn has, or it was dropped."""
@@ -252,7 +268,9 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
     from openprogram.runtime.context.compaction.prompts import missing_sections
 
     opts_extra = dict(source.options) if isinstance(source.options, dict) else {}
-    output = min(max_tokens, model.max_tokens)
+    thinking = _thinking_to_repeat(source, model)
+    # The thinking counts towards the output cap, and the summary keeps its own share.
+    output = min(max_tokens + (_THINKING_TOKENS if thinking else 0), model.max_tokens)
     asks = [prompt, prompt + "\n\n" + nudge]
     text = ""
     for ask in asks:
@@ -266,7 +284,7 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
             max_tokens=output,
             signal=cancel_event,
             session_id=source.session_id,
-            **opts_extra,
+            **{**opts_extra, **thinking},
         )
         with usage_scope(call_kind="summarize"):
             response = await summary_reply(model, context, options)

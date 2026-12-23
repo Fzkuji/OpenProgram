@@ -301,6 +301,7 @@ def test_the_runner_prints_what_whisper_cli_prints():
 
 
 def test_the_runner_reads_any_wav_as_16_khz_mono(tmp_path):
+    pytest.importorskip("numpy")  # comes with the speech recognition, which is installed apart
     import struct
     import wave
 

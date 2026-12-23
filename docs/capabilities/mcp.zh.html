@@ -50,7 +50,8 @@ openprogram mcp show drawio</code></pre>
 </table>
 <p>保存的列表只用于相同的命令和环境变量，并且在 server 最近一次运行后的 7 天内有效。</p>
 <h2 id="long-calls">耗时长的调用</h2>
-<p>超过 2 分钟的调用转到后台继续；server 作为 MCP task 运行的调用在 5 秒后转到后台。agent 继续做其他工作，调用结束时得到结果。在此期间，运行面板列出这次调用及其进度，并提供停止按钮。OpenProgram 重启后会继续跟踪远程 server 上的 task，前提是 server 仍保留它。子 agent 会等待自己的调用结束。</p>
+<p>超过 2 分钟的调用转到后台继续；server 作为 MCP task 运行的调用在 5 秒后转到后台。agent 继续做其他工作，调用结束时得到结果。</p>
+<p>在此期间，运行面板列出这次调用及其进度，并提供停止按钮。OpenProgram 重启后会继续跟踪远程 server 上的 task，前提是 server 仍保留它。子 agent 会等待自己的调用结束。</p>
 <h2 id="where-the-config-lives">配置</h2>
 <p><code translate="no">~/.openprogram/mcp_servers.json</code>（使用 <code translate="no">--profile &lt;name&gt;</code> 时为 <code translate="no">~/.openprogram-&lt;name&gt;/mcp_servers.json</code>）：</p>
 <pre translate="no" tabindex="0"><code>{

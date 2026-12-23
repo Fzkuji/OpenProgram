@@ -77,6 +77,29 @@ def test_the_fork_sends_the_last_request_again_with_the_prompt(monkeypatch):
     assert options.max_tokens == 20_000
 
 
+@pytest.mark.parametrize("model_id, reasoning, output", [
+    ("claude-opus-5-6", "high", 36_000),   # part of what Claude caches
+    ("claude-haiku-4-5", None, 20_000),    # a budget follows the output cap, so it would differ
+    ("m", None, 20_000),
+])
+def test_the_fork_keeps_the_thinking_the_cache_was_written_with(monkeypatch, model_id, reasoning, output):
+    from openprogram.models.providers.types import SimpleStreamOptions
+
+    model, sent = MODEL.model_copy(update={"id": model_id}), []
+
+    async def reply(_model, _context, options):
+        sent.append(options)
+        return AssistantMessage(content=[TextContent(text=sectioned())], api=model.api,
+                                provider=model.provider, model=model.id, timestamp=0)
+
+    install_summary_reply(monkeypatch, reply)
+    fork.remember_request("c", "u1", model, _request(), SimpleStreamOptions(reasoning="high"))
+    source = fork.fork_source("c", ("u1",), model, prompt=SUMMARY_PROMPT, output_tokens=20_000)
+    asyncio.run(fork.summarize_by_fork(source, model, prompt=SUMMARY_PROMPT, nudge=NUDGE,
+                                       max_tokens=20_000, cancel_event=None))
+    assert (sent[0].reasoning, sent[0].max_tokens) == (reasoning, output)
+
+
 @pytest.mark.parametrize("case", ["other model", "too big", "off the chain"])
 def test_otherwise_the_summary_reads_the_text(case):
     if case == "other model":

@@ -233,8 +233,8 @@ export function TerminalPage({ preset, tab, shell }: {
 
       const result = await api.start({
         id,
-        cwd: startCwd ?? undefined,
-        ...(startWsl ? { wsl: startWsl } : {}),
+        // A shell of this computer that was chosen by name cannot run in a distribution's folder.
+        ...(startWsl && shell ? {} : { cwd: startCwd ?? undefined, ...(startWsl ? { wsl: startWsl } : {}) }),
         preset,
         ...(shell ? { shell } : {}),
         cols: terminal.cols,
@@ -358,7 +358,7 @@ export function TerminalPage({ preset, tab, shell }: {
           : typeof exitCode === "number"
             ? text(`Exited ${exitCode}`, `已退出 ${exitCode}`)
             : text("Stopped", "已停止");
-  const pathLabel = startWsl ? `${startWsl}:${startCwd}` : startCwd ?? text("Home directory", "主目录");
+  const pathLabel = startWsl && !shell ? `${startWsl}:${startCwd}` : (startWsl ? null : startCwd) ?? text("Home directory", "主目录");
   const errorText = error === "clipboard_write_failed"
     ? text("Clipboard copy failed", "复制到剪贴板失败")
     : error === "clipboard_read_failed"

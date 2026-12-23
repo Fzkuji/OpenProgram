@@ -154,6 +154,11 @@ describe("starting", () => {
     assert.deepEqual(terminal.calls.start, [{ id: "terminal:w1:shell", cwd: "/home/me/app", wsl: "Ubuntu-24.04", preset: "shell", cols: 80, rows: 24 }]);
     assert.match(view.container.textContent, /Ubuntu-24\.04:\/home\/me\/app/);
     await view.unmount();
+    const chosen = await mount({ project: { path: "/home/me/app", is_default: false, machine_id: "ubuntu" }, props: { tab: "a1", shell: "git-bash" } });
+    const [start] = chosen.terminal.calls.start;
+    assert.deepEqual([start.shell, start.wsl, start.cwd], ["git-bash", undefined, undefined], "a shell of this computer starts in its home folder");
+    assert.match(chosen.view.container.textContent, /Home directory/);
+    await chosen.view.unmount();
   });
 
   test("with no project the process starts in the home directory", async () => {
