@@ -1,0 +1,279 @@
+<title>文件恢复</title>
+<meta name="description" content="方案，未实现：用一个列表恢复文件，并在每条命令前后给项目拍快照。">
+<meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/shadow_git/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
+<h1>文件恢复</h1>
+
+<p><strong>这是方案，全部未实现。</strong>内容是如何找回被 Agent 修改或删除的文件。</p>
+
+<h2 id="decision">需要决定的事</h2>
+<p>OpenProgram 是否用一个列表显示所有能找回的文件，并像 OpenCode 那样，在每条命令执行前后各给项目文件夹拍一次快照？</p>
+<p>建议：两件事都做。</p>
+<ul>
+<li>先在现有记录的基础上修复缺陷、做出列表、改进 Rewind：第 1 到 4 步。</li>
+<li>再做快照。它在项目内取代现有的扫描，以及单个文件 512 KB、每条命令 64 个文件的限制：第 5、6 步。</li>
+<li>不再为 PowerShell 和 <code translate="no">cmd</code> 增加命令拦截。现有对 shell 命令的拦截保留。</li>
+<li>删除影子 Git 仓库，它没有任何代码读取。</li>
+</ul>
+<p>内容仍然存在四处：快照、编辑记录、回收站和用户自己的保存。用户看到的是一个列表。有<a href="#decisions">九项</a>需要项目负责人选择；第 1 到 4 步不必等快照的决定。</p>
+
+<h2 id="problem">问题</h2>
+<p>四套机制各保存一部分，用户必须知道丢失的文件在哪一套里。</p>
+<table class="stack">
+<thead><tr><th scope="col">机制</th><th scope="col">保存什么</th><th scope="col">主要缺口</th></tr></thead>
+<tbody>
+<tr><th scope="row">回收站</th><td>被拦截的删除命令删掉的内容</td><td>覆盖写入、PowerShell、<code translate="no">cmd</code>、原生程序。只能用 <code translate="no">openprogram trash</code> 列出和恢复</td></tr>
+<tr><th scope="row">对话的检查点</th><td>编辑工具改动前后的文件，以及命令执行期间扫描发现有变化的文件</td><td>扫描最多保存单个文件 512 KB、每次 4 MB（Git 检出中的未跟踪文件另有同样额度）、每条命令 64 个文件</td></tr>
+<tr><th scope="row">影子 Git 仓库</th><td>一轮对话结束后的文件</td><td>产品代码从不读取。每个有编辑的轮次要启动 5 到 9 个进程，耗时 0.39–0.77 秒</td></tr>
+<tr><th scope="row">文档历史</th><td>用户自己的保存，以及指向检查点的引用</td><td>一次只能看一个已打开的文件；已删除的文件没有入口</td></tr>
+</tbody>
+</table>
+<p>现在由扫描覆盖命令造成的改动：OpenProgram 在命令前后比较命令所在文件夹里各文件的时间和大小，并保留事先读到的内容。它对每种 shell 都有效。</p>
+<p>试验了 81 条删除或覆盖几个字节大小文件的命令，Git Bash 55 条，Windows PowerShell 5.1 26 条。回收站保存了其中 21 条丢失的内容；单靠扫描，81 条的内容全部保存。所以缺的是三样：</p>
+<ul>
+<li>超过扫描限制的内容；</li>
+<li>在别的文件夹里的改动，或由不做扫描的工具造成的改动；</li>
+<li>让用户找到文件的地方。</li>
+</ul>
+
+<h3 id="losses">十种常见的丢失</h3>
+<table class="stack">
+<thead><tr><th scope="col">丢失情况</th><th scope="col">现在</th><th scope="col">全部步骤完成后</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. Agent 用命令删除一个文件夹</th><td><code translate="no">rm</code>：完整保存在回收站，只能用命令找到。PowerShell：100 个文件存了 64 个，没有任何界面能恢复</td><td>不论哪种 shell，文件都能从列表或用 Rewind 完整恢复。其中的 <code translate="no">.git</code> 文件夹只有用 <code translate="no">rm</code> 删除时才能找回</td></tr>
+<tr><th scope="row">2. 脚本覆盖一个文件</th><td>不超过 512 KB：Rewind 时勾选该文件。更大：没有副本</td><td>10 MB 以内可恢复；Git 跟踪的文件不限大小</td></tr>
+<tr><th scope="row">3. 三天后才发现</th><td>内容还在，但用户必须记得是哪个对话、哪条消息，或者去读回收站列表</td><td>至少 30 天内可按路径和日期查找，受总大小上限约束</td></tr>
+<tr><th scope="row">4. 项目外的文件</th><td><code translate="no">rm</code>：回收站。编辑工具：Rewind。在别处被命令覆盖：没有保存，也没有提示</td><td>能保存的文件与现在相同，并显示在列表里。在别处被命令覆盖的仍然丢失</td></tr>
+<tr><th scope="row">5. 两个 Agent 同时工作</th><td>改动只记在命令先结束的那个对话里</td><td>两个对话都显示，并注明另一个对话当时在运行</td></tr>
+<tr><th scope="row">6. 很大的构建文件夹</th><td><code translate="no">rm</code>：回收站。其他方式：没有保存，也不提示</td><td>相同。列表会说明这个文件夹不在快照范围内</td></tr>
+<tr><th scope="row">7. 二进制文件</th><td>被 <code translate="no">rm</code> 删除：回收站。被覆盖且超过 512 KB：丢失</td><td>被覆盖：可恢复，限制同第 2 行</td></tr>
+<tr><th scope="row">8. 对话已被删除</th><td>检查点随对话删除。回收站和用户自己的保存还在</td><td>项目内的改动在列表里保留 30 天。编辑工具在项目外的改动随对话消失</td></tr>
+<tr><th scope="row">9. 远程电脑</th><td>SSH：在那台主机的回收站里。远程命令没有扫描</td><td>相同。挂载进本机容器的项目文件夹应能覆盖，未测试</td></tr>
+<tr><th scope="row">10. Agent 改过之后用户又改了</th><td>Undo 和整个代码回退都被拒绝</td><td>这个文件保持不动并列出名字，其他文件照常恢复。它也可以单独恢复，恢复前先保存当前内容</td></tr>
+</tbody>
+</table>
+<p class="note">“现在”一列：在 Windows 上用上游代码实际运行得到；第 9 行只读了代码，文档页面没有打开。“完成后”一列是设计必须达到的结果，不是已有结果，而且只适用于有快照的项目。<a href="#without">没有快照的地方</a>，例如没有绑定项目的对话，限制与现在相同。</p>
+
+<h2 id="design">建议的设计</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 430" role="img" aria-label="Agent 做的三类事情和用户自己的保存，以及原有内容保存在哪里。任意 shell 里的命令：执行前后各一次项目快照。编辑工具：该文件的编辑记录，项目外也有。rm、find -delete 和 git clean：另外进入回收站，用于项目外的内容。用户的保存：文档历史。四者汇入一个列表，用户从中恢复一个文件、一个文件夹或一条命令的全部改动。对话里的 Rewind 读取快照和编辑记录。">
+  <defs><marker id="fr-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big" x="0" y="24">发生什么</text>
+  <text class="t-big" x="220" y="24">保存什么</text>
+  <text class="t-big" x="490" y="24">用户恢复</text>
+  <text class="t-note" x="0" y="78">命令，任意 shell</text>
+  <text class="t-soft" x="0" y="98">以及其他代码工具</text>
+  <line class="ln-acc" x1="150" y1="80" x2="212" y2="80" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="46" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="74">快照</text>
+  <text class="t-soft" x="236" y="94">执行前后的项目</text>
+  <text class="t-soft" x="236" y="112">新增，主要方式</text>
+  <text class="t-note" x="0" y="178">编辑工具</text>
+  <text class="t-soft" x="0" y="198" translate="no">write, edit, apply_patch</text>
+  <line class="ln" x1="162" y1="180" x2="212" y2="180" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="146" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="174">编辑记录</text>
+  <text class="t-soft" x="236" y="194">该文件，不限位置</text>
+  <text class="t-soft" x="236" y="212">与现在相同</text>
+  <text class="t-note" x="0" y="278" translate="no">rm, find, git clean</text>
+  <text class="t-soft" x="0" y="298">命令拦截</text>
+  <line class="ln" x1="150" y1="280" x2="212" y2="280" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="246" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="274">回收站</text>
+  <text class="t-soft" x="236" y="294">被删的内容，不限位置</text>
+  <text class="t-soft" x="236" y="312">与现在相同，不再扩展</text>
+  <text class="t-note" x="0" y="378">用户保存文件</text>
+  <text class="t-soft" x="0" y="398">在编辑器里</text>
+  <line class="ln" x1="150" y1="380" x2="212" y2="380" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="346" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="374">文档历史</text>
+  <text class="t-soft" x="236" y="394">该文件</text>
+  <text class="t-soft" x="236" y="412">与现在相同</text>
+  <path class="ln-acc" d="M430 84H482" marker-end="url(#fr-a)"/>
+  <path class="ln" d="M430 184H446V100H482" marker-end="url(#fr-a)"/>
+  <path class="ln" d="M430 284H456V116H482" marker-end="url(#fr-a)"/>
+  <path class="ln" d="M430 384H466V132H482" marker-end="url(#fr-a)"/>
+  <text class="t-note" x="490" y="78">每个项目一个列表</text>
+  <text class="t-soft" x="490" y="98">按路径、时间、对话查找</text>
+  <text class="t-soft" x="490" y="116">文件、文件夹、一条命令</text>
+  <text class="t-note" x="490" y="178">Rewind</text>
+  <text class="t-soft" x="490" y="198">从某条消息开始</text>
+  <text class="t-soft" x="490" y="216">读快照和编辑记录</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>发生什么</strong><small>任意 shell 里的命令，或其他代码工具</small><small>编辑工具：<code translate="no">write, edit, apply_patch</code></small><small><code translate="no">rm, find, git clean</code>，被拦截</small><small>用户在编辑器里保存文件</small></li>
+  <li><strong>保存什么</strong><small>快照：执行前后的项目。新增，主要方式</small><small>编辑记录：该文件，不限位置。与现在相同</small><small>回收站：被删的内容，不限位置。与现在相同，不再扩展</small><small>文档历史：用户保存的文件。与现在相同</small></li>
+  <li class="flow-end"><strong>用户恢复</strong><small>每个项目一个列表，按路径、时间和对话查找：一个文件、一个文件夹或一条命令的改动</small><small>Rewind，从某条消息开始：读快照和编辑记录</small></li>
+</ol>
+</figure>
+
+<h3 id="rules">快照的规则</h3>
+<p>形式来自 OpenCode。其他框架的用户报告过丢文件或占满磁盘的地方，以及测试得到错误结果的地方，这里的规则有所不同。</p>
+<table class="stack">
+<thead><tr><th scope="col">项目</th><th scope="col">规则</th><th scope="col">理由</th></tr></thead>
+<tbody>
+<tr><th scope="row">存储</th><td>每个项目文件夹一个私有 Git 仓库，放在 OpenProgram 的状态目录。项目自己的 <code translate="no">.git</code> 只读取</td><td>项目不必使用 Git。Hermes 和 Roo Code 也这样做</td></tr>
+<tr><th scope="row">时机</th><td>每条命令前后；一轮里第一次编辑之前；一轮结束时</td><td>OpenCode 在每个模型步骤前后都做；它自己项目里的一份提案要求改成这里的较窄范围</td></tr>
+<tr><th scope="row">第一次快照</th><td>由 Git 管理的文件夹，从索引（Git 的文件清单，含各文件的时间）的副本开始，再在后台复制内容。完成之前，命令由扫描覆盖</td><td>索引是最新的时候，420 毫秒，而不是 14.9 秒。不复制的话，项目里的 <code translate="no">git gc</code> 可能删掉快照需要的对象</td></tr>
+<tr><th scope="row">用户让 Git 忽略其改动的文件</th><td>从磁盘读取：<code translate="no">assume-unchanged</code>、<code translate="no">skip-worktree</code> 和稀疏检出</td><td>直接使用索引时，快照存的是已提交的内容，不是用户的内容，文件被删也没有列出</td></tr>
+<tr><th scope="row">不包含</th><td>现有扫描跳过的文件夹（<code translate="no">node_modules</code>、<code translate="no">build</code>、<code translate="no">dist</code>、<code translate="no">.venv</code>、<code translate="no">.git</code> 等）和超过 10 MB 的文件；Git 跟踪的除外</td><td>10 MB 是 Hermes 的上限。OpenCode 对未跟踪文件用 2 MiB</td></tr>
+<tr><th scope="row"><code translate="no">.gitignore</code></th><td>不使用。<code translate="no">.env</code> 这类被忽略的小文件也保存</td><td>撤销对 <code translate="no">.gitignore</code> 的修改时，OpenCode 和 Cline 的用户丢过文件</td></tr>
+<tr><th scope="row">快照失败</th><td>Git 在 Windows 上读不了的文件名（如 <code translate="no">nul</code>）事先排除。Git 仍以错误结束时，不算有快照：这条命令由扫描覆盖，列表会说明</td><td>一个名为 <code translate="no">nul</code> 的文件就让整个项目的 <code translate="no">git add</code> 停止，之后返回的是旧状态，看起来像没有改动</td></tr>
+<tr><th scope="row">快照里没有的文件</th><td>绝不当作“原来不存在”。每次快照记下它跳过或读不到的文件，恢复时不删除这些文件</td><td>OpenCode 删除过快照已被清理的文件</td></tr>
+<tr><th scope="row">之后又变过的文件</th><td>保持不动并列出名字。任何恢复之前先保存当前状态</td><td>Hermes 这样做。OpenCode 的一次撤销删掉了另一个会话的文件</td></tr>
+<tr><th scope="row">内容</th><td>逐字节保存，不应用换行和过滤规则。关闭 <code translate="no">core.fscache</code>，即 Git 在 Windows 上对文件时间的缓存</td><td>打开它时，另一个程序正占用的文件被存成了旧内容</td></tr>
+<tr><th scope="row">权限、空文件夹</th><td>与只读标记一起记在快照旁边，恢复时重新设置。修改时间是恢复时的时间</td><td>Git 只保存可执行位。私有的 <code translate="no">.env</code> 恢复后可能变成其他账户也能读</td></tr>
+<tr><th scope="row">链接和嵌套检出</th><td>不跟随指向文件夹的链接。项目内的其他 Git 检出或工作树，在相同时机各自做快照，文件计入下面的上限</td><td>Git 会跟随 Windows 的目录联接，恢复时可能写到项目外。对嵌套检出，Git 只保存提交编号，而现有扫描会读取其中的文件</td></tr>
+<tr><th scope="row">保留时间</th><td>30 天；现有对话的 Rewind 恢复点还需要它时更久（最近 100 轮，与现在相同）。所有项目合计 5 GB，超过时先删最大项目的最旧快照</td><td>30 天和 5 GB 与回收站的数值相同。只按时间删除，一个大项目就会挤掉其他项目的历史</td></tr>
+<tr><th scope="row">项目大小上限</th><td>50,000 个文件和 2 GB，并且磁盘剩余空间是项目大小的两倍。第一次复制之前检查，之后也检查</td><td>占满磁盘是其他框架最常见的投诉。这些数值是建议，由第 5 步测量确定</td></tr>
+</tbody>
+</table>
+<p id="without">三种情况不做快照，继续使用现有扫描及其限制：用户主目录，没有绑定项目的对话就在这里工作；没有安装 Git 的电脑（App 自带 Git）；超过大小上限的项目。列表会在那里说明。在这些地方用 PowerShell 删除有 100 个文件的文件夹，仍然只存下 64 个。</p>
+
+<h3 id="cost">测得的开销</h3>
+<table class="stack">
+<thead><tr><th scope="col"></th><th scope="col">1,000 个文件</th><th scope="col">20,000 个文件</th></tr></thead>
+<tbody>
+<tr><th scope="row">没有改动：前后各扫描一次</th><td>0.04–0.12 秒</td><td>0.7–3.0 秒</td></tr>
+<tr><th scope="row">没有改动：前后各一次快照</th><td>0.08–0.11 秒</td><td>0.5–1.0 秒</td></tr>
+<tr><th scope="row">改动 10 个文件：扫描，含写入记录</th><td>1.0–1.5 秒</td><td>未测量</td></tr>
+<tr><th scope="row">改动 10 个文件：快照，含改动列表</th><td>0.22–0.49 秒</td><td>0.88–1.31 秒</td></tr>
+<tr><th scope="row">第一次快照，读取全部文件</th><td>0.5–3.2 秒</td><td>20–112 秒</td></tr>
+</tbody>
+</table>
+<p class="note">一台 Windows 11 电脑，NTFS，病毒防护开启，同时有其他工作运行；同一项测量最多相差到六倍。生成的文本文件，共 5.5 和 120 MB。第一次快照为单次运行，其余为 3 到 7 次运行。</p>
+<p class="note">改动的 10 个文件，扫描记录了 9 个，第十个超过了它的 4 MB。快照各行不含读取权限和空文件夹的时间，20,000 个文件为 0.05–0.17 秒。</p>
+<p>速度不能决定选哪一个：没有改动时两者用时相近。有改动时扫描更慢，因为它把每个文件写多次：64 个文件 4 到 12 秒。没有 Git 时，扫描到 4,096 个文件为止。没有测量：macOS、Linux 和更大的项目。</p>
+<p>快照仓库里有当前全部文件的压缩副本：120 MB 的项目 71 MB，OpenProgram 自己的仓库 85 MB。每个工作树各有一份。恢复一个有 100 个文件的已删除文件夹用 62 毫秒，恢复一个被覆盖的 3 MB 二进制文件用 25 毫秒。</p>
+
+<h3 id="alternative">更简单的选择：提高扫描的限制</h3>
+<p>把限制改为单个文件 10 MB、每次 256 MB、不限文件数之后，扫描记录了一个被删文件夹的全部 100 个文件，也记录了一个被覆盖的 3 MB 文件；按现在的限制是 64 个和 0 个。这样不需要第二个存储、不需要第一次复制、不需要 Git，在用户主目录里也有效。</p>
+<p>它的问题：内容必须在命令之前读取，并留在 Worker 的内存里。120 MB 的项目占用 122 MB，而现在所有项目合计只允许 64 MB；第一条命令因此推迟 3.3 秒。记录仍然随对话删除。下面各框架中，凡是覆盖命令改动的都使用 Git。</p>
+
+<h2 id="stays">保留、删除与合并</h2>
+<table class="stack">
+<thead><tr><th scope="col">部分</th><th scope="col">决定</th><th scope="col">理由</th></tr></thead>
+<tbody>
+<tr><th scope="row">编辑记录和 Rewind</th><td>保留。Rewind 同时读取快照</td><td>已经有每条消息一个恢复点，会检查文件之后是否变过，恢复中途失败时会还原</td></tr>
+<tr><th scope="row">命令前后的扫描（<code translate="no">workspace_scan.py</code>）</th><td>只在没有快照的地方保留</td><td>去掉它会丢失现在能保存的内容</td></tr>
+<tr><th scope="row">影子 Git 仓库</th><td>删除。快照仓库取代它的位置：每个文件夹一个仓库，带锁</td><td>没有代码读取，也不含一轮开始前的状态</td></tr>
+<tr><th scope="row">对 <code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>、<code translate="no">find</code>、<code translate="no">git clean</code> 的拦截</th><td>保留，不增加新的 shell 或命令</td><td>项目外、快照不包含的文件夹以及 <code translate="no">.git</code>，没有别的机制保存内容</td></tr>
+<tr><th scope="row">本机上 Python 和 Node 内部的拦截</th><td>最后删除</td><td>它会让程序出错。<code translate="no">python -c pass</code> 从 171 毫秒变成 375 毫秒，Node 每次删除约 230 毫秒</td></tr>
+<tr><th scope="row">正在编写的 PowerShell 和 <code translate="no">cmd</code> 拦截</th><td>停止</td><td>项目内的小文件现在由扫描覆盖，其余由快照覆盖。它只能多保存别处的删除</td></tr>
+<tr><th scope="row">SSH 主机和容器的回收站</th><td>原样保留</td><td>在那里做快照没有测试过</td></tr>
+<tr><th scope="row">文档历史</th><td>保留，用于用户自己的保存，并显示在列表里</td><td>快照只在 Agent 工作前后产生，会漏掉两次保存之间的状态</td></tr>
+<tr><th scope="row">查找的位置</th><td>合并为一个列表：快照、编辑记录、回收站和用户的保存</td><td>用户不必知道内容存在哪里。存了两份的文件只显示一行</td></tr>
+</tbody>
+</table>
+<p>也就是说，存储仍有四处，发现命令改动的方法仍有两种：快照，以及没有快照的地方的扫描。合并为一个的是列表和恢复方式。</p>
+
+<h2 id="limits">不能解决的情况</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">变差：Python 或 Node 删除了快照范围之外的文件</th><td>现在在回收站里。第 7 步之后会丢失：项目外的文件、不包含的文件夹、<code translate="no">.git</code></td></tr>
+<tr><th scope="row">变差：命令造成的较早改动</th><td>现在每个对话最多保留 256 MB，与其他项目用了多少无关。快照合计共用 5 GB，内容可能更早被删除</td></tr>
+<tr><th scope="row">项目外，被命令覆盖，或不经 <code translate="no">rm</code> 删除</th><td>丢失，除非命令就在那个文件夹里执行，并且没有超过扫描的限制</td></tr>
+<tr><th scope="row">不包含的文件夹、<code translate="no">.git</code> 文件夹、超过 10 MB 的文件</th><td>只有回收站里有，而且只在删除被拦截时才有。<code translate="no">.git</code> 文件夹一旦丢失，只存在于其中的提交、分支和 stash 也随之丢失</td></tr>
+<tr><th scope="row">分支和提交</th><td>Rewind 只改文件。在 <code translate="no">git switch</code> 或 <code translate="no">git pull</code> 这类命令之后恢复它改动的文件，旧文件会成为新分支上未提交的改动。对话框会先说明</td></tr>
+<tr><th scope="row">在一条命令之内创建又删除，或改了两次</th><td>中间状态没有记录</td></tr>
+<tr><th scope="row">是谁改的</th><td>无法得知。命令执行期间用户自己的保存，会和命令的改动显示在一起</td></tr>
+<tr><th scope="row">一轮结束后仍在运行的命令</th><td>它之后的改动出现在下一次快照里，不带命令名</td></tr>
+<tr><th scope="row">SSH 主机、配对的电脑、远程沙箱</th><td>与现在相同</td></tr>
+<tr><th scope="row">删除 OpenProgram 状态目录的命令</th><td>快照随之丢失。沙箱会把该目录设为只读，但默认关闭</td></tr>
+</tbody>
+</table>
+<p>它不是备份，也不能代替用户自己的 Git 提交。</p>
+
+<h2 id="others">其他框架的做法</h2>
+<table class="stack">
+<thead><tr><th scope="col">框架</th><th scope="col">记录什么</th><th scope="col">命令造成的改动</th><th scope="col">保存与恢复</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="https://code.claude.com/docs/en/checkpointing">Claude Code</a></th><td>编辑工具改动的文件，每条提示一次</td><td>不覆盖，文档写明</td><td>按会话保存副本，100 个检查点，约 30 天；<code translate="no">/rewind</code></td></tr>
+<tr><th scope="row"><a href="https://github.com/openai/codex">Codex CLI</a></th><td>现在没有。基于 Git 提交的撤销功能在 2025 年 12 月被移除</td><td>当时覆盖</td><td>开发者说它引起很多问题，没使用它的人也受影响</td></tr>
+<tr><th scope="row"><a href="https://github.com/anomalyco/opencode">OpenCode</a></th><td>每个模型步骤前后的项目</td><td>覆盖，任意 shell</td><td>私有 Git 仓库，没有时间和大小上限；<code translate="no">/undo</code> 只恢复有改动的路径，不检查冲突</td></tr>
+<tr><th scope="row"><a href="https://github.com/cline/cline">Cline</a></th><td>按现在的代码，每条提示记录一次项目</td><td>覆盖</td><td>引用放在用户的仓库里；恢复时重置整个文件夹</td></tr>
+<tr><th scope="row"><a href="https://github.com/RooCodeInc/Roo-Code">Roo Code</a>（已归档）</th><td>编辑工具执行前的项目</td><td>从下一个检查点起覆盖</td><td>每个任务一个影子仓库；恢复时重置整个文件夹</td></tr>
+<tr><th scope="row"><a href="https://github.com/google-gemini/gemini-cli">Gemini CLI</a></th><td>编辑工具执行前的项目，默认关闭</td><td><code translate="no">/rewind</code>：不覆盖</td><td>影子仓库；<code translate="no">/restore</code> 重置整个文件夹</td></tr>
+<tr><th scope="row"><a href="https://cursor.com/docs/agent/chat/checkpoints">Cursor</a></th><td>编辑工具改动的文件</td><td>不覆盖，依据其员工的回答</td><td>本地副本，与 Git 分开；限制未能核实</td></tr>
+<tr><th scope="row"><a href="https://github.com/NousResearch/hermes-agent">Hermes</a></th><td>编辑前和清单内 Unix 命令前的项目，默认关闭</td><td>只覆盖清单内的命令；没有 PowerShell 和 <code translate="no">cmd</code></td><td>一个 Git 仓库，每个项目 20 个、500 MB、7 天；可以恢复单个文件</td></tr>
+</tbody>
+</table>
+<p class="note">2026 年 12 月读取默认分支和公开页面。Claude Code 和 Cursor 不开源，只依据文档和员工回答。在开源的几个里搜索删除命令拦截，没有找到；这不能证明一定没有。</p>
+
+<h2 id="steps">步骤</h2>
+<table class="stack">
+<thead><tr><th scope="col">步骤</th><th scope="col">单独发布的用处</th><th scope="col">规模：程序文件 + 测试</th><th scope="col">对用户数据的风险</th><th scope="col">如何撤回</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. 修复<a href="#defects">已发现的缺陷</a></th><td>已删除的文件夹可以用 Rewind 恢复；消除三种会丢文件的情况</td><td>12 + 6</td><td>低。恢复会写入它新建的文件夹，链接检查必须包括这些文件夹</td><td>换回旧版本；已存数据不变</td></tr>
+<tr><th scope="row">2. 停止写影子仓库</th><td>有编辑的轮次提前 0.39–0.77 秒结束</td><td>5 + 6</td><td>没有界面会因此少内容。已有文件夹再留 30 天</td><td>换回旧版本，它会重新开始写</td></tr>
+<tr><th scope="row">3. 一个列表，网页、桌面 App 和命令行都有</th><td>现有四套机制保存的内容都能按路径和日期找到；恢复单个文件、文件夹，或另存为别的名字</td><td>10，其中新增 3，+ 4</td><td>低。恢复前先保存当前文件，未经询问绝不覆盖</td><td>去掉页面。<code translate="no">openprogram trash</code> 继续可用</td></tr>
+<tr><th scope="row">4. 有文件冲突时，Rewind 仍恢复其他文件；一条命令的改动可以一起选中</th><td>一个被用户改过的文件不再阻止其他文件恢复。1,000 个有改动的文件只需点一次，不是 1,000 次</td><td>7 + 5</td><td>中。恢复的文件和保持不动的文件可能属于不同时间；对话框会列出名字</td><td>换回旧版本；存储格式相同</td></tr>
+<tr><th scope="row">5. 命令前后做快照，由列表和 Rewind 读取</th><td>项目内不再有 64 个文件和 512 KB 的限制</td><td>11，其中新增 1，+ 4</td><td>中。快照漏掉的文件没有副本，所以先在开发版里让两者同时运行，记录每一处差异</td><td>一个设置，改回扫描。旧版本会把这些恢复点显示为“没有副本”</td></tr>
+<tr><th scope="row">6. 其他代码工具和一轮结束时也做快照</th><td><code translate="no">execute_code</code>、<code translate="no">ptc_execute</code>、<code translate="no">write_stdin</code> 和后台命令第一次有记录</td><td>4 + 3</td><td>低。只增加记录</td><td>同一个设置</td></tr>
+<tr><th scope="row">7. 去掉本机 Python 和 Node 的拦截</th><td>Agent 的命令与在 OpenProgram 之外运行时一致，而且更快</td><td>3 + 3</td><td>中。见上面第一种变差的情况。关闭快照后，这些删除只由扫描覆盖</td><td>换回旧版本；回收站条目保留</td></tr>
+</tbody>
+</table>
+<p class="note">规模是估计值，依据是上游 <code translate="no">main</code> 中哪些文件用到各部分，不含文档页面。</p>
+<p>第 6 步依赖第 5 步。第 7 步依赖这两步，要等它们在正式版里运行 30 天之后。只有第 5、6 步有设置可以切换；换回旧版本会把之后发布的内容一起撤回。</p>
+
+<details id="defects">
+<summary>第 1 步修复的缺陷</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">缺陷</th><th scope="col">影响</th></tr></thead>
+<tbody>
+<tr><th scope="row">文件夹被删除后的 Rewind</th><td>一个文件也恢复不了，原因显示为“上级文件夹不存在”。文档历史同样失败</td></tr>
+<tr><th scope="row">文件夹改名后的 Rewind</th><td>只提供删除新文件的选项。照做后项目里两边的文件都没有了</td></tr>
+<tr><th scope="row">Windows 上只改大小写的改名之后的 Rewind</th><td>提供的选项会删掉唯一的一份</td></tr>
+<tr><th scope="row">回收站清理</th><td>会一并删除第三方会话，而界面告诉用户它们会留到清空回收站为止</td></tr>
+<tr><th scope="row">对 <code translate="no">.env</code> 等文件名执行 <code translate="no">openprogram trash restore</code></th><td>因未捕获的错误而中止</td></tr>
+<tr><th scope="row">Agent 的 Python 程序使用 <code translate="no">tempfile.TemporaryDirectory</code></th><td>在 Python 3.12 到 3.15 上以 <code translate="no">TypeError</code> 结束，文件夹留在磁盘上</td></tr>
+<tr><th scope="row">Agent 的 Python 程序的模块搜索路径</th><td>与 OpenProgram 装在一起的包，取代了项目自己环境里的包</td></tr>
+</tbody>
+</table>
+<p class="note">全部在 Windows 上用现有代码运行确认。前四个会让用户丢文件，所以最先单独发布。最后两个在第 7 步要删除的拦截里；仍然修复，因为第 7 步要晚得多，而现在程序就会加载错误的包。</p>
+</details>
+
+<h2 id="data">已有数据</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">数据</th><th scope="col">如何处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">对话的检查点</th><td>不转换。读取方式不变，按现有上限淘汰：每个对话 100 轮、256 MB</td></tr>
+<tr><th scope="row">回收站</th><td>不移动。条目显示在新列表里，过期规则不变</td></tr>
+<tr><th scope="row">影子仓库</th><td>不导入，因为没有一轮开始前的状态。最后一次写入 30 天后删除，发布说明会写明</td></tr>
+<tr><th scope="row">文档历史</th><td>不移动。条目显示在新列表里。它仍然没有大小上限，这是另一项工作</td></tr>
+<tr><th scope="row">第一次使用快照</th><td>历史从项目的第一次快照开始，不从其他存储拼出更早的历史</td></tr>
+</tbody>
+</table>
+
+<h2 id="tests">每一步如何测试</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">步骤</th><th scope="col">测试</th></tr></thead>
+<tbody>
+<tr><th scope="row">1</th><td>每个缺陷先写一个失败的测试。对文件夹一项：恢复过程中把上级文件夹换成链接，不能跟随它写入</td></tr>
+<tr><th scope="row">2</th><td>有编辑的轮次不再为影子仓库启动 Git 进程；29 天的文件夹保留，31 天的删除</td></tr>
+<tr><th scope="row">3</th><td>上面十种丢失，凡是现有限制内保存了内容的，每种都从丢失做到文件恢复，页面和命令行各一遍</td></tr>
+<tr><th scope="row">4</th><td>Agent 改过后用户再改、命令执行期间用户保存、两个对话同时运行、记录已过期：不丢任何文件，每个没有动的文件都列出名字。切换分支的命令会出现说明。一次选中 1,000 个文件</td></tr>
+<tr><th scope="row">5</th><td>在每个系统上运行那 81 条命令中存在的部分，以及不受限制的十种丢失，之后每份内容都能逐字节取回。然后测试上面每一条规则、同时两次快照、快照中途进程被结束、磁盘已满、在项目里执行 <code translate="no">git gc</code>。发布前在 Windows、macOS 和 Linux 上测量 1,000、20,000 和 100,000 个文件的时间和磁盘占用</td></tr>
+<tr><th scope="row">6</th><td>对每个工具做同样的测试，并测试工具返回后才删除文件的后台命令</td></tr>
+<tr><th scope="row">7</th><td>Python 和 Node 程序在 OpenProgram 内外行为一致；项目外的 <code translate="no">rm</code> 仍然进入回收站</td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">需要负责人决定的事项</h2>
+<table class="stack">
+<thead><tr><th scope="col">问题</th><th scope="col">建议</th><th scope="col">另一种选择</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. 第 1 到 4 步之后，以快照作为主要方式？</th><td>是</td><td>改为提高扫描的限制：<a href="#alternative">更简单，但占用 Worker 的内存</a>。或者做完第 4 步就停：扫描的限制仍在</td></tr>
+<tr><th scope="row">2. 现在停止编写 PowerShell 和 <code translate="no">cmd</code> 的拦截？</th><td>是</td><td>写完它：还能保存这些 shell 在项目外、不包含的文件夹、<code translate="no">.git</code> 以及没有绑定项目的对话里删除的内容，这些地方否则最多只有扫描。每种 shell 都要增加特殊处理，对覆盖写入没有作用</td></tr>
+<tr><th scope="row">3. 保留对 <code translate="no">rm</code>、<code translate="no">find</code> 和 <code translate="no">git clean</code> 的拦截？</th><td>是，保持原样</td><td>去掉它，其他框架都没有：代码更少，Windows 上每条 Bash 命令约少 70 毫秒。但项目外的文件（第 4 种丢失）和很大的构建文件夹（第 6 种）就完全没有副本</td></tr>
+<tr><th scope="row">4. 去掉 Python 和 Node 内部的拦截（第 7 步）？</th><td>是，最后做</td><td>保留它：脚本在项目外删除的文件仍进入回收站，程序仍然较慢，有时出错</td></tr>
+<tr><th scope="row">5. 有些文件之后变过时，Rewind 是否仍恢复其他文件？</th><td>是，并列出没有动的文件</td><td>与现在相同：有一个冲突就全部停止</td></tr>
+<tr><th scope="row">6. Rewind 是否不经询问就恢复命令的改动？</th><td>否。与现在一样由用户选择，但可以一次选中整条命令</td><td>是，与 OpenCode 相同：少一步操作，但用户在命令执行期间的保存也会被撤销</td></tr>
+<tr><th scope="row">7. 对话删除后，文件内容是否继续保留？</th><td>是，30 天</td><td>随对话一起删除：磁盘上留得更少，但第 8 种丢失仍在</td></tr>
+<tr><th scope="row">8. 这些限制是否合适：每个项目 50,000 个文件和 2 GB，单个文件 10 MB，合计 5 GB，20,000 个文件时每条命令最多用时 1.3 秒，文件更多则更久？</th><td>是，直到第 5 步测量之后</td><td>改小：占用磁盘和时间更少，但有更多项目只剩扫描</td></tr>
+<tr><th scope="row">9. 是否保存被忽略的小文件，包括 <code translate="no">.env</code>？</th><td>是，只有用户自己的账户可读</td><td>不保存：没有机密内容的副本，但被删的 <code translate="no">.env</code> 找不回来。现有扫描和回收站已经会复制它</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+<p>未实现，七步都是。只有 Git 部分在仓库之外的原型里试过，没有接入任何工具或页面。大小上限、过期清理、重新设置权限和空文件夹都没有试过。现在使用的机制见<a href="../security/recoverable-delete.zh.html">可恢复删除</a>和<a href="../operations/file-management.zh.html">文件变更、Review 与恢复</a>。</p>

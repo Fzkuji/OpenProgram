@@ -421,6 +421,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/runtime/reliability/agent-resource-governance.html",
             "reference/design/runtime/reliability/structured-generation-recovery.html",
             "reference/design/runtime/reliability/durable-tool-results.html",
+            "reference/design/runtime/reliability/file-recovery.html",
             "reference/design/runtime/reliability/agent-loop-guards.html",
             "reference/design/runtime/operations/streaming-resume.html",
             "reference/design/runtime/operations/startup-latency.html",
