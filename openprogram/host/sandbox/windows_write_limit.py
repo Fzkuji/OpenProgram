@@ -11,7 +11,9 @@ The unelevated mode of Codex CLI uses a write-restricted token and access
 entries for a made-up SID instead. Under such a token a program cannot open the
 pipes it made itself when it leaves their access list to the system, and Node,
 for one, then starts no child process whose output it reads. With an integrity
-level this works. The label is not Low, which would open the folder to every
+level this works. Any restricting SID in a token, even the user's own, also
+makes Windows refuse it TLS credentials, so that ``curl`` and .NET reach no
+HTTPS address; this token has none. The label is not Low, which would open the folder to every
 sandboxed browser or viewer of the user.
 
 What it does not limit: reading, the network, and programs that run outside it
@@ -41,6 +43,7 @@ import logging
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -56,8 +59,13 @@ _log = logging.getLogger(__name__)
 #: The integrity level of a sandboxed command and of the labels, as a SID. Medium is 8192, Low 4096.
 LEVEL = "S-1-16-7936"
 
-#: A SID that names no account. Only the token of a sandboxed command carries it,
-#: so an entry that denies it something holds for nobody else.
+#: The group "This Organization", which the token of every signed-in user has
+#: enabled. It is disabled in the token of a sandboxed command, which is how the
+#: entries of :func:`_guard` tell the two apart. Hardly any access list names it.
+MARK = "S-1-5-15"
+
+#: A SID that names no account. It stands in the condition of each entry that
+#: :func:`_guard` adds, so that exactly those entries are found and removed.
 GUARD = "S-1-5-21-2936447211-1874420957-3360815204-7936"
 
 #: A folder keeps its labels after a command for this many times what adding
@@ -83,9 +91,16 @@ _DACL_INFORMATION = 0x4
 _LABEL_INFORMATION = 0x10
 _SE_DACL_AUTO_INHERITED = 0x0400
 _SE_DACL_AUTO_INHERIT_REQ = 0x0100
-#: DELETE | FILE_DELETE_CHILD: what a folder above a protected file must refuse,
-#: or the command could move the file away and put another in its place.
-_REMOVE = 0x00010040
+_SE_DACL_PROTECTED = 0x1000
+#: DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER: what a folder above a
+#: protected file must refuse. With one of the first two a command could move the
+#: file away and put another in its place, with the others it could permit that.
+_GUARDED = 0x000D0040
+_GENERIC_ALL = 0x10000000
+_INHERIT_ONLY = 0x08
+_ALLOWED, _DENIED, _ALLOWED_IF, _DENIED_IF = 0x0, 0x1, 0x9, 0xA
+_ERROR_NOT_SUPPORTED = 50
+_ERROR_NO_SECURITY_ON_OBJECT = 1350
 #: Windows runs a program at the level of its file when that is lower. A
 #: program already in the project is not labelled, so that it runs as before
 #: when the user starts it.
@@ -158,7 +173,6 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, list[Any]]]] = {
         "ConvertStringSidToSidW": (c_int32, [c_wchar_p, _POINTER_OUT]),
         "ConvertSidToStringSidW": (c_int32, [c_void_p, _POINTER_OUT]),
         "GetLengthSid": (c_uint32, [c_void_p]),
-        "EqualSid": (c_int32, [c_void_p, c_void_p]),
         "GetKernelObjectSecurity": (c_int32, [c_void_p, c_uint32, c_void_p, c_uint32, _DWORD_OUT]),
         "SetKernelObjectSecurity": (c_int32, [c_void_p, c_uint32, c_void_p]),
         "InitializeSecurityDescriptor": (c_int32, [c_void_p, c_uint32]),
@@ -171,8 +185,6 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, list[Any]]]] = {
         "GetAclInformation": (c_int32, [c_void_p, c_void_p, c_uint32, c_int32]),
         "GetAce": (c_int32, [c_void_p, c_uint32, _POINTER_OUT]),
         "AddAce": (c_int32, [c_void_p, c_uint32, c_uint32, c_void_p, c_uint32]),
-        "AddAccessAllowedAceEx": (c_int32, [c_void_p, c_uint32, c_uint32, c_uint32, c_void_p]),
-        "AddAccessDeniedAceEx": (c_int32, [c_void_p, c_uint32, c_uint32, c_uint32, c_void_p]),
         "GetSecurityDescriptorSacl": (c_int32, [c_void_p, ctypes.POINTER(c_int32), _POINTER_OUT,
                                                 ctypes.POINTER(c_int32)]),
         "ConvertStringSecurityDescriptorToSecurityDescriptorW": (c_int32, [c_wchar_p, c_uint32, _POINTER_OUT,
@@ -324,14 +336,14 @@ def _open_for_label(path: str) -> int | None:
     if listed is None:
         return None
     try:
-        before = _security(listed, _DACL_INFORMATION)
-        if before is None or _write_dacl(listed, _user_sid(), _WRITE_OWNER, deny=False):
+        named = _entry(_ALLOWED, _WRITE_OWNER, _user_sid())
+        if _change_dacl(listed, lambda entries: [named, *entries]):
             return None
         try:
             return _open(path, wanted)
         finally:
             failure = ctypes.get_last_error()  # type: ignore[attr-defined]
-            _write_dacl(listed, _user_sid(), None, only=_WRITE_OWNER)
+            _change_dacl(listed, lambda entries: _without_first(entries, named))
             ctypes.set_last_error(failure)  # type: ignore[attr-defined]
     finally:
         _api().CloseHandle(listed)
@@ -374,12 +386,21 @@ def _set_label(path: str, *, folder: bool, on: bool) -> int:
         api.CloseHandle(handle)
 
 
-def _write_dacl(handle: int, sid: bytes, mask: int | None, *, deny: bool = True, only: int | None = None) -> int:
-    """Put one entry for ``sid`` first in an access list, or remove its entries with ``mask=None``.
+def _entry(kind: int, mask: int, sid: bytes, condition: bytes = b"") -> bytes:
+    """An access entry that is not inherited."""
+    return struct.pack("<BBHI", kind, 0, 8 + len(sid) + len(condition), mask) + sid + condition
 
-    ``only`` limits the removal to the entry with that mask. Every other entry,
-    its order and the inheritance flags stay as they are. Returns 0 or a
-    Windows error code.
+
+def _without_first(entries: list[bytes], entry: bytes) -> list[bytes]:
+    place = entries.index(entry) if entry in entries else len(entries)
+    return entries[:place] + entries[place + 1:]
+
+
+def _change_dacl(handle: int, change: Callable[[list[bytes]], list[bytes] | None]) -> int:
+    """Replace the entries of an access list by what ``change`` makes of them.
+
+    The inheritance flags stay as they are. Returns 0 or a Windows error code.
+    ``change`` returns None for a list it cannot change.
     """
     api = _api()
     buffer = _security(handle, _DACL_INFORMATION)
@@ -391,39 +412,82 @@ def _write_dacl(handle: int, sid: bytes, mask: int | None, *, deny: bool = True,
             and api.GetSecurityDescriptorControl(buffer, ctypes.byref(control), ctypes.byref(revision))):
         return ctypes.get_last_error()  # type: ignore[attr-defined]
     if not present.value or not old.value:
-        return 0  # No access list, so there is no entry to add or remove.
-    kept, removed = [], False
-    for address, length in _entries(old):
-        kind = ctypes.c_uint8.from_address(address).value
-        if (mask is None and kind in (0, 1) and api.EqualSid(address + 8, sid)
-                and (only is None or (not removed and c_uint32.from_address(address + 4).value == only))):
-            removed = True
-            continue
-        kept.append((address, length))
-    if mask is None and not removed:
+        return _ERROR_NO_SECURITY_ON_OBJECT  # Everyone may do everything, and an entry would change that.
+    before = [ctypes.string_at(address, length) for address, length in _entries(old)]
+    after = change(before)
+    if after is None:
+        return _ERROR_NOT_SUPPORTED
+    if after == before:
         return 0
     acl_revision = ctypes.c_uint8.from_address(old.value).value
-    length = 8 + sum(item[1] for item in kept) + (8 + len(sid) if mask is not None else 0)
-    new = ctypes.create_string_buffer(length)
-    if not api.InitializeAcl(new, length, acl_revision):
+    data = b"".join(after)
+    new = ctypes.create_string_buffer(8 + len(data))
+    if (not api.InitializeAcl(new, len(new), acl_revision)
+            or (data and not api.AddAce(new, acl_revision, 0xFFFFFFFF, data, len(data)))):
         return ctypes.get_last_error()  # type: ignore[attr-defined]
-    if mask is not None:
-        add = api.AddAccessDeniedAceEx if deny else api.AddAccessAllowedAceEx
-        if not add(new, acl_revision, 0, mask, sid):
-            return ctypes.get_last_error()  # type: ignore[attr-defined]
-    for address, entry_length in kept:
-        if not api.AddAce(new, acl_revision, 0xFFFFFFFF, address, entry_length):
-            return ctypes.get_last_error()  # type: ignore[attr-defined]
     descriptor = ctypes.create_string_buffer(40)
     api.InitializeSecurityDescriptor(descriptor, 1)
     api.SetSecurityDescriptorDacl(descriptor, 1, new, 0)
-    if control.value & _SE_DACL_AUTO_INHERITED:
-        # The system keeps the flag only when it is asked for.
-        both = _SE_DACL_AUTO_INHERITED | _SE_DACL_AUTO_INHERIT_REQ
-        api.SetSecurityDescriptorControl(descriptor, both, both)
+    # The system keeps these flags only when it is asked to.
+    keep = control.value & (_SE_DACL_PROTECTED | _SE_DACL_AUTO_INHERITED)
+    if keep & _SE_DACL_AUTO_INHERITED:
+        keep |= _SE_DACL_AUTO_INHERIT_REQ
+    api.SetSecurityDescriptorControl(descriptor, keep, keep)
     if not api.SetKernelObjectSecurity(handle, _DACL_INFORMATION, descriptor):
         return ctypes.get_last_error()  # type: ignore[attr-defined]
     return 0
+
+
+@functools.cache
+def _condition(expression: str) -> bytes:
+    """The binary form of the condition of an access entry."""
+    api, descriptor, acl = _api(), c_void_p(), c_void_p()
+    everyone = _sid("S-1-1-0")
+    if not api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            f"D:(XA;;1;;;WD;{expression})", 1, ctypes.byref(descriptor), None):
+        raise _failed("the access entries of the sandbox could not be made")
+    try:
+        api.GetSecurityDescriptorDacl(descriptor, ctypes.byref(c_int32()), ctypes.byref(acl), ctypes.byref(c_int32()))
+        (address, length), = _entries(acl)
+        return ctypes.string_at(address, length)[8 + len(everyone):]
+    finally:
+        api.LocalFree(descriptor)
+
+
+def _guarded_entries(entries: list[bytes]) -> list[bytes] | None:
+    """``entries`` after those that refuse a sandboxed command the rights in :data:`_GUARDED`.
+
+    A deny entry for the user's account covers the command, whoever the list
+    gives the rights to. For everyone else nothing changes: before that entry
+    stand copies of the entries that decide about these rights, and those that
+    allow something count only in a token where :data:`MARK` is enabled.
+
+    Windows lets the owner of a file read and change its access list, whatever
+    the list says, unless the list names OWNER RIGHTS. The first two entries say
+    the same, the second right again only where :data:`MARK` is enabled.
+    """
+    always = _condition(f"(Not_Member_of{{SID({GUARD})}})")
+    # In an entry that denies, Windows counts a disabled group as a member; in one that allows it does not.
+    outside = _condition(f"(Member_of{{SID({MARK})}} && Not_Member_of{{SID({GUARD})}})")
+    owner_rights = _sid("S-1-3-4")
+    copies, owner_named = [], False
+    for entry in entries:
+        kind, flags, _size, mask = struct.unpack_from("<BBHI", entry)
+        if flags & _INHERIT_ONLY:
+            continue
+        if kind not in (_ALLOWED, _DENIED):
+            return None  # An entry with a condition of its own.
+        if mask & _GENERIC_ALL:
+            mask |= _GUARDED
+        sid = entry[8:8 + 8 + 4 * entry[9]]
+        owner_named = owner_named or sid == owner_rights
+        if mask & _GUARDED:
+            copies.append(_entry(_ALLOWED_IF, mask & _GUARDED, sid, outside) if kind == _ALLOWED
+                          else _entry(_DENIED_IF, mask & _GUARDED, sid, always))
+    if not owner_named:
+        copies[:0] = [_entry(_ALLOWED_IF, _READ_CONTROL, owner_rights, always),
+                      _entry(_ALLOWED_IF, _WRITE_DAC, owner_rights, outside)]
+    return [*copies, _entry(_DENIED_IF, _GUARDED, _user_sid(), always), *entries]
 
 
 def _guard(folder: str, *, on: bool) -> int:
@@ -431,9 +495,13 @@ def _guard(folder: str, *, on: bool) -> int:
     handle = _open(folder, _READ_CONTROL | _WRITE_DAC)
     if handle is None:
         return ctypes.get_last_error()  # type: ignore[attr-defined]
+
+    def change(entries: list[bytes]) -> list[bytes] | None:
+        kept = [entry for entry in entries if _sid(GUARD) not in entry]
+        return _guarded_entries(kept) if on else kept
+
     try:
-        failed = _write_dacl(handle, _sid(GUARD), None)
-        return failed or (_write_dacl(handle, _sid(GUARD), _REMOVE) if on else 0)
+        return _change_dacl(handle, change)
     finally:
         _api().CloseHandle(handle)
 
@@ -668,6 +736,10 @@ def _hold_root(root: str, protected: Callable[[str], bool]) -> tuple[_Use, Path]
             shortest, longest = _KEEP_SECONDS
             keep = min(longest, max(shortest, (time.monotonic() - started) * _KEEP_FACTOR))
             _write_record(path, {**record, "keep": keep, "ready": True})
+        else:
+            # One that a program outside has replaced since, as `git config` does, inherited a label.
+            for item in record.get("protected") or ():
+                _set_label(item, folder=False, on=False)
         use = _Use(path)
     return use, path
 
@@ -875,28 +947,17 @@ def _token_groups(token: c_void_p) -> list[bytes]:
 
 
 def _sandbox_token() -> c_void_p:
-    """A copy of this process's token at :data:`LEVEL`, without administrator rights and privileges.
-
-    It lists its own account and groups as restricting SIDs, which allows what
-    they are allowed, and :data:`GUARD`, whose denials then hold for it.
-    """
-    api = _api()
-    plain, token = c_void_p(), c_void_p()
-    lowered = 0x1 | 0x4  # DISABLE_MAX_PRIVILEGE | LUA_TOKEN
+    """A copy of this process's token at :data:`LEVEL`, without administrator rights, privileges and :data:`MARK`."""
+    api, token = _api(), c_void_p()
+    mark = ctypes.create_string_buffer(_sid(MARK), len(_sid(MARK)))
+    disabled = _SidAndAttributes(ctypes.addressof(mark), 0)
     # ASSIGN_PRIMARY | DUPLICATE | QUERY | ADJUST_DEFAULT | ADJUST_SESSIONID
     with _own_token(0x1 | 0x2 | 0x8 | 0x80 | 0x100) as own:
-        if not api.CreateRestrictedToken(own, lowered, 0, None, 0, None, 0, None, ctypes.byref(plain)):
-            raise _failed("the token of the sandbox could not be created")
-        try:
-            sids = [_user_sid(), *_token_groups(plain), _sid(GUARD)]
-        finally:
-            api.CloseHandle(plain)
-        buffers = [ctypes.create_string_buffer(item, len(item)) for item in sids]
-        array = (_SidAndAttributes * len(buffers))(
-            *(_SidAndAttributes(ctypes.addressof(buffer), 0) for buffer in buffers))
-        # WRITE_RESTRICTED: the restricting SIDs are asked about writing only. Made from
-        # this process's own token, or starting a process with it would need a privilege.
-        if not api.CreateRestrictedToken(own, lowered | 0x8, 0, None, 0, None, len(array), array,
+        if mark.raw not in _token_groups(own):
+            raise SandboxSetupError(f"the account of this process is not in the group {MARK} (This Organization)")
+        # DISABLE_MAX_PRIVILEGE | LUA_TOKEN. Made from this process's own token, or
+        # starting a process with it would need a privilege.
+        if not api.CreateRestrictedToken(own, 0x1 | 0x4, 1, ctypes.byref(disabled), 0, None, 0, None,
                                          ctypes.byref(token)):
             raise _failed("the token of the sandbox could not be created")
     level = _sid(LEVEL)

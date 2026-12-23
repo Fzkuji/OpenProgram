@@ -183,7 +183,7 @@
 <tr><th scope="row">令牌</th><td>用户令牌的副本，完整性级别为 <code translate="no">S-1-16-7936</code>，在 Low 和 Medium 之间，没有管理员权限和特权。Windows 不允许它写入级别更高的文件、注册表项和进程，普通的都属于这一类。<code translate="no">CreateRestrictedToken</code> 和 <code translate="no">CreateProcessAsUser</code> 为此不需要特权</td></tr>
 <tr><th scope="row">标签</th><td>可写根里已有的文件和文件夹得到这一级别的强制标签，新建的会继承。逐个文件修改，不做继承传播，所以不会重新计算任何访问列表。这个级别没有别处使用，移除时不需要文件清单，浏览器沙箱等 Low 完整性程序也得不到访问权</td></tr>
 <tr><th scope="row">不加标签</th><td><code translate="no">protected_writes</code> 和 <code translate="no">sandbox.deny_write</code> 指定的路径；已有的 <code translate="no">.exe</code>、<code translate="no">.com</code>、<code translate="no">.scr</code> 文件，因为 Windows 按程序文件的级别运行程序；有多个硬链接的文件。文件夹带标签期间构建的程序会继承标签，在标签移除前以较低级别运行</td></tr>
-<tr><th scope="row">受保护文件上方的文件夹</th><td>得到一个访问条目，拒绝只有沙箱令牌才有的 SID 删除和移动，所以 <code translate="no">.git</code> 不能被移走再重建</td></tr>
+<tr><th scope="row">受保护文件上方的文件夹</th><td>得到一组访问条目，不允许沙箱令牌删除、移动和修改访问控制列表，所以 <code translate="no">.git</code> 不能被移走再重建。条目通过组 <code translate="no">S-1-5-15</code>（This Organization）识别沙箱令牌：这个组在沙箱令牌里是禁用的；用户的其他程序权限不变。令牌不带限制性 SID，因为 Windows 不给这种令牌提供 TLS 凭据</td></tr>
 <tr><th scope="row">存续时间</th><td>在写第一个标签之前，先在状态文件夹的 <code translate="no">sandbox/windows-labels</code> 里写记录。文件夹保留标签的时间是添加标签所用时间的 20 倍，最短 5 秒，最长 10 分钟，然后由启动命令的进程移除；该进程结束时也会移除，进程被强制结束的情况由 Worker 在启动时处理。一个有记录的文件夹位于另一个之内时（例如仓库的 objects 之于它的 linked worktree），两者都需要的标签保留到最后一个释放为止</td></tr>
 <tr><th scope="row">第二个驱动器上的文件</th><td>所有者往往没有修改标签的权限。所有者可以修改访问列表，所以只在打开文件的那一刻把这项权限写进去</td></tr>
 <tr><th scope="row">Shell</th><td>PowerShell。所有 MSYS 程序共享由第一个程序创建的内存；沙箱外有一个在运行时，较低级别的程序打不开它</td></tr>
