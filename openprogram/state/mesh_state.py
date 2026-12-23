@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 import weakref
 import zlib
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes
 from openprogram.state.mesh_use import USE_SQL, MeshUse, ask_store, forget, mesh_in_use, use_changed
 from openprogram.state.paths import get_state_dir
@@ -779,7 +780,7 @@ class MeshStateStore:
         if store is not None:
             self._store = store
         else:
-            resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             self._store = open_relational_store("mesh_federation", resolved)
         self._store.apply_migrations("mesh_federation", _MIGRATIONS)
         self._fts_enabled: bool = False

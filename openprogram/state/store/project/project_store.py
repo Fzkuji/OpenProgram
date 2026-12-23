@@ -56,10 +56,13 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
 from openprogram.host._platform.filesystem import replace_file, sync_directory
+from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
 from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
+from openprogram.state.files.text_encoding import read_text
 
 
 DEFAULT_PROJECT_ID = "default"
@@ -445,8 +448,8 @@ class ProjectGit:
     def _run(self, *args: str, check: bool = True, timeout: float = 30.0) -> str:
         cmd = ["git", "-C", str(self.path), *args]
         try:
-            cp = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout,
+            cp = run_with_deadline(
+                cmd, text=True, timeout=timeout,
                 encoding="utf-8", errors="replace",
             )
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -943,12 +946,12 @@ def load_project_settings(project_id: str) -> dict:
         if hit is not None and hit[0] == sig:
             return copy.deepcopy(hit[1])
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(read_text(p))
         if isinstance(data, dict):
             with _project_settings_lock:
                 _project_settings_cache[cache_key] = (sig, copy.deepcopy(data))
             return copy.deepcopy(data)
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         _log.warning("project settings unreadable at %s: %s", p, e)
     return {}
 
@@ -1516,7 +1519,7 @@ def create_project_worktree(project_id: str, path: str, branch: str, *, progress
         raise ValueError("destination parent directory does not exist")
 
     def git(*args):
-        result = subprocess.run(["git", "-C", str(source), *args], capture_output=True, text=True, timeout=120)
+        result = run_with_deadline(["git", *LONG_PATH_OPTIONS, "-C", str(source), *args], text=True, encoding="utf-8", errors="replace", timeout=120)
         if result.returncode:
             raise ValueError(result.stderr.strip() or "git command failed")
         return result.stdout.strip()
@@ -1530,8 +1533,7 @@ def create_project_worktree(project_id: str, path: str, branch: str, *, progress
     with _worktree_lock:
         if target.exists():
             records = git("worktree", "list", "--porcelain").split("\n\n")
-            expected = {f"worktree {target}", f"branch refs/heads/{branch}"}
-            if not any(expected.issubset(set(record.splitlines())) for record in records):
+            if not any(_is_worktree(record, target, branch) for record in records):
                 raise ValueError("destination already exists")
         else:
             _report(progress, "branch")
@@ -1540,12 +1542,28 @@ def create_project_worktree(project_id: str, path: str, branch: str, *, progress
                 _checkout_files(target, progress, cancel)
             except BaseException:
                 # A stopped or failed checkout leaves neither the folder nor the branch.
-                subprocess.run(["git", "-C", str(source), "worktree", "remove", "--force", "--", str(target)],
-                               capture_output=True, timeout=120)
-                subprocess.run(["git", "-C", str(source), "branch", "-D", branch], capture_output=True, timeout=60)
+                run_with_deadline(["git", *LONG_PATH_OPTIONS, "-C", str(source), "worktree", "remove", "--force", "--",
+                                   str(target)], timeout=120)
+                run_with_deadline(["git", "-C", str(source), "branch", "-D", branch], timeout=60)
                 raise
+            keep_long_paths(str(target), lambda *args: _git_answer(target, *args))
         _report(progress, "open")
         return resolve_project(target, machine_id=project.machine_id)
+
+
+def _is_worktree(record: str, target: Path, branch: str) -> bool:
+    """Whether a ``git worktree list --porcelain`` record is ``target`` on ``branch``.
+
+    Git writes forward slashes on Windows, so the folders are compared as paths.
+    """
+    fields = dict(line.partition(" ")[::2] for line in record.splitlines())
+    return ("worktree" in fields and Path(fields["worktree"]) == target
+            and fields.get("branch") == f"refs/heads/{branch}")
+
+
+def _git_answer(folder: Path, *args: str) -> tuple[int, str]:
+    result = run_with_deadline(["git", *LONG_PATH_OPTIONS, "-C", str(folder), *args], text=True, encoding="utf-8", errors="replace", timeout=120)
+    return result.returncode, result.stdout
 
 
 class WorktreeStopped(Exception):
@@ -1563,18 +1581,21 @@ def _report(progress, stage: str, percent: int | None = None) -> None:
 def _checkout_files(target: Path, progress, cancel) -> None:
     """Fill a --no-checkout worktree, reporting git's percentage and stopping on ``cancel``."""
     _report(progress, "checkout", 0)
-    proc = subprocess.Popen(["git", "-C", str(target), "checkout", "-f", "--progress"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    tree = ProcessTreeOwner()  # On Windows git.exe is a launcher whose child writes the files.
+    proc = tree.popen(["git", *LONG_PATH_OPTIONS, "-C", str(target), "checkout", "-f", "--progress"],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     stderr: list[bytes] = []
     reader = threading.Thread(target=_read_progress, args=(proc, progress, stderr), daemon=True)
     reader.start()
     while proc.poll() is None:
         if cancel is not None and cancel.wait(0.1):
-            proc.kill()
+            if not tree.terminate():
+                proc.kill()
             proc.wait()
             raise WorktreeStopped("stopped")
         if cancel is None:
             time.sleep(0.1)
+    tree.release()
     reader.join(timeout=2)
     tail = b"".join(stderr)[-2000:]
     if proc.returncode:

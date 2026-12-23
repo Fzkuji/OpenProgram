@@ -5,6 +5,9 @@ import os
 import time
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import filesystem_path
+
+from .paths import one_row_per_file, path_key
 from .prompt_checkpoints import PromptCheckpoints, writers_after
 from .store import text_lines
 
@@ -51,10 +54,10 @@ def writes_by_other_prompts(
         for turn in row.get("turn_ids") or []:
             if turn in skipped:
                 continue
-            for record in journal.list_file_history(turn):
+            for record in one_row_per_file(journal.list_file_history(turn)):
                 path = record.get("path")
                 sequence = int(record.get("mutation_sequence") or 0)
-                if not path or sequence <= restored.get((turn, path), 0):
+                if not path or sequence <= restored.get((turn, path_key(path)), 0):
                     continue
                 if sequence > newest.get(path, 0):
                     newest[path] = sequence
@@ -89,6 +92,7 @@ def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | No
             return []
         if not source or str(source).startswith("mesh://"):
             return None
+        source = filesystem_path(source)
         if int(state.get("size") or os.path.getsize(source)) > STATS_MAX_BYTES:
             return None
         data = Path(source).read_bytes()

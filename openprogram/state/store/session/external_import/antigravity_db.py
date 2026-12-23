@@ -41,7 +41,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
-from urllib.parse import unquote, urlparse
+
+from openprogram.host._platform.filesystem import file_uri_path
 
 
 class Unreadable(ValueError):
@@ -502,21 +503,7 @@ def folder(uri: str, windows: bool = sys.platform == "win32") -> str:
     ``file:///C:/p`` and VS Code's ``file:///c%3A/p`` are ``C:\\p`` and
     ``file://server/share/p`` is ``\\\\server\\share\\p``; elsewhere the path of a URI
     on this computer. "" for a URI that names no local folder."""
-    try:
-        parsed = urlparse(str(uri))
-    except ValueError:
-        return ""
-    path = unquote(parsed.path)
-    if parsed.scheme != "file" or not path:
-        return ""
-    host = parsed.netloc
-    if not windows:
-        return path if host in ("", "localhost") else ""
-    if host not in ("", "localhost"):
-        return "\\\\" + host + path.replace("/", "\\")
-    if len(path) >= 3 and path[0] == "/" and path[2] == ":":
-        path = path[1].upper() + path[2:]
-    return path.replace("/", "\\")
+    return file_uri_path(uri, windows)
 
 
 def first_folder(uris: Any) -> Optional[str]:

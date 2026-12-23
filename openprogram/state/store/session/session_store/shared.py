@@ -77,6 +77,7 @@ from ..files.placement import (  # noqa: F401
     default_session_dir,
     move_session_folder,
     SessionFolderBusy,
+    names_a_folder,
     nested_session_dir,
     quarantine_dir,
     record_delete_intent,

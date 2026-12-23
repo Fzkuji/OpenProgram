@@ -24,8 +24,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state import paths as state_paths
 from openprogram.state.worktree.include_sync import sync_include_files
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.worktree.pull_request_reference import PrRefError, fetch_pr_branch, parse_pr_ref
 from openprogram.state.worktree.store import (
     _worktrees_lock,
@@ -99,16 +101,13 @@ def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
     """Run ``git`` with the given args. Returns ``(returncode, stdout,
     stderr)``. Never raises on normal exits (non-zero is OK and
     surfaced via the return tuple)."""
-    from openprogram.host._platform.process_ownership import no_window_creation_flags
     try:
-        proc = subprocess.run(
-            ["git", *args],
+        proc = run_with_deadline(
+            ["git", *LONG_PATH_OPTIONS, *args],
             cwd=cwd,
-            capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",  # a file's name need not be UTF-8 on Linux
-            creationflags=no_window_creation_flags(),
             timeout=_GIT_TIMEOUT_SECS,
         )
         return proc.returncode, proc.stdout, proc.stderr
@@ -327,6 +326,7 @@ class WorktreeManager:
                 )
             worktree_added = True
             branch_created = True
+            keep_long_paths(str(path), lambda *args: _run_git(*args, cwd=str(path))[:2])
             if fetch_ref is not None:
                 # fetch_ref (the temp fetch ref) is now redundant — `branch`
                 # was created pointing at the same commit via `-b`.

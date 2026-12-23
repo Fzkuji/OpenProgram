@@ -28,6 +28,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from openprogram.host._platform.filesystem import is_directory_link
+
 _log = logging.getLogger(__name__)
 
 _SKIP_DIRS = frozenset({
@@ -968,8 +970,13 @@ MOST_DEFINITIONS = 3
 _MOST_NAMES = 8
 _NAME = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*(?:\(\))?", re.ASCII)
 # It begins where its characters begin: tried at each of them, a pasted line of 40,000 took 7 s.
-_FILE = re.compile(r"(?<![\w./-])[\w./-]+\.\w+", re.ASCII)
+_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.\w+", re.ASCII)
 _JOINED_WORDS = re.compile(r"[A-Za-z0-9]_+[A-Za-z0-9]|[a-z0-9][A-Z]|[A-Z][a-z]+[A-Z]")
+
+
+def _written_file(name: str) -> str:
+    """A file name of a text with ``/`` between its folders and none in front."""
+    return name.replace("\\", "/").lstrip("./")
 
 
 def names_as_code(text: str) -> tuple[list[tuple[str, str, bool]], list[str]]:
@@ -980,9 +987,10 @@ def names_as_code(text: str) -> tuple[list[tuple[str, str, bool]], list[str]]:
     module (``UserStore.load``). Each comes with that qualifier and with
     whether it would do without it.
     """
-    files = [name.lstrip("./") for name in _FILE.findall(text) if Path(name).suffix.lower() in _SUPPORTED_SUFFIXES]
+    files = [name for name in map(_written_file, _FILE.findall(text))
+             if Path(name).suffix.lower() in _SUPPORTED_SUFFIXES]
     names: dict[tuple[str, str, bool], None] = {}
-    for written in _NAME.findall(_FILE.sub(lambda m: " " if m.group(0).lstrip("./") in files else m.group(0), text)):
+    for written in _NAME.findall(_FILE.sub(lambda m: " " if _written_file(m.group(0)) in files else m.group(0), text)):
         whole = written.removesuffix("()")
         qualifier, _, name = whole.replace("::", ".").rpartition(".")
         by_itself = len(name) >= 3 and (whole != written or bool(_JOINED_WORDS.search(name)))
@@ -1625,7 +1633,7 @@ class RepoCodeIndex:
                 if d in _SKIP_DIRS or d.startswith("."):
                     continue
                 dp = Path(dirpath) / d
-                if dp.is_symlink():
+                if is_directory_link(dp):
                     continue
                 try:
                     d_rel = dp.relative_to(self.root).as_posix()
@@ -2501,6 +2509,10 @@ class RepoCodeIndex:
         names alone, whatever the size of the project.
         """
         names, files = names_as_code(text)
+        # ``_FILE`` finds a full path behind the drive letter.
+        here = _written_file(str(self.root).removeprefix(self.root.drive)) + "/"
+        files = [file[len(here):] if os.path.normcase(file).startswith(os.path.normcase(here)) else file
+                 for file in files]
         found: dict[tuple[str, int], dict[str, Any]] = {}
         t_syms = self._tbl("symbols")
         with self._borrow(), self._lock:

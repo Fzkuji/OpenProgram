@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,10 @@ from openprogram.state.store.session.files.session_lock import (
     session_interprocess_lock,
     session_lock_available,
 )
-from openprogram.host._platform.filesystem import O_BINARY, deep_directory, remove_tree, sync_directory
+from openprogram.host._platform.filesystem import (
+    O_BINARY, copy_tree, deep_directory, is_directory_link, plain_path, remove_tree, resolved_path,
+    sync_directory, walk,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -110,7 +112,22 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _inventory_tree(root: Path) -> list[dict[str, Any]]:
+def _link_target(link: Path, root: Path) -> str:
+    """Where a link leads, the same for a folder and its copy.
+
+    A Windows junction holds an absolute path, and the copy of one that leads
+    into the folder leads into the copy; it is recorded relative to ``root``,
+    the place the folder is in or is to be renamed to.
+    """
+    target = plain_path(os.readlink(link))
+    if not link.is_symlink():
+        resolved, resolved_root = Path(resolved_path(target)), Path(resolved_path(root))
+        if resolved.is_relative_to(resolved_root):
+            return os.path.join(".", resolved.relative_to(resolved_root))
+    return target
+
+
+def _inventory_tree(root: Path, *, moved_to: Path | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     root = deep_directory(root)
     if not root.exists():
@@ -119,9 +136,9 @@ def _inventory_tree(root: Path) -> list[dict[str, Any]]:
         kept_dirs = []
         for name in dirs:
             path = Path(current) / name
-            if path.is_symlink():
+            if is_directory_link(path):
                 rows.append({"rel": str(path.relative_to(root)), "kind": "symlink",
-                             "target": os.readlink(path)})
+                             "target": _link_target(path, moved_to or root)})
             else:
                 kept_dirs.append(name)
         dirs[:] = [name for name in kept_dirs if name not in {".", ".."}]
@@ -149,16 +166,17 @@ def _inventory_tree(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _copy_tree(source: Path, dest: Path) -> None:
+def _copy_tree(source: Path, dest: Path, *, moved_to: Path | None = None) -> None:
     source, dest = deep_directory(source), deep_directory(dest)
     if dest.exists():
         remove_tree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=False)
+    copy_tree(source, dest, moved_to=moved_to)
 
 
-def _verify_inventory(dest: Path, inventory: list[dict[str, Any]]) -> None:
-    current = {row["rel"]: row for row in _inventory_tree(dest)}
+def _verify_inventory(dest: Path, inventory: list[dict[str, Any]], *, moved_to: Path | None = None) -> None:
+    """Raise unless ``dest`` holds what ``inventory`` lists; ``moved_to`` as :func:`_copy_tree` was given it."""
+    current = {row["rel"]: row for row in _inventory_tree(dest, moved_to=moved_to)}
     if len(current) != len(inventory):
         raise RuntimeError("migration inventory size mismatch")
     for row in inventory:
@@ -178,11 +196,8 @@ def _fsync_tree(path: Path) -> None:
     """
     path = deep_directory(path)
     directories: list[Path] = []
-    for current, dirs, files in os.walk(path, topdown=False, followlinks=False):
-        directories.extend(
-            Path(current) / name for name in dirs
-            if not (Path(current) / name).is_symlink()
-        )
+    for current, dirs, files in walk(path):
+        directories.extend(Path(current) / name for name in dirs)
         for name in files:
             file_path = Path(current) / name
             if file_path.is_symlink():
@@ -198,8 +213,8 @@ def _fsync_tree(path: Path) -> None:
                 os.close(fd)
     if os.name == "nt":
         return
-    directories.append(path)
-    for directory in directories:
+    # The folders below a folder before the folder itself.
+    for directory in [*reversed(directories), path]:
         fd = os.open(directory, os.O_RDONLY)
         try:
             os.fsync(fd)
@@ -406,18 +421,18 @@ def _migrate_locked(store, root, journal, row, source: Path, dest: Path) -> str:
 
     row["stage"] = "copy"
     update_journal_row(root, session_id, row)
-    _copy_tree(source, staged / "session")
+    _copy_tree(source, staged / "session", moved_to=dest)
     if recovery_inventory:
-        _copy_tree(Path(row["recovery_source"]), staged_recovery)
+        _copy_tree(Path(row["recovery_source"]), staged_recovery, moved_to=recovery_dest)
 
     row["stage"] = "verify"
     update_journal_row(root, session_id, row)
-    _verify_inventory(staged / "session", inventory)
+    _verify_inventory(staged / "session", inventory, moved_to=dest)
     source_after = _inventory_tree(source)
     if source_after != inventory:
         raise RuntimeError("source changed during migration copy")
     if recovery_inventory:
-        _verify_inventory(staged_recovery, recovery_inventory)
+        _verify_inventory(staged_recovery, recovery_inventory, moved_to=recovery_dest)
     _fsync_tree(staged / "session")
     if recovery_inventory:
         _fsync_tree(staged_recovery)

@@ -10,6 +10,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, is_link_metadata, plain_path, resolved_path, under,
+)
+
+from .paths import names_one_file, recorded_path
 from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
 from .store import CheckpointStore
 
@@ -56,7 +61,7 @@ def _project_locator(shim, abs_path: str) -> dict | None:
     try:
         root = Path(os.path.normpath(os.path.abspath(root)))
         target = Path(os.path.normpath(os.path.abspath(abs_path)))
-        relative = target.relative_to(root)
+        relative = Path(recorded_path(str(target))).relative_to(recorded_path(str(root)))
         resolved_root = root.resolve()
         resolved_target = target.resolve(strict=False)
         resolved_target.relative_to(resolved_root)
@@ -113,7 +118,7 @@ def _written_by_another_prompt(store: CheckpointStore, abs_path: str, follows=No
 
         def wrote(turn_ids, after: int) -> bool:
             return any(
-                row.get("path") == abs_path and int(row.get("mutation_sequence") or 0) > after
+                names_one_file(str(row.get("path") or ""), abs_path) and int(row.get("mutation_sequence") or 0) > after
                 for turn in turn_ids for row in store.list_file_history(turn)
             )
 
@@ -189,6 +194,7 @@ def checkpoint_before_edit(abs_path: str, content_src: str | None = None) -> boo
     """Persist a prepared receipt before a trusted mutator writes."""
     if not abs_path or not os.path.isabs(abs_path):
         return False
+    abs_path = recorded_path(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
             return False
@@ -206,6 +212,7 @@ def checkpoint_after_edit(abs_path: str, operation: str | None = None) -> bool:
     """Commit a prepared receipt after the filesystem mutation succeeds."""
     if not abs_path or not os.path.isabs(abs_path):
         return False
+    abs_path = recorded_path(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
             return False
@@ -218,6 +225,7 @@ def checkpoint_after_edit(abs_path: str, operation: str | None = None) -> bool:
 def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
     if not abs_path:
         return
+    abs_path = recorded_path(abs_path)
     with _locked_checkpoint() as active:
         if active is None:
             return
@@ -237,10 +245,17 @@ _BASH_MAX_CONTENT_BYTES = 4 * 1024 * 1024
 _BASH_MAX_RECORDED = 64
 
 
+#: Windows' attributes ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS``: the content is
+#: not on this computer, and reading it makes OneDrive or the like download it.
+_NOT_HERE = 0x1000 | 0x400000
+
+
 def _read_regular_nofollow(fp: Path, st: os.stat_result) -> bytes | None:
+    if getattr(st, "st_file_attributes", 0) & _NOT_HERE:
+        return None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        fd = os.open(fp, flags)
+        fd = os.open(filesystem_path(fp), flags)
     except OSError:
         return None
     try:
@@ -268,6 +283,25 @@ def _read_regular_nofollow(fp: Path, st: os.stat_result) -> bytes | None:
         return None
     finally:
         os.close(fd)
+
+
+def _scan_root(workdir: str | Path, real: str) -> str:
+    """The folder a shell scan names files under; ``real`` is ``workdir`` with links resolved.
+
+    Links are resolved, because a rewind refuses a path that goes through one.
+    Windows also resolves a mapped or substituted drive to what it stands for;
+    a tool names the same file by the drive letter, so the letter is kept.
+    """
+    if os.name != "nt":
+        return real
+    given = Path(recorded_path(str(workdir)))
+    if given.drive.casefold() == Path(real).drive.casefold():
+        return real
+    try:
+        linked = any(is_link_metadata(os.lstat(filesystem_path(part))) for part in (given, *given.parents))
+    except OSError:
+        return real
+    return real if linked else str(given)
 
 
 class _SeenFile(NamedTuple):
@@ -301,10 +335,15 @@ def _scan_bash_workdir(
     the time, they hold credentials, and macOS asks the user before one
     application opens another's data.
     """
-    root = os.path.realpath(workdir)
+    real = resolved_path(workdir)
+    root = _scan_root(workdir, real)
     home = os.path.realpath(os.path.expanduser("~"))
+    if root != real and under(home, real):
+        home = str(Path(root, home[len(real):].lstrip(os.sep)))
+    # Spelled so that folders at any depth open on Windows.
+    home = str(deep_directory(home))
     seen: dict[str, _SeenFile] = {}
-    folders = deque([root])
+    folders = deque([str(deep_directory(root))])
     opened = 0
     while folders:
         opened += 1
@@ -319,6 +358,9 @@ def _scan_bash_workdir(
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
+                    # A junction is a folder to Windows; like a link, it is not entered.
+                    if entry.is_junction():
+                        continue
                     if entry.name not in _BASH_SKIP_DIRS and not (
                         folder == home and _keeps_program_state(entry.path)
                     ):
@@ -331,7 +373,7 @@ def _scan_bash_workdir(
                 continue
             if len(seen) >= max_files:
                 return seen, True
-            seen[entry.path] = _SeenFile(
+            seen[plain_path(entry.path)] = _SeenFile(
                 (info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino), info,
             )
     return seen, False
@@ -376,6 +418,18 @@ def prepare_bash_checkpoint(
         return None
 
 
+def _paired_by_file(
+    before: dict[str, _SeenFile], after: dict[str, _SeenFile],
+) -> dict[str, _SeenFile]:
+    """``before`` with each file under its path in ``after``, also when only its name's case changed."""
+    if os.name != "nt":
+        return before
+    names = {os.path.normcase(path): path for path in after}
+    if len(names) < len(after) or len({os.path.normcase(path) for path in before}) < len(before):
+        return before  # A folder set to tell names apart by case.
+    return {names.get(os.path.normcase(path), path): item for path, item in before.items()}
+
+
 def _bash_differences(
     before: dict[str, _SeenFile], after: dict[str, _SeenFile], *, truncated: bool,
 ) -> tuple[list[tuple[str, bytes | None, bytes | None, str, str]], list[str]]:
@@ -390,7 +444,7 @@ def _bash_differences(
                 continue
             if old.content is None and old.signature[:2] == new.signature[:2]:
                 continue  # Only metadata changed.
-        elif truncated and (old is None or os.path.lexists(path)):
+        elif truncated and (old is None or os.path.lexists(filesystem_path(path))):
             # Which files a cut scan reaches depends on what else is there.
             continue
         if old is not None and old.content is None:
@@ -430,8 +484,8 @@ def record_bash_mutations(
         return []
     recorded: list[str] = []
     try:
-        before: dict[str, _SeenFile] = pre_state["files"]
         after, after_truncated = _scan_bash_workdir(workdir, max_files=pre_state["max_files"])
+        before = _paired_by_file(pre_state["files"], after)
         truncated = bool(pre_state["truncated"] or after_truncated)
         changes, unsaved = _bash_differences(before, after, truncated=truncated)
         reasons = {name for name, holds in (
@@ -452,7 +506,7 @@ def record_bash_mutations(
                 """Whether an edit tool of another conversation or turn wrote it meanwhile."""
                 writers = {writer for writer, _ in writers_after(path, since)}
                 return bool(writers - {session}) or (session in writers and any(
-                    row.get("path") == path and row.get("recoverability") != "observed"
+                    row.get("recoverability") != "observed" and names_one_file(str(row.get("path") or ""), path)
                     and int(row.get("mutation_sequence") or 0) > since
                     for prompt in checkpoints.all() for turn in prompt.get("turn_ids") or []
                     if turn != turn_id for row in store.list_file_history(turn)

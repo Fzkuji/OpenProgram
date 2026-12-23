@@ -12,6 +12,7 @@ import time
 from typing import Any, Literal, Mapping
 from urllib.parse import urlsplit
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
@@ -68,7 +69,7 @@ _MAX_EXTRACT_CHARS = 128 * 1024
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'`)\]}]+", re.I)
 _CMD_SNIPPET_RE = re.compile(
-    r"\b(?:curl|wget|nc|ncat|ssh|scp|rsync|bash\s+-c|sh\s+-c|python[0-9.]*\s+-c)\b[^\n;|&]{0,180}",
+    r"\b(?:curl|wget|nc|ncat|ssh|scp|rsync|irm|iwr|invoke-restmethod|invoke-webrequest|bash\s+-c|sh\s+-c|python[0-9.]*\s+-c)\b[^\n;|&]{0,180}",
     re.I,
 )
 _JWT_TOKEN_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
@@ -424,7 +425,7 @@ class TaintLedgerStore:
         if store is not None:
             self._store = store
         else:
-            resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             self._store = open_relational_store("taint_ledger", resolved)
         self._store.apply_migrations("taint_ledger", _TAINT_MIGRATIONS)
 

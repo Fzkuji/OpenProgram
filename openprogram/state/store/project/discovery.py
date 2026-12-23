@@ -15,6 +15,11 @@ from .location import reconcile_registered_projects
 
 _log = logging.getLogger(__name__)
 _SKIP = {"node_modules", "vendor", "venv", "build", "dist", "target", "__pycache__"}
+#: Windows' own folders on every drive, in lower case: users may not read the
+#: first, and a project in the second is deleted.
+_OF_THE_DRIVE = {"system volume information", "$recycle.bin"}
+#: The attributes ``hidden`` and ``system``, which Windows gives its own folders together.
+_HIDDEN_SYSTEM = 0x2 | 0x4
 
 #: Directory entries, files included, read under one registered parent. One
 #: large folder leaves only its own parent unsearched, not every other.
@@ -36,7 +41,7 @@ def walk_markers(parents: list[str], max_entries: int = MAX_ENTRIES,
     ``parents`` the folder searched for each one asked about: a parent that is
     gone stands for its nearest ancestor that exists. A symbolic link and the
     home folder or one above it are not searched, and symbolic links, hidden
-    and dependency folders are never entered.
+    and dependency folders and Windows' own are never entered.
     """
     until = time.monotonic() + seconds
     home = Path.home().resolve()
@@ -106,7 +111,7 @@ def _read_folder(folder: Path, max_entries: int) -> _Folder | None:
                     marked = True
                 if child.name.startswith(".") or child.name in _SKIP:
                     continue
-                if child.is_dir(follow_symlinks=False):
+                if child.is_dir(follow_symlinks=False) and not _is_windows_own(child):
                     seen.inside.append(Path(child.path))
     except OSError:
         return None
@@ -114,6 +119,14 @@ def _read_folder(folder: Path, max_entries: int) -> _Folder | None:
     if marked:
         seen.marker = identity.read_marker(folder)
     return seen
+
+
+def _is_windows_own(folder: os.DirEntry) -> bool:
+    if folder.name.lower() in _OF_THE_DRIVE:
+        return True
+    # The listing of the parent holds the attributes, so nothing is opened.
+    return os.name == "nt" and folder.stat(
+        follow_symlinks=False).st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM
 
 
 def _changed(folder: str) -> int:

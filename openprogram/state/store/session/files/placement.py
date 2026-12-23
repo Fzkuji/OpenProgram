@@ -33,6 +33,28 @@ RESERVED_ROOT_NAMES = frozenset({
 })
 
 
+#: What Windows does not allow in a file name. A colon in a path names an
+#: alternate data stream there.
+_WINDOWS_RESERVED = frozenset('<>:"|?*')
+
+
+def names_a_folder(session_id: str) -> bool:
+    """Whether this system can name a conversation's folder after ``session_id``."""
+    return os.name != "nt" or not (
+        any(mark in _WINDOWS_RESERVED or mark < " " for mark in session_id)
+        or session_id.endswith((".", " "))
+    )
+
+
+def scoped_session_id(scope: str, key: str) -> str:
+    """The id of the conversation kept for one ``key`` of a ``scope``.
+
+    ``scope:key``, and ``scope_key`` on Windows, where the conversation's
+    folder cannot have a colon in its name.
+    """
+    return f"{scope}{'_' if os.name == 'nt' else ':'}{key}"
+
+
 def nested_session_dir(root: Path, project_id: str, session_id: str) -> Path:
     return Path(root) / project_id / CHATS / session_id
 

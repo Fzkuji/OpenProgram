@@ -76,6 +76,8 @@ class MessagesOperations:
         Called with the run tables locked, so it takes no session lock: an
         open session keeps its own log object, so its index stays in step.
         """
+        if not shared.names_a_folder(session_id):
+            raise ValueError(f"invalid session_id: {session_id!r}")
         if shared.is_deleted(self.root_path, session_id):
             return
         cached = self._sessions.get(session_id)

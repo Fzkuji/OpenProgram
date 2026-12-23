@@ -367,7 +367,7 @@ class Database:
         with self._locked():
             if self._writer_connection is None and not self._readers and not _size_of(self._journal):
                 try:
-                    connection = sqlite3.connect(self._address("immutable=1"), uri=True, isolation_level=None)
+                    connection = sqlite3.connect(self._address("mode=ro&immutable=1"), uri=True, isolation_level=None)
                     try:
                         if self._ready(connection) >= len(self.STEPS):
                             self._begin_read(connection)
@@ -559,10 +559,8 @@ class Database:
     def _take_gate(self, end: float) -> None:
         while True:
             if self._gate is None:
-                # The lock file of a database that is there may have been left out of a backup.
-                make = os.O_CREAT if self._create or os.path.exists(self.path) else 0
                 try:
-                    self._gate = os.open(self._lock_path, os.O_RDWR | O_BINARY | make, 0o600)
+                    self._gate = self._open_gate()
                 except FileNotFoundError:
                     self._drop()
                     raise Deleted(self.folder) from None
@@ -579,6 +577,16 @@ class Database:
             if _identity(os.fstat(self._gate)) == _identity_at(self._lock_path):
                 return
             self._close_gate()  # the folder was removed or replaced while this waited
+
+    def _open_gate(self) -> int:
+        """The lock file. One that is there is opened as it is: Windows takes twice as long to open one it may make."""
+        try:
+            return os.open(self._lock_path, os.O_RDWR | O_BINARY)
+        except FileNotFoundError:
+            # The lock file of a database that is there may have been left out of a backup.
+            if not self._create and not os.path.exists(self.path):
+                raise
+            return os.open(self._lock_path, os.O_RDWR | O_BINARY | os.O_CREAT, 0o600)
 
     def _close_gate(self) -> None:
         gate, self._gate = self._gate, None
@@ -645,6 +653,54 @@ class Database:
 
     def _make(self) -> None:
         """Make the file beside its place and then give it its name: one that is there has its tables."""
+        made = self._made_beside()
+        for beside in (self._journal, self.path + "-shm"):
+            try:
+                os.unlink(beside)   # of a file that was deleted alone: it would be applied to the new one
+            except FileNotFoundError:
+                pass
+        replace_file(made, self.path)
+        # Its name and those of its folders, or a power failure takes the file with all that is flushed into it.
+        for folder in (self.folder, os.path.dirname(self.folder), os.path.dirname(os.path.dirname(self.folder))):
+            sync_directory(folder)
+
+    def _empty_in_place(self) -> None:
+        """Turn the file into an empty one while other processes have it open, inside the lock.
+
+        For Windows, where such a file cannot be removed: SQLite opens it
+        without the right to delete it. Until the last step a read of another
+        process finds no database and reports damage; it never finds rows of
+        both files.
+        """
+        assert self._inside and self._writer_connection is None
+        made = self._made_beside()
+        with open(made, "rb") as handle:
+            content = handle.read()
+        magic = 16      # the length of what every SQLite file begins with
+        self._count_fold()
+        with open(self.path, "rb+", buffering=0) as handle:
+            handle.write(bytes(magic))
+            # A journal and an index of it without their headers make SQLite begin both anew. The journal
+            # goes first: an index is made again from a journal that can be read.
+            for beside, header in ((self._journal, 32), (self.path + "-shm", 96)):
+                try:
+                    with open(beside, "rb+", buffering=0) as other:
+                        other.write(bytes(header))
+                except FileNotFoundError:
+                    pass
+            handle.write(content[magic:])
+            handle.truncate(len(content))
+            flush_file(handle.fileno())
+            handle.seek(0)
+            handle.write(content[:magic])
+            flush_file(handle.fileno())
+        self._count_fold()
+        os.unlink(made)
+        # A connection keeps the pages it has read until the index of the journal differs, which a write brings about.
+        self._writer().execute(f"PRAGMA user_version={len(self.STEPS)}")
+
+    def _made_beside(self) -> str:
+        """The path of a new file with its tables, beside the place of this one and on the disk."""
         made = self.path + ".new"
         for left in (made, made + "-journal"):
             try:
@@ -662,15 +718,7 @@ class Database:
             connection.close()
         with open(made, "rb+") as handle:
             flush_file(handle.fileno())
-        for beside in (self._journal, self.path + "-shm"):
-            try:
-                os.unlink(beside)   # of a file that was deleted alone: it would be applied to the new one
-            except FileNotFoundError:
-                pass
-        replace_file(made, self.path)
-        # Its name and those of its folders, or a power failure takes the file with all that is flushed into it.
-        for folder in (self.folder, os.path.dirname(self.folder), os.path.dirname(os.path.dirname(self.folder))):
-            sync_directory(folder)
+        return made
 
     def _step_up(self, connection: sqlite3.Connection, have: int) -> None:
         if have < len(self.STEPS):

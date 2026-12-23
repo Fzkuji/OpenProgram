@@ -14,6 +14,8 @@ import uuid
 
 from openprogram.state.relational import configured_relational_dialect, open_relational_store
 
+from .markdown.parser import read_topic_text
+
 _CITE_RE = re.compile(r"\[cite:([^:\]\s]+):([^\]\s]+)\]")
 _KV_LINE_RE = re.compile(r"^\s*[-*]\s+([^:\n]{1,64}):\s+(.+?)\s*$")
 _BULLET_LINE_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
@@ -297,7 +299,7 @@ class MemoryFactStore:
             return 0
         eff_topic = str(topic or p.stem or "general").strip()
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
+            text = read_topic_text(p, lossy=True)
         except OSError:
             return 0
         upserted = 0

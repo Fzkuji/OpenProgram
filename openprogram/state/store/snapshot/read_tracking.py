@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from openprogram.host._platform import locking
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import filesystem_path, replace_file
 from openprogram.state.store.session.reading.parts import fact_of
 
 _log = logging.getLogger(__name__)
@@ -81,8 +81,9 @@ _lock = threading.Lock()
 def _fingerprint(abs_path: str) -> Optional[_Fingerprint]:
     """Cheap content fingerprint, or None if the file can't be read."""
     try:
-        st = os.stat(abs_path)
-        with open(abs_path, "rb") as f:
+        native = filesystem_path(abs_path)
+        st = os.stat(native)
+        with open(native, "rb") as f:
             digest = hashlib.sha1(f.read()).hexdigest()
         return _Fingerprint(mtime_ns=st.st_mtime_ns, size=st.st_size, sha1=digest)
     except OSError:

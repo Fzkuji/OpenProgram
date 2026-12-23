@@ -17,7 +17,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator
-from openprogram.host._platform.filesystem import O_BINARY, replace_file, sync_directory
+from openprogram.host._platform.filesystem import (
+    O_BINARY, PRIVATE_DIRECTORY_MODE, replace_file, sync_directory,
+)
 
 
 class PrivateAtomicWriteError(OSError):
@@ -57,7 +59,10 @@ def _revision(raw: bytes | None) -> str:
 
 
 def _make_private_dirs(directory: Path) -> None:
-    """Create ``directory`` and each missing parent readable by the owner only (0700)."""
+    """Create ``directory`` and each missing parent readable by the owner only.
+
+    Mode 0700 on POSIX, the profile's inherited ACL on Windows.
+    """
     missing = []
     here = Path(directory)
     while not here.exists() and here != here.parent:
@@ -65,10 +70,11 @@ def _make_private_dirs(directory: Path) -> None:
         here = here.parent
     for folder in reversed(missing):
         try:
-            folder.mkdir(mode=0o700)
+            folder.mkdir(mode=PRIVATE_DIRECTORY_MODE)
         except FileExistsError:
             continue
-        os.chmod(folder, 0o700)  # mkdir's mode is masked by the umask
+        if os.name != "nt":
+            os.chmod(folder, 0o700)  # mkdir's mode is masked by the umask
 
 
 def _ensure_private_directory(path: Path, *, root: Path) -> Path:
@@ -182,7 +188,9 @@ def _is_current_lock(descriptor: int, lock_path: Path) -> bool:
 def drop_unused_lock(lock_path: Path, guarded: Path) -> bool:
     """Remove ``lock_path`` when the file it guards does not exist and no
     process holds it (taken without waiting; skipped when held). Removed
-    while held here, so a process waiting on it takes a new one."""
+    while held here, so a process waiting on it takes a new one. Windows
+    refuses to remove an open file, so there it is removed after this handle
+    closes, and stays when another process has it open."""
     from openprogram.host._platform import locking
 
     try:
@@ -200,11 +208,17 @@ def drop_unused_lock(lock_path: Path, guarded: Path) -> bool:
             os.unlink(lock_path)
             return True
         except OSError:
-            return False
+            if os.name != "nt":
+                return False
         finally:
             locking.flock(descriptor, locking.LOCK_UN)
     finally:
         os.close(descriptor)
+    try:
+        os.unlink(lock_path)
+        return True
+    except OSError:
+        return False
 
 
 def _read_private_bytes(path: Path, *, root: Path) -> bytes | None:

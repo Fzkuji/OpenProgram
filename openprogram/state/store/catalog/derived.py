@@ -19,7 +19,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Self, TypeVar
 
-from openprogram.host._platform.filesystem import read_json_or_none, retry_sharing_violation
+from openprogram.host._platform.filesystem import is_sharing_violation, read_json_or_none, retry_sharing_violation
 from openprogram.state.store.record.database import WAIT, Damaged, Database, Deleted, Transaction
 from openprogram.state.store.record.record import conversations_root, id_of
 from openprogram.state.store.record.scrub import scrub
@@ -115,18 +115,31 @@ class Derived(Database):
 
     def renew(self, file: int | None) -> None:
         """Begin with an empty file in place of ``file``, unless somebody else has already done so."""
+        folds = self._folds()
         with self._locked():
             self._drop()
             if file is not None and _inode(self.path) == file:
                 _log.warning("%s cannot be read; it is made again from what it was made of", self.path)
+                folded_since = self._folds() != folds
                 self._count_fold()
-                for path in (self.path, self._journal, self.path + "-shm"):
-                    try:
-                        retry_sharing_violation(partial(os.unlink, path))
-                    except FileNotFoundError:
-                        pass
+                try:
+                    self._remove()
+                except OSError as error:
+                    if not is_sharing_violation(error) or not os.path.exists(self.path):
+                        raise
+                    # Another process has it open, on Windows. One that was emptied in its place is
+                    # still the same file, and only the count tells that somebody did so meanwhile.
+                    if not folded_since:
+                        self._empty_in_place()
             self._writer()
         self._used()
+
+    def _remove(self) -> None:
+        for path in (self.path, self._journal, self.path + "-shm"):
+            try:
+                retry_sharing_violation(partial(os.unlink, path))
+            except FileNotFoundError:
+                pass
 
     def state(self, key: str) -> Any:
         """A fact of the file itself."""

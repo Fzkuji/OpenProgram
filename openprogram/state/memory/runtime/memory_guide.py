@@ -33,6 +33,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..markdown.parser import read_topic_text
+
 GUIDE_FILE = "MEMORY.md"
 #: What reaches the prompt; the file itself may be longer.
 GUIDE_MAX_BYTES = 6_000
@@ -87,7 +89,7 @@ def write_core(memory_dir: Path, core: str) -> None:
     ``core`` removes the section."""
     path = Path(memory_dir) / GUIDE_FILE
     try:
-        current = path.read_text(encoding="utf-8")
+        current = read_topic_text(path)
     except FileNotFoundError:
         current = generate(memory_dir)
     map_text, _old = split(current)
@@ -186,7 +188,7 @@ def drop_removed(memory_dir: Path) -> bool:
     memory_dir = Path(memory_dir)
     path = memory_dir / GUIDE_FILE
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_topic_text(path)
     except OSError:
         return False
     found = _CORE_SECTION.search(text)
@@ -225,7 +227,7 @@ def follow_moves(memory_dir: Path, moved: dict[str, str]) -> bool:
     memory_dir = Path(memory_dir)
     path = memory_dir / GUIDE_FILE
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_topic_text(path)
     except OSError:
         return False
     topics = memory_dir / "topics"
@@ -284,7 +286,7 @@ def _title(path: Path) -> str:
     """A file's title: its front matter ``name``, its first heading, or
     nothing (the path stands alone)."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = read_topic_text(path, lossy=True)
     except OSError:
         return ""
     lines = text.splitlines()
@@ -544,7 +546,7 @@ def map_region(memory_dir: Path, limit: int = GUIDE_MAX_BYTES) -> str:
     lines tells the reader less than the pointer to ``MEMORY.md`` that
     replaces it."""
     try:
-        text = (Path(memory_dir) / GUIDE_FILE).read_text(encoding="utf-8")
+        text = read_topic_text(Path(memory_dir) / GUIDE_FILE, lossy=True)
     except OSError:
         text = ""
     tail = _outside_text(memory_dir)
@@ -560,7 +562,7 @@ def core_text(memory_dir: Path) -> str:
     """The core of ``MEMORY.md`` in full (the render already holds it to
     its own budget), without its evidence footnotes."""
     try:
-        text = (Path(memory_dir) / GUIDE_FILE).read_text(encoding="utf-8")
+        text = read_topic_text(Path(memory_dir) / GUIDE_FILE, lossy=True)
     except OSError:
         return ""
     return without_evidence(split(text)[1])

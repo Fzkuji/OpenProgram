@@ -36,6 +36,8 @@ import stat
 from pathlib import Path
 from typing import Iterable, Optional
 
+from openprogram.host._platform.filesystem import drive_path, renamed_by_windows
+
 
 # ---------------------------------------------------------------------------
 # Path policy
@@ -367,6 +369,8 @@ def _kept_media(raw: Path, session_id: str) -> Optional[Path]:
     repos = _session_repo_candidates(session_id)
     if len(repos) != 1:
         return None
+    if renamed_by_windows(parts[-1]):
+        return None
     candidate = repos[0] / "media" / parts[-1]
     try:
         resolved = candidate.resolve()
@@ -395,6 +399,7 @@ def resolve_session_attachment(
     when migration left both copies reachable: the canonical session copy is
     the durable attachment, while the old source may be stale or unavailable.
     """
+    path = drive_path(path)
     roots = tuple(roots)
     raw: Path | None = None
     marker_start: int | None = None
@@ -442,6 +447,8 @@ def resolve_session_attachment(
             return None
     except ValueError:
         return None
+    if renamed_by_windows(relative):
+        return None
     candidate = (attachment_root / relative).resolve()
     try:
         if not candidate.is_relative_to(attachment_root):
@@ -483,14 +490,18 @@ def sendable_roots(session_id: str | None = None) -> list[Path]:
 
 
 def resolve_within(path: str | os.PathLike, roots: Iterable[Path]) -> Optional[Path]:
-    """``path`` fully resolved, or ``None`` when it lands outside ``roots``.
+    """``path`` fully resolved, or ``None`` when it lands outside ``roots``
+    or Windows would open another file by that name (``a`` for ``a.``).
 
     ``Path.resolve()`` runs FIRST so a symlink planted inside an allowed
     root cannot point the read at something outside it — containment is
     tested against the real target, never the name used to reach it.
     """
     try:
-        target = Path(os.path.expanduser(str(path))).resolve()
+        named = os.path.expanduser(str(path))
+        if renamed_by_windows(named):
+            return None
+        target = Path(named).resolve()
     except (OSError, ValueError):
         return None
     plain: set[Path] = set()

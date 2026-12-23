@@ -546,7 +546,8 @@ SETTINGS: list[SettingSpec] = [
         validate=lambda v: (None if isinstance(v, list) and all(isinstance(x, str) for x in v)
                             else "must be a JSON list of app names or bundle ids"),
         help="Applications computer_use refuses to read or operate, as a JSON list of names or bundle ids. "
-             "Empty by default. For example com.apple.keychainaccess.",
+             "On Windows a name is the program's (chrome) or the one in the Start menu (Google Chrome), and an "
+             "id is the application id list_apps shows. Empty by default. For example com.bitwarden.desktop.",
     ),
     SettingSpec(
         key="computer_use.refuse_password_fields", path=("computer_use", "refuse_password_fields"),
@@ -559,8 +560,8 @@ SETTINGS: list[SettingSpec] = [
         group="Computer use", label="Whole screen", widget="toggle",
         apply=APPLY_LIVE, default=False,
         help="When on, computer_use also offers type=\"screen\": a whole display of this computer, "
-             "operated with your real pointer and keyboard (macOS). Off by default: the agent operates one "
-             "application at a time.",
+             "operated with your real pointer and keyboard. It works on macOS, Windows 10 version 2004 and "
+             "later, and Linux under X11. Off by default: the agent operates one application at a time.",
     ),
     SettingSpec(
         key="computer_use.locked_use", path=("computer_use", "locked_use"),

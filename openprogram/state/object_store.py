@@ -12,7 +12,7 @@ import hashlib
 import io
 import os
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file, walk
 from pathlib import Path
 import secrets
 import tarfile
@@ -125,7 +125,7 @@ class LocalFSObjectStore:
 
     def __init__(self, root_dir: Path | str | None = None) -> None:
         base = Path(root_dir) if root_dir is not None else (get_state_dir() / "object_store")
-        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        base.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         self._root = base
         self._root_resolved = base.resolve()
         self._lock = threading.Lock()
@@ -154,7 +154,7 @@ class LocalFSObjectStore:
         digest = _sha256_hex(raw)
         clean_meta = {str(k): str(v) for k, v in (metadata or {}).items()}
         with self._lock:
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             tmp_path = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
             fd = os.open(
                 tmp_path,
@@ -526,7 +526,8 @@ def pack_directory_tar_gz(
         raise FileNotFoundError(f"source directory missing: {src_dir!r}")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=compresslevel) as tar:
-        for item in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
+        items = [Path(current, name) for current, folders, files in walk(root) for name in (*folders, *files)]
+        for item in sorted(items, key=lambda p: p.as_posix()):
             if item.is_symlink() or (exclude is not None and exclude(item)):
                 continue
             resolved = item.resolve()
@@ -560,7 +561,7 @@ def unpack_directory_tar_gz(
 ) -> Path:
     """Safely validate and extract a bounded ``tar.gz`` buffer into ``dest_dir``."""
     dst_root = Path(dest_dir).resolve()
-    dst_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dst_root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:gz") as tar:
         members = tar.getmembers()
         if len(members) > max(1, int(max_files)):
@@ -600,9 +601,9 @@ def unpack_directory_tar_gz(
                 continue
             target_path = (dst_root / raw_name).resolve()
             if member.isdir():
-                target_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+                target_path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             elif member.isfile():
-                target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                target_path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
                 extracted = tar.extractfile(member)
                 if extracted is None:
                     continue

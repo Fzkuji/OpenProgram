@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any, Iterable
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
@@ -283,7 +284,7 @@ class SessionCollabStore:
     ) -> None:
         self._lock = threading.RLock()
         resolved = Path(db_path) if db_path is not None else default_collab_store_path()
-        resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         self._db_path = resolved
         self._store = store or open_relational_store("session_collab", resolved)
         self._store.apply_migrations("session_collab", _MIGRATIONS)

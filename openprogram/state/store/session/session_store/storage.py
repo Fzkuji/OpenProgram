@@ -11,6 +11,7 @@ def is_session_id(session_id: shared.Any) -> bool:
         and session_id != "."
         and ".." not in session_id
         and not any(mark in session_id for mark in ("/", "\\", "\x00"))
+        and shared.names_a_folder(session_id)
     )
 
 

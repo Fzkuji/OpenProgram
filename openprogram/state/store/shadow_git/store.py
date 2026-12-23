@@ -15,13 +15,15 @@ import hashlib
 import logging
 import os
 import shutil
+import stat
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, remove_file, remove_tree
 from openprogram.host._platform.locking import KeyedLocks, advisory_lock
-from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +66,16 @@ def _mirror(src: str, dst: Path) -> None:
     current time keeps the shadow file's mtime at or after the index's
     own, which is exactly the condition that makes git re-hash instead
     of trusting the stat cache.
+
+    Windows has no mode but the read-only attribute, which Git does not
+    record and which would keep the next version out of the copy.
     """
-    shutil.copy(src, str(dst))
+    if os.name != "nt":
+        shutil.copy(filesystem_path(src), str(dst))
+        return
+    if dst.exists() and not os.access(dst, os.W_OK):
+        os.chmod(dst, stat.S_IWRITE)
+    shutil.copyfile(filesystem_path(src), str(dst))
 
 
 def _shadow_root() -> Path:
@@ -131,12 +141,12 @@ def _release(repo: Path, gone: set[str]) -> bool:
 
 def _remove_repo(repo: Path) -> bool:
     removed = repo.with_name(repo.name + _REMOVED_SUFFIX)
-    shutil.rmtree(removed, ignore_errors=True)
+    remove_tree(removed, ignore_errors=True)
     try:
         os.rename(repo, removed)
     except OSError:
         return False
-    shutil.rmtree(removed, ignore_errors=True)
+    remove_tree(removed, ignore_errors=True)
     return True
 
 
@@ -165,7 +175,7 @@ def sweep_released(is_gone, root: Optional[Path] = None) -> int:
     for repo in repos:
         if repo.name.endswith(_REMOVED_SUFFIX):
             # A removal that stopped after its rename.
-            shutil.rmtree(repo, ignore_errors=True)
+            remove_tree(repo, ignore_errors=True)
             continue
         gone = {owner for owner in (_owners(repo) or ()) if is_gone(owner)}
         if gone and _release(repo, gone):
@@ -185,6 +195,8 @@ class ShadowGitStore:
     AGENT_EMAIL = "agent@openprogram.local"
     MAX_TRACKED_FILE_BYTES = 10 * 1024 * 1024
     _GIT_ADD_BATCH = 200
+    #: Windows takes a command line of at most 32767 characters.
+    _GIT_ADD_CHARACTERS = 24000
     _GC_INTERVAL = 50
 
     def __init__(self, project_path: str):
@@ -195,9 +207,61 @@ class ShadowGitStore:
         self._commits_since_gc = 0
 
     def _batched_git_add(self, rel_paths: list[str]) -> None:
-        for i in range(0, len(rel_paths), self._GIT_ADD_BATCH):
-            chunk = rel_paths[i : i + self._GIT_ADD_BATCH]
-            self._git("add", "-A", "--", *chunk)
+        chunk: list[str] = []
+        size = 0
+        for rel in rel_paths:
+            if chunk and (len(chunk) >= self._GIT_ADD_BATCH
+                          or size + len(rel) > self._GIT_ADD_CHARACTERS):
+                self._git_add(chunk)
+                chunk, size = [], 0
+            chunk.append(rel)
+            size += len(rel) + 3  # a space and the quotes
+        if chunk:
+            self._git_add(chunk)
+
+    def _git_add(self, rel_paths: list[str]) -> None:
+        """Stage ``rel_paths``; one Git refuses is left out, not the others.
+
+        ``-f``: the project's own ``.gitignore`` is mirrored like any file,
+        and Git fails the whole command for a path it ignores.
+        """
+        try:
+            self._git("add", "-A", "-f", "--", *rel_paths)
+            return
+        except RuntimeError:
+            if (self.repo_path / ".git" / "index.lock").exists():
+                raise  # refuses every file
+            if len(rel_paths) == 1:
+                logger.debug("shadow-git skipping %s", rel_paths[0], exc_info=True)
+                return
+        half = len(rel_paths) // 2
+        self._git_add(rel_paths[:half])
+        self._git_add(rel_paths[half:])
+
+    def _shadow_path(self, rel: str) -> Path:
+        # The copy's path is often longer than the original's: the shadow
+        # folder is deeper than most projects.
+        return deep_directory(self.repo_path) / rel
+
+    def _mirror_change(self, src: Path, rel: str) -> bool:
+        """Bring the copy of ``src`` up to date; whether there is one to stage."""
+        shadow_path = self._shadow_path(rel)
+        native = Path(filesystem_path(src))
+        if not native.is_file():
+            if not shadow_path.exists():
+                return False
+            remove_file(shadow_path, read_only=True)
+            return True
+        size = native.stat().st_size
+        if size > self.MAX_TRACKED_FILE_BYTES:
+            logger.debug(
+                "shadow-git skipping oversized file %s (%d bytes > %d)",
+                rel, size, self.MAX_TRACKED_FILE_BYTES,
+            )
+            return False
+        shadow_path.parent.mkdir(parents=True, exist_ok=True)
+        _mirror(str(src), shadow_path)
+        return True
 
     def _repo_lock(self):
         return _lock_for_repo(self.repo_path)
@@ -274,25 +338,15 @@ class ShadowGitStore:
                     rel = _safe_rel(src, self.project_path)
                     if rel is None:
                         continue
-                    shadow_path = self.repo_path / rel
-                    if not src.is_file():
-                        if shadow_path.exists():
-                            shadow_path.unlink()
-                            copied_rels.append(str(rel))
-                        continue
                     try:
-                        size = src.stat().st_size
+                        changed = self._mirror_change(src, rel)
                     except OSError:
+                        # One file that can't be copied keeps its last
+                        # version; the turn's other files are committed.
+                        logger.debug("shadow-git skipping %s", rel, exc_info=True)
                         continue
-                    if size > self.MAX_TRACKED_FILE_BYTES:
-                        logger.debug(
-                            "shadow-git skipping oversized file %s (%d bytes > %d)",
-                            rel, size, self.MAX_TRACKED_FILE_BYTES,
-                        )
-                        continue
-                    shadow_path.parent.mkdir(parents=True, exist_ok=True)
-                    _mirror(str(src), shadow_path)
-                    copied_rels.append(str(rel))
+                    if changed:
+                        copied_rels.append(rel)
 
                 if not copied_rels:
                     return None
@@ -337,18 +391,18 @@ class ShadowGitStore:
                     rel = _safe_rel(Path(abs_path), self.project_path)
                     if rel is None:
                         continue
-                    shadow_path = self.repo_path / rel
-                    backup = Path(backup_src)
-                    if shadow_path.exists() or not backup.is_file():
-                        continue
+                    shadow_path = self._shadow_path(rel)
+                    backup = Path(filesystem_path(backup_src))
                     try:
-                        if backup.stat().st_size > self.MAX_TRACKED_FILE_BYTES:
+                        if (shadow_path.exists() or not backup.is_file()
+                                or backup.stat().st_size > self.MAX_TRACKED_FILE_BYTES):
                             continue
+                        shadow_path.parent.mkdir(parents=True, exist_ok=True)
+                        _mirror(backup_src, shadow_path)
                     except OSError:
+                        logger.debug("shadow-git baseline skipping %s", rel, exc_info=True)
                         continue
-                    shadow_path.parent.mkdir(parents=True, exist_ok=True)
-                    _mirror(backup_src, shadow_path)
-                    staged_rels.append(str(rel))
+                    staged_rels.append(rel)
                 if not staged_rels:
                     return False
                 self._batched_git_add(staged_rels)
@@ -462,7 +516,7 @@ class ShadowGitStore:
                 # Bytes, not text: the file may be binary or in another
                 # encoding, and its line endings are part of it.
                 content = self._git_bytes("show", f"{sha}:{file_path}")
-                dest_path = Path(dest)
+                dest_path = Path(filesystem_path(dest))
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
                 dest_path.write_bytes(content)
                 return True
@@ -500,12 +554,13 @@ class ShadowGitStore:
             })
         return result
 
+    # Git gets a stdin of its own: under ACP this process's stdin is the
+    # protocol pipe that another thread is reading, and on Windows a child
+    # that inherits it blocks until that read returns, past ``_TIMEOUT``.
+
     def _git_bytes(self, *args: str) -> bytes:
         cmd = ["git", *_GIT_CONFIG, "-C", str(self.repo_path), *args]
-        cp = subprocess.run(
-            cmd, capture_output=True, timeout=_TIMEOUT,
-            creationflags=no_window_creation_flags(),
-        )
+        cp = run_with_deadline(cmd, stdin=subprocess.DEVNULL, timeout=_TIMEOUT)
         if cp.returncode != 0:
             raise RuntimeError(
                 f"shadow-git {' '.join(args)} → exit {cp.returncode}: "
@@ -516,10 +571,9 @@ class ShadowGitStore:
     def _git(self, *args: str, check: bool = True) -> str:
         cmd = ["git", *_GIT_CONFIG, "-C", str(self.repo_path), *args]
         try:
-            cp = subprocess.run(
-                cmd, capture_output=True, text=True,
+            cp = run_with_deadline(
+                cmd, stdin=subprocess.DEVNULL, text=True,
                 timeout=_TIMEOUT, encoding="utf-8", errors="replace",
-                creationflags=no_window_creation_flags(),
             )
         except (OSError, subprocess.TimeoutExpired) as e:
             if check:
@@ -535,8 +589,13 @@ class ShadowGitStore:
 
 
 def _safe_rel(path: Path, base: Path) -> Optional[str]:
-    """Relative path of ``path`` under ``base``, or None if outside."""
+    """Relative path of ``path`` under ``base``, or None if outside.
+
+    None also for a file of a Git repository's own ``.git``: Git tracks none,
+    and the project's ``.git/config`` would replace the shadow repository's.
+    """
     try:
-        return path.resolve().relative_to(base.resolve()).as_posix()
+        rel = path.resolve().relative_to(base.resolve())
     except ValueError:
         return None
+    return None if ".git" in (part.lower() for part in rel.parts) else rel.as_posix()

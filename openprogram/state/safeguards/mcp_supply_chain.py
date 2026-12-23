@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any, Literal, Mapping
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
@@ -291,7 +292,7 @@ class MCPSupplyChainStore:
         if store is not None:
             self._store = store
         else:
-            resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             self._store = open_relational_store("mcp_supply_chain", resolved)
         self._store.apply_migrations("mcp_supply_chain", _PIN_MIGRATIONS)
 

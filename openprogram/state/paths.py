@@ -25,6 +25,7 @@ import logging
 import os
 import stat
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -139,23 +140,34 @@ def _is_openprogram_repo_test() -> bool:
     current = os.environ.get(_ENV_UNDER_TEST, "").strip()
     if not current:
         return False
+    node_file = current.split("::", 1)[0].strip()
+    if not node_file:
+        return False
+    try:
+        return _in_repo_tests(node_file, os.getcwd())
+    except OSError:
+        return False
+
+
+@lru_cache(maxsize=8)
+def _in_repo_tests(node_file: str, cwd: str) -> bool:
+    """Whether the test file ``node_file``, named from ``cwd``, is one of ``tests/``.
+
+    Kept per file and folder: under a test every path getter asks, and
+    resolving the paths each time takes most of what the getter costs on
+    Windows.
+    """
     repo_root = Path(__file__).resolve().parents[2]
     repo_tests = (repo_root / "tests").resolve()
     if not (repo_tests / "conftest.py").is_file():
         return False
-    node_file = current.split("::", 1)[0].strip()
-    if not node_file:
-        return False
     raw_path = Path(node_file)
-    try:
-        resolved = raw_path.resolve() if raw_path.is_absolute() else (Path.cwd() / raw_path).resolve()
-        if resolved.exists():
-            return resolved.is_relative_to(repo_tests)
-        if not raw_path.is_absolute():
-            repo_candidate = (repo_root / raw_path).resolve()
-            return repo_candidate.exists() and repo_candidate.is_relative_to(repo_tests)
-    except OSError:
-        return False
+    resolved = (Path(cwd) / raw_path).resolve()
+    if resolved.exists():
+        return resolved.is_relative_to(repo_tests)
+    if not raw_path.is_absolute():
+        repo_candidate = (repo_root / raw_path).resolve()
+        return repo_candidate.exists() and repo_candidate.is_relative_to(repo_tests)
     return False
 
 
@@ -192,6 +204,11 @@ def _restrict_profile_root_once(canonical: Path) -> None:
         _root_mode_checked.add(canonical)
 
 
+def in_state_dir(path) -> bool:
+    """Whether ``path``, resolved through links, lies in the state folder."""
+    return Path(path).resolve().is_relative_to(get_state_dir().resolve())
+
+
 def get_config_path() -> Path:
     return get_state_dir() / "config.json"
 
@@ -212,7 +229,9 @@ def get_recordings_dir() -> Path:
         raise PermissionError(
             f"recordings directory must not be a symlink: {directory}"
         )
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+
+    directory.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     _restrict_to_owner(directory, 0o700)
     if sys.platform != "win32" and stat.S_IMODE(directory.stat().st_mode) != 0o700:
         raise PermissionError(f"recordings directory must have mode 0700: {directory}")
@@ -321,7 +340,7 @@ def configured_workdir() -> Optional[str]:
         # profile's owner picked for their chats.
         return None
     try:
-        cfg = json.loads(get_config_path().read_text(encoding="utf-8"))
+        cfg = json.loads(get_config_path().read_bytes())
         wd = cfg.get("default_workdir")
         if isinstance(wd, str) and wd.strip() and os.path.isdir(wd):
             return wd
