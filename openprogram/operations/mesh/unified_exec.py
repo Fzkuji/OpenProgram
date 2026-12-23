@@ -78,8 +78,9 @@ async def execute_mesh_uri_op(
         elif isinstance(command, list) and command:
             raw_argv = [str(c) for c in command]
             if target.rel_path:
-                joined = " ".join(shlex.quote(arg) for arg in raw_argv)
-                argv = ["/bin/sh", "-lc", f"cd -- {shlex.quote(target.rel_path)} && exec {joined}"]
+                # A Windows computer with only PowerShell reads the folder and
+                # the arguments back from this form (``remote_ops._local_argv``).
+                argv = ["/bin/sh", "-lc", f"cd -- {shlex.quote(target.rel_path)} && exec {shlex.join(raw_argv)}"]
             else:
                 argv = raw_argv
         else:

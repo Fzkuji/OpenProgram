@@ -260,9 +260,14 @@ def _move(remote: Remote, path: str, new_path: str, verb: str) -> dict:
     if error or not dst:
         return {"error": error or "new_path is required"}
     a, b = remote.full(src), remote.full(dst)
+    # Some versions of cp copy a folder into itself until a path is too long.
+    outside = (f"if [ -d {_q(a)} ] && [ ! -L {_q(a)} ]; then "
+               f"p=$(cd -P -- {_q(posixpath.dirname(b))} 2>/dev/null && pwd -P); "
+               f"while [ -n \"$p\" ]; do [ \"$p\" -ef {_q(a)} ] && "
+               "{ echo 'invalid destination: a folder cannot go into itself' >&2; exit 5; }; p=${p%/*}; done; fi; ")
     return _change(remote, f"[ -e {_q(a)} ] || [ -L {_q(a)} ] || {{ echo {_q('source does not exist: ' + src)} >&2; exit 3; }}; "
                            f"[ ! -e {_q(b)} ] || {{ echo {_q('destination already exists: ' + dst)} >&2; exit 4; }}; "
-                           f"{verb} -- {_q(a)} {_q(b)}")
+                           f"{outside}{verb} -- {_q(a)} {_q(b)}")
 
 
 def delete_entry(remote: Remote, path: str) -> dict:

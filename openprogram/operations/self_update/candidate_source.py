@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.runtime.permissions import refusal
 from openprogram.runtime.permissions.authority import owner_principal_id
 from openprogram.state.authority import normalize_authority
@@ -46,7 +47,6 @@ def require_local_owner(req: Any) -> dict[str, str]:
 
 
 def git(cwd: Path, *args: str) -> str:
-    from openprogram.host._platform.process_ownership import no_window_creation_flags
     environment = {
         "PATH": os.environ.get(
             "PATH", "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
@@ -61,13 +61,11 @@ def git(cwd: Path, *args: str) -> str:
         command.extend(("-c", value))
     command.extend(args)
     try:
-        result = subprocess.run(
+        result = run_with_deadline(
             command,
             cwd=str(cwd),
-            capture_output=True,
             text=True,
-            encoding="utf-8",
-            creationflags=no_window_creation_flags(),
+            encoding="utf-8", errors="replace",
             timeout=_GIT_TIMEOUT_SECONDS,
             env=environment,
         )

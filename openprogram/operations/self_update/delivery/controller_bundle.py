@@ -150,7 +150,7 @@ def stage_electron_distribution(
     filename, expected = _electron_archive_spec(candidate)
     cache = Path.home() / "Library/Caches/electron"
     if not cache.exists() and not cache.is_symlink():
-        cache.mkdir(mode=0o700, parents=True)
+        cache.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, parents=True)
     if cache.is_symlink() or not cache.is_dir() or cache.stat().st_uid != os.getuid():
         raise ValueError("required local Electron archive cache is unavailable")
     matches = [
@@ -169,7 +169,7 @@ def stage_electron_distribution(
     target_dir = update_dir / "build-inputs"
     if target_dir.exists() or target_dir.is_symlink():
         raise ValueError("trusted build input already exists")
-    target_dir.mkdir(mode=0o700)
+    target_dir.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE)
     target = target_dir / filename
     remaining = deadline - time.time()
     if remaining <= 0:
@@ -201,7 +201,8 @@ def _probe_runtime(runtime: Path, python: Path, module: str = "openprogram.opera
     )
     result = subprocess.run(
         [str(python), "-I", "-B", "-c", code, str(runtime), module],
-        cwd=str(runtime), env=controller_environment(), capture_output=True, text=True, timeout=30,
+        cwd=str(runtime), env=controller_environment(), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=30,
     )
     if result.returncode != 0 or result.stdout.strip() != "CONTROLLER_RUNTIME_OK":
         raise ValueError("copied controller runtime cannot run independently; install a complete current App first")
@@ -255,7 +256,7 @@ def prepare_controller(update_dir: Path) -> ControllerBundle:
     digest = _tree_digest(runtime)
     with tempfile.TemporaryDirectory(prefix=".controller-", dir=update_dir) as temporary:
         staged = Path(temporary) / "controller"
-        staged.mkdir(mode=0o700)
+        staged.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE)
         shutil.copytree(runtime, staged / "runtime", symlinks=True, copy_function=_copy_file)
         for directory in (staged / "runtime").rglob("*"):
             if directory.is_dir() and not directory.is_symlink():
@@ -322,7 +323,7 @@ def clone_private_runtime(update_dir: Path, runtime: Path,
     if not target.exists():
         if not (runtime / "runtime-manifest.json").is_file():
             raise ValueError("no installed runtime is available to run the controller from")
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target.parent.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".controller-", dir=target.parent) as temporary:
             staged = Path(temporary) / "runtime"
             clone = ["/bin/cp", "-cR"] if sys.platform == "darwin" else ["cp", "-R", "--reflink=auto"]
@@ -369,11 +370,11 @@ def prepare_build_inputs(update_dir: Path, candidate: Path, build_home: Path, *,
         if destination.exists() or destination.is_symlink():
             raise ValueError("private build input already exists")
         if not required and not source.exists() and not source.is_symlink():
-            destination.mkdir(mode=0o700, parents=True)
+            destination.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, parents=True)
             continue
         if source.is_symlink() or not source.is_dir() or source.stat().st_uid != os.getuid():
             raise ValueError("required local build cache is missing or not owner controlled")
-        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        destination.parent.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
         # APFS clones preserve isolation without duplicating large dependency caches.
         # Failure is explicit; never replace this with hard links or writable symlinks.
         remaining = deadline - time.time()

@@ -72,9 +72,10 @@ gone), so the UI can offer a reload instead of clobbering.
 
 Every path — including the HTTP ``/files/raw`` route in server.py —
 goes through :func:`_resolve`, which rejects unknown projects, any
-absolute ``path`` (even one pointing inside the root), and any path
+absolute ``path`` (even one pointing inside the root), any path
 whose realpath escapes the project root (``..``, symlinks pointing
-outside).
+outside), and any name Windows would change: ``a.`` opens ``a`` there,
+so an action on one would reach the other.
 """
 from __future__ import annotations
 
@@ -88,11 +89,13 @@ import threading
 import uuid
 from builtins import open
 
+from openprogram.host._platform.filesystem import filesystem_path, renamed_by_windows, resolved_path
+
 _FILE_OPENER = open
 
 
-def _open(*args, **kwargs):
-    return _FILE_OPENER(*args, **kwargs)
+def _open(path, *args, **kwargs):
+    return _FILE_OPENER(filesystem_path(path), *args, **kwargs)
 
 # Hard cap on a single text read — the panel shows sources, not dumps.
 _READ_MAX_BYTES = 1_000_000  # 1 MB
@@ -136,11 +139,20 @@ def _resolve(project_id: str, path: str) -> tuple[str | None, str | None]:
         state = bound_execution_state(proj)
         if state is not None:
             return None, f"project location unavailable: {state}"
+    if renamed := renamed_by_windows(path):
+        return None, renamed
     root = os.path.realpath(os.path.expanduser(proj.path))
-    target = os.path.realpath(os.path.join(root, path))
-    if target != root and not target.startswith(root + os.sep):
+    target = resolved_path(os.path.join(root, path))
+    if not _inside(target, root):
         return None, "path escapes project root"
     return target, None
+
+
+def _inside(target: str, root: str) -> bool:
+    """Whether ``target`` is ``root`` or below it; a drive root already ends in a separator."""
+    return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
+
+
 def _resolve_entry(project_id: str, path: str) -> tuple[str | None, str | None]:
     """Resolve the parent while retaining the selected final directory entry."""
     if not isinstance(path, str) or os.path.isabs(path) or "\x00" in path:
@@ -148,11 +160,14 @@ def _resolve_entry(project_id: str, path: str) -> tuple[str | None, str | None]:
     root, error = _resolve(project_id, "")
     if error or root is None:
         return None, error
+    # Decided on the name as it was asked for: ``abspath`` drops a dot or space at its end.
+    if renamed := renamed_by_windows(path):
+        return None, renamed
     lexical = os.path.abspath(os.path.join(root, path))
     if lexical == root:
         return root, None
-    parent = os.path.realpath(os.path.dirname(lexical))
-    if parent != root and not parent.startswith(root + os.sep):
+    parent = resolved_path(os.path.dirname(lexical))
+    if not _inside(parent, root):
         return None, "path escapes project root"
     return os.path.join(parent, os.path.basename(lexical)), None
 
@@ -204,7 +219,7 @@ def _workspace_mutation_lock(project_id: str):
 
 def _file_digest(target: str) -> str | None:
     try:
-        if os.stat(target).st_size > _READ_DIGEST_MAX_BYTES:
+        if os.stat(filesystem_path(target)).st_size > _READ_DIGEST_MAX_BYTES:
             return None
         with _open(target, "rb") as stream:
             digest = hashlib.sha256()
@@ -227,7 +242,7 @@ def _identity(project_id: str, path: str) -> dict:
     if error or target is None:
         return {"exists": False, "error": error}
     try:
-        info = os.stat(target, follow_symlinks=False)
+        info = os.stat(filesystem_path(target), follow_symlinks=False)
     except OSError:
         return {"exists": False}
     kind = "symlink" if stat.S_ISLNK(info.st_mode) else "dir" if stat.S_ISDIR(info.st_mode) else "file"
@@ -237,7 +252,7 @@ def _identity(project_id: str, path: str) -> dict:
         "size": info.st_size,
     }
     if kind == "symlink":
-        identity["digest"] = hashlib.sha256(os.fsencode(os.readlink(target))).hexdigest()
+        identity["digest"] = hashlib.sha256(os.fsencode(os.readlink(filesystem_path(target)))).hexdigest()
     if kind == "file" and info.st_size <= _IDENTITY_DIGEST_MAX_BYTES:
         identity["digest"] = _file_digest(target)
     return identity
@@ -326,7 +341,16 @@ def _mutation_state_matches(project_id: str, action: str, payload: dict,
             else _identity_matches(source, state.get("source", {}))
         )
         return source_ok and _identity_matches(target, expected)
-    return _identity_matches(source, state.get("source", {})) and not target.get("exists")
+    free = not target.get("exists") or (action == "project_file_rename"
+                                        and _same_entry_in_another_case(path, destination, source, target))
+    return _identity_matches(source, state.get("source", {})) and free
+
+
+def _same_entry_in_another_case(path: str, destination: str, source: dict, target: dict) -> bool:
+    """Whether ``destination`` is ``path`` in another letter case, which a
+    file system that ignores case answers with the source itself."""
+    return (path != destination and path.lower() == destination.lower()
+            and _identity_matches(target, source))
 
 
 def _normalise_mutation_result(result: dict) -> dict:

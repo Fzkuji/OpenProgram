@@ -6,10 +6,12 @@ an open App has loaded, any version whose start record moved in the last 10
 minutes, and the frontend zips a kept version names. Of the versions no switch
 ever committed the 3 newest stay, for 7 days. Of what builds leave for the next
 one under ``toolchain/``, ``node_modules`` go after 3 days without use and
-caches after 30. Nothing is removed while an update holds the slot.
+caches after 30. What an update that was cut off (a crash, a power loss) had
+built so far goes after a day. Nothing is removed while an update holds the slot.
 """
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import errno
 import logging
@@ -24,6 +26,7 @@ from openprogram.host._platform.runtime_layout import Layout, valid_id
 from openprogram.host._platform.served_version import needed_by_worker
 from .removal import remove_tree
 from openprogram.host._platform.filesystem import read_json_or_none
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 _log = logging.getLogger(__name__)
 
@@ -36,6 +39,8 @@ ABORTED_WORK_SECONDS = 14 * 86400
 TOOLCHAIN_SECONDS = 3 * 86400
 CACHE_SECONDS = 30 * 86400
 RECENT_ATTEMPT_SECONDS = 600
+# No download or build takes this long, so nothing still works in such a folder.
+CUT_OFF_SECONDS = 86400
 _TERMINAL = frozenset({"succeeded", "aborted", "rolled_back", "needs_manual_recovery"})
 
 
@@ -47,6 +52,7 @@ class Plan:
     frontends: list[str] = field(default_factory=list)
     work: list[str] = field(default_factory=list)
     toolchain: list[str] = field(default_factory=list)  # Paths under ``toolchain/``.
+    cut_off: list[str] = field(default_factory=list)  # Paths under ``<root>``.
     # What was decided and is still on disk after the pass, as paths under ``<root>``.
     remaining: list[str] = field(default_factory=list)
 
@@ -136,6 +142,21 @@ def idle_toolchain(layout: Layout, *, now: float | None = None) -> list[str]:
     return sorted(idle)
 
 
+def cut_off_folders(layout: Layout, *, now: float | None = None) -> list[str]:
+    """Folders an update works in and removes at its end, still here a day later, as paths under ``<root>``."""
+    moment = time.time() if now is None else now
+    found = [
+        *layout.versions.glob(".staging-*"), *layout.bases.glob(".staging-*"), *layout.root.glob(".fetch-*"),
+        *layout.work.glob(".build-*"), *layout.work.glob(".frontend-*"),
+    ]
+    old = []
+    for entry in found:
+        with suppress(OSError):  # An update that ends just now removes its own.
+            if moment - entry.lstat().st_mtime >= CUT_OFF_SECONDS:
+                old.append(entry.relative_to(layout.root).as_posix())
+    return sorted(old)
+
+
 def plan(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
     """Decide what would go. Touches nothing."""
     moment = time.time() if now is None else now
@@ -192,6 +213,7 @@ def plan(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
             ):
                 result.work.append(entry.name)
     result.toolchain = idle_toolchain(layout, now=moment)
+    result.cut_off = cut_off_folders(layout, now=moment)
     return result
 
 
@@ -231,16 +253,16 @@ def _under_root(layout: Layout, paths: list[str]) -> list[str]:
 
 def _remove_work(layout: Layout, path: Path) -> bool:
     try:
-        result = subprocess.run(
+        result = run_with_deadline(
             ["git", "-C", str(layout.repo), "worktree", "remove", "--force", str(path)],
-            capture_output=True, timeout=120,
+            timeout=120,
         )
         removed = result.returncode == 0
     except (OSError, subprocess.SubprocessError):
         removed = False
     if not removed:
         removed = _discard(layout, path)
-        subprocess.run(["git", "-C", str(layout.repo), "worktree", "prune"], capture_output=True, timeout=60)
+        run_with_deadline(["git", "-C", str(layout.repo), "worktree", "prune"], timeout=60)
     return removed
 
 
@@ -264,6 +286,10 @@ def run(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
     for name in decided.toolchain:
         if not _discard(layout, layout.toolchain / name):
             blocked.append(str(layout.toolchain / name))
+    for name in decided.cut_off:
+        remove = _remove_work if name.startswith("work/.build-") else _discard
+        if not remove(layout, layout.root / name):
+            blocked.append(str(layout.root / name))
     for name in decided.frontends:
         try:
             (layout.frontends / name).unlink(missing_ok=True)

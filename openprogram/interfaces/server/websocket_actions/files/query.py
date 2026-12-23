@@ -24,7 +24,9 @@ from openprogram.host._platform.filesystem import (
     directory_child,
     directory_close,
     directory_duplicate,
+    is_link_metadata,
 )
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 from . import remote as _remote
 from . import shared as _shared
@@ -445,15 +447,23 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
             directory_fd = _open_relative_dir(root_fd, "" if within_root == "." else within_root)
         except _UnsafeQueryPath as exc:
             raise OSError(errno.ELOOP, str(exc)) from exc
+        except PermissionError:
+            if relative_dir == path:
+                raise
+            continue
         try:
-            with os.scandir(directory_fd) as directory_entries:
-                children = sorted(
-                    directory_entries,
-                    key=lambda entry: (entry.name.casefold(), entry.name),
-                )
-        except OSError:
-            raise
-        try:
+            try:
+                with os.scandir(directory_fd) as directory_entries:
+                    children = sorted(
+                        directory_entries,
+                        key=lambda entry: (entry.name.casefold(), entry.name),
+                    )
+            except PermissionError:
+                if relative_dir == path:
+                    raise
+                # One folder this account may not read, such as "System Volume
+                # Information" in a drive root, does not end the search.
+                continue
             for entry in children:
                 if entry.is_symlink():
                     continue
@@ -463,6 +473,8 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
                     continue
                 rel = f"{relative_dir}/{entry.name}" if relative_dir else entry.name
                 stat_result = entry.stat(follow_symlinks=False)
+                if is_dir and is_link_metadata(stat_result):
+                    continue  # A Windows junction: a link that is_symlink does not know.
                 kind = "dir" if is_dir else "file"
                 basis.append((
                     rel, kind, stat_result.st_dev, stat_result.st_ino,
@@ -675,8 +687,8 @@ def _tree_query(project_id: str, path: object, page_size: object,
             root, _, _ = _project_info(project_id)
             paths = [posixpath.join(canonical_path or "", row["name"]) for row in entries]
             try:
-                process = subprocess.run(["git", "-C", root, "check-ignore", "-z", "--stdin"],
-                    input=("\0".join(paths) + "\0").encode(), capture_output=True, timeout=2)
+                process = run_with_deadline(["git", "-C", root, "check-ignore", "-z", "--stdin"],
+                    input=("\0".join(paths) + "\0").encode(), timeout=2)
                 if process.returncode not in (0, 1, 128):
                     raise OSError("Git ignore query failed")
                 ignored_paths = set(process.stdout.decode(errors="replace").split("\0"))

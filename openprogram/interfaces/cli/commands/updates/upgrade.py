@@ -16,6 +16,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
+from openprogram.host._platform.processes import console_text
 from openprogram.interfaces.cli import terminal
 from openprogram.state.user.update_channels import CHANNELS, CONFIG_KEY, DEFAULT_CHANNEL
 
@@ -247,7 +248,7 @@ def run_managed_release_upgrade(
             allowed_environment = {
                 "PATH", "HOME", "TMPDIR", "TMP", "TEMP",
                 "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SystemRoot",
-                "SYSTEMROOT", "WINDIR", "ComSpec", "COMSPEC", "PATHEXT",
+                "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "ComSpec", "COMSPEC", "PATHEXT",
                 "LANG", "LC_ALL", "LC_CTYPE",
                 *http_proxy.PROXY_ENV_KEYS,
                 "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
@@ -266,7 +267,6 @@ def run_managed_release_upgrade(
                     command,
                     env=env,
                     capture_output=as_json,
-                    text=as_json,
                 )
             except FileNotFoundError:
                 fallback = environment.release_installer_fallback_command(
@@ -278,7 +278,6 @@ def run_managed_release_upgrade(
                     fallback,
                     env=env,
                     capture_output=as_json,
-                    text=as_json,
                 )
         except (OSError, subprocess.SubprocessError) as exc:
             raise UpgradeError(
@@ -292,15 +291,12 @@ def run_managed_release_upgrade(
                 except OSError:
                     pass
         if completed.returncode != 0:
+            detail = (console_text(completed.stderr) or console_text(completed.stdout)).strip()[-1000:]
             raise UpgradeError(
                 "installer-failed",
                 f"versioned installer exited {completed.returncode}; "
                 "current remains unchanged"
-                + (
-                    f": {(completed.stderr or completed.stdout or '').strip()[-1000:]}"
-                    if as_json and (completed.stderr or completed.stdout)
-                    else ""
-                ),
+                + (f": {detail}" if detail else ""),
             )
         if as_json:
             print(json.dumps({"ok": True, **status, "activated": target}, indent=2))
@@ -373,7 +369,7 @@ def repo_root() -> Path:
 def _git(root: Path, *args: str, check: bool = True) -> str:
     res = subprocess.run(
         ["git", *args], cwd=str(root),
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if check and res.returncode != 0:
         raise UpgradeError(
@@ -390,7 +386,7 @@ def _head_sha(root: Path) -> str:
 def _is_ancestor(root: Path, older: str, newer: str) -> bool:
     res = subprocess.run(
         ["git", "merge-base", "--is-ancestor", older, newer],
-        cwd=str(root), capture_output=True, text=True,
+        cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     return res.returncode == 0
 
@@ -517,10 +513,10 @@ def _cold_start_probe(root: Path, target_sha: str) -> str:
             child.wait(timeout=5)
 
     doctor = subprocess.run(
-        [sys.executable, "-c",
+        [sys.executable, "-X", "utf8", "-c",
          "import json;from openprogram.operations.diagnostics.checks import run_checks;"
          "print(json.dumps(run_checks()))"],
-        cwd=str(root), env=env, capture_output=True, text=True, timeout=120,
+        cwd=str(root), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
     )
     if doctor.returncode != 0:
         raise UpgradeError(
@@ -611,14 +607,14 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         started = time.monotonic()
         res = subprocess.run(
             ["git", "merge", "--ff-only", "FETCH_HEAD"],
-            cwd=str(root), capture_output=True, text=True,
+            cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if res.returncode != 0:
             # Detached HEAD or a diverged branch: a plain checkout of the
             # target sha is still correct and still non-destructive.
             checkout = subprocess.run(
                 ["git", "checkout", target],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             if checkout.returncode != 0:
                 raise UpgradeError(
@@ -633,7 +629,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         changed = _changed_files(root, current, target)
         done: list[str] = []
         if any(f in ("pyproject.toml", "setup.py") for f in changed):
-            _run_or_fail([sys.executable, "-m", "pip", "install", "-e", "."],
+            _run_or_fail([sys.executable, "-X", "utf8", "-m", "pip", "install", "-e", "."],
                          root, "deps-failed")
             done.append("pip install -e .")
         if "package-lock.json" in changed:
@@ -706,10 +702,10 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
             if not as_json and not in_place:
                 print("\nThe restarted instance is not serving the new code. "
                       "Roll back manually with:")
-                print(f"  git -C {root} checkout {current} && openprogram restart")
+                print(f'  git -C "{root}" checkout {current}\n  openprogram restart')
             result["reason"] = "verify-failed"
             return finish(False, "verify-failed", "The restarted instance is not serving the new code. "
-                          f"Roll back with: git -C {root} checkout {current} && openprogram restart")
+                          f'Roll back with: git -C "{root}" checkout {current}, then openprogram restart')
 
         if not as_json and not in_place:
             print(f"\nupgraded to {target[:12]} ({name}).")
@@ -750,7 +746,7 @@ def _run_or_fail(
         from openprogram.host._platform.terminal import node_tool_cmd
 
         cmd = node_tool_cmd(cmd)
-    res = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+    res = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         tail = (res.stderr or res.stdout or "").strip()[-500:]
         raise UpgradeError(reason, f"{' '.join(cmd)} failed: {tail}")

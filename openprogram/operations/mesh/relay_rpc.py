@@ -11,10 +11,8 @@ import inspect
 import json
 import logging
 import math
-import os
 import re
 import secrets
-import sys
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
@@ -1670,10 +1668,11 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                 peer_node_id=peer.node_id,
                 lamport_ts=lts,
                 writes=writes_in,
-                deletes=[d.strip() for d in raw_deletes],
+                deletes=list(raw_deletes),
                 conflicts=conflicts_in,
                 project_id=pid,
                 fencing_tokens=fencing_tokens,
+                reports_refused=req.get("reports_refused") is True,
             )
             return 200, {"applied": res}
 
@@ -1716,6 +1715,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     timeout_s=float(req.get("timeout_s") or 30.0),
                     origin_node_id=peer.node_id,
                     capability_lease=req.get("capability_lease") if isinstance(req.get("capability_lease"), dict) else None,
+                    trash=req.get("trash"),
                 )
                 return 200, exec_res
 
@@ -1781,7 +1781,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
 
             # /api/mesh/nodes/<nid>/pty[...]
             if len(parts) >= 5 and parts[:3] == ["api", "mesh", "nodes"] and parts[4] == "pty":
-                from openprogram.operations.mesh.pty_bridge import get_mesh_pty_manager
+                from openprogram.operations.mesh.pty_bridge import default_shell_argv, get_mesh_pty_manager
 
                 local_ident = await asyncio.to_thread(st.get_identity)
                 if parts[3] != local_ident.node_id:
@@ -1813,7 +1813,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                             return 400, {"error": "command must be a non-empty list"}
                         cmd = [str(x) for x in raw_cmd]
                     else:
-                        cmd = [os.environ.get("COMSPEC") or "cmd.exe"] if sys.platform == "win32" else ["/bin/sh"]
+                        cmd = default_shell_argv()
                     rec = await mgr.spawn_session(
                         project_id=pid,
                         command=cmd,

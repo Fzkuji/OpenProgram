@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 
+from openprogram.interfaces.cli.terminal import is_tty
 from openprogram.models.auth.account.aliases import known_aliases
 from openprogram.models.auth.store import get_store
 from openprogram.models.auth.types import Credential, RemovalStep
@@ -18,7 +19,7 @@ def _cmd_logout(provider: str, *, skip_confirm: bool) -> int:
         print(f"{provider} has no stored keys or sign-ins; nothing to remove.")
         return 0
     if not skip_confirm:
-        if not sys.stdin.isatty():
+        if not is_tty(sys.stdin):
             print("Pass --yes to remove without a terminal.", file=sys.stderr)
             return 1
         print(f"About to remove {len(stored)} key(s) and sign-in(s) of {provider}:")

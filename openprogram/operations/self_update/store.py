@@ -131,7 +131,7 @@ class SelfUpdateStore:
             return True
         if not clear:
             return True
-        marker.unlink(missing_ok=True)
+        filesystem.remove_file(marker)
         filesystem.sync_directory(self.root)
         return False
 
@@ -171,7 +171,7 @@ class SelfUpdateStore:
             last_event=created_event,
         )
         staged = self.root / f".{request.update_id}.{uuid.uuid4().hex}.tmp"
-        staged.mkdir(mode=0o700)
+        staged.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE)
         try:
             self._write_json(staged / "request.json", request.to_dict())
             if continuation_config is not None:
@@ -513,7 +513,7 @@ class SelfUpdateStore:
         if entries:
             self._write_json(self._queue_path(), {"schema": 1, "protocol": PROTOCOL_VERSION, "entries": entries})
         else:
-            self._queue_path().unlink(missing_ok=True)
+            filesystem.remove_file(self._queue_path())
 
     def enqueue(self, request: UpdateRequest, configs: Mapping[str, Any]) -> int:
         """Save a validated request to run after the current one; its queue position."""
@@ -677,7 +677,7 @@ class SelfUpdateStore:
             except CorruptUpdateStateError:
                 owner = None
             if owner == update_id:
-                marker.unlink()
+                filesystem.remove_file(marker)
                 filesystem.sync_directory(self.root)
         return UpdateRecord(record.request, state)
 
@@ -922,7 +922,7 @@ class SelfUpdateStore:
         data = self._read_json(path)
         if data.get("update_id") != update_id:
             return
-        path.unlink()
+        filesystem.remove_file(path)
         filesystem.sync_directory(self.root)
 
     @staticmethod
@@ -982,7 +982,7 @@ class SelfUpdateStore:
     @contextmanager
     def _locked(self, *, read_only: bool = False) -> Iterator[None]:
         if not read_only:
-            self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.root.mkdir(parents=True, exist_ok=True, mode=filesystem.PRIVATE_DIRECTORY_MODE)
             os.chmod(self.root, 0o700)
         else:
             self._private_directory(self.root)

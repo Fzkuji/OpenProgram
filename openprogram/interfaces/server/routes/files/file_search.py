@@ -53,6 +53,7 @@ from typing import Any
 from fastapi import HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 
+from openprogram.host._platform.filesystem import drive_path, filesystem_path, renamed_by_windows
 from openprogram.state import attachments as _attach
 
 _log = logging.getLogger(__name__)
@@ -131,6 +132,7 @@ def register(app) -> None:
             rel = str(target)
         else:
             cwd = _resolve_root(root)
+            _refuse_changed_name(path)
             target = (cwd / path).resolve()
             try:
                 # Path.is_relative_to is 3.9+; we're on 3.12. Catch typing
@@ -226,7 +228,7 @@ def register(app) -> None:
                     status_code=403 if error == "path escapes project root" else 404,
                     detail=error or "not found",
                 )
-            target = Path(resolved)
+            target = Path(filesystem_path(resolved))
         else:
             target = _attach.resolve_session_attachment(
                 path, session_id or None,
@@ -300,11 +302,12 @@ def register(app) -> None:
         working directory, as ``/api/file-search`` found it.
         """
         def resolve() -> dict:
+            _refuse_changed_name(path)
             referenced = None if root else _reference_file(path)
             if referenced is not None:
                 return referenced
             cwd = _resolve_root(root, session_id, project_id)
-            target = (cwd / path).resolve()
+            target = (cwd / drive_path(path)).resolve()
             try:
                 if not target.is_relative_to(cwd):
                     raise HTTPException(status_code=400,
@@ -320,6 +323,12 @@ def register(app) -> None:
             return {"path": str(target), "size": size}
 
         return JSONResponse(content=await _off_loop(session_id, resolve))
+
+
+def _refuse_changed_name(path: str) -> None:
+    """Refuse a name that Windows opens as another file."""
+    if renamed := renamed_by_windows(path):
+        raise HTTPException(status_code=400, detail=renamed)
 
 
 def _named_reference(text: str):

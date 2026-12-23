@@ -13,6 +13,11 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, name_kept_by_windows, remove_tree,
+)
+from openprogram.state.files.text_encoding import read_text
+
 _log = logging.getLogger(__name__)
 
 
@@ -274,6 +279,32 @@ def register(app):
         _emit("skills:changed", {"installed": installed})
         return JSONResponse(content={"installed": installed})
 
+    # Before the route of the skill itself, whose name takes slashes and would match this path too.
+    @app.get("/api/skills/{name:path}/file")
+    def get_skill_file(name: str, path: str | None = None):
+        """Read a single companion file under a skill's directory (e.g.
+        ``references/foo.md``). Path is sandboxed to the skill dir. Without
+        ``path`` the address is that of a skill whose last folder is ``file``."""
+        if path is None:
+            return get_skill_endpoint(f"{name}/file")
+        from openprogram.extensions.skills.loader import get_skill
+        s = get_skill(name)
+        if s is None:
+            return JSONResponse(content={"error": "not found"}, status_code=404)
+        root = deep_directory(Path(s.path).parent).resolve()
+        target = (root / path).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return JSONResponse(content={"error": "invalid path"}, status_code=400)
+        if not target.is_file():
+            return JSONResponse(content={"error": "file not found"}, status_code=404)
+        try:
+            text = read_text(target)
+        except (OSError, UnicodeError) as e:
+            return JSONResponse(content={"error": str(e)}, status_code=500)
+        return JSONResponse(content={"path": path, "content": text})
+
     @app.get("/api/skills/{name:path}")
     def get_skill_endpoint(name: str):
         from openprogram.extensions.skills.loader import get_skill, skill_resource_tree
@@ -304,6 +335,7 @@ def register(app):
         segments = [seg for seg in raw.split("/") if seg]
         if not segments or any(
             not seg or seg.startswith(".") or seg in (".", "..") or "\\" in seg
+            or name_kept_by_windows(seg) != seg
             for seg in segments
         ):
             return JSONResponse(content={"error": "invalid name"}, status_code=400)
@@ -314,7 +346,8 @@ def register(app):
         # A skill made in the UI belongs to this instance, not to whatever
         # folder the server process happens to run in.
         from openprogram.extensions.skills.loader import user_dir
-        target_dir = user_dir() / Path(*segments)
+        skill_md = user_dir() / Path(*segments) / "SKILL.md"
+        target_dir = deep_directory(user_dir()) / Path(*segments)
         from openprogram.extensions.skills.loader import get_skill
         if (target_dir / "SKILL.md").exists() or get_skill(name) is not None:
             return JSONResponse(content={"error": "skill already exists"}, status_code=409)
@@ -326,12 +359,19 @@ def register(app):
         text = "\n".join(fm_lines) + "\n\n" + (skill_body or "")
         (target_dir / "SKILL.md").write_text(text, encoding="utf-8")
         _emit("skills:changed", {"name": name})
-        return JSONResponse(content={"ok": True, "path": str(target_dir / "SKILL.md")})
+        return JSONResponse(content={"ok": True, "path": str(skill_md)})
 
     @app.put("/api/skills/{name:path}")
     async def update_skill_endpoint(name: str, request: Request):
         """Overwrite SKILL.md body in-place. Only project / user /
         remote-cache sources are mutable; plugin-provided skills are read-only."""
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        return await asyncio.to_thread(_update_skill, name, body)
+
+    def _update_skill(name: str, body: dict):
         from openprogram.extensions.skills.loader import get_skill
         s = get_skill(name)
         if s is None:
@@ -341,45 +381,19 @@ def register(app):
                 content={"error": f"source {s.source!r} is read-only"},
                 status_code=400,
             )
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
         new_text = body.get("content")
         if not isinstance(new_text, str):
             return JSONResponse(
                 content={"error": "'content' (string) required"}, status_code=400,
             )
         try:
-            Path(s.path).write_text(new_text, encoding="utf-8")  # noqa: ASYNC240 - writes one small skill file
+            Path(filesystem_path(s.path)).write_text(new_text, encoding="utf-8")
         except OSError as e:
             return JSONResponse(
                 content={"error": f"write failed: {e}"}, status_code=500,
             )
         _emit("skills:changed", {"name": name})
         return JSONResponse(content={"ok": True, "path": s.path})
-
-    @app.get("/api/skills/{name:path}/file")
-    def get_skill_file(name: str, path: str = ""):
-        """Read a single companion file under a skill's directory (e.g.
-        ``references/foo.md``). Path is sandboxed to the skill dir."""
-        from openprogram.extensions.skills.loader import get_skill
-        s = get_skill(name)
-        if s is None:
-            return JSONResponse(content={"error": "not found"}, status_code=404)
-        root = Path(s.path).parent.resolve()
-        target = (root / path).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError:
-            return JSONResponse(content={"error": "invalid path"}, status_code=400)
-        if not target.is_file():
-            return JSONResponse(content={"error": "file not found"}, status_code=404)
-        try:
-            text = target.read_text(encoding="utf-8")
-        except OSError as e:
-            return JSONResponse(content={"error": str(e)}, status_code=500)
-        return JSONResponse(content={"path": path, "content": text})
 
     @app.delete("/api/skills/{name:path}")
     def delete_skill_endpoint(name: str):
@@ -394,8 +408,7 @@ def register(app):
             )
         skill_dir = Path(s.path).parent
         # Remove the whole skill directory.
-        import shutil
-        shutil.rmtree(skill_dir, ignore_errors=True)
+        remove_tree(skill_dir, ignore_errors=True)
         _emit("skills:changed", {"name": name})
         return JSONResponse(content={"ok": True})
 

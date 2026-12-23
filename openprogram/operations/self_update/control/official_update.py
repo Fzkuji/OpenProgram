@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-import subprocess
 from typing import Iterable
 
 from ..official import replay
@@ -33,6 +32,8 @@ from ..types import ActiveUpdateError, CorruptUpdateStateError, UpdatePhase, Upd
 from ..versions import pointer as pointers
 from ..versions import store as sealed
 from openprogram.host._platform import runtime_layout as paths
+from openprogram.host._platform.filesystem import remove_file
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host._platform.runtime_layout import Layout, current_runtime, shell_hosts
 from . import backend
 from . import switch
@@ -59,8 +60,8 @@ class _Attempts:
         self._control = None
 
     def _changed(self, commit: str, tip: str) -> tuple[str, ...]:
-        done = subprocess.run(["git", "-C", str(self.layout.repo), "diff", "--name-only", "-z", f"{tip}..{commit}"],
-                              capture_output=True, text=True, timeout=120)
+        done = run_with_deadline(["git", "-C", str(self.layout.repo), "diff", "--name-only", "-z", f"{tip}..{commit}"],
+                                 encoding="utf-8", errors="replace", text=True, timeout=120)
         return tuple(path for path in done.stdout.split("\0") if path) or ("pyproject.toml",)
 
     def _request(self, version: str) -> UpdateRequest:
@@ -185,7 +186,7 @@ def free_slot(store: SelfUpdateStore, host=None) -> None:
         store.transition(update_id, target, expected_phase=record.state.phase,
                          detail={**record.state.detail, "reason": reason, "error": reason})
     leave_maintenance(update_id)
-    (layout.root / "switching").unlink(missing_ok=True)
+    remove_file(layout.root / "switching")
 
 
 def _busy(store: SelfUpdateStore) -> str | None:

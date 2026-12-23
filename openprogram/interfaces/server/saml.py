@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 import zlib
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.state.authority import ROLE_DEFAULT_SCOPES
 from openprogram.state.secrets.envelope import (
     _atomic_private_write_text,
@@ -899,7 +900,7 @@ class SAMLConfigStore:
             self._state_dir = Path(state_dir)
         self._legacy_json_path = self._state_dir / "identity" / "saml_configs.json"
         self._db_path = Path(db_path) if db_path is not None else (self._state_dir / "identity" / "saml_configs.sqlite")
-        self._db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._db_path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         self._lock = threading.RLock()
         self._pubsub_drain_lock = threading.Lock()
         self._pubsub_seq = 0

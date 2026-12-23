@@ -509,7 +509,7 @@ def dispatch_mesh(args, parser) -> int:
         return _cmd_exec(
             node_id=getattr(args, "node", None),
             project_id=str(getattr(args, "project", "default") or "default"),
-            command=list(getattr(args, "command", None) or []),
+            command=list(args.mesh_command),
             timeout_s=float(getattr(args, "timeout", 30.0)),
             as_json=as_json,
         )

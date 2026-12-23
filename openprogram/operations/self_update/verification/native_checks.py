@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from ..types import DEFAULT_APP_PATH
 from ..delivery.package_protocol import _file
 from ..delivery.package_protocol import _read_or_hash
@@ -147,7 +148,7 @@ def observe_native(store, record, check, deadline, revalidate) -> dict:
         scratch = Path(temporary)
         cwd = Path(candidate["path"]) if candidate else scratch / "cwd"
         if candidate is None:
-            cwd.mkdir(mode=0o700)
+            cwd.mkdir(mode=PRIVATE_DIRECTORY_MODE)
         code, output = _test(argv, cwd, scratch, remaining(), remaining,
                              verification=True, output_limit=check["max_output_bytes"])
     # A receipt is emitted only after temporary resources and processes clean up.

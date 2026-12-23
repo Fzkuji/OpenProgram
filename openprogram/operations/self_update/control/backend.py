@@ -21,6 +21,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+
 CHECKOUT = "checkout"
 VERSIONS = "versions"
 DEV_DEPLOY = "dev_deploy"
@@ -55,6 +57,13 @@ def _known_source() -> Path | None:
         return None
 
 
+def _can_deploy() -> bool:
+    """Whether the development instance can be deployed to on this system."""
+    from openprogram.operations.worker import dev_instance
+
+    return dev_instance.can_deploy()
+
+
 def _development_instance() -> bool:
     """Whether this worker serves the development instance's profile."""
     from openprogram.operations.worker import dev_instance
@@ -66,10 +75,10 @@ def _development_instance() -> bool:
 def _has_dev_branch(source: Path) -> bool:
     from openprogram.operations.worker import dev_instance
 
-    result = subprocess.run(
+    result = run_with_deadline(
         ["git", "-C", str(source), "rev-parse", "--verify", "--quiet",
          f"refs/heads/{dev_instance.DEV_BRANCH}^{{commit}}"],
-        capture_output=True, text=True, timeout=10)
+        encoding="utf-8", errors="replace", text=True, timeout=10)
     return result.returncode == 0
 
 
@@ -80,7 +89,7 @@ def select(source: Path | None = None) -> str:
         return CHECKOUT
     if Path(sys.prefix).resolve().is_relative_to((root / "versions").resolve()):
         return VERSIONS
-    if _development_instance():
+    if _development_instance() and _can_deploy():
         repository = source if source is not None else _known_source()
         if repository is not None and _has_dev_branch(repository):
             return DEV_DEPLOY

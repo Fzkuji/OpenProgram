@@ -187,6 +187,50 @@ def _need_subcommand(parser) -> None:
     sys.exit(2)
 
 
+def _editor_command() -> list[str]:
+    """The user's editor and its arguments: ``VISUAL``, ``EDITOR``, or the system's own."""
+    import shutil
+
+    from openprogram.host._platform.terminal import split_command
+
+    wanted = (os.environ.get("VISUAL") or os.environ.get("EDITOR") or "").strip()
+    if not wanted:
+        return ["notepad.exe" if sys.platform == "win32" else "vi"]
+    # A program whose path has blanks may be named without quotes.
+    return [wanted] if shutil.which(wanted) else split_command(wanted)
+
+
+def _run_editor(draft) -> str | None:
+    """Edit ``draft`` in the user's editor; the reason when the editor does not start."""
+    import subprocess
+
+    from openprogram.host._platform.terminal import executable_cmd
+
+    try:
+        editor = _editor_command()
+        subprocess.call(executable_cmd([*editor, str(draft)]))
+    except (OSError, ValueError) as exc:
+        return f"{exc}. Set EDITOR to the command of your editor, for example: code --wait"
+    return None
+
+
+def _editing_ended() -> bool:
+    """Wait until the person has finished with a draft that is unchanged when the editor returns.
+
+    ``code`` without --wait hands the file to a window and returns, after any
+    length of time, while the person still edits. False when nobody can answer.
+    """
+    from openprogram.interfaces.cli.terminal import is_tty
+
+    if not is_tty(sys.stdin):
+        return False
+    try:
+        input("The file is unchanged. If it is still open in your editor, save it there. Then press Enter: ")
+    except EOFError:
+        return False
+    return True
+
+
 def _memory_edit(root, path: str) -> int:
     """Open one memory file in $EDITOR and land the result transactionally.
 
@@ -198,11 +242,10 @@ def _memory_edit(root, path: str) -> int:
     pass validation.
 
     A rejected edit therefore changes nothing on disk, and the scratch copy
-    is left behind so the work that was rejected is not lost with it.
+    is left behind so the work that was rejected is not lost with it. So is an
+    unchanged copy when nobody can say that the editor is done with it.
     """
-    import os
     import shutil
-    import subprocess
     import tempfile
     from pathlib import Path
 
@@ -230,11 +273,27 @@ def _memory_edit(root, path: str) -> int:
     scratch = Path(tempfile.mkdtemp(prefix="openprogram-memory-edit-"))
     draft = scratch / target.name
     draft.write_text(before, encoding="utf-8")
-    subprocess.call([os.environ.get("EDITOR", "vi"), str(draft)])
-    edited = draft.read_text(encoding="utf-8")
-    if edited == before:
+    failure = _run_editor(draft)
+    if failure is not None:
         shutil.rmtree(scratch, ignore_errors=True)
+        print(f"The editor could not be started: {failure}")
+        return 1
+    ended = True
+    try:
+        edited = draft.read_text(encoding="utf-8-sig")
+        if edited == before:
+            ended = _editing_ended()
+            edited = draft.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        print(f"Rejected: the edited file is not UTF-8 text.\n{relative} is unchanged; your edit is kept at {draft}")
+        return 1
+    if edited == before:
         print(f"{relative} unchanged.")
+        if ended:
+            shutil.rmtree(scratch, ignore_errors=True)
+        else:
+            print(f"The draft is kept at {draft}, in case your editor still has it open. "
+                  "What you save there is not read again; set EDITOR to a command that waits, for example: code --wait")
         return 0
 
     ok, message = staged_edit(
@@ -313,10 +372,9 @@ def _choose_surface() -> str:
     ``openprogram web`` skip this and launch directly. Non-interactive → 'tui'.
     Caller must have restored the real tty first (:func:`_restore_tui_tty`).
     """
-    try:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            return "tui"
-    except Exception:
+    from openprogram.interfaces.cli.terminal import is_tty
+
+    if not (is_tty(sys.stdin) and is_tty(sys.stdout)):
         return "tui"
     try:
         import questionary
@@ -558,12 +616,14 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
             normalize_response_format,
         )
         try:
+            from openprogram.interfaces.cli.terminal import decoded, read_all
+
             if schema_path == "-":
-                raw_schema = sys.stdin.read()
+                raw_schema = read_all(sys.stdin)
             else:
                 from pathlib import Path
                 try:
-                    raw_schema = Path(schema_path).read_text(encoding="utf-8")
+                    raw_schema = decoded(Path(schema_path).read_bytes())
                 except OSError as exc:
                     raise StructuredOutputSchemaError(
                         "JSON schema file could not be read",
@@ -1628,7 +1688,7 @@ def _agent_passthrough(argv: list[str]) -> int | None:
     else:
         from openprogram.models.gateway.agents import agy as started
     if rest[1] == "env":
-        for line in started.env_lines():
+        for line in started.env_lines(escaped="--escaped" in rest[2:]):
             print(line)
         return 0
     return started.run(rest[2:])

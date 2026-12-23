@@ -836,6 +836,7 @@ def state_directory(path: str | os.PathLike | None):
     any profile's. The profile root is ``~/.openprogram``, so ``HOME`` is
     pointed at a scratch folder whose ``.openprogram`` is ``path``. Nothing
     changes for ``None`` or the active state directory itself."""
+    from openprogram.host._platform.filesystem import link_directory
     from openprogram.state.paths import get_state_dir
 
     if path is None:
@@ -851,7 +852,11 @@ def state_directory(path: str | os.PathLike | None):
 
     saved = {name: os.environ.get(name) for name in ("HOME", "USERPROFILE", "OPENPROGRAM_PROFILE")}
     with tempfile.TemporaryDirectory(prefix="openprogram-state-") as home:
-        (Path(home) / ".openprogram").symlink_to(folder, target_is_directory=True)
+        try:
+            link_directory(folder, Path(home) / ".openprogram")
+        except OSError as exc:
+            raise PrintTurnError(f"cannot link the state directory {folder}: {exc}. "
+                                 "Copy it to a drive of this computer and name the copy") from exc
         os.environ["HOME"] = os.environ["USERPROFILE"] = home
         os.environ.pop("OPENPROGRAM_PROFILE", None)
         try:

@@ -163,9 +163,10 @@ class _Child:
 
 
 def child_command(process: str) -> list[str]:
-    """The child runs the code of the Worker, also after a deploy; ``-B`` because installed files are sealed."""
+    """The child runs the code of the Worker, also after a deploy; ``-B`` because installed files are sealed,
+    ``-X utf8`` as the Worker runs on Windows, which ``-I`` keeps the environment from saying."""
     isolated = ["-I"] if sys.flags.isolated else []
-    return [own_interpreter(), *isolated, "-B", "-m", "openprogram.operations.utility_host", process]
+    return [own_interpreter(), *isolated, "-B", "-X", "utf8", "-m", "openprogram.operations.utility_host", process]
 
 
 class UtilityHost:

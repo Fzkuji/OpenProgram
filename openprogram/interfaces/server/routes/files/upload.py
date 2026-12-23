@@ -15,6 +15,10 @@ import tempfile
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, publish_new_file, renamed_by_windows,
+)
+
 MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 
 
@@ -28,6 +32,9 @@ def _prepare(project_id: str, path: str) -> tuple[str | None, JSONResponse | Non
 
     if not path or path.endswith("/") or "\\" in path:
         return None, _fail(400, "INVALID_REQUEST", "path must name a file")
+    renamed = renamed_by_windows(path)
+    if renamed:
+        return None, _fail(400, "INVALID_REQUEST", renamed)
     root, error = _resolve(project_id, "")
     if root is None:
         code = "PROJECT_LOCATION_UNAVAILABLE" if error and "location" in error else "NOT_FOUND"
@@ -37,12 +44,14 @@ def _prepare(project_id: str, path: str) -> tuple[str | None, JSONResponse | Non
         folder, error = _resolve(project_id, parent)
         if folder is None:
             return None, _fail(403, "INVALID_REQUEST", error or "")
+        folder = filesystem_path(folder)
         if os.path.lexists(folder) and not os.path.isdir(folder):
             return None, _fail(409, "EXISTS", f"not a folder: {parent!r}")
         os.makedirs(folder, exist_ok=True)
     target, error = _resolve_entry(project_id, path)
     if target is None:
         return None, _fail(403, "INVALID_REQUEST", error or "")
+    target = str(deep_directory(target))  # The staged name beside it can be the longer one.
     if os.path.lexists(target):
         return None, _fail(409, "EXISTS", f"already exists: {path!r}")
     return target, None
@@ -54,8 +63,7 @@ def _publish(project_id: str, path: str, staged: str, target: str) -> JSONRespon
 
     with _workspace_mutation_lock(project_id):
         try:
-            # A hard link publishes atomically and refuses an existing name.
-            os.link(staged, target)
+            publish_new_file(staged, target)
         except FileExistsError:
             return _fail(409, "EXISTS", f"already exists: {path!r}")
         except OSError as exc:

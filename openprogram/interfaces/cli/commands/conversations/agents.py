@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
+from openprogram.state.files.text_encoding import read_text
 
 _log = logging.getLogger(__name__)
 
@@ -77,8 +78,8 @@ def _dispatch_agents_verb(args, parser) -> None:
         prompt_file = getattr(args, "system_prompt_file", None)
         if prompt_file is not None:
             try:
-                patch["system_prompt"] = Path(prompt_file).expanduser().read_text(encoding="utf-8")
-            except OSError as exc:
+                patch["system_prompt"] = read_text(Path(prompt_file).expanduser())
+            except (OSError, UnicodeError) as exc:
                 sys.exit(emit_error(f"Cannot read --system-prompt-file {prompt_file!r}: {exc}", as_json=as_json))
         elif getattr(args, "system_prompt", None) is not None:
             patch["system_prompt"] = args.system_prompt

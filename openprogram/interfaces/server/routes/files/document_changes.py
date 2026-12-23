@@ -7,6 +7,10 @@ following that file: the Worker watches the file's folder for that name
 published as :data:`TOPIC` keyed by :func:`key_of` the file. The window
 reads the metadata again only when that key arrives.
 
+On Windows a watch holds its folder open, and Windows then refuses to rename or
+move every folder above it, in the Files panel and in File Explorer. So the
+folders are ``movable``: there the Worker looks at the followed files itself.
+
 The newest :data:`LIMIT` files followed stay watched; an older one is let
 go, and its window starts following it again with its next stat.
 """
@@ -68,8 +72,12 @@ def follow(target: Path) -> str:
             before = _folders.pop(folder, None)
             if names:
                 # Before the old watch ends, so that no change falls between them.
-                _folders[folder] = changes.watch(folder, TOPIC, names=names, key=_key_in_folder)
+                _folders[folder] = changes.watch(
+                    folder, TOPIC, names=names, key=_key_in_folder, movable=True)
             if before is not None:
+                if names and before.compared:
+                    # What changed since the old one was looked at last is found by the new one.
+                    _folders[folder].since = before.since
                 before.close()
     return key
 

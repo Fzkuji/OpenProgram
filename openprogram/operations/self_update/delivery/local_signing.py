@@ -51,6 +51,8 @@ def private(path: Path, *, directory=False) -> None:
 @contextmanager
 def locked(state: Path):
     import fcntl
+    # scripts/release/local-macos-signing.py runs this file with a Python that may
+    # have no openprogram package, so nothing is imported from it; macOS only.
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     private(state, directory=True)
     fd = os.open(state / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)

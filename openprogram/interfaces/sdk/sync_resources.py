@@ -2432,7 +2432,11 @@ class MeshSyncPairs(Blocking):
         project_id: str | None = None,
         peer_node_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List configured workspace Merkle sync pairs."""
+        """List configured workspace Merkle sync pairs.
+
+        ``refused_files`` of a pair maps each file that one of its computers
+        cannot hold to the reason; ``status`` is then ``incomplete``.
+        """
         return self._loop.call(self._inner.list(project_id=project_id, peer_node_id=peer_node_id))
 
     def reconcile(self, pair_id: str) -> dict[str, Any]:

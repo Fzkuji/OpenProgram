@@ -50,7 +50,7 @@ def _config_snapshot() -> dict[str, Any]:
     if not path.exists():
         return {"_note": f"no config at {path}"}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_bytes())
     except Exception as e:  # noqa: BLE001
         return {"_error": f"could not parse {path}: {type(e).__name__}: {e}"}
     return redact_value(raw)

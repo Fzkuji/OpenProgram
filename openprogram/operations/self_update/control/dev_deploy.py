@@ -31,6 +31,7 @@ import sys
 import time
 from typing import Callable
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host.security import http_proxy
 from openprogram.operations.self_update.store import SelfUpdateStore
 from openprogram.operations.self_update.types import (
@@ -95,8 +96,8 @@ def result_summary(record: UpdateRecord) -> dict | None:
 
 def _git(cwd: Path, *args: str, timeout: float = 300) -> subprocess.CompletedProcess:
     command = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-C", str(cwd), *args]
-    return subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                          env={**os.environ, "GIT_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0"})
+    return run_with_deadline(command, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                             env={**os.environ, "GIT_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0"})
 
 
 def _rev(cwd: Path, ref: str) -> str:

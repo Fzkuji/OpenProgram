@@ -8,6 +8,7 @@ Files and zips share disk space with earlier versions' (``sharing``).
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from contextlib import contextmanager
 import hashlib
@@ -24,6 +25,7 @@ import zipfile
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.runtime_layout import Layout, valid_id
 from openprogram.host._platform import filesystem
+from openprogram.host._platform.process_ownership import run_with_deadline
 from . import sharing
 
 VERSION_FILE = "version.json"
@@ -43,12 +45,12 @@ class SealError(RuntimeError):
 
 def iter_files(version_dir: Path) -> Iterator[str]:
     """Every sealed file and symlink, as a ``/`` path, sorted by bytes."""
-    root_fs = Path(filesystem.filesystem_path(version_dir))
+    root_fs = filesystem.deep_directory(version_dir)
     found: list[str] = []
     for current, directories, names in os.walk(root_fs):
         directory = Path(current)
         for name in list(directories):
-            if os.path.islink(filesystem.filesystem_path(directory / name)):
+            if os.path.islink(directory / name):
                 names.append(name)
                 directories.remove(name)
         for name in names:
@@ -114,9 +116,31 @@ def _write_zip(target: Path, root: Path, names: Iterable[str], earlier: Iterable
         temporary.unlink(missing_ok=True)
 
 
+def _flush_file(path: str) -> None:
+    # A flush needs a handle opened for writing. A file that cannot be opened keeps what the system wrote.
+    with contextlib.suppress(OSError), open(path, "r+b") as stream:
+        os.fsync(stream.fileno())
+
+
+def flush_files(root: Path) -> None:
+    """Windows: write the contents of every file under ``root`` to the disk.
+
+    Closing a file leaves its bytes in the system's cache, while the rename
+    that puts the finished folder in place is journaled. A power cut could
+    keep the folder and lose what is in its files, and their recorded size and
+    time would still hold. Several files at once share one flush of the disk.
+    """
+    names = (os.path.join(current, name)
+             for current, _directories, names in os.walk(filesystem.deep_directory(root)) for name in names)
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        for _ in pool.map(_flush_file, names):
+            pass
+
+
 def _fsync_tree(root: Path) -> None:
     if os.name == "nt":
-        return  # Directory handles cannot be fsynced; files were closed flushed.
+        flush_files(root)  # A directory has no handle to sync; the journal keeps its entries.
+        return
     for current, directories, names in os.walk(root):
         directory = Path(current)
         for name in names:
@@ -188,12 +212,13 @@ def seal(layout: Layout, staging: Path, manifest: dict) -> Path:
     )
     write_files_tsv(staging)
     _fsync_tree(staging)
-    filesystem.replace_file(staging, target)
+    filesystem.move_folder(staging, target)
     return target
 
 
 def changed_files(version_dir: Path, base_id: str) -> list[str]:
     """What differs from the seal: the same check the launcher makes."""
+    version_dir = filesystem.deep_directory(version_dir)
     recorded = read_files_tsv(version_dir)
     differences = []
     for relative, (size, mtime) in recorded.items():
@@ -245,9 +270,9 @@ def list_versions(layout: Layout) -> list[dict]:
 def committed_versions(layout: Layout) -> set[str] | None:
     """Versions a switch committed, from their pinning refs; ``None`` if unknown."""
     try:
-        result = subprocess.run(
+        result = run_with_deadline(
             ["git", "-C", str(layout.repo), "for-each-ref", "--format=%(refname)", "refs/openprogram/version/"],
-            capture_output=True, text=True, timeout=30,
+            encoding="utf-8", errors="replace", text=True, timeout=30,
         )
     except (OSError, subprocess.SubprocessError):
         return None

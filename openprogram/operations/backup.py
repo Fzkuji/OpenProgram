@@ -28,7 +28,9 @@ import json
 import logging
 import os
 
-from openprogram.host._platform.filesystem import O_BINARY, deep_directory, replace_file
+from openprogram.host._platform.filesystem import (
+    O_BINARY, PRIVATE_DIRECTORY_MODE, deep_directory, is_directory_link, replace_file,
+)
 import secrets
 import shutil
 import sqlite3
@@ -241,10 +243,10 @@ def _excluded(path: Path) -> bool:
     # inventory's redaction (openprogram.state.files.last_good).
     if path.name.endswith(BACKUP_SUFFIX) or UNREADABLE_SUFFIX in path.name:
         return True
-    # Symlinks are skipped rather than followed: a link out of the state
+    # Symlinks and junctions are skipped rather than followed: a link out of the state
     # dir would silently pull unrelated (possibly huge, possibly secret)
     # trees into the archive.
-    return path.is_symlink()
+    return is_directory_link(path)
 
 
 def _entries_to_archive(state: Path, include_credentials: bool) -> list[str]:
@@ -632,7 +634,7 @@ class _RestoreJournal:
 
     def start(self) -> None:
         try:
-            os.mkdir(self.backup_dir, 0o700)
+            os.mkdir(self.backup_dir, PRIVATE_DIRECTORY_MODE)
         except FileExistsError as exc:
             raise OSError("restore journal directory already exists") from exc
         if not _RESTORE_DIR_FD_CAPABLE:
@@ -1758,7 +1760,7 @@ def create_pitr_checkpoint(
         suffix = f"-{clean_label}" if clean_label else ""
         ckpt_id = f"ckpt-{stamp}-{secrets.token_hex(4)}{suffix}"
         ckpt_path = root / ckpt_id
-        ckpt_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ckpt_path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
 
         db_records: dict[str, dict[str, object]] = {}
         for rel, source in _collect_live_sqlite_targets(state):
@@ -1766,7 +1768,7 @@ def create_pitr_checkpoint(
             if snap is None:
                 continue
             dest = ckpt_path / rel
-            dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            dest.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             dest.write_bytes(snap)
             os.chmod(dest, 0o600)
             db_records[rel] = {
@@ -1922,7 +1924,7 @@ def restore_pitr_checkpoint(
             target = (state / rel).resolve()
             if not str(target).startswith(str(state) + os.sep):
                 raise ValueError(f"unsafe restore path in PITR manifest: {rel}")
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
             tmp.write_bytes(raw)
             os.chmod(tmp, 0o600)
@@ -2056,7 +2058,7 @@ def download_backup_from_object_store(
         if actual != head_meta.sha256:
             raise ValueError(f"backup checksum mismatch for {object_key}")
     target_dir = Path(dest_dir) if dest_dir is not None else backups_dir()
-    target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     filename = Path(object_key).name
     if not filename or filename in (".", ".."):
         raise ValueError(f"invalid backup object key: {object_key!r}")

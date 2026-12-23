@@ -185,7 +185,8 @@ def _public_site_fallback_class():
             except HTTPException as exc:
                 if exc.status_code != 404:
                     raise
-            relative = "" if path in ("", ".") else path.lstrip("/")
+            # Starlette hands the path over with this system's separator.
+            relative = "" if path in ("", ".") else path.replace(os.sep, "/").lstrip("/")
             return RedirectResponse(url=PUBLIC_DOCS_URL + relative, status_code=307)
 
     return PublicSiteFallback

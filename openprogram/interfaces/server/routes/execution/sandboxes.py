@@ -650,7 +650,12 @@ def register(app) -> None:
             return
 
         await websocket.accept()
-        await stream.start()
+        try:
+            await stream.start()
+        except OSError as exc:
+            await websocket.send_json({"type": "error", "error": f"cannot start {stream.argv[0]}: {exc}"})
+            await websocket.close(code=1011)
+            return
         reader_task: asyncio.Task[None] | None = None
         try:
             async def _pump_output() -> None:

@@ -1,4 +1,10 @@
-"""Event-driven local filesystem watcher for sub-second P2P bidirectional workspace sync."""
+"""Local filesystem watcher for P2P bidirectional workspace sync.
+
+A change is seen within a second from file events. On Windows, where a watch
+would keep the folders above the workspace from being renamed, it is seen at the
+next look at the folder (``host/_platform/file_events.py``); a tool's own write is
+announced through :meth:`MeshWorkspaceWatcher.trigger_path` at once.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +22,7 @@ from openprogram.operations.mesh.workspace_sync import (
     is_sync_path_suppressed,
     reconcile_sync_pair_remote,
     should_ignore_watch_rel_path,
+    watched_rel_path,
 )
 
 _log = logging.getLogger(__name__)
@@ -117,7 +124,8 @@ class MeshWorkspaceWatcher:
                     timer.cancel()
             for root_str in desired.keys() - self._watched.keys():
                 self._watched[root_str] = changes.watch(
-                    root_str, _TOPIC, recursive=True, key=str, skip=_skipped_under(root_str), gather=_GATHER_S)
+                    root_str, _TOPIC, recursive=True, key=str, skip=_skipped_under(root_str), gather=_GATHER_S,
+                    movable=True)
 
         return sorted(desired.keys())
 
@@ -160,9 +168,8 @@ class MeshWorkspaceWatcher:
         with self._lock:
             loop = self._loop
             for root_str in self._root_to_pairs:
-                prefix = root_str.rstrip("/") + "/"
-                if resolved_str == root_str or resolved_str.startswith(prefix):
-                    rel = resolved_str[len(prefix):] if resolved_str.startswith(prefix) else ""
+                rel = watched_rel_path(resolved_str, root_str)
+                if rel or resolved_str == root_str:
                     if rel and (
                         should_ignore_watch_rel_path(rel)
                         or is_sync_path_suppressed(Path(root_str), rel)

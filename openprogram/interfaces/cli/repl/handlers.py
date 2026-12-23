@@ -628,10 +628,10 @@ def _handle_login(args: list[str], console, agent) -> bool:
             console.print("[red]WeChat login cancelled / failed.[/]")
             return False
     else:
-        import getpass as _gp
+        from openprogram.interfaces.cli.terminal import read_secret
         if channel == "slack":
-            bot = _gp.getpass("Slack bot token (xoxb-...): ")
-            app = _gp.getpass("Slack app-level token (xapp-...): ")
+            bot = read_secret("Slack bot token (xoxb-...): ")
+            app = read_secret("Slack app-level token (xapp-...): ")
             patch: dict = {}
             if bot:
                 patch["bot_token"] = bot
@@ -643,7 +643,7 @@ def _handle_login(args: list[str], console, agent) -> bool:
             _accts.update_credentials(channel, account_id, patch)
         else:
             label = {"telegram": "Telegram", "discord": "Discord"}[channel]
-            tok = _gp.getpass(f"{label} bot token: ")
+            tok = read_secret(f"{label} bot token: ")
             if not tok:
                 console.print("[yellow]No token entered.[/]")
                 return False

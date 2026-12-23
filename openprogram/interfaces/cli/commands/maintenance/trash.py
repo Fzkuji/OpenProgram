@@ -2,7 +2,9 @@
 
 Without ``--machine`` this computer's trash: its own runs and those of its
 Docker containers, whose trash folders are mounted from here. An SSH host
-keeps its trash on the host; ``--machine <id>`` reads and restores it there.
+keeps its trash on the host; ``--machine <id>`` reads and restores it there. A
+paired mesh computer runs OpenProgram, and its own ``trash`` command lists what
+commands sent to it deleted.
 """
 from __future__ import annotations
 
@@ -13,8 +15,9 @@ from typing import Any
 _SCOPE = (
     "Covers rm, rmdir, unlink, find -delete, git clean and Python and Node delete calls "
     "of agent commands, scheduled commands and background jobs, on this computer, in Docker "
-    "containers and on SSH hosts (--machine ID). Not covered: absolute paths such as /bin/rm, "
-    "rsync --delete, overwriting a file, and execution.native_delete turned on."
+    "containers and on SSH hosts (--machine ID). A paired mesh computer lists its own. Not covered: "
+    "absolute paths such as /bin/rm, rsync --delete, overwriting a file, remote sandboxes, and "
+    "execution.native_delete turned on."
 )
 
 
@@ -26,6 +29,10 @@ def _ssh_backend(machine_id: str) -> tuple[Any, str] | tuple[None, str]:
     machine = machines.get_machine(machine_id)
     if machine is None:
         return None, f"No machine {machine_id!r}."
+    if machine.method == "mesh":
+        return None, f"{machine.id} is another OpenProgram computer with a trash of its own; run this command there."
+    if machine.method == "remote_sandbox":
+        return None, f"{machine.id} is a remote sandbox, which keeps no trash."
     if machine.method != "ssh":
         return None, ""
     return backend_for(machine), f"ssh:{machine.id}"

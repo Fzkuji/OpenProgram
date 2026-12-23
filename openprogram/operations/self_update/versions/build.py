@@ -27,7 +27,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 import tomllib
 
 from openprogram.operations.self_update.delivery.activation import COMPONENTS, component_of
@@ -37,6 +36,8 @@ from openprogram.host.security import http_proxy
 from . import removal, store
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.host._platform import filesystem
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.state.files.text_encoding import decoded
 
 _log = logging.getLogger(__name__)
 
@@ -47,7 +48,6 @@ MARGIN_BYTES = 2 * GIB
 TRIAL_COPY_CAP_BYTES = 4 * GIB
 BASE_TIMEOUT = 3600
 FRONTEND_TIMEOUT = 1800
-DIRECTORY_BUSY_SECONDS = 30
 STEP_TIMEOUT = 600
 FRONTEND_COMPONENTS = frozenset({"web", "docs", "tui"})
 DESTRUCTIVE_TRAILER = "Destructive-Migration"
@@ -61,7 +61,7 @@ REFERENCE_SOURCES = (
 # Build scripts see these and nothing else from the caller, so a candidate's
 # build cannot read the owner's API keys.
 _PASSED_THROUGH = (
-    "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+    "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
     *http_proxy.PROXY_ENV_KEYS,
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "UV_NATIVE_TLS",
     "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "OPENSSL_DIR", "OPENSSL_STATIC", "MACOSX_DEPLOYMENT_TARGET",
@@ -109,9 +109,9 @@ def _base_environment(layout: Layout) -> dict[str, str]:
         {name: os.environ[name] for name in _PASSED_THROUGH if name in os.environ}
     )
     # The build's own profile, all of it: Windows tools keep caches under
-    # LOCALAPPDATA and APPDATA, and without them PowerShell writes its module
-    # cache to Microsoft\Windows\PowerShell under the working directory, the
-    # worktree, which the next build then refuses as uncommitted changes.
+    # LOCALAPPDATA and APPDATA. Without these folders and SYSTEMDRIVE PowerShell
+    # writes its module cache to Microsoft\Windows\PowerShell under the working
+    # directory, the worktree, which the next build then refuses as uncommitted changes.
     # Only Windows reads the two; elsewhere they are inert.
     local_app_data, app_data = home / "AppData" / "Local", home / "AppData" / "Roaming"
     local_app_data.mkdir(parents=True, exist_ok=True)
@@ -147,16 +147,17 @@ def _run(
     timeout: float = STEP_TIMEOUT, what: str,
 ) -> None:
     try:
-        result = subprocess.run(
+        result = run_with_deadline(
             command, cwd=str(cwd) if cwd else None, env=environment,
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+            stdin=subprocess.DEVNULL, timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
         raise BuildError(f"{what} took longer than {int(timeout)} s") from exc
     except OSError as exc:
         raise BuildError(f"{what} could not start: {exc}") from exc
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout).decode("utf-8", "replace").strip()[-2000:]
+        # PowerShell writes in the system code page, and node, npm and uv in UTF-8.
+        detail = decoded(result.stderr or result.stdout).strip()[-2000:]
         raise BuildError(f"{what} failed: {detail}")
 
 
@@ -166,6 +167,7 @@ def _git(arguments: list[str], cwd: Path, *, binary: bool = False, timeout: floa
         for key in (
             "PATH",
             "SYSTEMROOT",
+            "SYSTEMDRIVE",
             "COMSPEC",
             "PATHEXT",
             "TEMP",
@@ -182,7 +184,7 @@ def _git(arguments: list[str], cwd: Path, *, binary: bool = False, timeout: floa
     environment["GIT_CONFIG_NOSYSTEM"] = "1"
     environment["GIT_CONFIG_GLOBAL"] = os.devnull
     try:
-        result = subprocess.run(
+        result = run_with_deadline(
             [
                 "git",
                 "-c",
@@ -193,7 +195,7 @@ def _git(arguments: list[str], cwd: Path, *, binary: bool = False, timeout: floa
                 "core.longpaths=true",
                 *arguments,
             ],
-            cwd=str(cwd), env=environment, capture_output=True, timeout=timeout,
+            cwd=str(cwd), env=environment, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise BuildError(f"git {arguments[0]} failed: {exc}") from exc
@@ -213,7 +215,7 @@ def _clone_tree(source: Path, target: Path) -> None:
     if command is not None and subprocess.run(command, capture_output=True, timeout=600).returncode == 0:
         return
     removal.remove_tree(target)
-    shutil.copytree(filesystem.filesystem_path(source), filesystem.filesystem_path(target), symlinks=True)
+    filesystem.copy_tree(source, target)
 
 
 def _trial_copy_bytes(state_dir: Path) -> int:
@@ -251,9 +253,9 @@ def check_space(layout: Layout, *, new_base: bool) -> None:
 
 def _git_commit(worktree: Path, ref: str) -> str | None:
     """Resolve *ref* to a commit object in *worktree*, or ``None`` if absent."""
-    completed = subprocess.run(
+    completed = run_with_deadline(
         ["git", "-C", str(worktree), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-        capture_output=True, text=True, timeout=120,
+        encoding="utf-8", errors="replace", text=True, timeout=120,
     )
     if completed.returncode != 0:
         return None
@@ -318,9 +320,9 @@ def _read_bytes(worktree: Path, relative: str) -> bytes:
 
 
 def _base_id(worktree: Path, commit: str) -> str:
-    tailnet = subprocess.run(
+    tailnet = run_with_deadline(
         ["git", "rev-parse", "--verify", "--quiet", f"{commit}:{paths.TAILNET_SOURCE}"],
-        cwd=str(worktree), capture_output=True, text=True, timeout=60,
+        cwd=str(worktree), encoding="utf-8", errors="replace", text=True, timeout=60,
     )
     return paths.make_base_id(
         uv_lock=_read_bytes(worktree, "uv.lock"),
@@ -366,12 +368,19 @@ def _ready_libraries(python: Path, environment: dict[str, str]) -> None:
         _log.warning("%s", exc)
 
 
+def _native_member(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
+    """The ``data`` filter, with names a path of the extended-length form takes: that one knows no ``/``."""
+    checked = tarfile.data_filter(member, destination)
+    return checked.replace(name=checked.name.replace("/", os.sep), deep=False)
+
+
 def _extract_archive(worktree: Path, commit: str, pathspecs: list[str], destination: Path) -> None:
     environment = {
         key: os.environ[key]
         for key in (
             "PATH",
             "SYSTEMROOT",
+            "SYSTEMDRIVE",
             "COMSPEC",
             "PATHEXT",
             "TEMP",
@@ -389,7 +398,7 @@ def _extract_archive(worktree: Path, commit: str, pathspecs: list[str], destinat
     environment["GIT_CONFIG_GLOBAL"] = os.devnull
     with tempfile.TemporaryFile() as buffer:
         try:
-            subprocess.run(
+            run_with_deadline(
                 [
                     "git",
                     "-c",
@@ -402,16 +411,16 @@ def _extract_archive(worktree: Path, commit: str, pathspecs: list[str], destinat
                     "--",
                     *pathspecs,
                 ],
-                cwd=str(worktree), stdout=buffer, stderr=subprocess.PIPE, timeout=STEP_TIMEOUT, check=True,
+                cwd=str(worktree), stdout=buffer, timeout=STEP_TIMEOUT, check=True,
                 env=environment,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise BuildError(f"git archive failed: {exc}") from exc
         buffer.seek(0)
-        dest_fs = Path(filesystem.filesystem_path(destination))
+        dest_fs = filesystem.deep_directory(destination)
         dest_fs.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=buffer, mode="r:") as archive:
-            archive.extractall(dest_fs, filter="data")
+            archive.extractall(dest_fs, filter=_native_member)
 
 
 def _write_dist_info(site: Path, worktree: Path, commit: str) -> str:
@@ -494,7 +503,7 @@ def _fetch_toolchain(toolchain: Path, worktree: Path, environment: dict[str, str
         removal.remove_tree(staging)
         raise BuildError("npm ci produced no node_modules")
     _drop_junctions(staging)
-    _move_directory(staging, toolchain)
+    filesystem.move_folder(staging, toolchain)
 
 
 def _stage_frontend(
@@ -528,9 +537,12 @@ def _copy_desktop(worktree: Path, commit: str, staging: Path) -> None:
     ]
     if not any(Path(name).name.startswith("main") for name in wanted):
         raise BuildError("the commit has no apps/desktop/main*")
-    with tempfile.TemporaryDirectory(dir=staging) as scratch:
-        _extract_archive(worktree, commit, wanted, Path(scratch))
-        filesystem.replace_file(Path(scratch) / "apps" / "desktop", staging / "desktop")
+    scratch = filesystem.make_staging_directory(staging)
+    try:
+        _extract_archive(worktree, commit, wanted, scratch)
+        filesystem.replace_file(scratch / "apps" / "desktop", staging / "desktop")
+    finally:
+        removal.remove_tree(scratch)
 
 
 TAILNET = "openprogram-tailnet"
@@ -627,24 +639,6 @@ def _read_shell_compat(layout: Layout, worktree: Path) -> object:
     return value
 
 
-def _move_directory(source: Path, target: Path) -> None:
-    """Rename a finished directory into place.
-
-    Windows refuses while a process that ran from it is still exiting; POSIX never retries.
-    """
-    source_fs = filesystem.filesystem_path(source)
-    target_fs = filesystem.filesystem_path(target)
-    deadline = time.monotonic() + DIRECTORY_BUSY_SECONDS
-    while True:
-        try:
-            os.replace(source_fs, target_fs)
-            return
-        except PermissionError:
-            if os.name != "nt" or time.monotonic() >= deadline:
-                raise
-            time.sleep(0.25)
-
-
 def _repoint_venv(venv: Path, staged_base: Path, final_base: Path) -> None:
     """A venv names its base by absolute path; move it from staging to the real one."""
     config = venv / "pyvenv.cfg"
@@ -664,7 +658,7 @@ def _settle_venv(venv: Path, staging: Path, final: Path) -> None:
     binary = venv / ("Scripts" if os.name == "nt" else "bin")
     for entry in binary.iterdir():
         if entry.name.lower().startswith("activate"):
-            entry.unlink()
+            filesystem.remove_file(entry)
 
 
 def _manifest_notes(worktree: Path, parent_commit: str | None, commit: str) -> dict:
@@ -702,9 +696,9 @@ def _worktree_for(layout: Layout, request: BuildRequest) -> Iterator[Path]:
     try:
         yield path
     finally:
-        subprocess.run(
+        run_with_deadline(
             ["git", "worktree", "remove", "--force", str(path)],
-            cwd=str(repository), capture_output=True, timeout=120,
+            cwd=str(repository), timeout=120,
         )
         removal.remove_tree(path)
 
@@ -790,7 +784,9 @@ def _build(
         _run([str(venv_python), "-I", "-B", str(verifier), str(staged_base), "--probe-only",
               "--openprogram-version", package_version, "--tui", str(bundle / "tui" / "index.cjs")],
              environment=environment, cwd=staging, timeout=BASE_TIMEOUT, what="verifying the base")
-        _move_directory(staged_base, final_base)
+        if os.name == "nt":
+            store.flush_files(staged_base)  # A base that is here is taken as whole from now on.
+        filesystem.move_folder(staged_base, final_base)
         _repoint_venv(venv, staged_base, final_base)
 
     # A build without a parent is packed for other machines. One that has a base of
@@ -807,9 +803,11 @@ def _build(
     _settle_venv(venv, staging, final)
     # Bytecode records its source as ``openprogram/…``, so a module that did not
     # change compiles to the same file in every version. Importing puts the real
-    # path in, which is what tracebacks show.
+    # path in, which is what tracebacks show. A bytecode file is written under a
+    # longer temporary name, which can pass Windows' MAX_PATH where the file does not.
+    compiled = filesystem.deep_directory(site)
     _run([str(venv_python), "-I", "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash",
-          "-s", str(site), str(site / "openprogram")],
+          "-s", str(compiled), str(compiled / "openprogram")],
          environment=environment, what="compiling the package")
 
     sealed = store.seal(layout, staging, {

@@ -25,7 +25,8 @@ def _cmd_versions(args) -> int:
             file=sys.stderr,
         )
         return 1
-    command = [sys.executable, "-I", "-B", str(tool), "--root", str(root), args.versions_verb]
+    # -I drops PYTHONUTF8, and redirected output is UTF-8 as this command's own is.
+    command = [sys.executable, "-I", "-B", "-X", "utf8", str(tool), "--root", str(root), args.versions_verb]
     if args.versions_verb == "use":
         command.append(args.version)
     elif args.versions_verb == "restore-data":

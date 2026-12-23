@@ -2,6 +2,7 @@
 
 The task is registered for the current user, runs with least privilege at
 logon, starts immediately after installation, and retries after failures.
+It opens no window (``openprogram/host/_platform/scheduled_task.py``).
 No administrator account or password is required. The default profile keeps
 the historical task name; a named profile gets a task of its own, and its
 launcher sets the profile, because the task does not inherit the environment
@@ -21,10 +22,16 @@ import subprocess
 from pathlib import Path
 
 from openprogram.host._platform.processes import console_text
+from openprogram.host._platform.scheduled_task import CONSOLE_HOST, PRIORITY, batch_file, console_arguments
 from openprogram.host.worker import paths as worker_paths
 
 TASK_NAME = "OpenProgram Worker"
 SCRIPT_NAME = "worker-service.cmd"
+#: Starts after a failed run, a minute apart: by the launcher when the worker
+#: ends with an error, by the task when the launcher itself was ended.
+RETRIES = 3
+#: What the update and the removal of the task exit with when no task is registered.
+_NO_TASK = 3
 
 
 def _task_name() -> str:
@@ -50,6 +57,14 @@ def _powershell(script: str) -> tuple[int, str]:
     executable = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
     if executable is None:
         return 127, "PowerShell not found"
+    # Left to itself, PowerShell writes its progress and an error to stderr as
+    # XML; a failure here answers with its message alone. Every script stops at
+    # its first error, so one that reaches its end has succeeded; without the
+    # last exit PowerShell ends with 1 after a lookup that found nothing.
+    script = (
+        "$ProgressPreference='SilentlyContinue';"
+        f"try{{{script}}}catch{{[Console]::Error.WriteLine($_.Exception.Message);exit 1}};exit 0"
+    )
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -74,12 +89,6 @@ def _powershell(script: str) -> tuple[int, str]:
         return 1, str(exc)
     output = console_text(result.stdout) + console_text(result.stderr)
     return result.returncode, output.strip()
-
-
-def _batch_quote(value: str) -> str:
-    """Quote one trusted absolute path for a generated cmd file."""
-
-    return subprocess.list2cmdline([value]).replace("%", "%%")
 
 
 # What the launcher sets before it starts the worker. Task Scheduler runs the
@@ -107,56 +116,73 @@ def _launcher_environment() -> dict[str, str]:
     return {name: inherited[name] for name in _LAUNCHER_ENVIRONMENT if name in inherited}
 
 
-def _batch_set(name: str, value: str) -> str:
-    """One ``set "NAME=value"`` line of a generated cmd file.
-
-    Inside the quotes cmd reads ``&``, ``|``, ``^`` and spaces as text, and
-    ``%`` is doubled. A double quote or a line break has no spelling there,
-    so such a value is refused instead of being written wrong.
-    """
-    if any(character in value for character in '"\r\n\0'):
-        raise ValueError(f"{name} cannot be written to the worker launcher: {value!r}")
-    return f'set "{name}={value}"'.replace("%", "%%")
-
-
 def _build_script() -> str:
-    from openprogram.operations.worker.lifecycle import _detached_worker_command
+    from openprogram.operations.worker import lifecycle
 
-    command = subprocess.list2cmdline(_detached_worker_command()).replace("%", "%%")
-    home = _batch_quote(str(Path.home()))
-    log = _batch_quote(str(worker_paths.log_path()))
-    lines = [
-        "@echo off",
-        *(_batch_set(name, value) for name, value in _launcher_environment().items()),
-        f"cd /d {home}",
-        f"{command} >> {log} 2>&1",
-        "exit /b %ERRORLEVEL%",
-        "",
-    ]
-    if not "\r\n".join(lines).isascii():
-        # cmd reads a batch file in the console code page; the file is UTF-8.
-        lines.insert(1, "chcp 65001 >nul")
-    return "\r\n".join(lines)
+    # cmd holds the log for as long as the worker runs, so the launcher moves
+    # a large one away and not the worker (``lifecycle.rotate_worker_log``).
+    return batch_file(
+        lifecycle._detached_worker_command(), worker_paths.log_path(),
+        environment=_launcher_environment(), directory=Path.home(), retries=RETRIES,
+        log_limit_bytes=lifecycle.WORKER_LOG_LIMIT_BYTES, log_generations=lifecycle.WORKER_LOG_GENERATIONS,
+    )
 
 
 def _register_script(task_script: Path) -> str:
-    task = _ps_quote(_task_name())
-    action_args = _ps_quote(f'/d /s /c ""{task_script}""')
-    working = _ps_quote(str(Path.home()))
+    """PowerShell that registers the task, or updates it, without starting it."""
+    # The trigger names the user: a logon trigger for every user of the
+    # computer is one only an administrator may register.
     return (
         "$ErrorActionPreference='Stop';"
-        f"$action=New-ScheduledTaskAction -Execute 'cmd.exe' -Argument {action_args} "
-        f"-WorkingDirectory {working};"
-        "$trigger=New-ScheduledTaskTrigger -AtLogOn;"
+        f"$action=New-ScheduledTaskAction -Execute {_ps_quote(CONSOLE_HOST)} "
+        f"-Argument {_ps_quote(console_arguments(task_script))} "
+        f"-WorkingDirectory {_ps_quote(str(Path.home()))};"
+        "$trigger=New-ScheduledTaskTrigger -AtLogOn "
+        "-User ([Security.Principal.WindowsIdentity]::GetCurrent().Name);"
         "$settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
-        "-DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 3 "
-        "-RestartInterval (New-TimeSpan -Minutes 1) "
+        f"-DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount {RETRIES} "
+        f"-RestartInterval (New-TimeSpan -Minutes 1) -Priority {PRIORITY} "
         "-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew;"
-        f"Register-ScheduledTask -TaskName {task} -Action $action -Trigger $trigger "
+        f"Register-ScheduledTask -TaskName {_ps_quote(_task_name())} -Action $action -Trigger $trigger "
         "-Settings $settings -Description 'OpenProgram persistent worker' "
-        "-Force | Out-Null;"
-        f"Start-ScheduledTask -TaskName {task}"
+        "-Force | Out-Null"
     )
+
+
+def _update_script(task_script: Path) -> str:
+    """:func:`_register_script` for an installed task.
+
+    A refused update leaves the registered task, which runs the same launcher
+    file. ``_NO_TASK`` is the exit code when there is none either.
+    """
+    return (
+        f"try{{{_register_script(task_script)}}}catch{{"
+        f"$task=Get-ScheduledTask -TaskName {_ps_quote(_task_name())} -ErrorAction SilentlyContinue;"
+        f"if($null -eq $task){{[Console]::Error.WriteLine($_.Exception.Message);exit {_NO_TASK}}}}}"
+    )
+
+
+def _start_script() -> str:
+    return f"$ErrorActionPreference='Stop';Start-ScheduledTask -TaskName {_ps_quote(_task_name())}"
+
+
+def _remove_script() -> str:
+    """PowerShell that removes the task; ``_NO_TASK`` is the exit code when there is none."""
+    task = _ps_quote(_task_name())
+    return (
+        "$ErrorActionPreference='Stop';"
+        f"$task=Get-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
+        f"if($null -eq $task){{exit {_NO_TASK}}};"
+        f"Stop-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
+        f"Unregister-ScheduledTask -TaskName {task} -Confirm:$false"
+    )
+
+
+def _worker_exists() -> bool:
+    """Whether a worker runs, or holds the lock and is still starting."""
+    from openprogram.operations.worker.lifecycle import _starting_worker_pid, current_worker_pid
+
+    return current_worker_pid() is not None or _starting_worker_pid() is not None
 
 
 def _stop_owned_worker() -> int:
@@ -165,11 +191,12 @@ def _stop_owned_worker() -> int:
     The worker is asked first so it shuts down in order and its launcher
     exits zero; ``Stop-ScheduledTask`` alone ends the whole instance at once.
     The instance is ended afterwards all the same: a worker that had to be
-    killed leaves a failed run, and a failed run is retried.
+    killed leaves a failed run, and a failed run is retried. So is the
+    launcher that retries it, which outlives the console host the task ends.
     """
-    from openprogram.operations.worker.lifecycle import _starting_worker_pid, current_worker_pid, stop_worker
+    from openprogram.operations.worker.lifecycle import stop_worker
 
-    if (current_worker_pid() is not None or _starting_worker_pid() is not None) and stop_worker(prefer_service=False) != 0:
+    if _worker_exists() and stop_worker(prefer_service=False) != 0:
         return 1
     if not _script_path().is_file():
         return 0
@@ -184,7 +211,12 @@ def _stop_owned_worker() -> int:
         f"$cur=Get-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
         f"if($null -eq $cur -or $cur.State -ne 'Running'){{break}};"
         f"Start-Sleep -Milliseconds 200}}"
-        f"}}"
+        f"}};"
+        f"$launcher={_ps_quote(str(_script_path()))};"
+        "Get-CimInstance Win32_Process -Filter \"Name='cmd.exe'\" -ErrorAction SilentlyContinue|"
+        "Where-Object{$_.CommandLine -and "
+        "$_.CommandLine.IndexOf($launcher,[StringComparison]::OrdinalIgnoreCase) -ge 0}|"
+        "ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}"
     )
     if rc != 0:
         print(f"Windows Task Scheduler stop failed (rc={rc}): {message}")
@@ -197,10 +229,13 @@ def start_if_installed() -> int | None:
 
     Reinstalling rewrites the launcher for the current runtime first, so a
     start after an upgrade, and the next logon, never run an old interpreter.
+    ``None`` is also the answer when the task could not be started and no
+    worker runs: the caller then starts the worker without the service.
     """
     if not _script_path().is_file():
         return None
-    return install()
+    rc = _install()
+    return rc if rc == 0 or _worker_exists() else None
 
 
 def stop_if_installed() -> int | None:
@@ -227,24 +262,61 @@ def start_successor(_predecessor: int) -> int | None:
 
 
 def install() -> int:
+    """Install the task and start the worker with it.
+
+    A worker that ran before runs afterwards too: when the task does not
+    start, it is started without the service.
+    """
+    from openprogram.operations.worker.lifecycle import spawn_detached
+
+    was_running = _worker_exists()
+    rc = _install()
+    if rc != 0 and was_running and not _worker_exists():
+        spawn_detached(prefer_service=False)
+    return rc
+
+
+def _install() -> int:
+    """Register the task and hand the worker to it.
+
+    A first registration runs before anything is touched, so a refusal
+    leaves the running worker and the ordinary start as they were.
+    """
     try:
         launcher = _build_script()
     except ValueError as exc:
         print(f"Windows Task Scheduler install failed: {exc}")
         return 1
+    task_script = _script_path()
+    installed = task_script.is_file()
+    if not installed:
+        rc, message = _powershell(_register_script(task_script))
+        if rc != 0:
+            print(f"Windows Task Scheduler install failed (rc={rc}): {message}")
+            return rc or 1
     rc = _stop_owned_worker()
     if rc != 0:
+        if not installed:
+            _powershell(_remove_script())
         return rc
 
-    task_script = _script_path()
     task_script.write_text(launcher, encoding="utf-8", newline="")
     from openprogram.host._platform.filesystem import restrict_to_user
 
     restrict_to_user(task_script)
-    rc, message = _powershell(_register_script(task_script))
-    if rc != 0:
-        print(f"Windows Task Scheduler install failed (rc={rc}): {message}")
-        return rc or 1
+    script = _start_script()
+    if installed:
+        script = f"{_update_script(task_script)};{script}"
+    rc, message = _powershell(script)
+    if rc == _NO_TASK:
+        task_script.unlink(missing_ok=True)
+        print(f"Windows Task Scheduler has no task {_task_name()} and refuses to register one: {message}")
+        print("The worker no longer starts at login.")
+        return rc
+    # The call may run out of time after it started the task.
+    if rc != 0 and not _worker_exists():
+        print(f"Windows Task Scheduler start failed (rc={rc}): {message}")
+        return rc
     print(f"openprogram worker installed as a per-user scheduled task ({_task_name()}).")
     print(f"  launcher: {task_script}")
     print(f"  logs:     {worker_paths.log_path()}")
@@ -260,20 +332,14 @@ def uninstall() -> int:
     if (_script_path().is_file() and current_worker_pid() is not None
             and stop_worker(prefer_service=False) != 0):
         return 1
-    task = _ps_quote(_task_name())
-    script = (
-        "$ErrorActionPreference='Stop';"
-        f"$task=Get-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
-        "if($null -ne $task){"
-        f"Stop-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
-        f"Unregister-ScheduledTask -TaskName {task} -Confirm:$false"
-        "}"
-    )
-    rc, message = _powershell(script)
-    if rc != 0:
+    rc, message = _powershell(_remove_script())
+    if rc not in (0, _NO_TASK):
         print(f"Windows Task Scheduler uninstall failed (rc={rc}): {message}")
         return rc or 1
     _script_path().unlink(missing_ok=True)
+    if rc == _NO_TASK:
+        print(f"openprogram worker is not installed: there is no scheduled task {_task_name()}.")
+        return 0
     print(f"openprogram worker uninstalled (removed scheduled task {_task_name()}).")
     return 0
 

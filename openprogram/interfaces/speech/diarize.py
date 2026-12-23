@@ -237,10 +237,11 @@ def _announce_download() -> None:
 def remove() -> None:
     """Delete the downloaded models and the on-demand sherpa-onnx, waiting for a download in progress."""
     with _package_lock, _download_lock:
+        # First: they are refused while a file of theirs is open, and the models then stay too.
+        PACKAGES.remove()
         folder = models_dir()
         if folder.exists():
             shutil.rmtree(folder)
-        PACKAGES.remove()
 
 
 # ---------------------------------------------------------------------- audio

@@ -56,7 +56,6 @@ def _pick_folder_native(start: str):
         # under .NET Framework / Windows PowerShell 5.1. This needs no
         # PowerShell 7. A zero-opacity TopMost form owns the dialog so it
         # surfaces above the browser (the worker is a detached process).
-        safe = start.replace("'", "''")
         cs = """
 using System;
 using System.Runtime.InteropServices;
@@ -148,9 +147,13 @@ namespace OPFolder {
             "$t = New-Object System.Windows.Forms.Form",
             "$t.TopMost = $true; $t.ShowInTaskbar = $false; $t.Opacity = 0",
             "$t.Show() | Out-Null; $t.Activate()",
-            f"$p = [OPFolder.Picker]::Pick('{safe}', $t.Handle)",
+            # Both paths travel as Base64 of their UTF-8 bytes: the console's code page
+            # has no letter for every folder name, and a quotation mark ends no string.
+            "$start = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("
+            f"'{base64.b64encode(start.encode('utf-8')).decode('ascii')}'))",
+            "$p = [OPFolder.Picker]::Pick($start, $t.Handle)",
             "$t.Close()",
-            "if ($p) { [Console]::Out.Write($p) }",
+            "if ($p) { [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p))) }",
         ])
         encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
         # IFileOpenDialog is a UI COM object → needs an STA apartment.
@@ -159,13 +162,14 @@ namespace OPFolder {
             try:
                 r = subprocess.run(
                     [exe, "-NoProfile", "-STA", "-EncodedCommand", encoded],
-                    capture_output=True, text=True, timeout=600,
+                    capture_output=True, timeout=600,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except FileNotFoundError:
                 continue  # this shell isn't installed — try the next
             if r.returncode != 0:
                 continue  # this shell errored — try the next
-            return ((r.stdout or "").strip() or None), False
+            return (base64.b64decode(r.stdout).decode("utf-8") or None), False
         return None, True  # no usable PowerShell found
 
     # Linux / other: GTK (zenity) then KDE (kdialog).  A worker commonly
@@ -218,7 +222,11 @@ def register(app):
                     content={"path": None, "error": "folder path is required"},
                     status_code=400,
                 )
-            expanded = os.path.expanduser(raw_path.strip())  # noqa: ASYNC240 - path arithmetic, no I/O
+            raw_path = raw_path.strip()
+            # File Explorer's "Copy as path" puts the path in quotation marks.
+            if len(raw_path) > 2 and raw_path[0] == raw_path[-1] == '"':
+                raw_path = raw_path[1:-1].strip()
+            expanded = os.path.expanduser(raw_path)  # noqa: ASYNC240 - path arithmetic, no I/O
             if not os.path.isabs(expanded):
                 return JSONResponse(
                     content={"path": None, "error": "folder path must be absolute"},
@@ -227,7 +235,7 @@ def register(app):
             path = os.path.abspath(expanded)  # noqa: ASYNC240 - path arithmetic, no I/O
             if not os.path.isdir(path):  # noqa: ASYNC240 - one stat of a local folder
                 return JSONResponse(
-                    content={"path": None, "error": f"not a directory: {raw_path.strip()}"},
+                    content={"path": None, "error": f"not a directory: {raw_path}"},
                     status_code=400,
                 )
             return JSONResponse(content={"path": path, "unsupported": False})

@@ -6,6 +6,8 @@ import os
 from collections import deque
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import is_directory_link
+
 from ..catalog.programs_cache import parsed_source, watch
 from ...function_catalog import _program_source_entries
 
@@ -22,13 +24,13 @@ def package_calls(root: Path, relative: str, entry_name: str | None = None) -> d
     # Analyze import packages, not repository artifacts (benchmarks, runs, tests).
     for package in sorted(root.iterdir()):
         watch(package)
-        if package.is_symlink() or not (package / '__init__.py').is_file():
+        if is_directory_link(package) or not (package / '__init__.py').is_file():
             continue
         for directory, names, files in os.walk(package, followlinks=False):
             watch(Path(directory))
             names[:] = sorted(n for n in names if not n.startswith('.') and n not in {
                 '__pycache__', 'tests', 'benchmarks', 'build', 'dist', 'node_modules',
-            } and not (Path(directory) / n).is_symlink())
+            } and not is_directory_link(Path(directory) / n))
             for name in sorted(files):
                 path = Path(directory) / name
                 if path.suffix == '.py' and not path.is_symlink():

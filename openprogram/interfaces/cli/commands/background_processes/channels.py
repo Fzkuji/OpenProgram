@@ -165,32 +165,33 @@ def _login_account(channel: str, account_id: str) -> None:
     Telegram/Discord/Slack take tokens (env paste); WeChat does the QR flow.
     """
     from openprogram.interfaces.channels import accounts as _acc
+    from openprogram.interfaces.cli.terminal import read_secret
     if _acc.get(channel, account_id) is None:
         _acc.create(channel, account_id)
     if channel == "wechat":
         from openprogram.interfaces.channels.implementations.wechat import login_account
         login_account(account_id)
         return
-    import getpass
-    if channel == "telegram":
-        tok = getpass.getpass("Telegram bot token: ")
-        _acc.update_credentials("telegram", account_id, {"bot_token": tok})
-    elif channel == "discord":
-        tok = getpass.getpass("Discord bot token: ")
-        _acc.update_credentials("discord", account_id, {"bot_token": tok})
-    elif channel == "slack":
-        bot = getpass.getpass("Slack bot token (xoxb-...): ")
-        app = getpass.getpass("Slack app-level token (xapp-...): ")
-        patch: dict = {}
-        if bot:
-            patch["bot_token"] = bot
-        if app:
-            patch["app_token"] = app
-        if patch:
-            _acc.update_credentials("slack", account_id, patch)
-    else:
+    prompts = {
+        "telegram": {"bot_token": "Telegram bot token: "},
+        "discord": {"bot_token": "Discord bot token: "},
+        "slack": {"bot_token": "Slack bot token (xoxb-...): ", "app_token": "Slack app-level token (xapp-...): "},
+    }.get(channel)
+    if prompts is None:
         print(f"Unknown channel {channel!r}")
         sys.exit(1)
+    given: dict = {}
+    for field, prompt in prompts.items():
+        try:
+            given[field] = read_secret(prompt).strip()
+        except EOFError:
+            break
+    given = {field: value for field, value in given.items() if value}
+    if not given:
+        print(f"[error] No token given; {channel}:{account_id} has no new credentials. "
+              "Run this in a terminal, or pipe the token in, one per line.", file=sys.stderr)
+        sys.exit(1)
+    _acc.update_credentials(channel, account_id, given)
     print(f"{channel}:{account_id} credentials saved")
 
 

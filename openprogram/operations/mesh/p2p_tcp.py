@@ -28,6 +28,7 @@ from openprogram.operations.mesh.p2p_nat import (
     discover_lan_ipv4,
     probe_tcp_stun_mapped_addr_async,
 )
+from openprogram.operations.mesh.transport_loop import on_transport_loop
 
 if TYPE_CHECKING:
     from openprogram.operations.mesh.relay_rpc import MeshRelayRpcChannel
@@ -231,6 +232,7 @@ class P2PTCPTransport:
         self._ws_client_writers: set[int] = set()
         self._rx_streams: dict[tuple[str, str], dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._server4: asyncio.AbstractServer | None = None
         self._server6: asyncio.AbstractServer | None = None
         self._port4: int = 0
@@ -353,6 +355,7 @@ class P2PTCPTransport:
     async def start(self, *, host: str = "0.0.0.0", port: int = 0) -> int:
         if self._server4 is not None:
             return self.local_port
+        self._loop = asyncio.get_running_loop()
         self._stopping = False
         self._dispatch_sem = asyncio.Semaphore(32)
         self._conn_sem = asyncio.Semaphore(_MAX_CONNS)
@@ -402,8 +405,10 @@ class P2PTCPTransport:
             self._keepalive_task = asyncio.create_task(self._keepalive_loop(), name="op-p2p-tcp-keepalive")
         return self.local_port
 
+    @on_transport_loop
     async def stop(self) -> None:
         self._stopping = True
+        self._loop = None
         ka = self._keepalive_task
         self._keepalive_task = None
         if ka is not None and not ka.done():
@@ -863,6 +868,7 @@ class P2PTCPTransport:
         except (OSError, asyncio.TimeoutError, TimeoutError):
             return None
 
+    @on_transport_loop
     async def dial_peer(
         self,
         peer_node_id: str,
@@ -926,6 +932,7 @@ class P2PTCPTransport:
         self._track_task(self._conn_tasks, srv_task)
         return writer
 
+    @on_transport_loop
     async def send_envelope(
         self,
         envelope: dict[str, Any],
@@ -1148,6 +1155,7 @@ class P2PTCPTransport:
                 _log.debug("P2P TCP chunked stream handler failed for %s", sid, exc_info=True)
         return True
 
+    @on_transport_loop
     async def send_stream_bytes(
         self,
         peer_node_id: str,
@@ -1243,6 +1251,7 @@ class P2PTCPTransport:
                 except Exception:
                     self._drop_writer(writer, peer_hint=pid)
 
+    @on_transport_loop
     async def send_tcp_punch_sync(self, peer_node_id: str, *, lead_ms: int = 250) -> bool:
         """Coordinate a DCUtR-style simultaneous TCP open with *peer_node_id*."""
         target = str(peer_node_id or "").strip()
@@ -1291,6 +1300,7 @@ class P2PTCPTransport:
             await asyncio.sleep(delay)
         return (await self.dial_peer(target, timeout_s=2.5)) is not None or sent
 
+    @on_transport_loop
     async def handle_tcp_punch_sync(self, body: dict[str, Any]) -> bool:
         sender = str(body.get("from_node_id") or "").strip()
         if not sender or sender == self.node_id:
@@ -1310,6 +1320,7 @@ class P2PTCPTransport:
             await asyncio.sleep(delay)
         return (await self.dial_peer(sender, timeout_s=2.5)) is not None
 
+    @on_transport_loop
     async def on_network_roam(self) -> None:
         """Make-before-break IP roam recovery: probe new NAT/CRDT routes before dropping dead writers."""
         with contextlib.suppress(Exception):
@@ -1398,6 +1409,7 @@ class P2PTCPTransport:
             slot2[3] = {**inner, "addr": addr, "reader": reader, "writer": writer}
         ev.set()
 
+    @on_transport_loop
     async def pair_peer_over_tcp(
         self,
         target_node_id: str,
@@ -1499,6 +1511,7 @@ class P2PTCPTransport:
             with self._lock:
                 self._pair_pending.pop(nonce, None)
 
+    @on_transport_loop
     async def probe_nat_on_socket(self, *, timeout_s: float = 1.2) -> NatProfile:
         if self.local_port <= 0:
             await self.start()

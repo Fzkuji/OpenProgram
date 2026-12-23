@@ -17,17 +17,19 @@ keeps, whichever updates a machine skipped.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.architecture import interpreter_architecture
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import move_folder
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host._platform.runtime_layout import Layout
 
 from ..versions.removal import remove_tree
@@ -52,6 +54,33 @@ def current_platform() -> str:
     return f"{system}-{interpreter_architecture()}"
 
 
+# Windows refuses Git the rename of an object it just wrote while a scanner has it open. These
+# commands write the same thing again when they are repeated, so they are, after these seconds.
+_REPEATABLE_WRITES = frozenset({"commit-tree", "hash-object", "mktree", "update-ref", "write-tree"})
+_WRITE_RETRIES = (0.5, 1.0, 2.0)
+# An object or a ref that cannot be opened, a ref that cannot be replaced, a lock file another Git has.
+# A ref that is not at the expected commit is none of them: that answer stays the same.
+_REFUSALS = ("Permission denied", "couldn't set", "Unable to create")
+
+
+def repeat_refused_write(subcommand: str, run: Callable[[], subprocess.CompletedProcess]) -> subprocess.CompletedProcess:
+    """The result of ``run``, a Git command; on Windows, run again while a file it writes is open elsewhere.
+
+    ``run`` gives Git ``LC_ALL=C`` or no language at all, because its message says why it failed.
+    """
+    for wait in _WRITE_RETRIES:
+        completed = run()
+        if completed.returncode == 0 or sys.platform != "win32" or subcommand not in _REPEATABLE_WRITES:
+            return completed
+        message = completed.stderr
+        if isinstance(message, bytes):
+            message = message.decode("utf-8", "replace")
+        if not any(refusal in message for refusal in _REFUSALS):
+            return completed
+        time.sleep(wait)
+    return run()
+
+
 def git(
     repository: Path, *arguments: str, timeout: float = GIT_TIMEOUT, raw: bool = False,
     input: bytes | str | None = None, env: dict[str, str] | None = None,
@@ -65,7 +94,7 @@ def git(
         "GIT_COMMITTER_EMAIL": COMMITTER[1],
         "GIT_EDITOR": "true",
     }
-    for name in ("SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "HOME", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"):
+    for name in ("SYSTEMROOT", "SYSTEMDRIVE", "TMPDIR", "TEMP", "TMP", "HOME", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"):
         if name in os.environ:
             environment[name] = os.environ[name]
     environment.update(env or {})
@@ -73,11 +102,11 @@ def git(
                "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", *arguments]
     stdin_bytes = input.encode("utf-8") if isinstance(input, str) else input
     try:
-        completed = subprocess.run(
+        completed = repeat_refused_write(arguments[0], lambda: run_with_deadline(
             command, cwd=str(repository), env=environment, input=stdin_bytes,
             stdin=None if stdin_bytes is not None else subprocess.DEVNULL,
-            capture_output=True, timeout=timeout,
-        )
+            timeout=timeout,
+        ))
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReleaseError(f"git {arguments[0]} could not run: {exc}") from exc
     if raw:
@@ -170,7 +199,7 @@ def import_official(
         if not contains(layout, existing, RELEASE_REF):
             git_output(layout.repo, "update-ref", RELEASE_REF, existing)
         return existing
-    with tempfile.TemporaryDirectory(prefix="openprogram-index-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="openprogram-index-", ignore_cleanup_errors=True) as scratch:
         index = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
         lines = "".join(f"{mode} {blob}\t{path}\n" for path, mode, blob in entries)
         result = git(layout.repo, "update-index", "--add", "--index-info", input=lines, env=index)
@@ -214,7 +243,7 @@ def rebuild_if_damaged(layout: Layout, published_here: Iterable[str] = ()) -> st
     import time
 
     if layout.repo.exists() or layout.repo.is_symlink():
-        replace_file(layout.repo, layout.repo.with_name(f"repo.damaged-{int(time.time())}"))
+        move_folder(layout.repo, layout.repo.with_name(f"repo.damaged-{int(time.time())}"))
     for bundle in sorted((layout.root / "repo-backups").glob("*.bundle"), reverse=True):
         _start_repository(layout.repo)
         restored = git(layout.repo, "fetch", "--quiet", "--no-tags", str(bundle), f"{LOCAL_REF}:{LOCAL_REF}")
