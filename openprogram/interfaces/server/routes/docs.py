@@ -139,7 +139,6 @@ def register(app, *, defer_rebuild: bool = False) -> None:
 
     repo_root = _repo_root()
     site = _site_dir()
-    site.mkdir(parents=True, exist_ok=True)  # ensure mountable even pre-build
 
     # Make `tools` importable (it's a top-level package at the repo root).
     import sys
@@ -162,9 +161,13 @@ def register(app, *, defer_rebuild: bool = False) -> None:
     # media no bundled page shows; a link to anything it does not carry,
     # or every link when it carries no docs at all, opens on the public site.
     # A checkout builds everything and answers 404 for what is truly missing.
-    files = StaticFiles(directory=str(site), html=True)
-    if not _is_source_checkout():
-        files = _public_site_fallback_class()(directory=str(site), html=True)
+    # An installed version is read-only: nothing is made in it, and one that
+    # carries no docs has no folder here.
+    if _is_source_checkout():
+        site.mkdir(parents=True, exist_ok=True)  # mountable before the first build
+        files = StaticFiles(directory=str(site), html=True)
+    else:
+        files = _public_site_fallback_class()(directory=str(site), html=True, check_dir=False)
     app.mount("/docs", files, name="docs")
 
 
@@ -174,6 +177,9 @@ def _public_site_fallback_class():
     from starlette.staticfiles import StaticFiles
 
     class PublicSiteFallback(StaticFiles):
+        async def check_config(self) -> None:
+            """A folder that is not there is a version without docs, not a fault."""
+
         def lookup_path(self, path):  # noqa: ANN001, ANN202
             # A version taken over while running brings its own documentation.
             self.all_directories = [str(_site_dir())]

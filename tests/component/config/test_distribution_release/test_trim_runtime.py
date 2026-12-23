@@ -148,6 +148,21 @@ def test_a_packaged_app_sends_whatever_its_docs_lack_to_the_public_site(tmp_path
     assert video.headers["location"] == docs_route.PUBLIC_DOCS_URL + "images/openprogram-tour-light.mp4"
 
 
+def test_an_installed_version_without_docs_starts_and_makes_nothing_in_its_folder(tmp_path, monkeypatch):
+    from openprogram.interfaces.server.routes import docs as docs_route
+
+    site = tmp_path / "docs" / "_site"
+    monkeypatch.setattr(docs_route, "_site_dir", lambda: site)
+    monkeypatch.setattr(docs_route, "_is_source_checkout", lambda: False)
+    app = FastAPI()
+    docs_route.register(app)
+
+    with TestClient(app) as client:
+        home = client.get("/docs/", follow_redirects=False)
+    assert (home.status_code, home.headers["location"]) == (307, docs_route.PUBLIC_DOCS_URL)
+    assert not site.parent.exists()
+
+
 def test_a_checkout_answers_not_found_for_a_page_it_does_not_have(tmp_path, monkeypatch):
     from openprogram.interfaces.server.routes import docs as docs_route
 

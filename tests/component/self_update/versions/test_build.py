@@ -182,6 +182,23 @@ def test_a_first_build_seals_a_working_version(layout, repo, log):
     assert Path(lines[4]).is_relative_to(result.path), "tracebacks must name the final path"
 
 
+def test_a_release_builds_a_version_with_a_python_that_has_no_package_installed(layout, repo, log):
+    root = Path(builder.__file__).resolve().parents[4]
+    program = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(root)!r})
+from openprogram.host._platform.runtime_layout import Layout
+from openprogram.operations.self_update.versions import build
+build._PASSED_THROUGH = {builder._PASSED_THROUGH!r}  # the stubbed steps write to the log
+repo = Path({str(repo)!r})
+print(build.build_version(Layout(Path({str(layout.root)!r})), build.BuildRequest("release", {git(repo, "rev-parse", "HEAD")!r}, worktree=repo)).version)
+"""
+    done = subprocess.run([sys.executable, "-S", "-E", "-B", "-c", program], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert store.changed_files(layout.version(done.stdout.split()[-1]), next(layout.bases.iterdir()).name) == []
+
+
 def test_venv_names_the_final_base_and_nothing_is_left_in_staging(layout, repo, log):
     result = build(layout, repo)
     config = (result.path / "venv/pyvenv.cfg").read_text()

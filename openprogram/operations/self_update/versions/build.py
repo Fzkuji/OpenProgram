@@ -236,13 +236,13 @@ def _trial_copy_bytes(state_dir: Path) -> int:
     return min(total, TRIAL_COPY_CAP_BYTES)
 
 
-def required_space(layout: Layout, *, new_base: bool) -> int:
-    trial = _trial_copy_bytes(layout.root.parent)
+def required_space(layout: Layout, *, new_base: bool, tried_here: bool = True) -> int:
+    trial = _trial_copy_bytes(layout.root.parent) if tried_here else 0
     return (NEW_BASE_BYTES if new_base else 0) + VERSION_BYTES + trial + MARGIN_BYTES
 
 
-def check_space(layout: Layout, *, new_base: bool) -> None:
-    required = required_space(layout, new_base=new_base)
+def check_space(layout: Layout, *, new_base: bool, tried_here: bool = True) -> None:
+    required = required_space(layout, new_base=new_base, tried_here=tried_here)
     available = shutil.disk_usage(layout.root).free
     if available < required:
         raise NotEnoughSpace(
@@ -735,7 +735,9 @@ def _build(
     diff_parent = _resolve_parent_commit(worktree, parent_commit)
     final_base = layout.base(base_id)
     new_base = not final_base.is_dir()
-    check_space(layout, new_base=new_base)
+    # Without a parent it is packed for other machines and never tried here. That build
+    # runs on a Python without installed packages, which cannot read conversations.
+    check_space(layout, new_base=new_base, tried_here=parent is not None)
     changed = changed_paths(worktree, diff_parent, request.commit)
     components = components_of(changed)
     environment = _base_environment(layout)
