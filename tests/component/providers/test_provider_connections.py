@@ -270,7 +270,7 @@ def test_one_given_up_after_it_was_chosen_costs_the_request_nothing(serve, monke
 def test_none_opened_before_the_computer_slept_is_used(serve, monkeypatch):
     server = serve()
     _ask(server)
-    monkeypatch.setattr(connections, "_CHECKED_S", 0)
+    monkeypatch.setattr(connections, "_CHECKED_S", -1)  # each time, also within one step of the clock
     awake = link.suspended_s
     monkeypatch.setattr(link, "suspended_s", lambda: awake() + 3600)
     _ask(server)
@@ -286,7 +286,7 @@ def test_none_opened_on_another_network_is_used(serve, monkeypatch):
     stream, = place.streams
     # On this computer itself no address changes, so the server is made a distant one.
     stream.link = link.Link("192.0.2.7", "198.51.100.1", None, stream.link.suspended)
-    monkeypatch.setattr(connections, "_CHECKED_S", 0)
+    monkeypatch.setattr(connections, "_CHECKED_S", -1)  # each time, also within one step of the clock
     monkeypatch.setattr(link, "own_address", lambda _peer: "198.51.100.1")
     _ask(server)
     assert len(server.connections) == 1

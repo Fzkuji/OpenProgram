@@ -27,6 +27,19 @@ def test_write_refuses_paths_outside_the_project_or_into_git(tmp_path, relative)
     assert list((project / ".git").iterdir()) == []
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows file names")
+@pytest.mark.parametrize("relative", ["a.txt.", "a.txt ", "a.txt:stream", "Notes: today.md", "c:a.txt", "sub./x.txt"])
+def test_a_name_windows_would_change_reaches_no_other_file(tmp_path, relative):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.txt").write_text("mine")
+    with pytest.raises(ValueError, match="invalid file name"):
+        catalog.write_project_file(tmp_path, relative, "x")
+    with pytest.raises(ValueError, match="invalid file name"):
+        catalog.contained(tmp_path, relative)
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["a.txt", "sub"]
+    assert (tmp_path / "a.txt").read_text() == "mine" and list((tmp_path / "sub").iterdir()) == []
+
+
 def test_write_refuses_a_symlink_that_leaves_the_project(tmp_path):
     project = tmp_path / "project"
     project.mkdir()

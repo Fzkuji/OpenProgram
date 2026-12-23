@@ -57,8 +57,12 @@ def network(monkeypatch):
     monkeypatch.setattr(lan_discovery.MeshLanDiscoveryService, "announce_once", count("announcement", True))
     monkeypatch.setattr(p2p_udp.P2PUDPTransport, "probe_nat_on_socket", probe)
     monkeypatch.setattr(p2p_tcp.P2PTCPTransport, "probe_nat_on_socket", probe)
-    monkeypatch.setattr(continuity.subprocess, "run",
-                        count("process", subprocess.CompletedProcess([], 0, stdout="", stderr="")))
+    def run(command, **_kwargs):
+        # On Windows this computer's address is read from ``ipconfig``, which is not counted.
+        name = "address" if command[0] == "ipconfig" else "process"
+        return count(name, subprocess.CompletedProcess(command, 0, stdout="", stderr=""))()
+
+    monkeypatch.setattr(continuity.subprocess, "run", run)
     return did
 
 
@@ -131,7 +135,7 @@ def test_a_pairing_opens_the_connections_and_the_last_revocation_closes_them(net
             await asyncio.to_thread(store._store.execute, "DELETE FROM mesh_pairings")
             await asyncio.to_thread(mesh_use.use_changed)
             await until(lambda: not held.running)
-            assert udp.local_port == 0 and tcp.local_port == 0
+            await until(lambda: udp.local_port == 0 and tcp.local_port == 0)  # They close after that.
             assert coordinator.get_mesh_coordinator().get_relay_rpc() is None
             before = dict(network)
             daemons._last_mesh_sync = -1e9
@@ -347,6 +351,19 @@ def test_a_snapshot_is_sent_when_it_differs_and_counts_while_its_computer_is_con
     store.set_peer_status("node-b", "offline")
     assert hub.list_runtime_snapshots() == []
     assert hub.publish_runtime_snapshot("node-b", detected_runtimes={"os": "macos"}) is not first
+
+
+def test_listening_ports_of_a_windows_computer(monkeypatch):
+    monkeypatch.setattr(continuity.sys, "platform", "win32")
+    monkeypatch.setattr(continuity, "windows_listening_programs",
+                        lambda: [(3000, "node"), (445, "System"), (5432, "postgres"), (3000, "node"), (5173, "bun")])
+    assert continuity.collect_listening_ports() == [
+        {"port": 3000, "label": "node", "protocol": "http"}, {"port": 5173, "label": "bun", "protocol": "http"}]
+
+    def refused():
+        raise OSError
+    monkeypatch.setattr(continuity, "windows_listening_programs", refused)
+    assert continuity.collect_listening_ports() == []
 
 
 def test_listening_ports_are_collected_when_somebody_asks(monkeypatch):

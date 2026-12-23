@@ -48,6 +48,28 @@ def test_windows_prefers_an_installed_git_bash():
     assert (profile.kind, profile.path, profile.source) == ("git-bash", GIT_BASH, "install")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash's mount table")
+def test_the_folder_git_bash_calls_tmp_is_asked_for_once(monkeypatch):
+    from openprogram.host._platform import process_ownership
+
+    asked = []
+
+    def run(argv, **options):
+        asked.append(argv[0])
+        if len(asked) == 1:
+            raise process_ownership._subprocess.TimeoutExpired(argv, 10)
+        return types.SimpleNamespace(returncode=0, stdout="C:\\Users\\Zoë\\Temp\n".encode())
+
+    monkeypatch.setattr(process_ownership, "run_with_deadline", run)
+    monkeypatch.setattr(command_shell, "_GIT_BASH_TEMP", {})
+    use_host(monkeypatch, ShellProfile("git-bash", GIT_BASH, "install"))
+    assert command_shell.git_bash_temp_folder() is None  # no answer in time: asked again
+    assert command_shell.git_bash_temp_folder() == command_shell.git_bash_temp_folder() == "C:\\Users\\Zoë\\Temp"
+    assert asked == [GIT_BASH, GIT_BASH]
+    use_host(monkeypatch, ShellProfile("powershell51", POWERSHELL, "path", edition="5.1"))
+    assert command_shell.git_bash_temp_folder() is None
+
+
 def test_windows_without_git_takes_pwsh_7_before_windows_powershell():
     profile = windows(files={PWSH, POWERSHELL},
                       path=[ntpath.dirname(POWERSHELL), ntpath.dirname(PWSH)])
@@ -192,6 +214,22 @@ def test_powershell_7_is_not_told_about_5_1_limits():
     assert "&&" not in syntax and "PowerShell 7" in syntax and "-LiteralPath" in syntax
 
 
+@pytest.mark.parametrize("kind, edition", [("git-bash", ""), ("powershell51", "5.1"), ("pwsh7", "7")])
+def test_windows_shells_name_the_code_page_older_batch_files_need(monkeypatch, kind, edition):
+    import ctypes
+
+    page = 936
+    monkeypatch.setattr(command_shell.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: types.SimpleNamespace(GetOEMCP=lambda: page), raising=False)
+    profile = ShellProfile(kind, "x", "path", edition=edition)
+    assert "run chcp.com 936 in the same command" in profile.syntax
+    page = 65001
+    assert "chcp" not in profile.syntax
+    page = 936
+    monkeypatch.setattr(command_shell.sys, "platform", "linux")
+    assert "chcp" not in profile.syntax
+
+
 def test_posix_prefers_bash_and_falls_back_to_sh():
     bash = command_shell._probe_posix(isfile=lambda p: p == "/usr/bin/bash",
                                       executable=lambda p: True, which=lambda n: None)
@@ -261,17 +299,6 @@ def test_posix_host_without_bash_falls_back_to_sh(monkeypatch, unsandboxed) -> N
     assert (args, use_shell) == ("echo ok", True)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell behaviour")
-def test_local_command_is_not_in_posix_sh_mode(unsandboxed) -> None:
-    if command_shell.host_shell().kind != "bash":
-        pytest.skip("host has no bash")
-    result = local.LocalBackend().run(
-        "shopt -qo posix && echo sh-mode || echo bash-mode; arr=(a b); echo ${#arr[@]}",
-        timeout=20,
-    )
-    assert result.stdout.split() == ["bash-mode", "2"], result.stderr
-
-
 # -- the environment block renders it ------------------------------------------
 
 def test_environment_names_the_shell_commands_run_in_on_windows(
@@ -296,6 +323,8 @@ def test_environment_names_git_bash_with_its_path_advice(monkeypatch, tmp_path, 
 
     assert (f"Shell: Git Bash ({GIT_BASH}) — write bash syntax; "
             "Windows paths need quotes or forward slashes") in block
+    # The code of a Windows program does not know the folder Git Bash mounts on /tmp.
+    assert "Python" in block and "\\tmp\\x" in block and "cygpath -w /tmp/x" in block
 
 
 def test_environment_names_bash_not_the_login_shell(monkeypatch, tmp_path, unsandboxed) -> None:
@@ -381,16 +410,6 @@ def test_environment_names_the_sandbox_bash_on_posix(monkeypatch, tmp_path) -> N
 
     assert "Shell: bash (/bin/bash)" in block
     assert "WSL" not in block
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell behaviour")
-def test_echo_keeps_backslash_escapes_as_a_sandboxed_command_does(unsandboxed) -> None:
-    # macOS /bin/sh expands them in echo; bash, which the sandbox also runs, does not.
-    if command_shell.host_shell().kind != "bash":
-        pytest.skip("host has no bash")
-    result = local.LocalBackend().run(r'echo "a\nb"; printf "c\nd\n"', timeout=20)
-
-    assert result.stdout.splitlines() == [r"a\nb", "c", "d"], result.stderr
 
 
 def test_bash_tool_tells_the_model_to_use_printf_for_escapes() -> None:

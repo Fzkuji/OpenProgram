@@ -304,7 +304,8 @@ def test_cow_sandbox_snapshot_fork_pty_and_counterfactual_lineage(monkeypatch, t
     assert local_spec["mode"] == "local_pty"
 
     async def _run_pty():
-        stream = PtySessionStream(local_spec["argv"], cwd=str(src_ws), cols=100, rows=30)
+        stream = PtySessionStream(
+            local_spec["argv"], cwd=str(src_ws), cols=100, rows=30, env=local_spec.get("env"))
         await stream.start()
         try:
             resized = await stream.resize(132, 42)

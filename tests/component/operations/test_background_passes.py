@@ -5,6 +5,7 @@ import ast
 import asyncio
 import json
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -140,7 +141,8 @@ def test_a_thread_that_loops_makes_a_pass_of_each_stretch_between_two_waits(wait
     listener.close()
     done = background_passes.take().owners["a-watcher"]
     assert (done.count, done.reasons) == (2, {"interval": 1, "signal": 1})
-    assert 0.04 <= done.cpu < 0.06
+    # Windows counts a thread's time in steps of 16 ms, so each of the two may be one step longer.
+    assert 0.04 <= done.cpu < 0.06 + (2 * 0.016 if sys.platform == "win32" else 0)
 
 
 def test_names_made_from_data_are_refused():

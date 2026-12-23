@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 
 import pytest
@@ -102,6 +103,7 @@ def test_native_chat_links_timed_stages_to_one_attempt_and_filters_the_report(re
     assert answer["request"] not in capsys.readouterr().out
 
 
+@pytest.mark.timeout(400)    # 500 steps write some 5,000 records, about 0.1 s a step on Windows.
 @pytest.mark.parametrize("steps", [10, 500])
 def test_a_turn_writes_one_line_with_everything_added_up_however_many_steps_it_had(
     real_agent_chat, log, monkeypatch, steps,
@@ -125,14 +127,15 @@ def test_a_turn_writes_one_line_with_everything_added_up_however_many_steps_it_h
     socket = chat._WebSocket()
     asyncio.run(handle_chat(socket, {"text": "private question", "session_id": h.session_id, "permission_mode": "bypass"}))
     h.execution_id = next(f for f in socket.frames if f.get("type") == "chat_ack")["data"]["execution_id"]
-    chat._wait(lambda: len(h.outcomes) >= 1, timeout=60)
+    chat._wait(lambda: len(h.outcomes) >= 1, timeout=300 if os.name == "nt" else 60)
     rows = _observed(log, h)
     line, = (r for r in rows if r["kind"] == "turn_attempt")
     assert (line["steps"], line["tools"], line["reused"]) == (steps + 1, steps, True)
     times = ("ack_ms", "request_ms", "frame_ms", "tool_ms", "compaction_ms", "cpu_ms", "process_cpu_ms", "queue_ms", "finish_ms")
     assert all(line[name] >= 0 for name in times) and line["status"] == "completed"
     assert 0 < line["ack_ms"] and 0 < line["tool_ms"] < line["ms"] and 0 < line["cpu_ms"] <= line["process_cpu_ms"]
-    assert line["load"] >= 0 and line["execution"] and "private" not in json.dumps(rows)
+    assert line["load"] >= 0 if hasattr(os, "getloadavg") else "load" not in line  # Windows has no load average.
+    assert line["execution"] and "private" not in json.dumps(rows)
 
 
 def test_compaction_of_a_turn_counts_in_its_line_and_one_outside_a_turn_nowhere(log, monkeypatch):
@@ -153,7 +156,8 @@ def test_compaction_of_a_turn_counts_in_its_line_and_one_outside_a_turn_nowhere(
     with turn_performance.observe_attempt(execution, SimpleNamespace(attempt_id="a", generation=2, activated_at=None), "m"):
         assert asyncio.run(compact(0.05)) == 0.05
     line, = _rows(log)
-    assert 50 <= line["compaction_ms"] < 200
+    # The loop's clock moves in steps of 16 ms on Windows, so a sleep can end one step early.
+    assert (34 if os.name == "nt" else 50) <= line["compaction_ms"] < 200
     assert "steps" not in line  # No loop of the Worker told of any.
     assert hasattr(DefaultContextEngine.compact, "__wrapped__")
 

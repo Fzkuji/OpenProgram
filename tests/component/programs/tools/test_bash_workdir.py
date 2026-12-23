@@ -279,6 +279,29 @@ def test_explicit_workdir_never_falls_back_from_an_unavailable_sandbox(scope, re
     _, child = scope
     monkeypatch.setattr(sandbox, "resolve_policy", lambda: sandbox.SandboxPolicy())
     monkeypatch.setattr(sandbox, "unavailable_reason", lambda: "test sandbox unavailable")
+    monkeypatch.setattr(sandbox, "unavailable_policy", lambda: "refuse")
     result = invoke(command="must not run", workdir=child.name)
     assert result.is_error
+    assert not recorder.calls
+
+
+@pytest.mark.parametrize("workdir", [None, "child"])
+def test_a_missing_sandbox_that_only_warns_treats_every_command_alike(scope, recorder, monkeypatch, workdir):
+    root, child = scope
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda: sandbox.SandboxPolicy())
+    monkeypatch.setattr(sandbox, "unavailable_reason", lambda: "test sandbox unavailable")
+    monkeypatch.setattr(sandbox, "unavailable_policy", lambda: "warn")
+    result = invoke(command="run me", workdir=workdir and child.name)
+    assert not result.is_error, text(result)
+    assert [call[:2] for call in recorder.calls] == [("run me", str(child.resolve()) if workdir else str(root))]
+    assert "ran WITHOUT a sandbox: test sandbox unavailable" in text(result)
+
+
+def test_a_network_limit_still_refuses_a_workdir_without_the_sandbox(scope, recorder, monkeypatch):
+    _, child = scope
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda: sandbox.SandboxPolicy(
+        network=True, network_domains=(("allow", "example.com"),)))
+    monkeypatch.setattr(sandbox, "unavailable_reason", lambda: "test sandbox unavailable")
+    monkeypatch.setattr(sandbox, "unavailable_policy", lambda: "warn")
+    assert invoke(command="must not run", workdir=child.name).is_error
     assert not recorder.calls

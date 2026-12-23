@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import socket
 import ssl
+import sys
 import threading
 import time
 from typing import Any
@@ -136,6 +137,10 @@ class TlsProvider:
     def cut(connection: Connection) -> None:
         try:
             connection.socket.shutdown(socket.SHUT_RDWR)
+            if sys.platform == "win32":
+                # There a read that waits in another thread goes on after a
+                # shutdown, until the client answers it; a close ends it.
+                socket.close(connection.socket.detach())
         except OSError:
             pass
 

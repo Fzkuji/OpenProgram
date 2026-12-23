@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.host._platform import filesystem
-from openprogram.state.store.document_history import DocumentHistory
+from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
 from openprogram.state.store.project import project_store
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 from openprogram.state.store.snapshot.checkpoint.paths import session_backup_root, turn_backup_dir
@@ -165,6 +165,63 @@ def test_deleting_a_conversation_removes_its_long_recovery_files(tmp_path):
     blob = _long_blob(root)
     store.delete_session("s1")
     assert not blob.exists() and not root.exists()
+
+
+def test_deleting_a_conversation_removes_long_files_in_its_working_folder(tmp_path):
+    from openprogram.state.store import SessionStore
+
+    store = SessionStore(root_path=tmp_path / "sessions")
+    store.create_session("s1", agent_id="main", title="t")
+    folder = store._session_dir("s1")
+    blob = _long_blob(folder / "workdir" / "node_modules")
+    assert len(str(blob)) > 260
+    store.delete_session("s1")
+    assert not blob.exists() and not filesystem.deep_directory(folder).exists()
+
+
+def test_a_document_with_a_long_path_of_its_own_is_saved_and_restored(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    relative = "/".join(["nested-folder"] * 20 + ["note.md"])
+    target = filesystem.deep_directory(project).joinpath(*relative.split("/"))
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"first")
+    monkeypatch.setattr(project_store, "get_project",
+                        lambda project_id: SimpleNamespace(id=project_id, path=str(project), is_default=True))
+    history = DocumentHistory(tmp_path / "history")
+    revision = lambda raw: hashlib.sha256(raw).hexdigest()
+
+    saved = history.publish("p1", relative, b"second", baseline_revision=revision(b"first"),
+                            expected_mtime=target.stat().st_mtime)
+    assert (saved["status"], target.read_bytes()) == ("committed", b"second")
+    assert saved["mtime"] == target.stat().st_mtime
+    with pytest.raises(DocumentHistoryError, match="baseline"):
+        history.publish("p1", relative, b"third", baseline_revision=revision(b"first"))
+    history.restore("p1", relative, saved["version_id"], side="before",
+                    baseline_revision=revision(b"second"), idempotency_key="restore")
+    assert target.read_bytes() == b"first"
+    created = relative.replace("note.md", "new.md")
+    assert history.publish("p1", created, b"new", baseline_revision="absent")["status"] == "committed"
+    assert (target.parent / "new.md").read_bytes() == b"new"
+
+
+def test_a_turns_edit_of_a_file_with_a_long_path_is_restored(tmp_path):
+    folder = tmp_path / "work"
+    while len(str(folder)) < 270:
+        folder = folder / "nested-folder"
+    native = filesystem.deep_directory(folder)
+    native.mkdir(parents=True)
+    (native / "a.txt").write_bytes(b"before")
+    session = tmp_path / "sessions" / "s1"
+    session.mkdir(parents=True)
+    journal = CheckpointStore(session)
+    journal.backup_before_edit("t1", str(folder / "a.txt"))
+    (native / "a.txt").write_bytes(b"after")
+    journal.commit_after_edit("t1", str(folder / "a.txt"), operation="edit")
+    [row] = journal.list_mutations("t1")
+    assert (row["operation"], row["before"]["kind"], row["after"]["kind"]) == ("modify", "regular", "regular")
+    result = journal.apply_history_operation("t1", "revert", idempotency_key="key")
+    assert result["status"] == "committed", result
+    assert (native / "a.txt").read_bytes() == b"before"
 
 
 def test_a_session_moved_out_of_its_project_takes_its_long_recovery_files(tmp_path):

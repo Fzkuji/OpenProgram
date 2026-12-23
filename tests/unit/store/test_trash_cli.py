@@ -1,3 +1,8 @@
+from types import SimpleNamespace
+
+import pytest
+
+
 def _record_one_deletion(tmp_path, monkeypatch):
     from openprogram.host.sandbox.recoverable_delete import move_to_trash
 
@@ -49,3 +54,14 @@ def test_trash_parser_exposes_list_and_restore_verbs():
         "restore",
         "entry-id",
     )
+
+
+@pytest.mark.parametrize("method, answer", [
+    ("mesh", "run this command there"), ("remote_sandbox", "keeps no trash")])
+def test_a_machine_without_a_trash_read_from_here_says_so(monkeypatch, capsys, method, answer):
+    from openprogram.host import machines
+    from openprogram.interfaces.cli.commands.maintenance.trash import _cmd_trash_list
+
+    monkeypatch.setattr(machines, "get_machine", lambda machine_id: SimpleNamespace(id=machine_id, method=method))
+    assert _cmd_trash_list("other") == 1
+    assert answer in capsys.readouterr().err

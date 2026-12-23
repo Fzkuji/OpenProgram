@@ -48,8 +48,11 @@ def _folded(store: SessionStore, session_id: str = SID) -> dict:
         "preview": (store._index.get(session_id) or {}).get("preview"),
         "damaged": log.skipped_lines,
     }
+    text = json.dumps(state, sort_keys=True)
     root = json.dumps(str(store.root_path))[1:-1]  # as a path stands inside JSON, on Windows too
-    return json.loads(json.dumps(state, sort_keys=True).replace(root, "<root>"))
+    for written in (json.dumps(root)[1:-1], root):  # an attachment's path is in JSON inside JSON
+        text = text.replace(written, "<root>")
+    return json.loads(text)
 
 
 def _random_nodes(rng: random.Random) -> list[Call]:

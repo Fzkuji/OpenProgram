@@ -16,6 +16,7 @@ from __future__ import annotations
 import glob
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -75,6 +76,103 @@ def editor(monkeypatch):
 def _edit(root, path):
     from openprogram.interfaces.cli.application import _memory_edit
     return _memory_edit(root, path)
+
+
+# ---- which editor opens ------------------------------------------------
+
+
+def _writing_editor(tmp_path: Path) -> Path:
+    """A program that changes the file it is given last, and needs ``--wait`` before it."""
+    script = tmp_path / "my editor.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "assert sys.argv[1] == '--wait'\n"
+        "path = pathlib.Path(sys.argv[2])\n"
+        "path.write_text(path.read_text(encoding='utf-8').replace('worth keeping', 'worth knowing'),"
+        " encoding='utf-8')\n", encoding="utf-8")
+    return script
+
+
+def test_the_editor_may_have_arguments(memory, tmp_path, monkeypatch):
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.setenv("EDITOR", f'"{sys.executable}" "{_writing_editor(tmp_path)}" --wait')
+    assert _edit(memory, "topics/note") == 0
+    assert "worth knowing" in (memory / "topics/note.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="VS Code's command is a batch file on Windows")
+def test_the_editor_may_be_a_batch_file(memory, tmp_path, monkeypatch):
+    programs = tmp_path / "my programs"
+    programs.mkdir()
+    (programs / "code.cmd").write_text(
+        f'@"{sys.executable}" "{_writing_editor(tmp_path)}" %*\n', encoding="mbcs")
+    monkeypatch.setenv("PATH", str(programs) + os.pathsep + os.environ["PATH"])
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.setenv("EDITOR", "code --wait")
+    assert _edit(memory, "topics/note") == 0
+    assert "worth knowing" in (memory / "topics/note.md").read_text(encoding="utf-8")
+
+
+def test_an_editor_that_does_not_start_is_one_message(memory, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("VISUAL", "openprogram-no-such-editor --wait")
+    assert _edit(memory, "topics/note") == 1
+    out = capsys.readouterr().out
+    assert "The editor could not be started" in out and "EDITOR" in out
+    assert not glob.glob(os.path.join(tempfile.gettempdir(), "openprogram-memory-edit-*"))
+    assert (memory / "topics/note.md").read_text(encoding="utf-8") == NOTE
+
+
+def _drafts() -> list[str]:
+    return glob.glob(os.path.join(tempfile.gettempdir(), "openprogram-memory-edit-*", "*"))
+
+
+def test_an_editor_that_returns_late_and_still_edits_is_waited_for(memory, editor, monkeypatch, capsys):
+    """``code`` without --wait returns while the file is open, after any length of time."""
+    import time
+
+    from openprogram.interfaces.cli import terminal
+
+    monkeypatch.setattr(terminal, "is_tty", lambda _stream: True)
+    clock = iter(range(0, 10_000, 5))
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+
+    def save_and_press_enter(_prompt):
+        editor.opened[-1].write_text(NOTE.replace("worth keeping", "worth knowing"), encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr("builtins.input", save_and_press_enter)
+    assert _edit(memory, "topics/note") == 0
+    assert "worth knowing" in (memory / "topics/note.md").read_text(encoding="utf-8")
+    assert not _drafts()
+
+    # Enter without a change ends the command and leaves nothing.
+    monkeypatch.setattr("builtins.input", lambda _prompt: "")
+    capsys.readouterr()
+    assert _edit(memory, "topics/note") == 0
+    assert "unchanged" in capsys.readouterr().out
+    assert not _drafts()
+
+
+def test_an_unchanged_draft_stays_when_nobody_can_say_it_is_done(memory, editor, monkeypatch, capsys):
+    from openprogram.interfaces.cli import terminal
+
+    monkeypatch.setattr(terminal, "is_tty", lambda _stream: False)
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked without a terminal"))
+    assert _edit(memory, "topics/note") == 0
+    out = capsys.readouterr().out
+    assert "unchanged" in out and _drafts() == [str(editor.opened[-1])]
+    assert _drafts()[0] in out
+
+
+def test_the_system_editor_opens_when_none_is_named(memory, editor, monkeypatch):
+    from openprogram.interfaces.cli.application import _editor_command
+
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.delenv("EDITOR", raising=False)
+    assert _editor_command() == ["notepad.exe" if sys.platform == "win32" else "vi"]
+    monkeypatch.setenv("EDITOR", "one")
+    monkeypatch.setenv("VISUAL", "two -w")
+    assert _editor_command() == ["two", "-w"]
 
 
 # ---- what may be named on the command line ----------------------------

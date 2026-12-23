@@ -1576,7 +1576,7 @@ def test_a_killed_command_leaves_no_zombie(world, monkeypatch):
         while worker._COMMANDS and time.time() < deadline:
             worker._stop_overdue_commands(1000.0 + time_limits.COMMAND_LIMIT_S)
             time.sleep(0.02)
-        assert worker._COMMANDS == {} and proc.returncode == -9
+        assert worker._COMMANDS == {} and proc.returncode == (1 if os.name == "nt" else -9)
     finally:
         if proc.poll() is None:
             proc.kill()

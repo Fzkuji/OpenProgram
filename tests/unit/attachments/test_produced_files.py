@@ -102,6 +102,20 @@ def test_files_the_tools_saved_count_without_being_named(wd):
     assert _produced("Here is the cat.", calls) == [str(image)]
 
 
+@pytest.mark.parametrize("path", [
+    "/tmp/cat 1.png", "C:\\Users\\me\\cat 1.png", "C:/Users/me/cat.png", "\\\\server\\share\\cat.png",
+])
+def test_a_saved_image_is_read_from_every_systems_absolute_path(path):
+    from openprogram.programs.tools.interaction import send_file as sf
+    call = {"tool": "image_generate", "result": f"output_dir: x\n\n- {path}\n- not a path.png"}
+    assert sf._tool_candidates([call]) == ([path], [])
+
+
+def test_a_file_link_in_the_reply_names_the_file(wd):
+    page = _make(wd / "a b.pdf", b"%PDF")
+    assert _produced(f"[report]({page.as_uri()})") == [str(page)]
+
+
 def test_a_script_the_write_tool_saved_to_build_the_deck_stays_out(wd):
     script = _make(wd / "build_deck.py", b"print()")
     log = _make(wd / "build.log", b"ok")

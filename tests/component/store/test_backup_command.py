@@ -275,6 +275,22 @@ def test_create_captures_scope_and_excludes_noise(profile: Path):
     assert not any("node_modules" in n for n in names)
 
 
+def test_a_linked_folder_is_not_archived(profile: Path, tmp_path: Path):
+    """A symbolic link, or the junction an account without that privilege gets on Windows."""
+    from openprogram.host._platform.filesystem import link_directory
+    from openprogram.operations.backup import create_backup
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_text("not state", encoding="utf-8")
+    link_directory(outside, profile / "commands" / "outside")
+    link_directory(profile / "commands", profile / "commands" / "itself")
+
+    names = _members(create_backup())
+    assert "commands/s1.json" in names
+    assert not [name for name in names if "outside" in name or "itself" in name]
+
+
 def test_a_conversation_is_archived_with_its_journal_and_files(profile: Path, monkeypatch: pytest.MonkeyPatch):
     """What was written last is only in the journal, and a file attached meanwhile is not named without its content."""
     from openprogram.operations import backup

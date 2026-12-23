@@ -46,6 +46,13 @@ def test_state_dir_follows_home_rather_than_the_passwd_entry():
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows names these folders")
+@pytest.mark.parametrize("name", ["APPDATA", "LOCALAPPDATA"])
+def test_the_folders_of_other_programs_settings_are_throwaways(name):
+    assert Path(os.environ[name]).is_dir()
+    assert Path(os.environ[name]).is_relative_to(Path.home())
+
+
 def test_session_store_root_is_a_throwaway():
     from openprogram.runtime.context.session_database import default_db
 
@@ -141,3 +148,16 @@ def test_a_failed_account_lookup_is_not_remembered(monkeypatch):
     assert paths._account_home() is None
     monkeypatch.setattr(pwd, "getpwuid", lookup)
     assert paths._account_home() is not None, "the next call asks the account again"
+
+
+def test_the_running_test_file_is_resolved_once(monkeypatch):
+    """Every path getter asks under a test, thousands of times in a run."""
+    from openprogram.state import paths
+
+    first = paths.get_state_dir()
+
+    def resolved_again(self, *_args, **_kwargs):
+        raise AssertionError(f"resolved again: {self}")
+
+    monkeypatch.setattr(Path, "resolve", resolved_again)
+    assert paths.get_state_dir() == first

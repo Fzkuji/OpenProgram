@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from openprogram.state import program_directory
@@ -24,6 +25,33 @@ def test_scan_finds_packages_and_applications_and_skips_runtime_state(tmp_path):
     found = program_directory.program_dirs(root)
     assert sorted(found) == ["both", "notes", "report"]
     assert program_directory.program_kinds(found["both"]) == ["package", "application"]
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_a_link_to_a_program_is_no_program(tmp_path, monkeypatch):
+    from openprogram.interfaces.server.routes.execution import program_calls
+    from openprogram.programs._host import packages
+
+    root, elsewhere = tmp_path / "programs", tmp_path / "elsewhere"
+    for package in (root / "report", elsewhere):
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("def main():\n    return helper()\n\ndef helper():\n    return 1\n")
+    _link_folder(root / "linked", elsewhere)
+    _link_folder(root / "report" / "again", root / "report")
+    monkeypatch.setattr(packages, "_checked_commit", lambda directory: "c" * 40)
+    assert list(program_directory.program_dirs(root)) == ["report"]
+    assert list(packages._candidates(root)) == ["report"]
+    watched = []
+    monkeypatch.setattr(program_calls, "watch", watched.append)
+    program_calls.package_calls(root, "report/__init__.py")
+    assert {path.relative_to(root).as_posix() for path in watched} == {".", "linked", "report", "report/__init__.py"}
 
 
 def test_runtime_files_are_not_program_source(tmp_path, monkeypatch):

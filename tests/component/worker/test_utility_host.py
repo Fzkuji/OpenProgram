@@ -184,6 +184,13 @@ def test_a_stop_while_the_child_starts_leaves_none(host):
     assert out == ["stopping"] and time.monotonic() - began < 1.5
 
 
+def test_the_child_reads_files_as_utf8(monkeypatch):
+    """``-I`` drops PYTHONUTF8, and Windows then reads text in the ANSI code page."""
+    monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=1)))
+    command = service.child_command("bulk")
+    assert command[1:command.index("-m")] == ["-I", "-B", "-X", "utf8"]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="nice values")
 def test_the_child_runs_at_low_priority(host):
     bulk = host()

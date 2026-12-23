@@ -122,6 +122,45 @@ def test_migration_publishes_session_and_external_recovery(tmp_path, monkeypatch
     assert SessionLog(dest).read_meta()["title"] == "kept"
 
 
+def _link_to_folder(target: Path, link: Path) -> None:
+    """A link as npm makes one for a package of a workspace: a junction on Windows, else a relative symbolic link."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=True)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_migrated_session_keeps_links_into_its_own_folder(tmp_path, monkeypatch, interrupted):
+    store = _isolate(tmp_path, monkeypatch)
+    proj, sid, source, recovery = _legacy_session(tmp_path, store)
+    for folder in (source, recovery):
+        (folder / "packages" / "a").mkdir(parents=True)
+        (folder / "packages" / "a" / "index.js").write_text("a", encoding="utf-8")
+        (folder / "node_modules").mkdir()
+        _link_to_folder(folder / "packages" / "a", folder / "node_modules" / "a")
+    entry = collect_legacy_candidates(store)[0]
+    if interrupted:
+        move, moved = migration.move_session_folder, []
+
+        def move_the_session_only(*args, **options):
+            if moved:
+                raise OSError("no recovery folder")
+            moved.append(args)
+            return move(*args, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(migration, "move_session_folder", move_the_session_only)
+            assert migrate_session(store, entry) == "failed"
+
+    assert migrate_session(store, entry) == "done", load_journal(store.root_path)["sessions"][sid]["error"]
+    dest = nested_session_dir(store.root_path, proj.id, sid)
+    for folder in (dest, dest.parent / ".file-recovery" / sid):
+        assert os.path.samefile(folder / "node_modules" / "a", folder / "packages" / "a")
+
+
 def test_migration_keeps_source_when_staged_file_fsync_fails(tmp_path, monkeypatch):
     store = _isolate(tmp_path, monkeypatch)
     _project, sid, source, _recovery = _legacy_session(tmp_path, store)

@@ -75,7 +75,7 @@ def test_screenshots_follow_clicks_and_respect_the_gap(root, monkeypatch):
     rec.add({"type": "click"}, screenshot=lambda: shots.append(1) or b"one")
     rec.add({"type": "click"}, screenshot=lambda: shots.append(2) or b"two")   # inside the gap
     rec.add({"type": "key", "keys": "cmd+c"}, screenshot=lambda: shots.append(3) or b"three")
-    monkeypatch.setattr(rec, "_last_shot", rec._last_shot - session.SCREENSHOT_GAP)
+    monkeypatch.setattr(rec, "_last_shot", rec._last_shot - session.SCREENSHOT_GAP - 0.1)
     rec.add({"type": "key", "keys": "return"}, screenshot=lambda: shots.append(4) or b"four")
     rec.finish("done")
     assert shots == [1, 4]

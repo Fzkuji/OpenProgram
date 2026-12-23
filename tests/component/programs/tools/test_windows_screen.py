@@ -158,6 +158,9 @@ class FakeWindowsSystem:
     def exe(self, pid: int) -> str:
         return self.pid_exes.get(pid, "")
 
+    def start_menu_app(self, pid: int, exe: str) -> tuple[str, str]:
+        return "", ""
+
     def integrity(self, pid: int) -> int | None:
         return self.pid_integrity.get(pid, 0x2000)
 

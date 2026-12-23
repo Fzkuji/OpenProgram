@@ -261,7 +261,9 @@ class LiveChat:
             thread = running.get("thread") if isinstance(running, dict) else None
         if thread is not None:
             thread.join(_WAIT_SECONDS)
-        self.effects.effects.drain()
+        # A stop frees the run's slot while its thread still applies the ending,
+        # and an ending another thread applies is put off here until it is done.
+        wait_until(lambda: not self.effects.effects.drain(), what="the ending being applied")
 
     def wait_frame(self, frame_type: str) -> None:
         """Wait for a frame that arrives on the event bus's own thread."""

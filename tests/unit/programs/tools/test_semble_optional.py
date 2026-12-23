@@ -34,6 +34,14 @@ def test_install_skips_what_is_there_and_remove_deletes_both(monkeypatch, tmp_pa
     monkeypatch.setattr(tool_module.PACKAGES.__class__, "remove", lambda self: removed.append(self.name))
     tool_module.install()
     tool_module._index_cache["/repo"] = object()
+
+    def refused(self):
+        raise PermissionError(13, "a file of it is open")
+
+    with monkeypatch.context() as held, pytest.raises(PermissionError):
+        held.setattr(tool_module.PACKAGES.__class__, "remove", refused)
+        tool_module.remove()
+    assert tool_module.model_ready()
     tool_module.remove()
     assert not tool_module.model_folder().exists()
     assert removed == ["code_search"] and tool_module._index_cache == {}

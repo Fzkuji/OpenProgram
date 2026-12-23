@@ -13,6 +13,7 @@ import uuid
 
 import pytest
 
+from openprogram.host._platform.filesystem import remove_tree
 from openprogram.programs._host import packages
 from openprogram.programs._host import registry as _registry
 
@@ -269,7 +270,7 @@ def test_migration_marks_clean_packages_once(program):
         assert packages._checked_commit(dirty) == ""
         assert packages.load_user_packages(program.root)[dirty_name].state == "pending"
     finally:
-        shutil.rmtree(dirty)
+        remove_tree(dirty)
         _forget(dirty_name)
 
     assert (program.root / packages._MIGRATED_MARKER).exists()
@@ -340,7 +341,7 @@ def test_a_removed_package_loses_its_copies(program):
     _check(program)
     _load(program)
     assert program.cache.is_dir()
-    shutil.rmtree(program.path)
+    remove_tree(program.path)
     assert program.name not in packages.load_user_packages(program.root)
     assert not program.cache.exists()
 
@@ -368,7 +369,7 @@ def test_the_catalog_shows_a_loaded_package_at_its_working_copy(program):
         assert rows[0]["name"] == f"{program.name}_run"
         assert rows[0]["source"] == home.resolve()
     finally:
-        shutil.rmtree(home)
+        remove_tree(home)
         packages.load_user_packages(root)
 
 

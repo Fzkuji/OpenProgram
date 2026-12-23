@@ -170,4 +170,4 @@ def test_web_start_that_never_binds_says_how_to_open_the_page_signed_in(monkeypa
     assert "still starting" in out
     assert "Run `openprogram web` again" in out
     # As long as the TUI waits: a first Windows start runs under Defender's scan.
-    assert len(waits) == 1 and 119.0 < waits[0] <= 120.0
+    assert len(waits) == 1 and 119.0 < waits[0] < 120.001

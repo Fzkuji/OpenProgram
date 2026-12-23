@@ -14,6 +14,7 @@ import pytest
 
 from openprogram.runtime.harnesses import models
 from openprogram.runtime.harnesses.claude_code import account, client
+from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_claude_code.py")
 KEY = {"ANTHROPIC_API_KEY": "key-of-model-services"}
@@ -28,9 +29,7 @@ def claude(tmp_path, monkeypatch):
     (home / ".claude").mkdir(parents=True)
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    binary = tmp_path / "claude"
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    binary = install(tmp_path / "claude", FAKE)
     log, accounts = tmp_path / "claude.log", tmp_path / "accounts.json"
     monkeypatch.setenv("OPENPROGRAM_CLAUDE_BINARY", str(binary))
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
@@ -220,6 +219,7 @@ def test_callers_at_once_share_one_answer(claude):
     assert found == [KEY] * 8 and claude.asked(str(work)) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in for macOS needs POSIX process groups")
 def test_macos_keychain_program_is_never_run(claude, monkeypatch):
     ran = []
     popen = subprocess.Popen

@@ -1,6 +1,10 @@
 """step, workflow and parallel check what a durable run records the same way in and out of one."""
 from __future__ import annotations
 
+from hashlib import sha256
+import select
+import unicodedata
+
 import pytest
 
 import openprogram
@@ -37,6 +41,16 @@ def doubles_a_set(x):
     return step("double", double, {x})
 
 
+def digest(text):
+    """Uses extension modules: Windows keeps them in a folder beside the library."""
+    select.select([], [], [], 0) if text is None else None
+    return sha256(unicodedata.normalize("NFC", text).encode()).hexdigest()
+
+
+def digests(text):
+    return step("digest", digest, text)
+
+
 def _ask(x):
     return _ask.call(x)  # set by the test: a retained function holds no live object
 
@@ -51,6 +65,15 @@ def _durable(tmp_path, fn, *args, key="call"):
                                        attempt_id="attempt", generation=0, call_key=key,
                                        policy="use_latest"):
         return invoke(fn, fn.__name__, args, {})
+
+
+def test_a_step_may_use_what_the_standard_library_has_as_extension_modules(tmp_path):
+    result = _durable(tmp_path, digests, "e\u0301")
+    assert result == sha256("\u00e9".encode()).hexdigest()
+    # The run retains them: a resumed one finds the same modules again.
+    with subprocess_function_execution(tmp_path / "function.log", execution_id="run", attempt_id="next",
+                                       generation=1, call_key="call", policy="keep_original"):
+        assert invoke(digests, "digests", ("e\u0301",), {}) == result
 
 
 def test_outside_a_run_a_result_that_is_not_json_is_a_step_error():

@@ -68,7 +68,10 @@ def _pass(tmp_path: Path, kill_in: str = "") -> subprocess.CompletedProcess:
     script = tmp_path / "import_pass.py"
     script.write_text(PASS, encoding="utf-8")
     env = {"PYTHONPATH": str(ROOT), "HOME": str(tmp_path / "home"), "PATH": os.environ.get("PATH", ""),
-           "PYTHONDONTWRITEBYTECODE": "1"}
+           "PYTHONDONTWRITEBYTECODE": "1",
+           # Windows starts no sockets, and so no asyncio, without SYSTEMROOT.
+           "USERPROFILE": str(tmp_path / "home"), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+           "SYSTEMDRIVE": os.environ.get("SYSTEMDRIVE", "")}
     return subprocess.run([sys.executable, str(script), str(tmp_path), kill_in], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=120)
 

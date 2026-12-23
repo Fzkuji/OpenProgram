@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import time
 
@@ -24,7 +25,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SelfUpdateStore:
     target = SelfUpdateStore()
     target.create(UpdateRequest(
         update_id="su_held", session_id="s", origin_turn_id="t", origin_assistant_id="t_reply", agent_id="main",
-        repo="/tmp/r", worktree_id="wt", base_sha="1" * 40, candidate_sha="2" * 40, changed_paths=("a.py",),
+        repo=os.path.abspath("/tmp/r"), worktree_id="wt", base_sha="1" * 40, candidate_sha="2" * 40, changed_paths=("a.py",),
         pre_update_evidence=("git-status:clean",), goal="g", assertions=("a",), controller_version="old",
         task="t", kind="change",
     ))

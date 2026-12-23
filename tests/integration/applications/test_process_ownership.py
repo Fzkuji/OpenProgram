@@ -21,6 +21,12 @@ def source_package(tmp_path, backend):
     return source, definition
 
 
+def own_home(tmp_path, monkeypatch):
+    # Python finds the home folder by USERPROFILE on Windows.
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+
+
 def application():
     from openprogram.interfaces.server.routes.catalog import applications
     app = FastAPI()
@@ -39,7 +45,7 @@ def start(client, source):
 
 
 def test_source_cannot_add_untrusted_backend(tmp_path, monkeypatch):
-    monkeypatch.setenv('HOME', str(tmp_path))
+    own_home(tmp_path, monkeypatch)
     from openprogram.programs._host.ui import catalog, loader
     marker = tmp_path / 'imported'
     source, definition = source_package(tmp_path,
@@ -58,7 +64,7 @@ def test_source_cannot_add_untrusted_backend(tmp_path, monkeypatch):
 
 
 def test_concurrent_cancel_waits_for_physical_termination(tmp_path, monkeypatch):
-    monkeypatch.setenv('HOME', str(tmp_path))
+    own_home(tmp_path, monkeypatch)
     from openprogram.host._platform import process_ownership
     from openprogram.host._platform import processes as platform_processes
     source, _ = source_package(tmp_path, 'operations = {"run": lambda v,c: c.ask("Continue?")}\n')
@@ -99,7 +105,7 @@ def test_concurrent_cancel_waits_for_physical_termination(tmp_path, monkeypatch)
 
 
 def test_cancel_owns_descendants_after_leader_exit(tmp_path, monkeypatch):
-    monkeypatch.setenv('HOME', str(tmp_path))
+    own_home(tmp_path, monkeypatch)
     trigger, marker, pidfile = (tmp_path / name for name in ('trigger', 'marker', 'pid'))
     child = (f'import os,time\nfrom pathlib import Path\nPath({str(pidfile)!r}).write_text(str(os.getpid()))\n'
              f'while not Path({str(trigger)!r}).exists(): time.sleep(.01)\n'
@@ -127,7 +133,7 @@ def test_cancel_owns_descendants_after_leader_exit(tmp_path, monkeypatch):
 
 
 def test_waiting_operations_do_not_exhaust_cancellation_executor(tmp_path, monkeypatch):
-    monkeypatch.setenv('HOME', str(tmp_path))
+    own_home(tmp_path, monkeypatch)
     import asyncio
     from openprogram.host._platform.processes import kill_process_tree
     source, _ = source_package(tmp_path, 'operations = {"run": lambda v,c: c.ask("Continue?")}\n')

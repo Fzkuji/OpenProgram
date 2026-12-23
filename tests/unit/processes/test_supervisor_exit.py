@@ -3,7 +3,7 @@ record unknown; a running command writes nothing to show it lives."""
 from __future__ import annotations
 
 from openprogram.host._platform import process_exits
-from openprogram.host.processes import record_changes
+from openprogram.host.processes import channel, record_changes
 from openprogram.host.processes.store import ProcessStore
 
 
@@ -35,3 +35,14 @@ def test_follow_supervisors_marks_what_ended_and_follows_every_live_one(tmp_path
 
     assert store.get(gone["id"])["status"] == "unknown"
     assert followed == [(12, "birth", record_changes.SUPERVISORS_TOPIC, f"{live['id']}/12")]
+
+
+def test_an_ended_record_is_not_connected_to(monkeypatch):
+    """Windows takes two seconds to refuse a connection nobody listens for."""
+    def refuse(*args, **kwargs):
+        raise AssertionError("connected to a supervisor that ended")
+
+    monkeypatch.setattr(channel.socket, "create_connection", refuse)
+    for status in ("exited", "stopped", "failed"):
+        with channel.Watch({"status": status, "notify_port": 9, "notify_token": "t"}) as watch:
+            assert watch.ended and not watch.connected

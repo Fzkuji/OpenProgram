@@ -83,7 +83,7 @@ def test_writers_in_separate_processes_keep_every_change(tmp_path, monkeypatch):
             projects.bind_session(f"{tag}-{index}", project_id)
         """
     )
-    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(REPO_ROOT)}
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "PYTHONPATH": str(REPO_ROOT)}
     env.pop("OPENPROGRAM_PROFILE", None)
     children = [
         subprocess.Popen(

@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE
 
 from . import test_evidence_gate as _test_evidence_gate
 from openprogram.programs._authoring.reports.evidence_gate import EvidenceGate
@@ -22,7 +22,7 @@ def test_raw_missing_status_unknown(records):
             "function": "bash",
             "caller": "assistant",
             "timestamp": datetime(
-                2026, 9, 30, tzinfo=ZoneInfo("Asia/Shanghai")
+                2026, 9, 30, tzinfo=REPORT_TIMEZONE
             ).timestamp(),
         },
     )

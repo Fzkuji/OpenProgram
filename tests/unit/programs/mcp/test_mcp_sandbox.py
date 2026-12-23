@@ -41,6 +41,23 @@ def test_forced_local_mcp_uses_shared_sandbox_invocation(tmp_path, monkeypatch):
     assert "API_SECRET" not in params.env
 
 
+def test_a_server_outside_the_sandbox_finds_installed_programs_on_windows(monkeypatch):
+    from openprogram.host import sandbox
+    from openprogram.extensions.mcp import client as client_module
+
+    monkeypatch.setattr(client_module.sys, "platform", "win32")
+    given = {"PROGRAMFILES": r"C:\Program Files", "PROGRAMFILES(X86)": r"C:\Program Files (x86)",
+             "PROGRAMDATA": r"C:\ProgramData", "SYSTEMROOT": r"C:\Windows"}
+    for name, value in {**given, "EXAMPLE_API_KEY": "must-drop"}.items():
+        monkeypatch.setenv(name, value)
+    server = client_module.MCPClient(MCPServerConfig(name="probe", command=["npx", "-y", "browser"]))
+
+    env = server._unsandboxed_local_parameters(sandbox).env
+
+    assert {name: env.get(name) for name in given} == given
+    assert "EXAMPLE_API_KEY" not in env
+
+
 def test_an_owners_server_is_sandboxed_only_when_its_entry_asks():
     from openprogram.extensions.mcp.config import parse_entry
 

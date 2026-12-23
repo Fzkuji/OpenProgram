@@ -172,6 +172,46 @@ def test_create_worktree_lands_beside_the_repo(repo: Path) -> None:
         folder_git.create_worktree(str(repo), "feat/wt")
 
 
+def test_create_worktree_checks_out_files_past_the_windows_path_limit(repo: Path) -> None:
+    from openprogram.host._platform.filesystem import deep_directory
+
+    name = "/".join(["directory-of-thirty-six-characters-x"] * 5 + ["file.txt"])
+    # Put in the index alone: the folder of this test run may itself be long.
+    blob = _git(repo, "rev-parse", "HEAD:a.txt").strip()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    _git(repo, "commit", "-q", "-m", "long")
+    status = folder_git.create_worktree(str(repo), "feature/" + "w" * 60)
+    file = deep_directory(status["path"]) / Path(name)
+    assert len(str(Path(status["path"]) / name)) > 260 and file.read_text().splitlines() == ["one", "two"]
+    assert status["changes"]["files"] == 0
+
+    # A command typed there, without the option, reaches the file as well.
+    file.write_text("changed\n")
+    _git(Path(status["path"]), "commit", "-q", "-a", "-m", "change")
+    assert folder_git.folder_status(status["path"])["changes"]["files"] == 0
+
+
+def test_git_and_gh_have_a_time_limit_and_open_no_console_window(repo: Path, monkeypatch) -> None:
+    """Both are properties of ``run_with_deadline``, through which every command goes."""
+    programs = []
+
+    def recorded(argv, *, timeout, **_options):
+        programs.append((argv[0], timeout))
+        place = f"{repo}\n{repo}/.git\n{repo}/.git\n\n"
+        return subprocess.CompletedProcess(
+            argv, 0, place if "rev-parse" in argv else "https://example.test/pull/7\n", "")
+
+    monkeypatch.setattr(folder_git, "folder_status", lambda path, **_options: {
+        "branch": "feature", "has_remote": True, "default_branch": "main"})
+    monkeypatch.setattr(folder_git.shutil, "which", lambda name: name)
+    monkeypatch.setattr(folder_git, "run_with_deadline", recorded)
+    monkeypatch.setattr(folder_git.subprocess, "run", lambda *_a, **_k: pytest.fail("a command without the runner"))
+    assert folder_git.create_pull_request(str(repo))["number"] == 7
+    folder_git._open_pr(str(repo), "feature")
+    assert {name for name, _limit in programs} == {"git", "gh"}
+    assert all(limit > 0 for _name, limit in programs)
+
+
 def test_a_folder_inside_the_repository_opens_as_that_folder_in_another_checkout(repo: Path) -> None:
     app = repo / "pkg" / "my app"
     app.mkdir(parents=True)
@@ -260,7 +300,7 @@ def test_open_pr_reports_checks_from_gh(repo: Path, monkeypatch) -> None:
         return types.SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
 
     monkeypatch.setattr(folder_git.shutil, "which", lambda name: "/usr/bin/gh")
-    monkeypatch.setattr(folder_git.subprocess, "run", fake_run)
+    monkeypatch.setattr(folder_git, "run_with_deadline", fake_run)
     pr = folder_git._open_pr(str(repo), "feature")
     assert "statusCheckRollup" in seen["argv"][-1]
     assert pr["number"] == 7 and pr["checks"]["failed"] == [{"name": "unit", "url": None}]

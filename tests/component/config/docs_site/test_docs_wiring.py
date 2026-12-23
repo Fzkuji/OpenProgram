@@ -273,7 +273,7 @@ def test_web_summary_is_read(lines: list[str], expected: int | None) -> None:
 
 
 WEB_PLAN = [("apps/web", ["node", "--test", "tests/a.test.mjs", "tests/b.test.mjs"]),
-            ("apps/web", ["npx", "tsc", "--noEmit", "-p", "."])]
+            ("apps/web", affected_tests.WEB_TYPECHECK)]
 
 
 def test_a_web_run_of_zero_tests_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

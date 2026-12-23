@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,14 +59,29 @@ def test_resolve_provider_key_supports_google_vertex_adc_via_explicit_credential
 
 
 def test_resolve_provider_key_supports_google_vertex_default_adc_path(monkeypatch, tmp_path: Path) -> None:
-    adc_dir = tmp_path / ".config" / "gcloud"
-    adc_dir.mkdir(parents=True)
-    (adc_dir / "application_default_credentials.json").write_text("{}")
     monkeypatch.setattr(env_api_keys.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.delenv("CLOUDSDK_CONFIG", raising=False)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
     monkeypatch.setenv("GCLOUD_PROJECT", "demo-project")
     monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "asia-east1")
 
-    assert env_api_keys.resolve_provider_key("google-vertex") == "<authenticated>"
+    def signed_in(platform: str) -> bool:
+        monkeypatch.setattr(env_api_keys, "sys", SimpleNamespace(platform=platform))
+        return env_api_keys.resolve_provider_key("google-vertex") == "<authenticated>"
+
+    for platform, folder in (("linux", tmp_path / ".config" / "gcloud"), ("win32", tmp_path / "Roaming" / "gcloud")):
+        assert not signed_in(platform)
+        folder.mkdir(parents=True)
+        (folder / "application_default_credentials.json").write_text("{}")
+        assert signed_in(platform)
+    # gcloud's own variable names the folder on every system
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path / "own"))
+    for platform in ("linux", "win32"):
+        assert not signed_in(platform)
+    (tmp_path / "own").mkdir()
+    (tmp_path / "own" / "application_default_credentials.json").write_text("{}")
+    assert signed_in("linux") and signed_in("win32")
 
 
 def test_resolve_provider_key_returns_none_when_google_vertex_context_is_incomplete(monkeypatch, tmp_path: Path) -> None:

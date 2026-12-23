@@ -423,6 +423,27 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
     os.environ.pop("CLAUDE_CONFIG_DIR", None)
     os.environ.pop("CODEX_HOME", None)
 
+    if sys.platform == "win32":
+        # The settings and sign-ins of other programs live in the folders
+        # these name. uv, pip and npm keep their downloads there too: a test
+        # that installs offline or starts uv's Python reads those, so each
+        # keeps the folder it uses on this machine.
+        _roaming, _local = (Path(os.environ.get(_name) or _HOST_HOME / "AppData" / _kind)
+                            for _name, _kind in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")))
+        for _name, _folder in (
+            ("UV_CACHE_DIR", _local / "uv" / "cache"),
+            ("UV_PYTHON_INSTALL_DIR", _roaming / "uv" / "python"),
+            ("PIP_CACHE_DIR", _local / "pip" / "cache"),
+            ("npm_config_cache", _local / "npm-cache"),
+            ("PLAYWRIGHT_BROWSERS_PATH", _local / "ms-playwright"),
+        ):
+            if _name not in os.environ and _folder.is_dir():
+                os.environ[_name] = str(_folder)
+        for _name, _kind in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            _folder = Path(_TEST_HOME, "AppData", _kind)
+            _folder.mkdir(parents=True)
+            os.environ[_name] = str(_folder)
+
     if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
         cache_root = None
         if sys.platform == "darwin":

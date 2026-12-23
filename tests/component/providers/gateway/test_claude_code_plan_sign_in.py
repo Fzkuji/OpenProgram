@@ -128,15 +128,26 @@ for line in sys.stdin:
 '''
 
 
+def _installed(script: Path, fake: Path) -> Path:
+    """``fake`` run by ``script``: a shell script, on Windows a batch file as an installer writes one."""
+    if sys.platform == "win32":
+        script = script.with_suffix(".cmd")
+        script.write_text(f'@"{sys.executable}" "{fake}" %*\n', encoding="utf-8")
+        return script
+    script.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fake))} \"$@\"\n",
+                      encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
 @pytest.fixture
 def fake_claude(tmp_path, monkeypatch, home):  # noqa: F811 - fixtures
     """The user's ``claude``, faked; its log of how it was run and told."""
     script = tmp_path / "bin" / "claude"
     script.parent.mkdir()
-    script.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script) + '_fake.py')} \"$@\"\n",
-                      encoding="utf-8")
-    (tmp_path / "bin" / "claude_fake.py").write_text(FAKE_CLAUDE, encoding="utf-8")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    fake = tmp_path / "bin" / "claude_fake.py"
+    fake.write_text(FAKE_CLAUDE, encoding="utf-8")
+    script = _installed(script, fake)
     log = tmp_path / "claude.log"
     monkeypatch.setattr(claude_plan, "binary", lambda: str(script))
     # the fake is a claude -p: the interactive mode's helper is tested by its parts
@@ -524,6 +535,7 @@ def test_cut_session_keeps_the_lines_through_the_reply(tmp_path) -> None:
 def test_runs_are_the_interactive_mode_unless_set_otherwise(home, monkeypatch) -> None:  # noqa: F811
     from openprogram.models.gateway.kept_picks import keep
     monkeypatch.setattr(claude_plan, "TUI_RUNS", True)
+    monkeypatch.setattr("openprogram.models.gateway.claude_plan.pseudo_terminal", lambda: True)
     msgs = [claude_plan.Msg("user", [{"kind": "text", "text": "hi"}])]
     assert claude_plan.print_why("claude_code", msgs) == ""
     keep("claude_code", {"runs": "print"})
@@ -531,6 +543,17 @@ def test_runs_are_the_interactive_mode_unless_set_otherwise(home, monkeypatch) -
     field = next(f for f in cc.agent().fields if f.key == "runs")
     assert field.kept and [o[0] for o in field.options()] == ["print"]
     assert [o[0] for o in next(f for f in cc.agent().fields if f.key == "warmup").options()] == ["week", "all"]
+
+
+def test_without_a_pseudo_terminal_the_row_says_every_run_is_p(home, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(claude_plan, "TUI_RUNS", True)
+    monkeypatch.setattr("openprogram.models.gateway.claude_plan.pseudo_terminal", lambda: False)
+    assert claude_plan.print_why("claude_code", []) == "no pseudo-terminal here"
+    fields = {f.key: f for f in cc.agent().fields}
+    # a choice between the two modes would change nothing
+    assert "runs" not in fields and "warmup" in fields
+    [(value, _label, note)] = fields["login"].options()
+    assert value == cc.LOGIN_PLAN and "each run on your plan is claude -p" in note and "twice" in note
 
 
 # The interactive mode's helper (claudetui tui_test.go, whole_test.go, screen_test.go)
@@ -658,9 +681,7 @@ def test_warm_up_asks_through_the_users_own_claude(tmp_path, monkeypatch, home) 
         f"usage = {json.dumps(USAGE)!r}\n"
         "print(usage if '/usage' in sys.argv else json.dumps({'type': 'result', 'is_error': False, 'result': 'hi'}))\n",
         encoding="utf-8")
-    script = tmp_path / "warm_claude"
-    script.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fake))} \"$@\"\n")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    script = _installed(tmp_path / "warm_claude", fake)
     monkeypatch.setattr(claude_plan, "binary", lambda: str(script))
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "opgw-gateway-key")
     assert warm.ask(None) == ""

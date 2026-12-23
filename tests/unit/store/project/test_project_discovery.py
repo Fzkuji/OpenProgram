@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import shutil
 
@@ -248,3 +249,30 @@ def test_a_parent_inside_another_is_searched_to_its_own_depth(tmp_path):
     outer, inner = str(tmp_path), str(tmp_path / 'a/b')
     assert walk_markers([outer])['found'] == {}
     assert walk_markers([outer, inner])['found'] == {marker: [str(deep.resolve())]}
+
+
+def test_windows_own_folders_do_not_leave_a_drive_unsearched(tmp_path, monkeypatch):
+    """Users may not read the first on any drive; a project in the recycle bin is deleted, not moved."""
+    from openprogram.state.store.project import discovery, identity
+    read = discovery._read_folder
+    monkeypatch.setattr(discovery, '_read_folder', lambda folder, most: (
+        None if folder.name == 'System Volume Information' else read(folder, most)))
+    (tmp_path / 'System Volume Information').mkdir()
+    deleted = tmp_path / '$Recycle.Bin/S-1-5-21/$R4K2ABC'; deleted.mkdir(parents=True)
+    marker = identity.capture_directory_identity(deleted)['directory_identity']
+    scan = discovery.MarkerScan([tmp_path])
+    assert scan.folder_for(marker, tmp_path) is None
+    renamed = tmp_path / 'app-renamed'
+    shutil.copytree(deleted, renamed)
+    assert discovery.MarkerScan([tmp_path]).folder_for(marker, tmp_path) == renamed.resolve()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows file attributes')
+@pytest.mark.parametrize(('attributes', 'entered'), [(0x2 | 0x4, False), (0x2, True)])
+def test_a_hidden_system_folder_is_not_entered(tmp_path, attributes, entered):
+    import ctypes
+    from openprogram.state.store.project import discovery, identity
+    folder = tmp_path / 'found.000/app'; folder.mkdir(parents=True)
+    marker = identity.capture_directory_identity(folder)['directory_identity']
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(folder.parent), attributes)
+    assert (marker in discovery.walk_markers([str(tmp_path)])['found']) == entered

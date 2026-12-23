@@ -48,7 +48,12 @@ def busy_thread():
 
 
 def test_a_coroutine_of_many_steps_keeps_the_interpreter(busy_thread):
-    """Each step waited a switch interval behind the busy thread."""
+    """Each step waited a switch interval behind the busy thread.
+
+    Not on Windows, where a question that does not wait is over before the
+    busy thread has woken up: asyncio's own loop keeps the interpreter there,
+    so the steps are held to the switch interval instead of to that loop.
+    """
     plain, paced = asyncio.new_event_loop(), event_loop.new_event_loop()
     try:
         times = [(_timed(plain), _timed(paced)) for _ in range(RUNS)]
@@ -56,7 +61,8 @@ def test_a_coroutine_of_many_steps_keeps_the_interpreter(busy_thread):
         plain.close()
         paced.close()
     usual, kept = (statistics.median(column) for column in zip(*times))
-    assert kept <= usual / 2, f"{usual * 1000:.1f} ms with asyncio's loop, {kept * 1000:.1f} ms with the Worker's"
+    bound = STEPS * sys.getswitchinterval() / 4 if sys.platform == "win32" else usual / 2
+    assert kept <= bound, f"{usual * 1000:.1f} ms with asyncio's loop, {kept * 1000:.1f} ms with the Worker's"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="counts the questions of a selector")

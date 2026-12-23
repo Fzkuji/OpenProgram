@@ -43,6 +43,7 @@ def test_manual_function_subprocess_resumes_same_node(tmp_path, policy, suffix):
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
         "OPENPROGRAM_PROFILE": "",
         "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
     }

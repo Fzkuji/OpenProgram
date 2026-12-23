@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -223,12 +224,16 @@ def test_a_local_window_costs_the_loop_a_fifth_of_a_compressed_one():
 
 @pytest.mark.parametrize("reads", [True, False])
 def test_a_reply_over_4_mb_on_a_real_socket(reads):
-    """The kernel's buffers fill at once; the client that reads gets it, the other is closed at the timeout."""
+    """The kernel's buffers fill at once; the client that reads gets it, the other is closed at the timeout.
+
+    Windows takes one write of any size into the kernel and holds the next
+    ones back, so there the client that does not read is found at a later reply.
+    """
     from openprogram.interfaces.server.ws_delivery import MAX_QUEUE_BYTES, QueuedWebSocket
 
     reply = json.dumps({"type": "session_loaded", "data": {"text": "x" * 4_500_000}})
     assert len(reply) > MAX_QUEUE_BYTES
-    ended = {}
+    ended, replies = {}, []
 
     async def large(scope, receive, send) -> None:
         raw = WebSocket(scope, receive, send)
@@ -237,7 +242,9 @@ def test_a_reply_over_4_mb_on_a_real_socket(reads):
         managed.start()
         await receive()
         try:
-            await managed.send_text(reply)
+            for _ in range(1 if reads or sys.platform != "win32" else 5):
+                await managed.send_text(reply)
+                replies.append(len(reply))
         except Exception:  # noqa: BLE001 - the reason is read from the metrics
             pass
         ended.update(managed.delivery_metrics)
@@ -260,4 +267,4 @@ def test_a_reply_over_4_mb_on_a_real_socket(reads):
     if reads:
         assert got == len(reply) and ended["disconnect_reason"] is None
     else:
-        assert ended["disconnect_reason"] == "send_failure"
+        assert ended["disconnect_reason"] == "send_failure", replies

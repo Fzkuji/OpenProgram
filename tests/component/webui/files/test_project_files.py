@@ -330,6 +330,22 @@ def test_project_query_reports_permission_without_partial_snapshot(project_root,
     assert data["snapshot_id"] is None
 
 
+def test_project_search_goes_past_a_folder_it_may_not_read(project_root, monkeypatch):
+    (project_root / "private").mkdir()
+    (project_root / "src" / "needle.txt").write_text("x", encoding="utf-8")
+    refused, scandir = os.lstat(project_root / "private"), os.scandir
+
+    def denied(path):
+        # A path on Windows, an open descriptor elsewhere.
+        if os.path.samestat(os.fstat(path) if isinstance(path, int) else os.lstat(path), refused):
+            raise PermissionError(errno.EACCES, "permission denied")
+        return scandir(path)
+
+    monkeypatch.setattr(files_query.os, "scandir", denied)
+    data = _run(ws_files.handle_project_file_search, {"project_id": "p1", "path": "", "query": "needle"})["data"]
+    assert [row["path"] for row in data["results"]] == ["src/needle.txt"], data
+
+
 def test_project_query_rejects_symlink_path_even_when_inside_project(project_root):
     target = project_root / "real-dir"
     target.mkdir()
@@ -676,10 +692,12 @@ def test_read_in_root_absolute_path_rejected(project_root):
 
 
 def test_read_whitespace_filename_roundtrip(project_root):
-    (project_root / " padded ").write_text("pad", encoding="utf-8")
+    # Windows drops a space at the end of a name.
+    name = " padded" if os.name == "nt" else " padded "
+    (project_root / name).write_text("pad", encoding="utf-8")
     data = _run(ws_files.handle_project_file_read,
-                {"project_id": "p1", "path": " padded "})["data"]
-    assert data["path"] == " padded "  # echoed un-stripped
+                {"project_id": "p1", "path": name})["data"]
+    assert data["path"] == name  # echoed un-stripped
     assert data["content"] == "pad"
 
 
@@ -975,6 +993,20 @@ def test_copy_dir_recursive(project_root):
     assert data["ok"] is True
     assert (project_root / "src_copy" / "x.py").read_text() == "print('hi')\n"
     assert (project_root / "src" / "x.py").exists()  # source kept
+
+
+@pytest.mark.parametrize("target", ["src/src", "src/deep/src"])
+def test_a_folder_is_not_copied_into_itself(project_root, target):
+    (project_root / "src" / "deep").mkdir()
+    data = _run(ws_files.handle_project_file_copy,
+                {"project_id": "p1", "path": "src", "new_path": target, "idempotency_key": target})["data"]
+    assert (data["status"], data["error_code"]) == ("error", "INVALID_REQUEST"), data
+    assert "into itself" in data["error"]
+    assert sorted(path.name for path in (project_root / "src").rglob("*")) == ["deep", "x.py"]
+    # A folder whose name only begins the same is another folder.
+    (project_root / "src-other").mkdir()
+    assert _run(ws_files.handle_project_file_copy,
+                {"project_id": "p1", "path": "src", "new_path": "src-other/src"})["data"]["ok"] is True
 
 
 def test_copy_destination_exists(project_root):
@@ -1281,5 +1313,7 @@ def test_upload_never_overwrites(client, project_root):
 
 @pytest.mark.parametrize("path", ["../outside/x.txt", "/etc/x", "sneaky_link/x", "src/"])
 def test_upload_stays_inside_the_project(client, project_root, path):
+    if path.startswith("sneaky_link") and not (project_root / "sneaky_link").is_symlink():
+        pytest.skip("creating symlinks requires Windows Developer Mode or elevation")
     assert _upload(client, path).status_code in {400, 403, 409}
     assert not (project_root.parent / "outside" / "x.txt").exists()

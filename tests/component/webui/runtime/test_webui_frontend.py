@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import gzip
+import mimetypes
+import os
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from openprogram.host._platform.filesystem import register_web_media_types
 from openprogram.interfaces.server import frontend
 
 
@@ -81,6 +86,19 @@ def test_html_served_with_no_cache(client):
     assert r.status_code == 200
     assert "chat" in r.text
     assert r.headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps media types in the registry")
+def test_a_script_is_served_as_one_whatever_the_registry_says(out_tree):
+    mimetypes.add_type("text/plain", ".js")  # What reading such a registry value leaves behind.
+    try:
+        app = FastAPI()
+        frontend.mount_frontend(app)
+        response = TestClient(app).get("/_next/static/chunks/app.js")
+    finally:
+        mimetypes.init()
+        register_web_media_types()
+    assert response.headers["content-type"].startswith("text/javascript")
 
 
 def test_next_static_immutable_cache(client):

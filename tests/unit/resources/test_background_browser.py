@@ -242,3 +242,20 @@ def test_the_features_row_and_the_host_feature_say_what_chromium_waits_for(monke
     monkeypatch.setattr(background_browser, "missing_libraries", lambda: [])
     assert "warning" not in optional_features._browser_probe()
     assert host_features._background_browser() == {"available": True, "reason": ""}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows does not move a folder with an open file")
+def test_a_browser_in_use_stays_whole_when_it_cannot_be_removed(tmp_path, monkeypatch):
+    own = tmp_path / "playwright"
+    (own / "chromium-1").mkdir(parents=True)
+    for name in ("chrome.dll", "icudtl.dat"):
+        (own / "chromium-1" / name).write_bytes(b"x")
+    monkeypatch.setattr(background_browser, "own_folder", lambda: own)
+    monkeypatch.setattr(background_browser, "folder", lambda: own)
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))
+    with open(own / "chromium-1" / "icudtl.dat", "rb"), pytest.raises(PermissionError):
+        background_browser.remove()
+    assert len(list((own / "chromium-1").iterdir())) == 2
+    background_browser.remove()
+    assert list(tmp_path.iterdir()) == []

@@ -6,6 +6,7 @@ import http.server
 import ipaddress
 import json
 import os
+import re
 import socketserver
 import threading
 import traceback
@@ -188,6 +189,14 @@ class _MalformedHandler(socketserver.BaseRequestHandler):
             if not chunk:
                 break
             request.extend(chunk)
+        # A body left unread resets the connection on Windows before the answer is read.
+        head, _, body = bytes(request).partition(b"\r\n\r\n")
+        length = re.search(rb"(?i)content-length: *(\d+)", head)
+        while length and len(body) < int(length[1]):
+            chunk = self.request.recv(4096)
+            if not chunk:
+                break
+            body += chunk
         self.server.requests.append(bytes(request))
         self.request.sendall(b"TOKEN-PATH QUERY-SECRET\r\n\r\n")
 

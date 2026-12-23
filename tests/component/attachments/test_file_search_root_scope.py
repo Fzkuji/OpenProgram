@@ -8,6 +8,7 @@ now rejects roots outside the allowed set.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 
 import pytest
@@ -132,6 +133,22 @@ def test_existing_legacy_path_falls_back_without_canonical(project, monkeypatch)
     ) == legacy.resolve()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows file names")
+def test_a_moved_attachment_is_found_by_its_own_name_only(tmp_path, monkeypatch):
+    repo = tmp_path / "chats" / "s1"
+    for folder in ("workdir/attachments", "media"):
+        (repo / folder).mkdir(parents=True)
+        (repo / folder / "a.txt").write_text("kept", encoding="utf-8")
+    monkeypatch.setattr(attachments, "_session_repo_candidates", lambda _sid: [repo])
+    old = tmp_path / "old"
+    for folder, kept in ((old / ".openprogram" / "sessions" / "s1" / "workdir" / "attachments", "workdir/attachments"),
+                         (old / "chats" / "s1" / "media", "media")):
+        for name, found in (("a.txt", (repo / kept / "a.txt").resolve()), ("a.txt.", None), ("a.txt ", None),
+                            ("a.txt::$DATA", None)):
+            path = f"{folder}\\{name}"
+            assert attachments.resolve_session_attachment(path, "s1", [tmp_path], allow_missing=True) == found, path
+
+
 def test_raw_refuses_a_symlink_pointing_out_of_the_root(client, project, tmp_path):
     secret = tmp_path / "id_rsa"
     secret.write_text("PRIVATE KEY")
@@ -201,7 +218,8 @@ def test_raw_rebases_legacy_session_attachment_after_real_migration(
     dest = state / "projects" / "p1" / "chats" / "s1"
     current_attachment = dest / "workdir" / "attachments" / "report.pdf"
     assert current_attachment.read_bytes() == b"legacy"
-    assert str(old_attachment) in (dest / "main.jsonl").read_text()
+    # The message is JSON inside a line of JSON, so each backslash is escaped twice.
+    assert str(old_attachment).replace("\\", "\\" * 4) in (dest / "main.jsonl").read_text(encoding="utf-8")
 
     # A stale source copy may still exist after migration. The public route
     # must prefer the canonical session attachment rather than serving it.

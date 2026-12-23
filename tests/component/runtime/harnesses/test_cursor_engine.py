@@ -25,9 +25,23 @@ def cursor_agent(tmp_path, monkeypatch):
     import openprogram.runtime.context.session_database as session_db
     from openprogram.state.store.session.session_store import SessionStore
 
-    binary = tmp_path / "cursor-agent"
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    if sys.platform == "win32":
+        # As Cursor installs it: a batch file, and the node.exe and index.js it runs in a
+        # versions folder; the node here is Python.
+        binary = tmp_path / "cursor-agent" / "cursor-agent.cmd"
+        version = binary.parent / "versions" / "2025.11.06-8fe8a63"
+        version.mkdir(parents=True)
+        (version / "index.js").write_text(
+            f"import runpy, sys; sys.argv[0] = {str(FAKE)!r}; runpy.run_path(sys.argv[0], run_name='__main__')",
+            encoding="utf-8")
+        binary.write_text(f'@"{sys.executable}" "%~dp0versions\\{version.name}\\index.js" %*\n', encoding="utf-8")
+        which = client.shutil.which
+        monkeypatch.setattr(client.shutil, "which", lambda name, **kw: sys.executable if name == "node.exe"
+                            else which(name, **kw))
+    else:
+        binary = tmp_path / "cursor-agent"
+        binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+        binary.chmod(0o755)
     log = tmp_path / "cursor.log"
     scenario = tmp_path / "scenario.json"
     home = tmp_path / ".cursor"
@@ -257,6 +271,74 @@ def test_only_cursor_agent_chats_go_on_in_the_engine(cursor_agent, monkeypatch):
     assert item.engine and app_sync._provider(item) == "cursor-harness"
     editor = app_sync.Item(CURSOR, "e1", "", None, 0.0, lambda: None, engine=False)
     assert app_sync._provider(editor) is None
+
+
+#: What cmd.exe would cut at the line break, replace or run.
+HARD_MESSAGE = 'Fix this 5" disk & echo INJECTED\n\n100% of %PATH% stays: a&b "c d"\\'
+
+
+def test_the_message_reaches_cursor_agent_as_it_was_written(cursor_agent):
+    _run(_request(HARD_MESSAGE))
+    assert cursor_agent.turns()[0]["argv"][-1] == HARD_MESSAGE
+
+
+def test_the_agents_commands_get_cursor_agents_folder_on_path_not_its_nodes(cursor_agent):
+    """The Node that Cursor brings must not replace the person's own in the commands it runs."""
+    _run(_request("hi"))
+    for run in cursor_agent.log():
+        first = run["path"].split(os.pathsep)[0]
+        assert os.path.normcase(first) == os.path.normcase(str(cursor_agent.binary.parent)), run["argv"]
+
+
+def test_a_long_message_shortens_the_handoff_before_it_fails(cursor_agent):
+    """Windows starts a program with 32,767 characters at most; the message itself is never cut,
+    and one that cannot be sent leaves no empty chat behind."""
+    from openprogram.models.providers.failures.errors import LLMError
+    history = [{"id": f"h{n}", "role": "user", "content": f"turn {n} " + "x" * 1000} for n in range(40)]
+    message = "read this log: " + "y" * 20_000
+    _run(_request(message), history=history)
+    prompt = cursor_agent.turns()[0]["argv"][-1]
+    assert prompt.endswith(message) and "turn 39 " in prompt and "[Earlier turns left out]" in prompt
+    if sys.platform != "win32":
+        return
+    runs = len(cursor_agent.log())
+    with pytest.raises(LLMError, match="the message is too long: Windows starts"):
+        _run(_request("y" * 33_000, msg="m2"))
+    assert len(cursor_agent.log()) == runs
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch files")
+def test_a_batch_file_with_no_known_program_behind_it_never_cuts_a_message(cursor_agent):
+    """One line is quoted for cmd.exe; a line break, which it cannot carry, is refused."""
+    from openprogram.models.providers.failures.errors import LLMError
+    [script] = cursor_agent.binary.parent.glob("versions/*/index.js")
+    script.rename(script.with_name("main.js"))
+    cursor_agent.binary.write_text(cursor_agent.binary.read_text(encoding="utf-8").replace("index.js", "main.js"),
+                                   encoding="utf-8")
+    message = HARD_MESSAGE.replace("\n", " ")
+    _run(_request(message))
+    assert cursor_agent.turns()[0]["argv"][-1] == message
+    with pytest.raises(LLMError, match="line breaks"):
+        _run(_request(HARD_MESSAGE, msg="m2"))
+    with pytest.raises(LLMError, match="too long"):
+        _run(_request("y" * 9_000, msg="m3"))
+    assert len(cursor_agent.turns()) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch files")
+def test_the_newest_installed_version_is_started_with_its_own_node(tmp_path):
+    from openprogram.runtime.harnesses.cursor import client
+    binary = tmp_path / "cursor-agent.cmd"
+    binary.write_text("@echo off\n")
+    assert client.command(str(binary)) == [str(binary)]
+    for name in ("2025.9.18-7ae6800", "2025.11.06-8fe8a63", "2025.11.06.partial-download", "tmp"):
+        folder = tmp_path / "versions" / name
+        folder.mkdir(parents=True)
+        if name[-1] != "d" and name != "tmp":
+            (folder / "index.js").write_text("")
+            (folder / "node.exe").write_text("")
+    newest = tmp_path / "versions" / "2025.11.06-8fe8a63"
+    assert client.command(str(binary)) == [str(newest / "node.exe"), str(newest / "index.js")]
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])

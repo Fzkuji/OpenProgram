@@ -10,12 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.host._platform.processes import kill_process_tree
+from openprogram.host._platform.processes import kill_process_tree, process_alive
 
-pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32", reason="process groups and signals of POSIX"),
-    pytest.mark.timeout(260),   # some fifteen starts of the whole runtime, once for all tests here
-]
+pytestmark = pytest.mark.timeout(260)   # some fifteen starts of the whole runtime, once for all tests here
 
 _HELPER = "VERSION = {version}\nSTATE = []\n"
 
@@ -39,6 +36,7 @@ class Imports(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Imports())
 import helper
 from openprogram import Agent
+from openprogram.host._platform.processes import process_alive as alive
 from openprogram.runtime.conversation import prepared_process
 
 load = prepared_process._load
@@ -71,10 +69,12 @@ class Probes(Agent):
     def prepared_probe(folder: str, name: str):
         began, began_cpu = time.time(), time.process_time()
         import openprogram
-        report = {"pid": os.getpid(), "group": os.getpgrp(), "began": began, "imported": list(imported),
+        report = {"pid": os.getpid(), "began": began, "imported": list(imported),
                   "found": [list(helper.STATE), left.get(), os.environ.get("LEFT_BY_A_CALL", ""),
                             getattr(openprogram, "left_by_a_call", ""), threading.active_count()],
                   "directory": os.getcwd(), "changed": os.environ.get("CHANGED", ""), "version": helper.VERSION}
+        if hasattr(os, "getpgrp"):  # Windows has no process groups
+            report["group"] = os.getpgrp()
         helper.STATE.append(name)
         left.set(name)
         os.environ["LEFT_BY_A_CALL"] = name
@@ -95,14 +95,6 @@ class Probes(Agent):
 
 
 probes = Probes()   # registers its two Programs
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
 
 
 def until(condition, seconds=60):
@@ -231,7 +223,7 @@ def _worker(tmp_path: Path, ending: str) -> dict:
     finished = subprocess.run(
         [sys.executable, str(tmp_path / "worker.py"), str(folder), _HELPER.format(version=22), ending],
         text=True, capture_output=True, timeout=240, cwd=tmp_path,
-        env={**os.environ, "HOME": str(home), "OPENPROGRAM_PROFILE": "",
+        env={**os.environ, "HOME": str(home), "USERPROFILE": str(home), "OPENPROGRAM_PROFILE": "",
              "PYTHONPATH": str(Path(__file__).resolve().parents[3])},
     )
     assert finished.returncode == 0, finished.stdout + finished.stderr
@@ -261,7 +253,7 @@ def test_a_call_finds_nothing_of_an_earlier_one(report):
     for row in calls:
         assert row["found"][:4] == [[], "", "", ""]
         assert row["found"][4] == calls[0]["found"][4]    # the threads every call has
-        assert row["group"] == row["pid"]
+        assert sys.platform == "win32" or row["group"] == row["pid"]
         assert row["directory"] == calls[0]["directory"]
 
 
@@ -297,9 +289,7 @@ def test_it_ends_unused_and_with_the_worker(report):
     assert report["prepared after the end"] is False
     end = time.monotonic() + 30
     while time.monotonic() < end:       # the Worker was killed while this one waited
-        try:
-            os.kill(report["left behind"], 0)
-        except ProcessLookupError:
+        if not process_alive(report["left behind"]):
             return
         time.sleep(0.05)
     pytest.fail("the prepared process outlived its Worker")

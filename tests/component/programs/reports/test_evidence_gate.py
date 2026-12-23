@@ -2,7 +2,7 @@
 import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
+from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE
 
 import pytest
 
@@ -21,7 +21,7 @@ def records(tmp_path, monkeypatch):
     def add(mid, role, text, day='2026-09-30', **metadata):
         nonlocal before
         message={'id':mid,'role':role,'content':text,
-                 'timestamp':datetime.fromisoformat(day).replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp(), **metadata}
+                 'timestamp':datetime.fromisoformat(day).replace(tzinfo=REPORT_TIMEZONE).timestamp(), **metadata}
         if role!='tool':
             message['predecessor']=before
             before=mid

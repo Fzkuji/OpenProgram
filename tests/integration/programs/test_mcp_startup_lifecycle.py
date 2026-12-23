@@ -318,6 +318,25 @@ def test_real_callback_cancel_and_close_release_executor_waiter_and_socket():
     asyncio.run(run())
 
 
+def test_a_second_callback_on_a_port_in_use_is_refused_and_a_closed_one_is_free():
+    """Two listeners on one port, which Windows allows on request, would leave one sign-in waiting."""
+    from openprogram.extensions.mcp.oauth_flow import LocalhostCallback
+
+    async def run():
+        first = LocalhostCallback(timeout=2)
+        await first.start()
+        try:
+            second = LocalhostCallback(port=first.port, timeout=2)
+            with pytest.raises(OSError):
+                await second.start()
+        finally:
+            await first.close()
+        again = LocalhostCallback(port=first.port, timeout=2)
+        await again.start()
+        await again.close()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("query, outcome", [
     ({"code": "owned-code", "state": "owned-state"}, ("owned-code", "owned-state")),
     ({"state": "owned-state"}, "missing 'code'"),

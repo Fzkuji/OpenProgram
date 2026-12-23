@@ -1,7 +1,9 @@
 """How the Worker's work is charged to what asked for it."""
 from __future__ import annotations
 
-from scripts.testing.perf import work_paths
+import os
+
+from scripts.testing.perf import work_counter, work_paths
 from scripts.testing.perf.work_counter import OWN, Counts
 
 
@@ -23,3 +25,8 @@ def test_an_idle_worker_is_judged_by_its_quietest_stretch() -> None:
     windows = [{"sql_statements": {"queue": 90}}, {"sql_statements": {"queue": 7}, "files_opened": {"lock": 1}},
                *[{"sql_statements": {"queue": 5}, "files_opened": {"lock": 2}}] * 4]
     assert work_paths._idle(windows) == {"sql_statements": {"queue": 5}, "files_opened": {"lock": 1}}
+
+
+def test_a_function_is_named_as_in_the_budgets_that_every_system_shares() -> None:
+    file = work_counter.PRODUCT + os.path.join("state", "store", "log.py")
+    assert work_counter.label(compile("", file, "exec")) == "openprogram/state/store/log.py <module>"

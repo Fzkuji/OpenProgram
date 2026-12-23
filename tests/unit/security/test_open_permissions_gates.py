@@ -338,7 +338,8 @@ def test_a_local_workdir_with_no_sandbox_available_is_a_sandbox_refusal(monkeypa
 
     monkeypatch.setattr(sandbox, "validate_read_path", lambda _p: None)
     monkeypatch.setattr(sandbox, "validate_write_path", lambda _p, cwd=None: None)
-    monkeypatch.setattr(sandbox, "resolve_policy", lambda *a, **k: object())
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda *a, **k: sandbox.SandboxPolicy())
+    monkeypatch.setattr(sandbox, "unavailable_policy", lambda: sandbox.UNAVAILABLE_POLICY_REFUSE)
     monkeypatch.setattr(sandbox, "unavailable_reason", lambda: "no bubblewrap")
     with pytest.raises(sandbox.SandboxPathDenied, match="no bubblewrap"):
         prepare_command("ls", str(tmp_path), backend_id="local", worktree=str(tmp_path))

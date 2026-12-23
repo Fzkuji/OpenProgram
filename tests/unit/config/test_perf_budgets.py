@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import types
 
-from scripts.testing.perf import budgets, coverage, sanitize
+from scripts.testing.perf import __main__ as perf, budgets, coverage, sanitize
 from scripts.testing.perf.replay import Backend
 from scripts.testing.perf.scenarios import declared, forced_counts, metrics
 from scripts.testing.perf.world import SCALES, World
@@ -196,3 +197,16 @@ def test_project_replay_correlates_only_identified_requests(tmp_path: Path) -> N
     reply = backend.reply({**command, "request_id": "the-request"})[0]["data"]
     assert reply == {**plain, "request_id": "the-request", "action": "list_projects"}
     assert backend.reply({**command, "request_id": "bad\nvalue"})[0]["data"] == plain
+
+
+def test_the_profiling_build_runs_the_locked_next_with_node(monkeypatch, tmp_path) -> None:
+    """subprocess finds no npx on Windows, where it is a .cmd file."""
+    started = []
+    monkeypatch.setattr(perf.subprocess, "run", lambda command, **options: (
+        started.append((command, options["cwd"])) or types.SimpleNamespace(returncode=0, stdout="")))
+    perf.build_profiling(tmp_path)
+    assert [command[0] for command, _cwd in started] == ["node", "node"]
+    command, folder = started[-1]
+    assert folder == tmp_path and command[2:] == ["build", "--turbopack"]
+    lock = json.loads((perf.ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    assert command[1] == "../../node_modules/next/" + lock["node_modules/next"]["bin"]["next"]

@@ -1,7 +1,6 @@
 """Third-party harness sessions moved to OpenProgram's trash, put back and erased (``manage``)."""
 from __future__ import annotations
 
-import fcntl
 import importlib
 import json
 import os
@@ -11,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.host._platform import locking
+from openprogram.host._platform.filesystem import deep_directory
 from openprogram.models.usage import harnesses as oa
 from openprogram.models.usage.harnesses import agy, manage
 from openprogram.models.usage.harnesses.store import Store
@@ -44,7 +45,7 @@ def homes(tmp_path, monkeypatch):
 
 def _age(*paths: Path) -> None:
     """Written an hour ago: not running."""
-    for path in paths:
+    for path in map(deep_directory, paths):
         for root, dirs, names in os.walk(path) if path.is_dir() else [(path.parent, [], [path.name])]:
             for name in names + dirs:
                 os.utime(Path(root) / name, (OLD, OLD))
@@ -227,7 +228,7 @@ def test_codex_thread_a_running_codex_holds_is_refused(homes):
     locks.mkdir()
     fd = os.open(locks / f"{THREAD}.lock", os.O_RDWR | os.O_CREAT)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        locking.whole_file_flock(fd, locking.LOCK_EX)
         assert manage.delete("codex", [THREAD])["refused"] == [{"id": THREAD, "reason": "open"}]
         assert main.exists()
     finally:
@@ -264,7 +265,7 @@ def test_agy_conversation_moves_with_its_subagents_unless_agy_holds_it(homes):
     presence.mkdir()
     fd = os.open(presence / "sub-1.lock", os.O_RDWR | os.O_CREAT)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        locking.whole_file_flock(fd, locking.LOCK_EX)
         assert manage.delete("agy", ["conv-1"])["refused"] == [{"id": "conv-1", "reason": "open"}]
     finally:
         os.close(fd)
@@ -304,3 +305,86 @@ def test_the_synced_conversation_is_archived_while_in_the_trash(homes, tmp_path)
         assert not row["archived"] and app_removals.FLAG not in row["imported_from"]
     finally:
         store.close()
+
+
+def test_what_cannot_be_put_back_after_a_failed_delete_stays_in_the_trash(homes, monkeypatch):
+    _, codex, _ = homes
+    names = [f"rollout-2099-01-01T0{n}-00-00-{THREAD}.jsonl" for n in range(3)]
+    rollouts = [codex / "sessions" / name for name in names]
+    for path in rollouts:
+        _rollout(path, THREAD)
+    _age(*rollouts)
+    before = [path.read_bytes() for path in rollouts]
+    move = manage._move
+
+    def held(src, dst):
+        # The third file cannot be moved, and the first is held open once it is in the trash.
+        if src == rollouts[2] or dst == rollouts[0]:
+            raise PermissionError(13, "in use", str(src))
+        move(src, dst)
+
+    monkeypatch.setattr(manage, "_move", held)
+    [refused] = manage.delete("codex", [THREAD])["refused"]
+    assert refused["reason"] == "failed" and "can be restored from the trash" in refused["error"]
+    assert [path.exists() for path in rollouts] == [False, True, True]
+    [entry] = manage.trash()
+    assert (entry["id"], entry["files"], entry["size"]) == (THREAD, 1, len(before[0]))
+
+    monkeypatch.setattr(manage, "_move", move)
+    manage.restore(entry["key"])
+    assert [path.read_bytes() for path in rollouts] == before and manage.trash() == []
+
+
+def test_a_restore_stopped_part_way_can_be_finished(homes, monkeypatch):
+    claude, _, _ = homes
+    transcript = _claude_session(claude)
+    [entry] = manage.delete("claude_code", [SID])["moved"]
+    beside, move = transcript.with_suffix(""), manage._move
+
+    def held(src, dst):
+        # The transcript goes back and cannot be taken again; its folder cannot go back.
+        if dst == beside or src == transcript:
+            raise PermissionError(13, "in use", str(src))
+        move(src, dst)
+
+    monkeypatch.setattr(manage, "_move", held)
+    with pytest.raises(PermissionError):
+        manage.restore(entry["key"])
+    assert transcript.exists() and not beside.exists()
+
+    monkeypatch.setattr(manage, "_move", move)
+    manage.restore(entry["key"])
+    assert (beside / "subagents" / "agent-1.jsonl").exists() and manage.trash() == []
+
+
+def test_paths_past_260_characters_move_to_the_trash_and_back(homes, tmp_path, monkeypatch):
+    claude, _, _ = homes
+    deep = deep_directory(tmp_path / "state" / ("d" * 120) / ("e" * 120))
+    monkeypatch.setattr(app_removals, "trash_root", lambda: Path(str(deep).removeprefix("\\\\?\\")) / "trash")
+    transcript = _claude_session(claude)
+    inner = transcript.with_suffix("") / "subagents" / ("f" * 120) / ("g" * 120 + ".jsonl")
+    _lines(deep_directory(inner), [{"type": "user"}])
+    # The file last written is deep below the session's folder: the session is at work.
+    assert manage.delete("claude_code", [SID])["refused"] == [{"id": SID, "reason": "running"}]
+    _age(claude)
+
+    [entry] = manage.delete("claude_code", [SID])["moved"]
+    assert entry["files"] == 5 and not transcript.exists()
+    assert [t["key"] for t in manage.trash()] == [entry["key"]] and manage.trashed() == {("claude_code", SID)}
+    manage.restore(entry["key"])
+    assert transcript.exists() and deep_directory(inner).exists() and manage.trash() == []
+
+    [entry] = manage.delete("claude_code", [SID])["moved"]
+    assert manage.purge(entry["key"]) == 1 and not (deep / "trash" / entry["key"]).exists()
+
+
+def test_a_file_another_program_reads_for_a_moment_is_moved(homes, monkeypatch):
+    _, codex, _ = homes
+    main = codex / "sessions" / f"rollout-2099-01-01T00-00-00-{THREAD}.jsonl"
+    _rollout(main, THREAD)
+    _age(main)
+    with open(main, "rb") as reader:
+        # Windows refuses to rename an open file; the reader is done by the time it is tried again.
+        monkeypatch.setattr(time, "sleep", lambda seconds: reader.close())
+        assert manage.delete("codex", [THREAD])["refused"] == []
+    assert not main.exists()

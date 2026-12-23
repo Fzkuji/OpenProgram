@@ -32,8 +32,12 @@ import time
 from types import SimpleNamespace
 
 from openprogram import Agent
+from openprogram.host._platform.processes import process_alive
 from openprogram.host.cancellation import check_cancelled
 from openprogram.runtime.agent.durable_steps import step
+
+# Windows knows no SIGKILL: os.kill ends a process there at once with any other signal.
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 FOLDER = os.environ["PROGRAMS_IN_A_CHAT"]
 PROGRAMS = ["deaf_report", "listening_report", "stepped_report", "short_report"]
@@ -99,16 +103,6 @@ class Reports(Agent):
 reports = Reports()
 for name in PROGRAMS:
     getattr(reports, name)
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
 
 
 def _wait(condition, seconds: float) -> bool:
@@ -265,12 +259,12 @@ def stopped(name: str, way: str) -> dict:
     working = [_lines(tag)[0][1] for tag in tags]
     asked_at = time.monotonic()
     chat.stop()
-    _wait(lambda: chat.over() and not any(map(_alive, working)), 15)
+    _wait(lambda: chat.over() and not any(map(process_alive, working)), 15)
     seconds = time.monotonic() - asked_at
-    left = [pid for pid in working if _alive(pid)]
+    left = [pid for pid in working if process_alive(pid)]
     _wait(lambda: "running" not in chat.records().values(), 10)
     for pid in left:
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, KILL)
     return {"seconds": seconds, "still working": len(left), "execution": chat.status(), "records": chat.records(),
             "heard": [tag for tag in tags if _lines(tag)[-1][0] == "heard"],
             "next turn": None if way == "form" else chat.ask_again()}
@@ -288,8 +282,8 @@ def crashed(name: str, way: str) -> dict:
         log = chat.store.function_log(chat.execution_id)
         assert _wait(lambda: _lines("a") and not log.unresolved(), 60), chat.status()
         cut_off.write_text(chat.execution_id)
-        os.kill(_lines("a")[0][1], signal.SIGKILL)
-        os.kill(os.getpid(), signal.SIGKILL)
+        os.kill(_lines("a")[0][1], KILL)
+        os.kill(os.getpid(), KILL)
     chat.execution_id = cut_off.read_text()
     chat.control.recover_startup()
     reconcile_interrupted_runs(left_before=began)

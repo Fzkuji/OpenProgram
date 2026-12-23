@@ -73,7 +73,7 @@ def test_commit_message_reads_diff_without_changing_repository(
     )
     import openprogram.runtime.commands.commit_message as commit_message
 
-    real_run = commit_message.subprocess.run
+    real_run = commit_message.run_with_deadline
     git_envs: list[dict[str, str] | None] = []
 
     def recording_run(*args, **kwargs):
@@ -85,7 +85,7 @@ def test_commit_message_reads_diff_without_changing_repository(
             git_envs.append(kwargs.get("env"))
         return real_run(*args, **kwargs)
 
-    monkeypatch.setattr(commit_message.subprocess, "run", recording_run)
+    monkeypatch.setattr(commit_message, "run_with_deadline", recording_run)
 
     result = invoke("/commit-message")
     output = result.local_handler({"session_id": "", "cwd": str(repo)}, "")

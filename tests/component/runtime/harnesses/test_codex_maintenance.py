@@ -1,9 +1,11 @@
 """The user's Codex: how it was installed, what an update brings, and running it (after T3 Code)."""
 import os
 import subprocess
+import sys
 
 import pytest
 
+from openprogram.host._platform import process_ownership
 from openprogram.runtime.harnesses.codex import maintenance as m
 
 
@@ -63,7 +65,8 @@ def test_versions_order():
 def test_run_update_runs_the_installer(monkeypatch):
     calls = []
     monkeypatch.setattr(m, "install_method", lambda _b: {"kind": "npm", "argv": ["npm", "i"], "env": {"X": "1"}})
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append((argv, kw["env"]["X"]))
+    monkeypatch.setattr(process_ownership, "run_with_deadline",
+                        lambda argv, **kw: calls.append((argv, kw["env"]["X"]))
                         or subprocess.CompletedProcess(argv, 0, "", ""))
     assert m.run_update("codex") == {"ok": True, "kind": "npm"}
     assert calls == [(["npm", "i"], "1")]
@@ -77,3 +80,55 @@ def test_bundled_manifest_is_read_offline(monkeypatch):
     models = m.manifest_models()
     assert models and all(model["slug"].startswith("gpt-") for model in models)
     m._cache.clear()
+
+
+#: What npm and pnpm write on Windows, where bun writes ``codex.exe`` with a ``codex.bunx``.
+_NPM_LAUNCHER = """@ECHO off
+SETLOCAL
+CALL :find_dp0
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*
+"""
+_PNPM_LAUNCHER = """@SETLOCAL
+@IF EXIST "%~dp0\\node.exe" (
+  "%~dp0\\node.exe"  "%~dp0\\global\\5\\node_modules\\@openai\\codex\\bin\\codex.js" %*
+) ELSE (
+  node  "%~dp0\\global\\5\\node_modules\\@openai\\codex\\bin\\codex.js" %*
+)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows package managers' launchers")
+@pytest.mark.parametrize("kind", ["npm", "pnpm", "bun"])
+def test_on_windows_a_package_managers_codex_updates_with_it(tmp_path, monkeypatch, kind):
+    from openprogram.runtime.harnesses.claude_code import client as claude
+
+    folder = tmp_path / {"npm": "Roaming User/npm", "pnpm": "Local/pnpm", "bun": "bun/bin"}[kind]
+    package = {"npm": folder / "node_modules", "pnpm": folder / "global/5/node_modules",
+               "bun": folder.parent / "install/global/node_modules"}[kind] / "@openai" / "codex"
+    (package / "bin").mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    (package / "package.json").write_text("{}")
+    (package / "bin" / "codex.js").write_text("")
+    binary = folder / ("codex.exe" if kind == "bun" else "codex.cmd")
+    binary.write_text({"npm": _NPM_LAUNCHER, "pnpm": _PNPM_LAUNCHER}.get(kind, "MZ"))
+    if kind == "bun":
+        (folder / "codex.bunx").write_text("")
+    # npm is in Node's folder, which only the PATH a new terminal gets may name.
+    tool = (tmp_path / "nodejs" / "npm.cmd") if kind == "npm" else folder / f"{kind}.exe"
+    tool.parent.mkdir(exist_ok=True)
+    tool.write_text("")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(claude, "_registry_path", lambda: [str(tmp_path / "nodejs")])
+    monkeypatch.setenv("APPDATA", str(tmp_path / "none"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "none"))
+    method = m.install_method(str(binary))
+    assert method["kind"] == kind
+    assert os.path.normcase(method["argv"][0]) == os.path.normcase(str(tool))
+    assert method["argv"][1:] == ["install" if kind == "npm" else "add", "-g", "@openai/codex@latest"]
+    assert method["env"]["PATH"].split(os.pathsep)[0] == str(folder)
+    # npm installs in the folder this Codex is in, whatever npm's own setting says.
+    assert method["env"].get("npm_config_prefix") == (str(folder) if kind == "npm" else None)
+    # A launcher whose package is gone, or of another program, is updated by hand.
+    (package / "package.json").unlink()
+    (package / "bin" / "codex.js").unlink()
+    assert m.install_method(str(binary)) is None

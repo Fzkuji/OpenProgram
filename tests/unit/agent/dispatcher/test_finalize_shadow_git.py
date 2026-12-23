@@ -260,3 +260,29 @@ def test_a_turn_without_text_still_names_its_record(text, summary):
     from openprogram.runtime.conversation.turn_runtime.finalize import _turn_summary
 
     assert _turn_summary(text) == summary
+
+
+def test_a_turn_that_edits_a_path_past_the_windows_limit_is_stamped(store, tmp_path):
+    from openprogram.host._platform.filesystem import filesystem_path
+
+    session_id, msg_id = "s_long", "u1_reply"
+    _seed(store, session_id, msg_id)
+    folder = tmp_path / "proj"
+    while len(str(folder)) < 270:
+        folder = folder / "folder-name"
+    target, beside = folder / "app.py", tmp_path / "proj" / "beside.py"
+    Path(filesystem_path(folder)).mkdir(parents=True)
+    journal = CheckpointStore(store._session_dir(session_id))
+    for path in (target, beside):
+        Path(filesystem_path(path)).write_text("first\n")
+        journal.backup_before_edit(msg_id, str(path))
+        Path(filesystem_path(path)).write_text("second\n")
+
+    sha = commit_turn_to_shadow_git(session_id, msg_id, "edit")
+
+    assert sha
+    _git, index = store._open(session_id)
+    stamp = index.nodes_by_id[msg_id].metadata["shadow_git"]
+    from openprogram.state.store.shadow_git import ShadowGitStore
+    rows = ShadowGitStore(stamp["repo"]).name_status(stamp["before"], stamp["after"])
+    assert {Path(row["rel"]).name for row in rows} == {"app.py", "beside.py"}

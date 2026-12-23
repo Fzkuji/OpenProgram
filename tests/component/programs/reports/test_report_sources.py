@@ -176,7 +176,7 @@ def test_detail_failure_preserves_known_actions_and_context_limit(monkeypatch):
 
 def test_collect_discovers_dated_owner_conversation_without_memory(tmp_path, monkeypatch):
     from datetime import datetime
-    from zoneinfo import ZoneInfo
+    from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE
     from openprogram.state.store import SessionStore
     from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
@@ -190,7 +190,7 @@ def test_collect_discovers_dated_owner_conversation_without_memory(tmp_path, mon
         ('current', 'user', '2026-09-11', '本周腾讯评估仍在运行，尚无最终结论', owner_authority('owner/install/' + 'a' * 16)),
     ]:
         db.append_message('weekly', {'id':mid, 'role':role, 'predecessor':predecessor,
-            'timestamp':datetime.fromisoformat(day).replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp(),
+            'timestamp':datetime.fromisoformat(day).replace(tzinfo=REPORT_TIMEZONE).timestamp(),
             'content':content, **authority})
         predecessor = mid
     monkeypatch.setattr(session_database, 'default_db', lambda: db)
@@ -224,7 +224,7 @@ def test_copied_conversation_references_are_not_original_tencent_evidence(tmp_pa
 def test_real_sandbox_blocks_cached_conversation_and_public_tool(tmp_path, monkeypatch):
     import asyncio
     from datetime import datetime
-    from zoneinfo import ZoneInfo
+    from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE
     from openprogram.state.store import SessionStore
     from openprogram.runtime.context import session_database
     from openprogram.runtime.permissions.authority import owner_authority
@@ -233,7 +233,7 @@ def test_real_sandbox_blocks_cached_conversation_and_public_tool(tmp_path, monke
     db = SessionStore(tmp_path / 'sessions')
     db.create_session('private', agent_id='main')
     db.append_message('private', {'id':'original', 'role':'user', 'content':'PRIVATE_OWNER_REPORT_FACT',
-        'timestamp':datetime(2026,9,30,tzinfo=ZoneInfo('Asia/Shanghai')).timestamp(),
+        'timestamp':datetime(2026,9,30,tzinfo=REPORT_TIMEZONE).timestamp(),
         **owner_authority('owner/install/' + 'a' * 16)})
     monkeypatch.setattr(session_database, 'default_db', lambda: db)
     monkeypatch.setattr(sources, 'memory_candidates', lambda *a: [])

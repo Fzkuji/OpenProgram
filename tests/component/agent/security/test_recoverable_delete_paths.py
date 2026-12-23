@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.host.backend.base import RunResult
+from openprogram.host.backend.base import RunResult, long_command, run_client
 from openprogram.host.backend.docker import DockerBackend
 from openprogram.host.backend.local import LocalBackend
 from openprogram.host.backend.ssh import SshBackend
@@ -45,9 +45,8 @@ class _SshHere(SshBackend):
         self.home, self.shell = home, shell
 
     def _run(self, command, timeout, cwd):
-        proc = subprocess.run([self.shell, "-c", self._agent_command(command, cwd)],
-                              capture_output=True, text=True, timeout=timeout,
-                              env={**os.environ, "HOME": str(self.home)})
+        proc = run_client(*long_command([self.shell, "-c", self._agent_command(command, cwd)]),
+                          timeout=timeout, env={**os.environ, "HOME": str(self.home)})
         return RunResult(proc.returncode, proc.stdout, proc.stderr)
 
 
@@ -206,8 +205,8 @@ class _ContainerHere(DockerBackend):
     def _exec(self, command, timeout, cwd, *, injected=None):
         # ``injected``: the secrets the container would get as ``-e`` variables.
         env = {**os.environ, **injected} if injected else None
-        return subprocess.run(["sh", "-c", self._argv(command, cwd)[-1]], cwd=cwd,
-                              capture_output=True, text=True, timeout=timeout, env=env)
+        return run_client(*long_command(["sh", "-c", self._argv(command, cwd)[-1]]), cwd=cwd,
+                          timeout=timeout, env=env)
 
 
 def test_a_containers_trash_lists_here_and_restores_inside_the_container(state, monkeypatch):

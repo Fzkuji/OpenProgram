@@ -61,17 +61,19 @@ def _told_of(source: Source, write, enough) -> Batch:
 
 def test_the_system_tells_of_a_file_in_a_tree_and_of_the_probe(tmp_path, source):
     root = os.path.realpath(tmp_path)
-    os.makedirs(f"{root}/tree/a/b")
-    placed = source.place({root}, {f"{root}/tree"}, False)
+    tree = os.path.join(root, "tree")
+    inside = os.path.join(tree, "a", "b")
+    os.makedirs(inside)
+    placed = source.place({root}, {tree}, False)
     assert placed.replaced and not placed.refused
 
     def write(number):
-        with open(f"{root}/tree/a/b/f{number}", "wb"):
+        with open(os.path.join(inside, f"f{number}"), "wb"):
             pass
         source.probe(number)
 
     def in_tree(seen):
-        return [path for path in seen.paths if path.startswith(f"{root}/tree/a/b/f")]
+        return [path for path in seen.paths if path.startswith(os.path.join(inside, "f"))]
 
     seen = _told_of(source, write, lambda seen: in_tree(seen) and seen.probes)
     assert in_tree(seen) and seen.probes
@@ -79,19 +81,19 @@ def test_the_system_tells_of_a_file_in_a_tree_and_of_the_probe(tmp_path, source)
 
 
 def test_a_folder_that_did_not_exist_is_told_of_once_it_does(tmp_path, source):
-    later = os.path.realpath(tmp_path) + "/not/there"
+    later = os.path.join(os.path.realpath(tmp_path), "not", "there")
     source.place({later}, set(), False)
 
     def write(number):
         os.makedirs(later, exist_ok=True)
-        with open(f"{later}/f{number}", "wb"):
+        with open(os.path.join(later, f"f{number}"), "wb"):
             pass
 
     def found(seen):
         if seen.unsettled:  # the folder watched so far was the nearest one that exists
             seen.unsettled = False
             source.place({later}, set(), False)
-        return any(path.startswith(f"{later}/f") for path in seen.paths)
+        return any(path.startswith(os.path.join(later, "f")) for path in seen.paths)
 
     assert found(_told_of(source, write, found))
     if isinstance(source, FSEvents):

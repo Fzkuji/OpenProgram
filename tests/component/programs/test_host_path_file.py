@@ -2,10 +2,9 @@
 
 ``openprogram-host.pth`` is read by the interpreter's ``site`` module. The first
 releases of Python 3.12 decode it in the locale encoding and nothing else; later
-ones try UTF-8 first. The test writes a host path with a Chinese folder under a GBK
-locale in a child process and reads it back the way the first ones do, so
-it shows the difference on any interpreter. macOS's ``zh_CN.GBK`` locale
-stands in for a Chinese Windows code page; this was not run on Windows.
+ones try UTF-8 first. The locale encoding may have no form for a user name, as
+code page 1252 has none for a Chinese one, so the file is ASCII. macOS's
+``zh_CN.GBK`` locale stands in for a Chinese Windows code page.
 """
 from __future__ import annotations
 
@@ -16,22 +15,24 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.programs._host.ui import catalog
+
 ROOT = Path(__file__).resolve().parents[3]
 LOCALE = "zh_CN.GBK"
 
 _CHILD = r"""
-import io, locale, sys
+import locale, site, sys
 from pathlib import Path
 from openprogram.programs._host.ui.catalog import write_host_path_file
 
 assert locale.getencoding().upper() == "GBK", locale.getencoding()
 location = Path(sys.argv[1])
-host = "C:\\Users\\\u7528\u6237\\OpenProgram\\Lib\\site-packages"
-written = write_host_path_file(location, [host])
-# site.addpackage in the first releases of Python 3.12.
-with io.TextIOWrapper(io.open_code(str(written)), encoding="locale") as handle:
-    lines = [line.rstrip() for line in handle]
-assert lines == [host], ascii(lines)
+host = location / "\u7528\u6237" / "site-packages"
+host.mkdir(parents=True)
+written = write_host_path_file(location, [str(host)])
+assert written.read_bytes().isascii()
+site.addpackage(str(location), written.name, None)
+assert str(host) in sys.path, ascii(sys.path)
 """
 
 
@@ -54,3 +55,27 @@ def test_a_host_path_outside_ascii_is_read_back_in_the_locale_encoding(tmp_path)
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("user", ["Zoe", "张三 O'Łé"])
+def test_a_real_environment_imports_the_packages_of_any_users_host(tmp_path, monkeypatch, user):
+    # No Windows code page has all of these characters.
+    host = tmp_path / user / "site-packages"
+    host.mkdir(parents=True)
+    (host / "host_probe.py").write_text("FOUND = True\n", encoding="utf-8")
+    environment = tmp_path / user / "environment"
+    subprocess.run([catalog.base_interpreter(), "-m", "venv", "--without-pip", str(environment)],
+                   check=True, capture_output=True, timeout=120)
+    monkeypatch.setattr(catalog.site, "getsitepackages", lambda: [str(host)])
+    catalog._sync_host_path_files(environment)
+
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    child = {name: value for name, value in os.environ.items() if not name.startswith("PYTHON")}
+    done = subprocess.run([str(python), "-c", "import host_probe; print(ascii(host_probe.__file__))"],
+                          env=child, cwd=tmp_path, capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().decode("ascii") == ascii(str(host / "host_probe.py"))
+
+    # A file that is current stays as it is.
+    monkeypatch.setattr(catalog, "write_host_path_file", lambda *_: pytest.fail("written again"))
+    catalog._sync_host_path_files(environment)

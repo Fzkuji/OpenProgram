@@ -404,6 +404,39 @@ def test_windows_pids_on_port_reads_netstat_in_the_console_code_page(monkeypatch
     assert processes.pids_on_port(18100) == [4321]
 
 
+@pytest.mark.parametrize("listening, other", [
+    ("ABHÖREN", "HERGESTELLT"), ("NASŁUCHIWANIE", "USTANOWIONO"), ("À L'ÉCOUTE", "ÉTABLIE"),
+])
+def test_the_owner_of_a_port_is_found_in_any_language(monkeypatch, listening, other) -> None:
+    """Windows translates the state column, for some languages into two words."""
+    table = (
+        f"  TCP    127.0.0.1:18100    127.0.0.1:5000  {other}     789\r\n"
+        f"  TCP    127.0.0.1:18100    0.0.0.0:0       {listening}       4321\r\n"
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(processes, "_oem_codec", lambda: "cp852" if "Ł" in listening else "cp850")
+    monkeypatch.setattr(process_ownership, "no_window_creation_flags", lambda: 0)
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_options: subprocess.CompletedProcess(
+        [], 0, stdout=table.encode(processes._oem_codec())))
+    assert processes.pids_on_port(18100) == [4321]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads this computer's netstat")
+def test_netstat_of_this_computer_names_this_process() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        assert processes.pids_on_port(server.getsockname()[1]) == [os.getpid()]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads this computer's netstat")
+def test_the_listening_programs_are_the_users_own() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        found = processes.windows_listening_programs()
+        assert (server.getsockname()[1], "python") in [(port, name.lower()) for port, name in found]
+    # The remote procedure call service listens on every Windows, in the session of the services.
+    assert 135 in [port for port, _ in processes._windows_listeners()]
+    assert 135 not in [port for port, _ in found]
+
+
 def test_console_text_reads_the_console_code_page(monkeypatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(processes, "_oem_codec", lambda: "cp936")

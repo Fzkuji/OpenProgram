@@ -115,8 +115,10 @@ def _sdk_calls(monkeypatch, api: str, messages: int) -> int:
     calls = [0]
 
     def count(frame, event, _argument):
-        if event == "call" and any(name in frame.f_code.co_filename for name in _SDKS) \
-                and "/openprogram/" not in frame.f_code.co_filename:
+        if event != "call":
+            return
+        file = frame.f_code.co_filename.replace("\\", "/")
+        if any(name in file for name in _SDKS) and "/openprogram/" not in file:
             calls[0] += 1
 
     threading.setprofile(count)

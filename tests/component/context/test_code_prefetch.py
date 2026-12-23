@@ -261,12 +261,24 @@ def test_only_the_owned_job_directory_is_prefetched(project, tmp_path, job, sess
     assert ("calculate_tax (tax.py:1-2) :: (job_amount)" in result) == bound
 
 
-@pytest.mark.parametrize("pasted", ["ab12cd34" * 25_000, "a/" * 100_000, "a." * 100_000 + "!", "A" * 200_000])
+@pytest.mark.parametrize("pasted", ["ab12cd34" * 25_000, "a/" * 100_000, "a." * 100_000 + "!", "A" * 200_000, "a\\" * 100_000],
+                         ids=["hexadecimal", "folders", "names", "letter", "windows-folders"])  # Windows limits an ID
 def test_a_pasted_line_costs_little(pasted):
     """200,000 characters without a space, as minified code or encoded data has them. 40,000 took 7 s."""
     began = time.process_time()
     names_as_code(f"why does load_user fail {pasted}")
     assert time.process_time() - began < 0.5
+
+
+def test_a_file_named_as_windows_writes_it_keeps_its_folders(project):
+    assert names_as_code(r"src\app\users.py, .\tax.py and C:\work\app\src\main.py")[1] == [
+        "src/app/users.py", "tax.py", "work/app/src/main.py"]
+    for folder in ("src/app", "src/web", "src/old", "lib"):
+        (project / folder).mkdir(parents=True)
+        (project / folder / "users.py").write_text("def load_user():\n    return 1\n", encoding="utf-8")
+    index = get_pooled_repo_index(project, refresh=True)
+    for name in (r"src\app\users.py", "src/app/users.py", str(project / "src/app/users.py")):
+        assert [row["relpath"] for row in index.definitions_named_in(f"fix load_user in {name}")] == ["src/app/users.py"]
 
 
 def test_a_file_name_is_found_wherever_its_characters_begin():

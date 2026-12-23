@@ -390,3 +390,50 @@ def test_create_worktree_rolls_back_git_artifacts_on_save_failure(isolated_state
     assert rc == 0 and branches.strip() == ""
     rc_wt, wt_list, _ = wt_mgr._run_git("worktree", "list", "--porcelain", cwd=str(repo))
     assert rc_wt == 0 and "rollback-probe" not in wt_list
+
+
+@pytest.fixture
+def long_repo(tmp_path):
+    """A repository that fits in its own folder and holds a path of 221 characters."""
+    source = tmp_path / "s"
+    _init_repo(source)
+    name = "/".join(["directory-of-thirty-six-characters-x"] * 5 + ["file-with-a-name-of-thirty.txt"])
+    # Put in the index alone: the folder of this test run may itself be long.
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=source, input=b"long\n",
+                          capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}"], cwd=source, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "long"], cwd=source, check=True)
+    return source, name
+
+
+def _config(repo: Path) -> str:
+    return subprocess.run(["git", "config", "--local", "--get", "core.longpaths"], cwd=repo,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_a_worktree_checks_out_files_with_long_paths(isolated_state, long_repo, tmp_path):
+    from openprogram.host._platform.filesystem import deep_directory
+
+    source, name = long_repo
+    folder = tmp_path / "worktrees" / ("w" * 60)
+    mgr = WorktreeManager()
+    wt = mgr.create_worktree(str(source), label="long", destination=str(folder))
+    file = deep_directory(folder) / Path(name)
+    assert len(str(folder / name)) > 260 and file.read_text() == "long\n"
+    assert mgr.summarize(wt)["dirty"] is False
+
+    # A command typed there, without the option, reaches the file as well.
+    file.write_text("changed\n")
+    subprocess.run(["git", "commit", "-q", "-a", "-m", "change"], cwd=folder, check=True)
+    assert mgr.summarize(wt)["commits"] == 1
+    mgr.discard_worktree(wt.id, force=True, delete_branch=True)
+    assert not deep_directory(folder).exists()
+
+
+def test_long_paths_are_configured_only_for_a_worktree_that_needs_them(isolated_state, repo, long_repo, tmp_path):
+    WorktreeManager().create_worktree(str(repo), label="short")
+    assert _config(repo) == ""
+    source, _name = long_repo
+    subprocess.run(["git", "config", "core.longpaths", "false"], cwd=source, check=True)
+    WorktreeManager().create_worktree(str(source), label="set", destination=str(tmp_path / ("x" * 80)))
+    assert _config(source) == "false", "what the user set stays"

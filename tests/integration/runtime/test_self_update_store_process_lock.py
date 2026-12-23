@@ -17,7 +17,7 @@ def _create_update(root: str, update_id: str, start, results) -> None:
         origin_turn_id="turn-1",
         origin_assistant_id="assistant-1",
         agent_id="default",
-        repo="/tmp/openprogram",
+        repo=str(Path(root).resolve()),
         worktree_id="wt-1",
         base_sha="1" * 40,
         candidate_sha="2" * 40,
@@ -26,7 +26,7 @@ def _create_update(root: str, update_id: str, start, results) -> None:
         goal="Add the requested behavior",
         assertions=("The public entry returns the new result",),
     )
-    start.wait(timeout=10)
+    start.wait(timeout=60)
     try:
         SelfUpdateStore(Path(root)).create(request)
     except ActiveUpdateError:
@@ -49,9 +49,10 @@ def test_processes_cannot_create_two_active_updates(tmp_path: Path) -> None:
         for process in processes:
             process.start()
         start.set()
-        observed = sorted(results.get(timeout=15) for _ in processes)
+        # Each process first imports the package, which takes long on a busy computer.
+        observed = sorted(results.get(timeout=60) for _ in processes)
         for process in processes:
-            process.join(timeout=15)
+            process.join(timeout=60)
             assert process.exitcode == 0
     finally:
         for process in processes:

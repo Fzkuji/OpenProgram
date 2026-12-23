@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -55,6 +56,7 @@ def fake(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     from openprogram.models.listing import listing
     from openprogram.models.providers.catalog import enabled_models, sources
@@ -361,6 +363,45 @@ def test_a_library_with_a_path_out_of_its_skill_is_refused(fake):
     with pytest.raises(ValueError):
         remote_library.take("studio", "Studio", json.dumps(bad).encode())
     assert not remote_library.taken_dirs()
+
+
+def _library(*skills):
+    text = base64.b64encode(b"---\nname: x\ndescription: d\n---\nbody\n").decode()
+    return {"skills": [{"name": name, "files": {"SKILL.md": text, **{rel: text for rel in files}}}
+                       for name, files in skills]}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a backslash and a colon are part of a name elsewhere")
+def test_a_library_writes_nothing_outside_its_folder_on_windows(fake, tmp_path):
+    from openprogram.extensions.skills import loader, remote_library
+    remote_library.install()
+    pid = add_studio(fake)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    absolute, relative = str(outside / "x.md"), "..\\" * 6 + "outside\\x.md"
+    out = [("absolute", [absolute]), ("relative", [relative]), ("drive", ["C:x.md"]), ("stream", ["notes/a.md:b"]),
+           ("share", ["\\\\server.invalid\\share\\x.md"]),
+           (str(outside / "skill"), []), ("..\\" * 6 + "outside\\skill", []), ("C:skill", [])]
+    fake.on("GET", ADDRESS + remote.LIBRARY_PATH, (200, _library(("good", ["notes/a.md"]), *out), {}))
+    result = remote.use_library(pid)
+    assert result["added"] == ["good"] and result["left_out"] == sorted(name for name, _ in out)
+    assert remote.library_note(pid).startswith("left out, this computer cannot store a name in them: ")
+    assert not list(outside.iterdir())
+    (_pid, folder), = remote_library.taken_dirs()
+    assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()) == [
+        "good/SKILL.md", "good/notes/a.md"]
+    assert [s.name for s in loader.list_skills(cwd=tmp_path)] == ["good"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="other systems keep a dot at the end of a name")
+def test_a_name_with_a_dot_at_its_end_is_taken_in_as_windows_opens_it(fake, tmp_path):
+    from openprogram.extensions.skills import loader, remote_library
+    write_skill(loader.user_dir(), "mine")
+    body = _library(("v1.", ["notes./a. "]), ("mine.", []), ("Tool", []), ("tool", []))
+    result = remote_library.take("studio", "Studio", json.dumps(body).encode())
+    assert result == {"added": ["Tool", "v1"], "kept": ["mine"], "left_out": ["tool"]}
+    skill = loader.get_skill("v1", cwd=tmp_path)
+    assert skill is not None and loader.skill_resource_tree(skill) == ["notes/a"]
 
 
 def test_the_users_own_skills_are_shared_with_their_files(fake):

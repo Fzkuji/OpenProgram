@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import sys
 from contextvars import copy_context
 
 import pytest
@@ -674,4 +675,6 @@ def test_agent_antigravity_without_agy_says_how_to_install_it(store, fake_dispat
     from openprogram.runtime.harnesses.antigravity import agy
     monkeypatch.setattr(agy, "binary_path", lambda quick=False: None)
     out = _call_agent(prompt="x", agent_id="agy", session_id="p1", turn_id="a1", start_from="fresh")
-    assert out.startswith("[agent error]") and "install.sh" in out and "prompt" not in fake_dispatcher
+    # The install script is for macOS and Linux.
+    how = "from https://antigravity.google" if sys.platform == "win32" else "install.sh"
+    assert out.startswith("[agent error]") and how in out and "prompt" not in fake_dispatcher

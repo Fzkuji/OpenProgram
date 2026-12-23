@@ -144,8 +144,11 @@ def test_desktop_on_windows_is_wired_into_both_sets(tmp_path, monkeypatch) -> No
 def cindy_home(tmp_path, monkeypatch):
     from openprogram.models.gateway.agents import claude_code, cindy
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    copy = tmp_path / "cindy" / "claude-code" / "2.1.0" / "claude"
+    copy = tmp_path / "cindy" / "claude-code" / "2.1.0" / ("claude.exe" if os.name == "nt" else "claude")
     copy.parent.mkdir(parents=True)
     copy.write_text("")
     monkeypatch.setattr(cindy, "dirs", lambda: [tmp_path / "cindy"])
@@ -167,7 +170,7 @@ def test_claude_code_is_not_installed_for_cindys_copy_alone(cindy_home, monkeypa
     assert not claude_code.only_cindys() and agent.installed()
 
 
-@pytest.mark.parametrize("sign", ["local", "extension", "zed"])
+@pytest.mark.parametrize("sign", ["local", "extension", "zed", "jetbrains"])
 def test_anything_else_that_is_claude_code_makes_it_installed(cindy_home, sign) -> None:
     from openprogram.models.gateway.agents import claude_code
     if sign == "local":
@@ -177,9 +180,14 @@ def test_anything_else_that_is_claude_code_makes_it_installed(cindy_home, sign) 
     elif sign == "extension":
         (cindy_home / ".vscode" / "extensions" / "anthropic.claude-code-2.1.0").mkdir(parents=True)
     else:
-        zed = (cindy_home / "Library" / "Application Support" / "Zed" if claude_code.sys.platform == "darwin"
-               else cindy_home / ".local" / "share" / "zed")
-        (zed / "external_agents").mkdir(parents=True)
+        # where each editor keeps its files on this system
+        support = cindy_home / "Library" / "Application Support"
+        folders = {"darwin": {"zed": support / "Zed", "jetbrains": support / "JetBrains"},
+                   "win32": {"zed": cindy_home / "AppData" / "Local" / "Zed",
+                             "jetbrains": cindy_home / "AppData" / "Roaming" / "JetBrains"}}
+        folder = folders.get(claude_code.sys.platform, {"zed": cindy_home / ".local" / "share" / "zed",
+                                                        "jetbrains": cindy_home / ".config" / "JetBrains"})[sign]
+        (folder / "external_agents" if sign == "zed" else folder).mkdir(parents=True)
     assert not claude_code.only_cindys() and claude_code.agent().installed()
 
 

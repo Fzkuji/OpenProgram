@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -107,6 +108,7 @@ def _here(store, sent=None):
         reader.get_search_index().open_file()
         return reading.refresh(reader, args["changed"], args["deleted"], seconds=args["seconds"])
 
+    call.index = reader.get_search_index()
     return call
 
 
@@ -248,8 +250,8 @@ def test_without_the_child_the_worker_gives_the_same_answers(store, host, refres
     _say(store, "t", "t1", "zircon in another", 2.0)
     with_child = store.search_sessions("zircon")
     store.get_search_index().close()
+    host.stop()     # First: Windows deletes no file the child has open.
     (store.root_path / "search_index.sqlite").unlink()
-    host.stop()
     monkeypatch.setattr(service, "bulk", UtilityHost())
     if why == "off":
         monkeypatch.setenv(service.SWITCH, "off")
@@ -303,6 +305,8 @@ def test_a_search_answers_without_the_index_file_and_recovers(store, refresher, 
         _say(store, f"s{i}", f"m{i}", "zircon", float(i))
     assert len(store.search_messages("zircon")) == 3
     held.clear()
+    if os.name == "nt":  # Windows deletes no file that is open.
+        here.index.close()
     reader_index = store.root_path / "search_index.sqlite"
     for suffix in ("", "-wal", "-shm"):
         Path(f"{reader_index}{suffix}").unlink(missing_ok=True)

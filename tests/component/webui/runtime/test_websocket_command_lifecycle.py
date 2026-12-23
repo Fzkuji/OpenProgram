@@ -221,15 +221,17 @@ def test_unknown_action_returns_correlated_operation_error() -> None:
 
     asyncio.run(server._websocket_handler(ws))
 
-    assert ws.sent[-2]["type"] == "operation_error"
+    # A checkout with a built page also announces that build, at any point.
+    sent = [frame for frame in ws.sent if frame["type"] != "frontend_build"]
+    assert sent[-2]["type"] == "operation_error"
     _assert_operation_error_data(
-        ws.sent[-2]["data"],
+        sent[-2]["data"],
         action="removed_action",
         request_id="request-2",
         code="unknown_action",
         message="Unknown action",
     )
-    assert ws.sent[-1] == {"type": "pong"}
+    assert sent[-1] == {"type": "pong"}
 
 
 @pytest.mark.parametrize("field", ["action", "session_id", "request_id"])

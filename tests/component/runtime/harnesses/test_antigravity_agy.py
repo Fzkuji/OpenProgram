@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -15,16 +16,44 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.host._platform.processes import process_alive
+
 FAKE = Path(__file__).with_name("fake_agy.py")
+NPM_SHIM = """@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\\node.exe" (
+  SET "_prog=%dp0%\\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\{target}" %*
+"""
 
 
 def install_fake_agy(tmp_path: Path, monkeypatch) -> SimpleNamespace:
     """A stand-in agy on this test's paths, the app absent; returns its log and scenario."""
     from openprogram.runtime.harnesses.antigravity import agy, client, engine
 
-    binary = tmp_path / "bin" / "agy"
+    windows = sys.platform == "win32"
+    binary = tmp_path / "bin" / ("agy.cmd" if windows else "agy")
     binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+    if windows:  # npm's batch file, the node it finds being Python
+        binary.write_text(NPM_SHIM.format(target=FAKE.name))
+        shutil.copy(FAKE, binary.parent)
+        which = shutil.which
+        monkeypatch.setattr(shutil, "which", lambda name, **kw: sys.executable if name == "node.exe"
+                            else which(name, **kw))
+    else:
+        binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
     binary.chmod(0o755)
     home = tmp_path / "antigravity-cli"
     log, scenario = tmp_path / "agy.log", tmp_path / "agy-scenario.json"
@@ -134,11 +163,7 @@ def _alive(fake) -> bool:
     runs = fake.runs()
     if not runs:
         return False
-    try:
-        os.kill(runs[-1]["pid"], 0)
-    except ProcessLookupError:
-        return False
-    return True
+    return process_alive(runs[-1]["pid"])
 
 
 def test_the_next_turn_resumes_the_same_conversation_with_r(agy_cli):
@@ -212,9 +237,7 @@ def test_stop_kills_the_agy_process(agy_cli):
             cancel.set()
     (_, _, _), events, _ = _run(_request("wait"), cancel=cancel, on_event=stop_once_it_works)
     assert time.monotonic() - stopped_at[0] < 10
-    pid = agy_cli.runs()[0]["pid"]
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    assert not process_alive(agy_cli.runs()[0]["pid"])
     assert events[-1]["type"] == "tool_result" and events[-1]["outcome"] == "cancelled"
 
 
@@ -248,7 +271,7 @@ def test_an_app_model_name_maps_onto_agys_own():
     assert agy.model_arg("default", listed) is None and agy.model_arg("gpt-9", listed) is None
 
 
-def test_on_windows_agy_cmd_is_found_and_wrapped_with_cmd_exe(tmp_path, monkeypatch):
+def test_on_windows_agy_cmd_is_found(tmp_path, monkeypatch):
     from openprogram.runtime.harnesses.antigravity import agy
     from openprogram.runtime.harnesses.claude_code import client as cc_client
 
@@ -275,4 +298,34 @@ def test_on_windows_agy_cmd_is_found_and_wrapped_with_cmd_exe(tmp_path, monkeypa
     found = agy.binary_path()
     assert found is not None and os.path.normpath(found) == os.path.normpath(str(cmd))
     argv = agy.turn_args(found, "hello")
-    assert argv[:4] == [r"C:\Windows\system32\cmd.exe", "/c", found, "-p"]
+    assert argv[:2] == [found, "-p"]
+
+
+#: What cmd.exe would cut at the line break, replace or run.
+HARD_MESSAGE = 'Fix this 5" disk & echo INJECTED\n\n100% of %PATH% stays: a&b "c d"\\'
+
+
+def test_the_message_reaches_agy_as_it_was_written(agy_cli):
+    _run(_request(HARD_MESSAGE))
+    assert agy_cli.runs()[0]["argv"][:2] == ["-p", HARD_MESSAGE]
+
+
+def test_the_agents_commands_get_agys_folder_on_path_not_its_nodes(agy_cli):
+    _run(_request("hi"))
+    first = agy_cli.runs()[0]["path"].split(os.pathsep)[0]
+    assert os.path.normcase(first) == os.path.normcase(str(agy_cli.binary.parent))
+
+
+def test_a_long_message_shortens_the_handoff_before_it_fails(agy_cli):
+    """Windows starts a program with 32,767 characters at most; the message itself is never cut."""
+    from openprogram.models.providers.failures.errors import LLMError
+    history = [{"id": f"h{n}", "role": "user", "content": f"turn {n} " + "x" * 1000} for n in range(40)]
+    message = "read this log: " + "y" * 20_000
+    _run(_request(message), history=history)
+    prompt = agy_cli.runs()[0]["argv"][1]
+    assert prompt.endswith(message) and "turn 39 " in prompt and "[Earlier turns left out]" in prompt
+    if sys.platform != "win32":
+        return
+    with pytest.raises(LLMError, match="the message is too long: Windows starts"):
+        _run(_request("y" * 33_000, msg="m2"))
+    assert len(agy_cli.runs()) == 1

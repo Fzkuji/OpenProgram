@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -198,7 +199,10 @@ def test_control_plane_daemons_background_jobs_non_blocking(tmp_path: Path):
             report = await daemons.run_once()
             elapsed = time.monotonic() - t0
             await asyncio.wait_for(swarm_started.wait(), timeout=1.0)
-            assert elapsed < 0.25
+            # The task runs until ``release_swarm``, so a pass that waited for it
+            # would not return at all. The bound is for the writes of one pass,
+            # each flushed to the disk, which takes Windows several times as long.
+            assert elapsed < (2.0 if sys.platform == "win32" else 0.25)
             assert report.swarms_dispatched == 1
             assert report.timers_fired >= 1
             assert timer_fired is True

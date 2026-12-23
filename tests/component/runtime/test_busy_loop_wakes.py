@@ -196,3 +196,33 @@ def test_a_runs_live_tree_goes_out_when_its_nodes_are_written(monkeypatch) -> No
 def json_copy(value):
     import json
     return json.loads(json.dumps(value))
+
+
+def test_a_conversation_followed_for_its_live_tree_can_still_be_moved(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from openprogram.host._platform import changes, file_events
+    from openprogram.runtime.execution.projections import dag
+    from openprogram.state.store.session.files.placement import move_session_folder
+    from openprogram.state.store.session.files.session_log import AGENT_LOG_DIRECTORY, MAIN_LOG, RECORDS_TOPIC
+
+    folder = tmp_path / "chats" / "s1"
+    (folder / AGENT_LOG_DIRECTORY).mkdir(parents=True)
+    (folder / MAIN_LOG).write_text("", encoding="utf-8")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db",
+                        lambda: SimpleNamespace(_open=lambda _id: (SimpleNamespace(path=folder), None)))
+    monkeypatch.setattr(file_events, "_watched", [])
+    changes.start_watching()
+    try:
+        watched = dag._watch_session_files("s1")
+        with changes.listen(RECORDS_TOPIC) as listener:
+            time.sleep(1.5)  # the folders are followed now
+            (folder / AGENT_LOG_DIRECTORY / "a1.jsonl").write_text("{}\n", encoding="utf-8")
+            assert listener.wait(15.0) == {f"{RECORDS_TOPIC}:s1"}
+        # Right after the run the system may still hold what was watched for it.
+        for each in watched:
+            each.close()
+        move_session_folder(folder, tmp_path / "moved")
+    finally:
+        changes.stop_watching()
+    assert (tmp_path / "moved" / AGENT_LOG_DIRECTORY / "a1.jsonl").is_file()

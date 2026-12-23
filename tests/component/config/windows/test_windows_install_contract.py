@@ -59,7 +59,7 @@ def test_windows_installer_exposes_the_isolated_cli_on_user_path() -> None:
 
     assert 'Join-Path $env:LOCALAPPDATA "OpenProgram\\bin"' in installer
     assert 'Join-Path $binDir "openprogram.cmd"' in installer
-    assert '"$quotedPython" -X utf8 -m openprogram %*' in installer
+    assert '"$quotedPython" -P -X utf8 -m openprogram %*' in installer
     assert '$environmentKey.SetValue("Path", $updated, $kind)' in installer
     assert '& $PY -m openprogram programs install $source' in installer
 
@@ -365,3 +365,44 @@ def test_hook_exit_codes_reach_the_installer_under_a_restricted_policy(tmp_path:
     )
     assert done.returncode == 10, done.stderr or done.stdout
     assert done.stdout == "0"
+
+
+def test_uninstalling_removes_the_link_scheme_of_this_install_only() -> None:
+    hook = _macro(INSTALLER.read_text(encoding="utf-8"), "customUnInstall")
+    read = hook.index(r'ReadRegStr $0 HKCU "Software\Classes\openprogram\shell\open\command" ""')
+    own = hook.index('${if} $1 == "$INSTDIR\\"')
+    delete = hook.index(r'DeleteRegKey HKCU "Software\Classes\openprogram"')
+    # Not when an upgrade replaces the App, and only for a command in this folder.
+    assert hook.index("${ifNot} ${isUpdated}") < read < own < delete < hook.index("${endif}", own)
+    assert hook.count("DeleteRegKey") == 1
+
+
+def test_uninstalling_offers_to_delete_the_apps_own_data_with_no_as_the_default() -> None:
+    hook = _macro(INSTALLER.read_text(encoding="utf-8"), "customUnInstall")
+    package = json.loads((ROOT / "apps" / "desktop" / "package.json").read_text(encoding="utf-8"))
+    # Electron names the folder after the package.
+    folder = f"$APPDATA\\{package['name']}"
+    question = next(line for line in hook.splitlines() if "MessageBox" in line and folder in line)
+    assert "MB_YESNO|MB_DEFBUTTON2" in question and question.endswith("/SD IDNO IDNO keep_app_data")
+    delete = hook.index(f'RMDir /r "{folder}"')
+    assert hook.index("${ifNot} ${isUpdated}") < hook.index(question) < delete < hook.index("keep_app_data:")
+    assert hook.count("RMDir") == 1
+    # In an install for all users $APPDATA is ProgramData until the context changes.
+    assert hook.index("SetShellVarContext current") < hook.index(folder)
+    assert delete < hook.index("SetShellVarContext all")
+
+
+def test_the_question_about_the_apps_own_data_names_what_only_that_folder_holds() -> None:
+    hook = _macro(INSTALLER.read_text(encoding="utf-8"), "customUnInstall")
+    question = next(line for line in hook.splitlines() if "MessageBox" in line and "$APPDATA" in line)
+    page = (ROOT / "docs" / "install" / "install.html").read_text(encoding="utf-8")
+    row = next(line for line in page.splitlines() if r"%APPDATA%\openprogram-desktop" in line)
+    for text in (question, row):
+        for data in ("unsaved file edits", "unsent messages", "bookmarks", "appearance",
+                     "browsing history", "sign-ins", "the same folder"):
+            assert data in text, data
+    # The App's preferences are in that folder; the settings kept are those of ~/.openprogram.
+    kept = question.split(r"$\r$\n")[-1]
+    assert r"provider settings and credentials in $PROFILE\.openprogram are kept" in kept
+    # NSIS cuts a string at 1024 characters, and $APPDATA and $PROFILE are up to 260 each.
+    assert len(question.split('"')[1]) + 2 * 260 < 1024

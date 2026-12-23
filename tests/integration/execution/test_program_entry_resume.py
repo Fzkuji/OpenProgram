@@ -207,7 +207,7 @@ def test_workflow_entry_resumes_from_its_last_step(tmp_path, fake_model, change,
     _commit(package, "A")
     driver = tmp_path / "driver.py"
     driver.write_text(_DRIVER)
-    env = {**os.environ, "HOME": str(home), "OPENPROGRAM_PROFILE": "",
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "OPENPROGRAM_PROFILE": "",
            "PYTHONPATH": str(Path(__file__).resolve().parents[3]), "FAKE_MODEL_URL": model_url}
 
     first = _run(driver, "start", folder, policy, env)

@@ -215,12 +215,15 @@ def test_a_fresh_install_has_no_connected_provider(tmp_path):
     configured with nothing stored, so it was listed as connected on every
     fresh install and the "Connect a model provider" state never showed.
     """
+    import os
     import subprocess
     import sys
 
     home = tmp_path / "home"
     home.mkdir()
-    env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": "/usr/bin:/bin"}
+    env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": "/usr/bin:/bin",
+           # Windows starts no sockets without SYSTEMROOT.
+           **{name: os.environ[name] for name in ("SYSTEMROOT", "SYSTEMDRIVE") if name in os.environ}}
     run = lambda *args: subprocess.run(  # noqa: E731
         [sys.executable, "-m", "openprogram", "providers", "status", *args],
         env=env, capture_output=True, text=True, timeout=120, check=True,

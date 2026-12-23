@@ -78,6 +78,7 @@ def test_a_host_answers_a_host_call_its_own_way(methods):
 # --------------------------------------------------------------------------- settings
 
 def test_settings_are_copied_each_launch_and_speech_models_linked(tmp_path):
+    from openprogram.host._platform.filesystem import is_directory_link
     from openprogram.interfaces.standalone import settings
     source, target = tmp_path / "openprogram", tmp_path / "app"
     (source / "auth" / "anthropic").mkdir(parents=True)
@@ -86,9 +87,10 @@ def test_settings_are_copied_each_launch_and_speech_models_linked(tmp_path):
     (source / "voice").mkdir()
     (source / "sessions").mkdir()
     assert sorted(settings.sync(source, target)) == ["auth", "config.json", "voice"]
-    assert stat.S_IMODE((target / "config.json").stat().st_mode) == 0o600
+    if os.name != "nt":  # Windows keeps the folder's own access list
+        assert stat.S_IMODE((target / "config.json").stat().st_mode) == 0o600
     assert (target / "auth" / "anthropic" / "key.json").is_file()
-    assert (target / "voice").is_symlink() and not (target / "sessions").exists()
+    assert is_directory_link(target / "voice") and not (target / "sessions").exists()
     (source / "config.json").write_text('{"model": "b"}', encoding="utf-8")
     settings.sync(source, target)
     assert json.loads((target / "config.json").read_text())["model"] == "b"
@@ -220,7 +222,7 @@ def test_a_folder_export_carries_the_package_and_launchers_but_no_settings(tmp_p
     assert (target / "app" / "application.json").is_file()
     assert not (target / "app" / "web").exists() and not (target / "app" / "__pycache__").exists()
     run = (target / "run.sh").read_text()
-    assert sys.executable in run and "--settings-from" in run and "openprogram-applications/test.standalone" in run
+    assert Path(sys.executable).as_posix() in run and "--settings-from" in run and "openprogram-applications/test.standalone" in run
     assert os.access(target / "run.sh", os.X_OK) and (target / "run.cmd").is_file()
     assert not any(p.name in ("config.json", "auth") for p in target.rglob("*"))
     with pytest.raises(FileExistsError):
@@ -359,3 +361,19 @@ def test_the_applications_page_exports_and_shows_only_its_own_exports(tmp_path, 
     assert client.post("/api/applications/exports/reveal", json={"path": "/etc"}).status_code == 404
     assert client.post("/api/applications/exports/reveal", json={"path": result.json()["path"]}).status_code == 200
     assert shown == [result.json()["path"]]
+
+
+def test_the_server_is_not_attached_to_the_launchers_console(tmp_path, monkeypatch):
+    import subprocess
+    from openprogram.interfaces.standalone import server
+    started: list[dict] = []
+    ports = iter([None, 4321])
+    monkeypatch.setattr(server, "running", lambda data: next(ports))
+    monkeypatch.setattr(server.subprocess, "Popen", lambda command, **options: started.append(options))
+    server.launch(write_package(tmp_path / "package"), tmp_path / "data", settings_from=None, idle_minutes=1,
+                  open_it=False)
+    [options] = started
+    if sys.platform == "win32":
+        assert options["creationflags"] & subprocess.CREATE_NO_WINDOW
+    else:
+        assert options["start_new_session"] is True

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.host._platform import filesystem
 from openprogram.runtime.events import get_event_bus, make_event
 from openprogram.extensions.plugins import installer, loader, trust
 
@@ -62,7 +63,9 @@ def gate_script(root: Path, body: str) -> str:
 DENY_BASH = "import json,sys\ne=json.load(sys.stdin)\nprint('no bash', file=sys.stderr)\nsys.exit(2)\n"
 
 
-def test_contents_mount_and_disable_undoes_everything(plugin_home):
+def test_contents_mount_and_disable_undoes_everything(plugin_home, monkeypatch):
+    # The hook runs also where this computer has no sandbox.
+    monkeypatch.setenv("OPENPROGRAM_PLUGIN_HOOK_SANDBOX", "auto")
     root = write_plugin(plugin_home / "src" / "demo", "demo")
     command = gate_script(plugin_home / "src" / "demo", DENY_BASH)
     (root / "plugin.json").write_text(json.dumps({
@@ -85,6 +88,29 @@ def test_contents_mount_and_disable_undoes_everything(plugin_home):
     assert not p.contrib
 
 
+def test_a_community_hook_without_wsl2_is_left_out_and_the_plugin_says_so(plugin_home, monkeypatch):
+    from openprogram.host import sandbox
+    from openprogram.runtime.events import decide_tool_gate
+    monkeypatch.setattr("openprogram.extensions.plugins.hooks.sys.platform", "win32")
+    monkeypatch.setattr(sandbox, "unavailable_reason", lambda: "Sandbox unavailable: needs WSL2")
+    marker = plugin_home / "ran"
+    root = write_plugin(plugin_home / "src" / "demo", "demo", hooks={
+        "tool.before": [{"command": f"echo ran > {shlex.quote(marker.as_posix())}; exit 0"}]})
+    p = install(root, "demo")
+    bash = make_event("tool.before", "tool", {"tool": "bash", "args": {}})
+
+    assert p.loaded and p.contrib["_commands"][0]["name"] == "greet"
+    assert decide_tool_gate(bash) is None
+    assert not marker.exists()
+    assert "needs WSL2" in p.error and "verified" in p.error
+    assert "needs WSL2" in loader.all_errors()["demo"]
+
+    # An owner who wants a refusal instead gets one.
+    monkeypatch.setattr(sandbox, "unavailable_policy", lambda: sandbox.UNAVAILABLE_POLICY_REFUSE)
+    p = loader.reload_plugin("demo")
+    assert p.error == "" and "gates" in p.ctx.contributions
+
+
 def test_a_manifest_with_code_is_refused_at_install_and_at_load(plugin_home):
     from openprogram.programs._host.runtime import all_tools
     before = {t.name for t in all_tools()}
@@ -98,7 +124,7 @@ def test_a_manifest_with_code_is_refused_at_install_and_at_load(plugin_home):
     assert not (plugin_home / "home" / ".openprogram" / "plugins" / "coder").exists()
 
     # Placed in the plugins directory by hand: listed with the refusal, never run.
-    (loader.paths.plugins_dir() / "coder").symlink_to(root, target_is_directory=True)
+    filesystem.link_directory(root, loader.paths.plugins_dir() / "coder")
     trust.set_trust("coder", "verified")
     loader.rescan()
     assert "application.json" in loader.get_plugin("coder").error
@@ -169,7 +195,7 @@ def test_path_install_links_and_uninstall_removes_only_the_link(plugin_home):
     root = write_plugin(plugin_home / "src" / "demo", "demo")
     install(root, "demo")
     link = plugin_home / "home" / ".openprogram" / "plugins" / "demo"
-    assert link.is_symlink() and loader.get_plugin("demo").manifest.source_kind == "link"
+    assert filesystem.is_directory_link(link) and loader.get_plugin("demo").manifest.source_kind == "link"
     loader.unload_plugin("demo")
     assert installer.uninstall("demo")["success"]
     assert not link.exists() and (root / "plugin.json").is_file()

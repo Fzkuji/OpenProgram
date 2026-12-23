@@ -5,6 +5,8 @@ import json
 import os
 import sys
 
+import pytest
+
 from openprogram.runtime.harnesses.claude_code import client
 
 
@@ -82,8 +84,10 @@ def test_the_override_wins_and_installs_are_listed_once(tmp_path, monkeypatch):
 
 
 def test_a_version_answer_is_kept_while_the_file_is_the_same(tmp_path, monkeypatch):
-    binary = tmp_path / "claude"
-    binary.write_text(f'#!/bin/sh\n"{sys.executable}" -c "print(\'2.1.5 (Claude Code)\')"\n')
+    windows = sys.platform == "win32"
+    binary = tmp_path / ("claude.cmd" if windows else "claude")
+    binary.write_text("@echo 2.1.5 (Claude Code)\n" if windows else
+                      f'#!/bin/sh\n"{sys.executable}" -c "print(\'2.1.5 (Claude Code)\')"\n')
     binary.chmod(0o755)
     calls = []
     real = client.binary_version
@@ -103,6 +107,7 @@ def _windows(monkeypatch, tmp_path):
         folder.mkdir(parents=True)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("APPDATA", str(roaming))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     monkeypatch.delenv("CLAUDE_APP_DIR", raising=False)
@@ -133,13 +138,12 @@ def test_on_windows_the_claude_apps_builds_and_the_native_installers_exe_are_fou
     assert client.installed_version(str(new)) == "2.1.330"
 
 
-def test_on_windows_npms_install_is_found_and_its_cmd_runs_through_cmd_exe(tmp_path, monkeypatch):
+def test_on_windows_npms_install_is_found(tmp_path, monkeypatch):
     _home, roaming, _local = _windows(monkeypatch, tmp_path)
     npm = roaming / "npm"
     shim = _program(npm / "claude.cmd")
     assert client.installs() == [str(shim)]
-    monkeypatch.setenv("COMSPEC", r"C:\Windows\system32\cmd.exe")
-    assert client.stream_args(str(shim))[:4] == [r"C:\Windows\system32\cmd.exe", "/c", str(shim), "-p"]
+    assert client.stream_args(str(shim))[:2] == [str(shim), "-p"]
     assert client.stream_args(r"C:\x\claude.exe")[:2] == [r"C:\x\claude.exe", "-p"]
 
 
@@ -165,3 +169,67 @@ def test_on_windows_msix_claude_desktop_binaries_are_found(tmp_path, monkeypatch
     )
     assert client.app_binaries() == [msix_exe]
     assert client.installs() == [str(msix_exe)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch files")
+def test_a_batch_file_below_a_folder_with_blanks_gets_every_argument(tmp_path):
+    folder = tmp_path / "John Doe & Co"
+    folder.mkdir()
+    (folder / "echo.py").write_text("import json, sys; print(json.dumps({'type': 'said', 'argv': sys.argv[1:]}))")
+    binary = folder / "claude.cmd"
+    binary.write_text(f'@"{sys.executable}" "%~dp0echo.py" %*\n')
+    arguments = ["--settings", str(folder / "launch.json"), "--mcp-config", '{"a": "b & c", "n": "%PATH%"}']
+    process = client.ClaudeProcess([*client.command(str(binary)), *arguments])
+    process.start()
+    try:
+        assert process.messages.get(timeout=30)["argv"] == arguments
+    finally:
+        process.kill()
+    with pytest.raises(client.ClaudeError, match="line breaks"):
+        client.ClaudeProcess([str(binary), "one\ntwo"]).start()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the PATH a Windows program's installer changes")
+def test_an_agent_installed_while_openprogram_runs_is_found(tmp_path, monkeypatch):
+    """Its installer changed the PATH in the registry, which a running Worker does not get."""
+    from openprogram.runtime.harnesses.codex import client as codex
+    from openprogram.runtime.harnesses.cursor import client as cursor
+    from openprogram.runtime.harnesses.deepseek import client as deepseek
+    from openprogram.runtime.harnesses.gemini_cli import client as gemini
+    from openprogram.runtime.harnesses.hermes import client as hermes
+
+    login_dirs = client._login_dirs
+    _home, roaming, local = _windows(monkeypatch, tmp_path)
+    monkeypatch.setattr(client, "_login_dirs", login_dirs)
+    registry: list[str] = []
+    monkeypatch.setattr(client, "_registry_path", lambda: list(registry))
+    for name in ("CURSOR_AGENT_BINARY", "DSH_BINARY", "GEMINI_CLI_BINARY", "HERMES_BINARY"):
+        monkeypatch.delenv(name, raising=False)
+    missing = tmp_path / "no-codex"
+    monkeypatch.setenv("OPENPROGRAM_CODEX_BINARY", str(missing))
+    assert codex.binary_path() is None
+    monkeypatch.delenv("OPENPROGRAM_CODEX_BINARY")
+    monkeypatch.setattr("openprogram.state.user.config.read_config_value", lambda *_a, **_k: None)
+
+    def found() -> dict:
+        monkeypatch.setattr(cursor, "_found", (None, 0.0))
+        monkeypatch.setattr(gemini, "_found", {})
+        monkeypatch.setattr(hermes, "_found", {})
+        return {"codex": codex.binary_path(), "cursor-agent": cursor.binary_path(), "dsh": deepseek.binary_path(),
+                "gemini": gemini.binary_path(), "hermes": hermes.binary_path()}
+
+    assert set(found().values()) == {None}
+    folder = tmp_path / "New Tools"
+    for name in ("codex", "cursor-agent", "dsh", "gemini", "hermes"):
+        _program(folder / f"{name}.cmd")
+    registry.append(str(folder))  # seen at once, not after the login shell's hour
+    assert {name: os.path.dirname(path or "") for name, path in found().items()} == dict.fromkeys(found(), str(folder))
+    # npm's own folder counts too, and Node's joins the PATH the agent's process gets.
+    registry[:] = [str(tmp_path / "nodejs")]
+    _program(tmp_path / "nodejs" / "node.exe")
+    _program(roaming / "npm" / "codex.cmd")
+    _program(local / "cursor-agent" / "cursor-agent.cmd")
+    assert codex.binary_path().lower() == str(roaming / "npm" / "codex.cmd").lower()
+    monkeypatch.setattr(cursor, "_found", (None, 0.0))
+    assert cursor.binary_path() == str(local / "cursor-agent" / "cursor-agent.cmd")
+    assert client.node_path_env()["PATH"].split(os.pathsep)[-1] == str(tmp_path / "nodejs")

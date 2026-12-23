@@ -80,7 +80,8 @@ def test_the_child_environment_names_the_run_and_its_origin(settings, no_agent_w
     assert root == rd.trash_base() / "task-4" / "run-x"
     assert env[rd.SHIMS_ENV] == str(root / "shims" / "bin")
     assert env["PATH"].startswith(env[rd.SHIMS_ENV])
-    assert sorted(os.listdir(root / "shims" / "bin")) == sorted(rd.SHIMMED_COMMANDS)
+    assert sorted(os.listdir(root / "shims" / "bin")) == sorted(
+        f"{name}.lnk" if os.name == "nt" else name for name in rd.SHIMMED_COMMANDS)
     assert json.loads((root / "origin.json").read_text()) == {"kind": "scheduled task", "task_id": "4"}
 
 
@@ -106,7 +107,7 @@ def work(tmp_path, monkeypatch):
 def moved(work, monkeypatch):
     """What would go to the trash; nothing is moved."""
     seen: list[str] = []
-    monkeypatch.setattr(rd, "_move", lambda source, *_args: seen.append(os.path.relpath(source, work)))
+    monkeypatch.setattr(rd, "_move", lambda source, *_args: seen.append(Path(os.path.relpath(source, work)).as_posix()))
     return seen
 
 
@@ -174,13 +175,31 @@ def test_find_refuses_prune_with_delete_where_gnu_find_does(monkeypatch, capsys,
 
 
 def test_find_delete_becomes_the_trash_rm_after_depth():
-    rm = "/shims/rm"
+    rm = ["-exec", "/shims/rm", "{}", "+"]
     assert rd.find_delete_arguments(["-L", ".", "src", "-name", "*.o", "-delete"], rm) == [
-        "-L", ".", "src", "-depth", "-name", "*.o",
-        "(", "-path", ".", "-o", "-exec", rm, "-d", "--", "{}", "+", ")"]
-    assert rd.find_delete_arguments(["-delete"], rm) == [
-        "-depth", "(", "-path", ".", "-o", "-exec", rm, "-d", "--", "{}", "+", ")"]
+        "-L", ".", "src", "-depth", "-name", "*.o", *rm]
+    assert rd.find_delete_arguments(["-delete"], rm) == ["-depth", *rm]
+    assert rd.find_delete_arguments(["--", ".", "-delete"], rm) == ["--", ".", "-depth", *rm]
     assert rd.find_delete_arguments([".", "-name", "x", "-print"], rm) is None
+
+
+@pytest.mark.parametrize("argument", [
+    ["-name", "-delete"], ["-newermt", "-delete"], ["-fprintf", "-delete", "-delete"],
+    ["-exec", "echo", "-delete", ";"], ["-exec", "echo", "-delete", "{}", "+"], ["-exec", "echo", "+", "-delete", ";"],
+])
+def test_an_argument_spelled_like_the_action_stays_an_argument(argument):
+    assert rd.find_delete_arguments([".", *argument], ["X"]) is None
+    assert rd.find_delete_arguments([".", *argument, "-delete"], ["X"]) == [".", "-depth", *argument, "X"]
+
+
+@pytest.mark.parametrize("expression, one_by_one", [
+    ("-empty -delete", True), ("-type d -empty -delete", True), ("! -empty -delete", True),
+    ("-type f -empty -delete", False), ("-empty -type f -delete", False), ("-name -empty -delete", False),
+    ("( -type f -o -type d ) -empty -delete", True), ("-type d -delete", False),
+])
+def test_only_a_question_about_folders_is_asked_one_by_one(expression, one_by_one):
+    parts = rd._find_expression([".", *expression.split()])[1]
+    assert rd._find_asks_about_folders_left(parts) is one_by_one
 
 
 @pytest.mark.parametrize("args, plan", [

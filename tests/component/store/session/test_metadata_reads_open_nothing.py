@@ -196,6 +196,7 @@ def test_a_conversation_in_memory_is_answered_from_memory(root, folded):
     assert folded == [] and "s" in store._sessions
 
 
+@pytest.mark.timeout(600)    # Windows scans a file that is opened after a write, so the writing takes a minute.
 def test_reading_every_row_opens_none(root, folded):
     """500 conversations: about 75 ms on the machine this was written on, and
     500 ms while each was opened. The limit leaves room for a slower one."""
@@ -213,7 +214,7 @@ def test_reading_every_row_opens_none(root, folded):
         spent.append(time.thread_time() - started)
         assert [row["head_id"] for row in rows] == ["a1"] * 500
         assert folded == [] and not store._sessions
-    assert min(spent) < 0.25
+    assert min(spent) < (1.0 if os.name == "nt" else 0.25)  # A stat takes about 50 us on Windows.
 
 
 # An interrupted rewind
@@ -432,6 +433,7 @@ def test_lines_come_back_whole_whatever_the_block(tmp_path, content, block):
 # Lists
 
 
+@pytest.mark.timeout(600)    # Windows scans a file that is opened after a write, so the writing takes a minute.
 def test_the_import_list_of_200_conversations_opens_none(root, tmp_path, folded):
     from openprogram.state.store.session.external_import import service
 
@@ -481,6 +483,7 @@ def test_the_mesh_export_keeps_no_conversation(root, tmp_path):
     assert set(store._sessions) == {"s0"}
 
 
+@pytest.mark.timeout(600)    # Windows scans a file that is opened after a write, so the writing takes a minute.
 def test_the_resources_of_a_long_conversation_read_it_once(root, tmp_path, monkeypatch, folded):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

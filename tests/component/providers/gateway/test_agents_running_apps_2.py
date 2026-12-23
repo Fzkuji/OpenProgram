@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import shutil
 import socketserver
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,8 +66,13 @@ def _handler(route: Route):
     return Handler
 
 
-class _UnixHTTP(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+UNIX_SOCKETS = hasattr(socketserver, "UnixStreamServer")
+
+
+def _unix_server(path: Path, handler) -> Any:
+    class UnixHTTP(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+    return UnixHTTP(str(path), handler)
 
 
 def _serve(server) -> Any:
@@ -77,7 +83,7 @@ def _serve(server) -> Any:
 
 @pytest.fixture
 def short_dir():
-    folder = tempfile.mkdtemp(dir="/tmp", prefix="opgw-")  # Unix socket paths are short
+    folder = tempfile.mkdtemp(dir="/tmp" if UNIX_SOCKETS else None, prefix="opgw-")  # Unix socket paths are short
     yield Path(folder)
     shutil.rmtree(folder, ignore_errors=True)
 
@@ -261,10 +267,12 @@ class FakeShelley:
 
 @pytest.fixture
 def shelley(state, monkeypatch, short_dir):
+    if not UNIX_SOCKETS:
+        pytest.skip("Shelley answers on a Unix socket")
     from openprogram.models.gateway.agents import shelley as module
     fake = FakeShelley()
     sock = short_dir / "shelley.sock"
-    server = _serve(_UnixHTTP(str(sock), _handler(fake.route)))
+    server = _serve(_unix_server(sock, _handler(fake.route)))
     monkeypatch.setenv("SHELLEY_SOCKET", str(sock))
     _registry(monkeypatch, module)
     yield fake
@@ -383,7 +391,8 @@ def test_miniq_made_file_goes_and_data_dir(miniq, monkeypatch, tmp_path) -> None
     assert not (miniq / "settings.json").exists()
 
     monkeypatch.delenv("MINIQ_DATA_DIR")
-    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     assert module.data_dir() == tmp_path / ".local" / "share" / "miniq"
     (tmp_path / ".local" / "share").mkdir(parents=True)
@@ -452,8 +461,15 @@ def avibe(state, monkeypatch, short_dir):
     from openprogram.models.gateway.agents import avibe as module
     monkeypatch.setenv("AVIBE_HOME", str(short_dir))
     fake = FakeAvibe(short_dir)
-    (short_dir / "state").mkdir()
-    server = _serve(_UnixHTTP(str(short_dir / "state" / "dispatch.sock"), _handler(fake.route)))
+    if sys.platform == "win32":
+        server = _serve(ThreadingHTTPServer(("127.0.0.1", 0), _handler(fake.route)))
+        endpoint = short_dir / "runtime" / "control-ipc" / "endpoint.json"
+        endpoint.parent.mkdir(parents=True)
+        endpoint.write_text(json.dumps({"transport": "tcp", "host": "127.0.0.1", "port": server.server_address[1],
+                                        "bearer_token": "avibe-token"}))
+    else:
+        (short_dir / "state").mkdir()
+        server = _serve(_unix_server(short_dir / "state" / "dispatch.sock", _handler(fake.route)))
     _registry(monkeypatch, module)
     yield fake, server
     server.shutdown()
@@ -504,7 +520,8 @@ def test_avibe_needs_it_running_and_its_home(state, monkeypatch, short_dir, tmp_
     with pytest.raises(engine.AgentConfigError, match="only while it runs"):
         engine.connect("avibe", {})
     monkeypatch.setenv("AVIBE_HOME", "~/elsewhere")
-    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
     assert module.home() == tmp_path / "elsewhere"
     monkeypatch.delenv("AVIBE_HOME")
     (tmp_path / ".vibe_remote").mkdir()
