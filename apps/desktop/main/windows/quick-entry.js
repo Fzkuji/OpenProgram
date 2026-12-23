@@ -1,15 +1,21 @@
 // Floating Spotlight-style Quick Entry window (F1) opened from any app
 // via a system-wide shortcut or File -> Quick Entry. Captures the active
-// frontmost application context on macOS, hosts /menu-overlay/quick-entry,
+// frontmost application context (macOS: AppleScript; Windows: the Worker,
+// which also reads the selected text), hosts /menu-overlay/quick-entry,
 // and delivers submitted prompts back to the chosen project or conversation.
+// On Windows a picture of that window goes along when the user asks for it.
 
 const { execFile: nodeExecFile } = require("node:child_process");
+const { sourceWindowId } = require("./screenshot");
 const { systemDarkArgument } = require("./system-appearance");
 
 const WIDTH = 600;
 const COLLAPSED_HEIGHT = 172;
 const EXPANDED_HEIGHT = 376;
 const CONTEXT_TIMEOUT_MS = 600;
+// The Worker waits up to 700 ms for the selected text.
+const WINDOWS_CONTEXT_TIMEOUT_MS = 1000;
+const PICTURE_SIZE = { width: 1920, height: 1200 };
 const BLUR_GRACE_MS = 250;
 
 const FRONT_APP_APPLESCRIPT = [
@@ -39,9 +45,12 @@ function createQuickEntry({
   targetWindow,
   ensureMainWindow,
   ownsPage,
+  fetchJson,
+  desktopCapturer,
   execFile = nodeExecFile,
   platform = process.platform,
 }) {
+  let contextWarmed = false;
   let entryWin = null;
   let loadedUrl = "";
   let windowReady = false;
@@ -59,7 +68,39 @@ function createQuickEntry({
     return Boolean(entryWin && !entryWin.isDestroyed?.() && event?.sender === entryWin.webContents);
   }
 
+  async function captureWindowsContext() {
+    if (typeof fetchJson !== "function") return null;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), WINDOWS_CONTEXT_TIMEOUT_MS); });
+    const asked = Promise.resolve(fetchJson(`/api/screenshot/front-window?exclude_pid=${process.pid}`)).catch(() => null);
+    const front = (await Promise.race([asked, late]))?.window;
+    clearTimeout(timer);
+    const appName = String(front?.app || "").trim();
+    if (!appName || isOwnAppName(appName)) return null;
+    return {
+      appName,
+      windowTitle: String(front.title || "").trim() || undefined,
+      windowId: Number(front.id) || undefined,
+      selection: String(front.selection || "") || undefined,
+    };
+  }
+
+  /** The window as a PNG, or null when it closed or cannot be captured. */
+  async function windowPicture(context) {
+    if (!context?.windowId || !desktopCapturer) return null;
+    try {
+      const sources = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: PICTURE_SIZE });
+      const source = sources.find((candidate) => sourceWindowId(candidate.id) === context.windowId);
+      if (!source || source.thumbnail.isEmpty()) return null;
+      const name = `${context.appName.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Window"}.png`;
+      return { png: source.thumbnail.toPNG(), name };
+    } catch (_error) {
+      return null;
+    }
+  }
+
   function captureFrontAppContext() {
+    if (platform === "win32") return captureWindowsContext();
     if (platform !== "darwin" || typeof execFile !== "function") {
       return Promise.resolve(null);
     }
@@ -268,6 +309,11 @@ function createQuickEntry({
   // An App page subscribed to `quick-entry:deliver` (main/preload.js).
   ipcMain?.on?.("quick-entry:listening", (event) => {
     if (ownsPage && !ownsPage(event)) return;
+    // The Worker loads what reads the front window on the first request; the page shows it is running.
+    if (platform === "win32" && !contextWarmed) {
+      contextWarmed = true;
+      void captureWindowsContext();
+    }
     const page = event.sender;
     if (!listening.has(page)) {
       listening.add(page);
@@ -336,7 +382,11 @@ function createQuickEntry({
     const sessionId = mode === "session" && typeof payload?.sessionId === "string" && payload.sessionId
       ? payload.sessionId
       : null;
+    const wantsPicture = Boolean(appContext && payload?.includePicture);
+    // The box can open again, over another window, while the picture is taken.
+    const pictured = currentContext;
     hide();
+    const picture = wantsPicture ? await windowPicture(pictured) : null;
     let target = typeof targetWindow === "function" ? targetWindow() : null;
     if ((!target || target.isDestroyed?.()) && typeof ensureMainWindow === "function") {
       // The gate resolves to the window's context, `{ win, ... }`.
@@ -349,6 +399,7 @@ function createQuickEntry({
       sessionId,
       appContext,
       autoSend: payload?.autoSend !== false,
+      ...(wantsPicture ? { picture } : {}),
     });
     // A prompt no window took stays in the box.
     if (!delivered) reveal(entryWin, { reset: false });

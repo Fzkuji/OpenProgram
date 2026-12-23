@@ -148,6 +148,7 @@ export interface ChatCommand {
   client?: ClientIdentity;
   agent_id?: string;
   project_id?: string;
+  private?: boolean;
   branch_id?: string;
   expected_branch_id?: string | null;
   attachments?: Attachment[];

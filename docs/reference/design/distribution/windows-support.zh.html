@@ -219,7 +219,7 @@
 <tr><th scope="row">录制某个应用的声音</th><td>ScreenCaptureKit</td><td>WASAPI 进程回环</td><td><code translate="no">parec</code> 与 <code translate="no">pactl</code>；没有则拒绝</td></tr>
 <tr><th scope="row">从截图读文字</th><td>Vision</td><td>电脑操作：装了 tesseract 就用，否则没有。截图工具：<code translate="no">Windows.Media.Ocr</code></td><td>装了 tesseract 就用，否则没有</td></tr>
 <tr><th scope="row">工作流录制、实时控制</th><td>可用</td><td>拒绝：仅 macOS</td><td>拒绝：仅 macOS</td></tr>
-<tr><th scope="row">会议</th><td>麦克风和电脑声音；区分说话人</td><td>只有麦克风；会议状态里写明电脑声音不支持</td><td>只有麦克风；同样写明</td></tr>
+<tr><th scope="row">会议</th><td>麦克风和电脑声音；区分说话人</td><td>相同，通过 WASAPI 进程回环，需 Windows 10 2004 或更高版本</td><td>只有麦克风；会议状态里写明电脑声音不支持</td></tr>
 <tr><th scope="row">没有 App 窗口时的通知</th><td>运行时应用包，否则 <code translate="no">osascript</code></td><td>通过 Windows PowerShell 发出的 toast，显示它的名字</td><td><code translate="no">notify-send</code>；没有就不发</td></tr>
 <tr><th scope="row">凭据</th><td>profile 里的 JSON 文件，权限 <code translate="no">0600</code>；不用钥匙串</td><td>同样的文件，沿用 profile 继承的 ACL；不用凭据管理器</td><td>同样的文件，权限 <code translate="no">0600</code>；不用 libsecret</td></tr>
 <tr><th scope="row">后台浏览器</th><td>Playwright 的 Chromium，否则 <code translate="no">/Applications</code> 里的 Chrome 或 Edge</td><td>Playwright 的 Chromium，否则 Program Files 或 <code translate="no">LOCALAPPDATA</code> 下的 Chrome 或 Edge</td><td>Playwright 的 Chromium，否则 PATH 上的 <code translate="no">google-chrome</code> 或 <code translate="no">microsoft-edge</code></td></tr>
@@ -243,7 +243,7 @@
 <li><strong>Open OpenProgram</strong> 和 <strong>Take Screenshot</strong>；macOS 上还有 <strong>Live Control</strong>。</li>
 <li><strong>Stop background</strong>：像切换版本时那样停止 Worker，然后退出，因为 App 的窗口会再把它启动起来。</li>
 </ul>
-<p>关闭窗口和 Quit 的行为不变，也不多问。图标是单色的 App 图标 <code translate="no" data-claim="example">apps/desktop/main/worker/tray/trayTemplate.png</code>；没有这个文件就不创建托盘。Windows 任务栏为深色时改用白色的 <code translate="no">trayLight.png</code>；左键单击打开 App，右键打开菜单。</p>
+<p>菜单文字使用 App 的语言：页面把它告诉 <code translate="no">apps/desktop/main/app-language.js</code>，后者为下次启动保存。关闭窗口和 Quit 的行为不变，也不多问。图标是单色的 App 图标 <code translate="no" data-claim="example">apps/desktop/main/worker/tray/trayTemplate.png</code>；没有这个文件就不创建托盘。Windows 任务栏为深色时改用白色的 <code translate="no">trayLight.png</code>；左键单击打开 App，右键打开菜单。</p>
 <details>
 <summary>为什么这样设计</summary>
 <p>Claude Code 和 Codex 没有常驻进程，OpenCode 的 server 跟随 CLI。常驻的桌面助手 Alma 靠菜单栏或托盘常驻，OpenProgram 的常驻 Agent 也需要这样。每次退出都询问，会给日常动作加一个弹窗。原生菜单不是新面板，唯一的提示放在 Stop 这一项上。</p>
@@ -303,10 +303,11 @@
 <tr><th scope="row">文本与文件</th><td>编码、替换、二进制描述符和私有文件夹这几条规则由仓库契约守住。<code translate="no">openprogram/state</code> 之外约有 75 处文本模式的子进程调用没有写明编码，在发布的模式下按 UTF-8 解码。其中能在 Windows 上运行的都写明了错误处理方式，所以工具按 OEM 代码页输出的文字会丢失非 ASCII 字符，调用仍会继续。用 <code translate="no">-I</code> 启动的辅助进程按系统代码页运行，自己设置编码的除外，例如本地听写</td></tr>
 <tr><th scope="row">状态文件夹</th><td>早先以限制性 ACL 创建的文件夹不会被修复。<code translate="no">OPENPROGRAM_STATE_DIR</code> 只移动安装的运行时：配置、会话和凭据仍在用户主目录下</td></tr>
 <tr><th scope="row">文件替换</th><td>发布，以及移除已删除对话的文件夹时开头的那次重命名，都会等过共享冲突，等待一秒。之后仍被占用的文件夹稍后移除。在没有硬链接的磁盘上保存，用模拟的拒绝测试过，没有在 exFAT 磁盘上测过</td></tr>
-<tr><th scope="row">系统相关功能</th><td>Windows 的电源请求、toast、剪贴板和资源管理器命令，以及 Linux 的睡眠锁，都只在平台边界用替身测试过。还没有客户端读取 <code translate="no">/api/system/features</code>，所以录制按钮、会议页和空闲睡眠开关仍在使用时才知道功能缺失。macOS 之外，会议不录电脑声音，工作流录制没有后端</td></tr>
+<tr><th scope="row">系统相关功能</th><td>Windows 的电源请求、toast、剪贴板和资源管理器命令，以及 Linux 的睡眠锁，都只在平台边界用替身测试过。还没有客户端读取 <code translate="no">/api/system/features</code>，所以录制按钮、会议页和空闲睡眠开关仍在使用时才知道功能缺失。Linux 上会议不录电脑声音，macOS 之外工作流录制没有后端</td></tr>
 <tr><th scope="row">本地刷新</th><td>只有底层能力：编排、崩溃恢复、已安装 App 验收待完成</td></tr>
 <tr><th scope="row">命令 shell</th><td>见 <a href="windows-command-shell.zh.html#implementation-status">Windows 命令 shell</a></td></tr>
-<tr><th scope="row">托盘</th><td>显示图标，按任务栏的深浅使用白色或黑色。状态行只说在不在运行；正在跑的任务数需要带认证的读取，没有显示</td></tr>
+<tr><th scope="row">托盘</th><td>显示图标，按任务栏的深浅使用白色或黑色。状态行只说在不在运行；正在跑的任务数需要带认证的读取，没有显示。任务栏按钮按 App 各窗口的报告显示有会话在运行和等待处理的对话数（<code translate="no">apps/desktop/main/windows/taskbar.js</code>）</td></tr>
+<tr><th scope="row">资源管理器菜单</th><td>安装程序为当前用户写入传统菜单项。Windows 11 的精简菜单只接受带身份的签名软件包提供的菜单项，App 没有这样的软件包</td></tr>
 <tr><th scope="row">没有 WSL2 时的沙箱</th><td><code translate="no">warn</code> 默认值、WSL2 原因和 community 插件缺少的钩子都有测试。在 WSL2 里运行、使用插件文件夹 Linux 路径的插件钩子，只用替身沙箱测试过。原生沙箱照 Codex 的 RestrictedToken 级别做，是未来工作；<code translate="no">ptc_execute</code> 的隔离要等它</td></tr>
 <tr><th scope="row">浏览器里的快捷键</th><td>被浏览器留用的键在 Windows 和 Linux 上没有第二套绑定，语音输入也没有一个 Windows 不占用的键。尚未决定</td></tr>
 <tr><th scope="row">权限规则里的路径</th><td>在 Windows 上测试过。macOS 上允许规则按写下的大小写比较，大小写不同的规则会再次询问</td></tr>

@@ -7,6 +7,7 @@
  * stalls or redundant serialization.
  */
 import type { Harness } from "@/lib/models/harnesses";
+import { isPrivateChat } from "../chat/private-chats.ts";
 import { readLocal, removeLocal, writeLocal } from "../storage/local-storage.ts";
 
 export interface SessionUiSnapshot {
@@ -159,7 +160,7 @@ export function writeSessionUiSnapshot(
   sessionId: string | null | undefined,
   patch: Partial<Omit<SessionUiSnapshot, "updatedAt">>,
 ): void {
-  if (!sessionId) return;
+  if (!sessionId || isPrivateChat(sessionId)) return;
   hydrate();
   const prev = snapshotCache.get(sessionId);
   const next: SessionUiSnapshot = {

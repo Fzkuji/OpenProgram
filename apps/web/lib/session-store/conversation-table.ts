@@ -58,14 +58,14 @@ export function conversationChanges(table: ConversationTable, version: number): 
 
 const rowsOf = new WeakMap<ConversationTable, { version: number; rows: readonly ConvSummary[] }>();
 
-/** Every row, the same array until one changes: for a page that is about
+/** Every row but those of private chats, the same array until one changes: for a page that is about
  *  all of them while it is open (Chats, a search), as a selector:
  *  `conversationRows(s.conversations)`. A list that stays on screen reads a
  *  live view instead. */
 export function conversationRows(table: ConversationTable): readonly ConvSummary[] {
   const version = tableVersion(table);
   let last = rowsOf.get(table);
-  if (last?.version !== version) rowsOf.set(table, last = { version, rows: Object.values(table) });
+  if (last?.version !== version) rowsOf.set(table, last = { version, rows: Object.values(table).filter((row) => !row.private) });
   return last.rows;
 }
 

@@ -81,6 +81,8 @@ export interface ServerStatus {
   url?: string;
   headers?: SecretMap;
   auth?: ServerAuthInfo;
+  /** The page the user signs in on, while a sign-in waits for them. */
+  sign_in_url?: string;
 }
 export interface ToolSchema {
   name: string;

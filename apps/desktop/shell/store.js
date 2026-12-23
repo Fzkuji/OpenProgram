@@ -285,7 +285,9 @@ function shellExecutable(env = process.env, executable = process.execPath) {
  */
 function relaunchOptions(env = process.env, argv = process.argv, { relaunchPid = null } = {}) {
   const args = argv.slice(1).filter((value) =>
-    value !== RECOVERY_ARGUMENT && !String(value).startsWith("--openprogram-relaunch-pid="));
+    value !== RECOVERY_ARGUMENT && !String(value).startsWith("--openprogram-relaunch-pid=")
+    // A folder opened from the Explorer menu (main/windows/open-path.js) is opened once.
+    && !String(value).startsWith("--open-path="));
   const hasPid = Number.isInteger(relaunchPid) && relaunchPid > 0;
   if (hasPid) args.push(`--openprogram-relaunch-pid=${relaunchPid}`);
   if (env.APPIMAGE) return { execPath: env.APPIMAGE, args };

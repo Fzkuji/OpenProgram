@@ -140,6 +140,15 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
       return stop;
     },
   },
+  // Dictation in any program (main/windows/dictation.js).
+  dictation: {
+    current: () => ipcRenderer.invoke("dictation:current"),
+    insert: (payload) => ipcRenderer.invoke("dictation:insert", payload),
+    failed: (id) => ipcRenderer.send("dictation:failed", id),
+    close: () => ipcRenderer.send("dictation:close"),
+    onRun: (cb) => fanOut("dictation:run", cb),
+    onFinish: (cb) => fanOut("dictation:finish", cb),
+  },
   // Floating Live Control / Frameless Floating Composer (main/windows/live-control-bar.js, macOS only).
   liveControl: process.platform === "darwin" ? {
     openBar: (options) => ipcRenderer.invoke("live-control:open-bar", options),
@@ -183,6 +192,22 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   getPathForFile: (file) => webUtils.getPathForFile(file),
   openExternal: (url) => ipcRenderer.send("desktop:open-external", url),
   openFileInDefaultApp: (filePath) => ipcRenderer.invoke("files:open-default", filePath),
+  // The code editors installed on this computer; `open` takes a file, at a
+  // line where one is known, or a folder.
+  editors: {
+    list: () => ipcRenderer.invoke("editors:list"),
+    choose: (id) => ipcRenderer.invoke("editors:choose", id),
+    open: (target, options) => ipcRenderer.invoke("editors:open", target, options),
+  },
+  // The language chosen in the page, for the tray menu (main/app-language.js).
+  setLanguage: (language) => ipcRenderer.send("app:language", language),
+  // Folders and files opened from the Explorer menu (main/windows/open-path.js).
+  onOpenPath: (cb) => fanOut("open-path:deliver", cb),
+  // Windows only (main/windows/window-shell.js). Without a value they answer the state.
+  pinWindow: process.platform === "win32"
+    ? (pinned) => ipcRenderer.invoke("window:pin", pinned) : undefined,
+  startAtLogin: process.platform === "win32"
+    ? (enabled) => ipcRenderer.invoke("app:start-at-login", enabled) : undefined,
   // Close this window (Chrome parity: closing the last tab closes the window).
   closeWindow: () => ipcRenderer.send("window:close-self"),
   // Move this window by a pixel delta (single-tab drag = move the window).
@@ -332,6 +357,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     onPrefs: (cb) => fanOut("attention:prefs", cb),
     notify: (request) => ipcRenderer.send("attention:notify", request),
     reportBusy: (busy) => ipcRenderer.send("attention:busy", Boolean(busy)),
+    reportWaiting: (count) => ipcRenderer.send("attention:waiting", Number(count) || 0),
     onOpenSession: (cb) => fanOut("attention:open-session", cb),
   },
   updates: {
@@ -369,6 +395,11 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     write: (id, data) => ipcRenderer.send("terminal:write", id, data),
     resize: (id, cols, rows) => ipcRenderer.send("terminal:resize", id, cols, rows),
     stop: (id) => ipcRenderer.send("terminal:stop", id),
+    // What earlier runs of the App left of a terminal's text, and its end.
+    history: (id) => ipcRenderer.invoke("terminal:history", id),
+    forget: (id) => ipcRenderer.send("terminal:forget", id),
+    shells: () => ipcRenderer.invoke("terminal:shells"),
+    setDefaultShell: (id) => ipcRenderer.invoke("terminal:set-default-shell", id),
     onData: (cb) => {
       const listener = (_event, payload) => cb(payload);
       ipcRenderer.on("terminal:data", listener);

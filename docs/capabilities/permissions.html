@@ -119,6 +119,30 @@
 <li>On Windows, Auto reads PowerShell and Command Prompt commands as it reads POSIX ones: <code translate="no">Remove-Item -Recurse</code>, <code translate="no">rd /s</code>, <code translate="no">Format-Volume</code>, <code translate="no">irm … | iex</code>, also inside <code translate="no">cmd /c</code>, <code translate="no">powershell -Command</code> and <code translate="no">-EncodedCommand</code>.</li>
 </ul>
 </details>
+<h2 id="websites">Websites</h2>
+<p><strong>Settings → Browser → Websites</strong> sets what the Agent may do on a website. Nothing is listed at first, and nothing is asked or blocked.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">On that website</th></tr></thead>
+<tbody>
+<tr><th scope="row">Allow</th><td>Opening, reading and acting on it is not asked about, also where the permission mode would ask</td></tr>
+<tr><th scope="row">Ask</th><td>You are asked first, in every permission mode. <strong>Allow this conversation</strong> settles that website for the conversation</td></tr>
+<tr><th scope="row">Block</th><td>The Agent does not open, read or act on it. A click or redirect that ends there shows the Agent nothing of the page</td></tr>
+</tbody>
+</table>
+<ul>
+<li>A website covers its subdomains: <code translate="no">example.com</code> also holds for <code translate="no">www.example.com</code>. Block beats Ask, and Ask beats Allow.</li>
+<li>A rule holds in the built-in browser, in your own browsers behind <code translate="no">computer_use</code>, and for pages <code translate="no">web_fetch</code> reads as text. It does not limit what you open yourself.</li>
+<li><strong>Ask on sign-in and payment pages</strong> covers such pages on every website that is not set to Allow. A page counts by its address (<code translate="no">/login</code>, <code translate="no">/checkout</code>, <code translate="no">accounts.google.com</code>) and, in the built-in browser, by a visible password or card field. Off at first.</li>
+<li>Uploading a file and running code keep their own question on a website set to Allow.</li>
+<li>Other agents that use OpenProgram's browser through the gateway are held to the same rules. They cannot show you a question, so an Ask website is refused to them until you allow it.</li>
+</ul>
+<details>
+<summary>As permission rules</summary>
+<p>Each row is two global rules, which <strong>Permission Rules</strong> lists too and a project can add of its own:</p>
+<pre translate="no" tabindex="0"><code>computer_use(domain:example.com)   the browsers
+web_fetch(domain:example.com)      pages read as text</code></pre>
+<p>The rules look at the page a tab shows. Operating a browser as an application window or through the whole screen is decided by the rules for that application or screen, and a frame inside a page counts as part of the page.</p>
+</details>
 <h2 id="understand-a-refusal">Refusals</h2>
 <pre translate="no" tabindex="0"><code>[blocked by &lt;layer&gt;] &lt;what&gt; did not run: &lt;why&gt;. To change this: &lt;change&gt;.</code></pre>
 <table class="stack fixed">

@@ -10,6 +10,8 @@
  * by the worker; highlight mode preserves the real tree hierarchy.
  */
 import { revealLabel } from "@/lib/files/reveal-file";
+import { useCodeEditors } from "@/lib/files/code-editors";
+import { absolutePathIn } from "@/lib/files/prose-file-paths";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FilePlus,
@@ -849,6 +851,9 @@ export const FileTree = memo(function FileTree({
     rowMenuHit.current = true;
   }
 
+  // Known before a row's menu opens, so its editor rows are there at once.
+  useCodeEditors();
+
   const webMenuActions = menuTarget
     ? fileContextActions(menuTarget.path, menuTarget.type)
     : null;
@@ -872,6 +877,13 @@ export const FileTree = memo(function FileTree({
             canPaste={treeClipboard.current?.projectId === projectId}
             count={menuTarget ? actionTargets(menuTarget.path).length : 1}
             revealLabel={revealLabel(text)}
+            editorTarget={{
+              path: async () => {
+                const root = await projectAbsPath(projectId);
+                return root && menuTarget?.path ? absolutePathIn(root, menuTarget.path) : root;
+              },
+              folder: menuTarget?.type === "dir",
+            }}
             onInfo={webMenuActions.info}
             onReveal={webMenuActions.reveal}
             onNewFile={webMenuActions.newFile}

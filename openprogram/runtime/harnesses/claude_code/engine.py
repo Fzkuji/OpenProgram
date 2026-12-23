@@ -432,6 +432,10 @@ class ClaudeTurn:
             live.process.control({"subtype": "set_permission_mode", "mode": mode})
             live.mode = mode
 
+    def _is_private(self) -> bool:
+        from openprogram.runtime.context.session_database import default_db
+        return bool((default_db().get_session(self.req.session_id) or {}).get("private"))
+
     def _listed_efforts(self) -> Optional[list[str]]:
         try:
             from openprogram.runtime.harnesses.models import harness_model
@@ -501,6 +505,9 @@ class ClaudeTurn:
             # the session is kept in another config folder (another Claude account's):
             # Claude Code finds it, and writes the turn and a fork, only run on that folder
             env = {**(env or {}), "CLAUDE_CONFIG_DIR": self.config_dir}
+        if self._is_private():
+            # Claude Code's own memory notes nothing of a private conversation.
+            env = {**(env or {}), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
         live = client.pool().get(key, identity)
         if live is not None and _synced_since(self.records, self.session_id, live.loaded_at):
             # Turns were added outside since this process read the session (T3 Code).

@@ -41,6 +41,8 @@ class ChatCommand(TypedDict):
     client: NotRequired[ClientIdentity]
     agent_id: NotRequired[str]
     project_id: NotRequired[str]
+    # Make the conversation private. Read only with its first message.
+    private: NotRequired[bool]
     branch_id: NotRequired[str]
     expected_branch_id: NotRequired[str | None]
     attachments: NotRequired[list[Attachment]]

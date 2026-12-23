@@ -426,18 +426,14 @@ _FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STA
 _MAX_FAILED_NAMES = 10
 
 
-def _checks_summary(rollup: object) -> Optional[dict[str, Any]]:
-    """Counts of a PR's CI checks (GitHub check runs and commit statuses).
+def check_rows(rollup: object) -> list[dict[str, Any]]:
+    """A PR's CI checks (GitHub check runs and commit statuses), one row each.
 
-    ``None`` when the PR has no checks. A check that has not finished is
-    pending; a finished one passed or failed by its conclusion. ``failed``
-    names up to ten failing checks with their detail links.
+    A check that has not finished is ``pending``; a finished one ``passed`` or
+    ``failed`` by its ``conclusion``.
     """
-    if not isinstance(rollup, list) or not rollup:
-        return None
-    passed = pending = 0
-    failed: list[dict[str, Any]] = []
-    for item in rollup:
+    rows: list[dict[str, Any]] = []
+    for item in rollup if isinstance(rollup, list) else ():
         if not isinstance(item, dict):
             continue
         if item.get("__typename") == "StatusContext" or "context" in item:
@@ -446,19 +442,26 @@ def _checks_summary(rollup: object) -> Optional[dict[str, Any]]:
         else:
             name, outcome, url = item.get("name"), str(item.get("conclusion") or "").upper(), item.get("detailsUrl")
             finished = str(item.get("status") or "").upper() == "COMPLETED"
-        if not finished:
-            pending += 1
-        elif outcome in _FAILED:
-            failed.append({"name": str(name or "check"), "url": url if isinstance(url, str) else None})
-        elif outcome in _PASSED:
-            passed += 1
-        else:
-            pending += 1
-    total = passed + pending + len(failed)
-    if not total:
+        rows.append({
+            "name": str(name or "check"), "url": url if isinstance(url, str) else None, "conclusion": outcome,
+            "outcome": "failed" if finished and outcome in _FAILED
+            else "passed" if finished and outcome in _PASSED else "pending",
+        })
+    return rows
+
+
+def _checks_summary(rollup: object) -> Optional[dict[str, Any]]:
+    """Counts of a PR's :func:`check_rows`, or ``None`` when it has no checks.
+
+    ``failed`` names up to ten failing checks with their detail links.
+    """
+    rows = check_rows(rollup)
+    if not rows:
         return None
+    failed = [{"name": row["name"], "url": row["url"]} for row in rows if row["outcome"] == "failed"]
     return {
-        "total": total, "passed": passed, "pending": pending, "failed_count": len(failed),
+        "total": len(rows), "passed": sum(row["outcome"] == "passed" for row in rows),
+        "pending": sum(row["outcome"] == "pending" for row in rows), "failed_count": len(failed),
         "failed": failed[:_MAX_FAILED_NAMES],
     }
 

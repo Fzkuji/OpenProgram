@@ -7,7 +7,7 @@ from __future__ import annotations
 import fnmatch
 from typing import Any
 
-from openprogram.runtime.permissions import identity, refusal, tool_profiles
+from openprogram.runtime.permissions import identity, refusal, site_rules, tool_profiles
 from openprogram.runtime.permissions.modes import auto_review_by_model
 from openprogram.runtime.permissions.refusal import Decision
 
@@ -107,12 +107,15 @@ def rules_for_tool(rules, tool_name: str) -> tuple[tuple[str, str], ...]:
                  for raw in ruleset if _tool_name_matches(parse_rule(raw).tool_name, tool_name))
 
 
-def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None) -> tuple[str | None, str | None]:
+def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
+               session_id: str | None = None) -> tuple[str | None, str | None]:
     """The owner's rule that decides this call, as (verdict, rule text), or (None, None).
 
     deny > ask > allow; within each, rules run in the order they were merged.
     ``shell`` is ``"powershell"`` or ``"cmd"`` when an outside agent runs the
     command there, whatever shell OpenProgram's own commands run in.
+    ``session_id`` is the conversation whose own allow rule for a website
+    answers an ask rule for that site (``site_rules``).
     """
     if rules is None:
         return None, None
@@ -121,6 +124,7 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None) -
     )
     cmd = None  # 惰性求值：只在遇到 per-pattern 规则时解析命令
     aliases: tuple[str, ...] = ()
+    pages, sites = True, None  # The addresses a page tool's call touches; ``pages`` is False for any other tool.
     # A deny or ask rule for rm, mv or cp meets a PowerShell command it cannot
     # read but that may run one of them: asked about, not refused (as Codex does).
     unread = None
@@ -133,6 +137,14 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None) -
                 continue
             if rv.pattern is None:
                 return behavior, raw
+            if pages and site_rules.is_domain(rv.pattern):
+                sites = site_rules.sites_of(tool_name, args) if sites is None else sites
+                pages = sites is not None
+                if sites is not None:
+                    answered = site_rules.allowed_in_conversation(session_id, tool_name) if behavior == "ask" else ()
+                    if site_rules.matches(rv.pattern, sites, every=behavior == "allow", except_for=answered):
+                        return behavior, raw
+                    continue
             if cmd is None:
                 cmd = parse_command(tool_name, args, shell=shell)
                 aliases = rule_aliases(tool_name, args) if cmd is not None else ()
@@ -622,7 +634,8 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
     # 2. The owner's rules: deny > ask > allow.
     from openprogram.runtime.permissions.rule import rule_origin
     from openprogram.runtime import program_host
-    verdict, rule = match_rule(getattr(req, "permission_rules", None), name, args)
+    _rules = getattr(req, "permission_rules", None)
+    verdict, rule = match_rule(_rules, name, args, session_id=_req_sid)
     if verdict == "deny":
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
     # Plan's read-only promise outranks the owner's ask and allow rules. The
@@ -630,7 +643,11 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
     if req.permission_mode == "plan" and "plan" in program_host.host().unsafe_in_for(name):
         return _deny(refusal.plan(name, args))
     if verdict == "ask":
-        return _ask_or_nobody(agent_tool, req, args, "RULE_ASK", "rule", rule)
+        code = "SITE_ASK" if site_rules.asks_about_site(name, rule) else "RULE_ASK"
+        return _ask_or_nobody(agent_tool, req, args, code, "rule", rule)
+    # A sign-in or payment page, when the owner's setting asks about those.
+    if site_rules.sensitive_question(name, args, _rules, _req_sid):
+        return _ask_or_nobody(agent_tool, req, args, "SITE_ASK", "rule")
     if _held_outbound(name, req):
         return _ask_or_nobody(agent_tool, req, args, "RULE_OUTBOUND_HOLD", "rule")
     if verdict is None and allowed_by is not None:

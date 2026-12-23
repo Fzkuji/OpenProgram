@@ -1,7 +1,7 @@
 "use client";
 import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-requests";
 import { useEffect, useId, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Code, Columns2, Download, ExternalLink, Eye, FileOutput, Globe, History, PencilLine, RotateCw, X } from "lucide-react";
+import { Code, Columns2, Download, ExternalLink, Eye, FileOutput, Globe, History, PencilLine, RotateCw, SquareCode, X } from "lucide-react";
 import { FileTextIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "@/components/chat/messages/bubbles/use-action-icon-animation";
 import { useTranslation } from "@/lib/i18n";
@@ -15,6 +15,8 @@ import styles from "./document-window.module.css";
 
 import { describeFileFormat, isKnownBinaryExtension, isMarkdownPath, isUtf8TextBytes, officeCapability } from "@/lib/documents/file-formats";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
+import { lineInView } from "@/lib/files/code-editors";
+import { OpenInEditorButton, useOpenInEditor, type EditorTarget } from "../open-in-editor";
 import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-page";
 import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
@@ -94,6 +96,8 @@ function DocumentToolbarActions({
   canOpenPage,
   openPageDisabled,
   onOpenPage,
+  editorTarget,
+  editorDisabled,
   canDownload,
   downloadHref,
   downloadName,
@@ -114,6 +118,9 @@ function DocumentToolbarActions({
   canOpenPage: boolean;
   openPageDisabled: boolean;
   onOpenPage: () => void;
+  /** What a code editor opens; null for a file that is not text. */
+  editorTarget: EditorTarget | null;
+  editorDisabled: boolean;
   canDownload: boolean;
   downloadHref: string;
   downloadName: string;
@@ -125,6 +132,7 @@ function DocumentToolbarActions({
   const { ref: refreshIconRef, handlers: refreshIconHandlers } = useActionIconAnimation(refreshSpinning);
   const convertInline = useToolbarFits(560);
   const secondaryInline = useToolbarFits(440);
+  const codeEditor = useOpenInEditor(editorTarget ?? { path: "" });
   const convertOfficeLabel = officeFormat
     ? text(`Convert to ${officeFormat.toUpperCase()}`, `转换为 ${officeFormat.toUpperCase()}`)
     : "";
@@ -166,6 +174,15 @@ function DocumentToolbarActions({
         icon: ExternalLink,
         disabled: openPageDisabled,
         onSelect: onOpenPage,
+      });
+    }
+    if (editorTarget && codeEditor.current) {
+      overflowItems.push({
+        key: "open-in-editor",
+        label: codeEditor.label,
+        icon: SquareCode,
+        disabled: editorDisabled,
+        onSelect: () => void codeEditor.open(),
       });
     }
     if (canDownload) {
@@ -213,6 +230,7 @@ function DocumentToolbarActions({
               onClick={onOpenPage}>
               <ExternalLink size={14} aria-hidden /><span className="sr-only">{text("View page", "网页预览")}</span>
             </button>}
+            {editorTarget && <OpenInEditorButton {...editorTarget} disabled={editorDisabled} />}
             {canDownload && <a className={styles.iconButton} href={downloadHref}
               download={downloadName} aria-label={text("Download disk file", "下载磁盘文件")} data-tip={text("Download", "下载")}>
               <Download size={14} aria-hidden /><span className="sr-only">{text("Download disk file", "下载磁盘文件")}</span>
@@ -410,14 +428,21 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     });
   }
 
+  /** The file on this computer's disk with these edits saved to it, for
+   *  another program to read; null where it has no local path. */
+  async function savedDiskPath(): Promise<string | null> {
+    if (!readOnly && controller.hasLocalChanges()) await controller.flush();
+    const absolute = readOnly ? path : await projectFileAbsolutePath(projectId, path);
+    return absolute && isAbsolutePath(absolute) ? absolute : null;
+  }
+
   // HTML is a page: it renders in a browser tab, which loads its relative
   // assets from disk. Saving first makes the page show these edits.
   const canOpenPage = isHtml && canBrowseLocalFiles();
   async function openPage() {
     await perform(async () => {
-      if (!readOnly && controller.hasLocalChanges()) await controller.flush();
-      const absolute = readOnly ? path : await projectFileAbsolutePath(projectId, path);
-      if (!absolute || !isAbsolutePath(absolute)) throw new Error(text("This file has no local disk path to open.", "这个文件没有可打开的本地路径。"));
+      const absolute = await savedDiskPath();
+      if (!absolute) throw new Error(text("This file has no local disk path to open.", "这个文件没有可打开的本地路径。"));
       openHtmlPage(absolute, previewSessionId);
       onPageOpened?.();
     });
@@ -630,6 +655,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         canOpenPage={canOpenPage}
         openPageDisabled={state.restoring || state.renaming}
         onOpenPage={() => void openPage()}
+        editorTarget={isText || isHtml || isSvg ? { path: savedDiskPath, line: () => lineInView(host.current) } : null}
+        editorDisabled={!state.snapshot || state.restoring || state.renaming}
         canDownload={canDownload}
         downloadHref={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}
         downloadName={fileName(path)}

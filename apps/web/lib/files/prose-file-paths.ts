@@ -40,6 +40,12 @@ function withoutLocation(path: string): string {
   return path.replace(/:\d+(?::\d+)?$/, "").replace(/#L\d+(?:-L?\d+)?$/, "");
 }
 
+/** The line such a location names (`app.py:12`, `app.py#L12-L20`). */
+export function locationLine(path: string): number | undefined {
+  const match = /:(\d+)(?::\d+)?$/.exec(path.trim()) ?? /#L(\d+)(?:-L?\d+)?$/.exec(path.trim());
+  return Number(match?.[1]) || undefined;
+}
+
 /** Whether a string has a path's shape: a folder separator, or a name
  *  with an extension. Spaces are allowed (folder names have them); line
  *  breaks, shell and markup characters are not. */

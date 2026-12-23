@@ -80,14 +80,15 @@ def _supervisor_command(store, process_id, launch):
     return [*options, "--", *command]
 
 
-def start(command, cwd=None, *, store=None, tty=False, run_command=None):
+def start(command, cwd=None, *, store=None, tty=False, run_command=None, env=None):
     """Launch ``command`` under a detached supervisor.
 
     The command host forks it where it can, since the start of an interpreter
     costs more than everything else a short command does.
 
     ``run_command`` is what the shell actually runs when it differs from the
-    command shown and recorded (a workdir prefix, for instance).
+    command shown and recorded (a workdir prefix, for instance). ``env`` holds
+    variables set for the command beside those it gets anyway.
     """
     from openprogram.host.machines import get_active_backend
     session_id, execution_id, tool_call_id = current_owner()
@@ -102,6 +103,8 @@ def start(command, cwd=None, *, store=None, tty=False, run_command=None):
             raise ValueError("tty needs a pseudo console, which Windows has since version 10 1809")
     # Resolve sandbox policy before leaving the trusted caller context.
     launch = backend.spawn_spec(run_command or command, cwd=cwd)
+    if env:
+        launch["env"] = {**(launch.get("env") or os.environ), **env}
     if tty:
         launch["_tty"] = True
         if os.name == "nt":

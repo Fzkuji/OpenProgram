@@ -17,7 +17,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "language", "locale", "profile", "avatar", "name", "user", "notifications",
     "desktop attention", "web push", "port", "ports", "server", "web server",
     "host", "origins", "projects", "sessions", "archive", "suggestions",
-    "predictions", "语言", "头像", "姓名", "通知", "推送", "端口", "网页服务",
+    "predictions", "code editor", "vs code", "ide", "代码编辑器", "startup", "sign-in", "启动", "语言", "头像", "姓名", "通知", "推送", "端口", "网页服务",
     "项目", "会话", "归档", "建议", "通用",
   ],
   permissions: [
@@ -50,7 +50,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   ],
   usage: [
     "token", "tokens", "cost", "spend", "billing", "chart", "trend", "budget",
-    "用量", "费用", "花费", "账单", "趋势", "统计",
+    "export", "csv", "用量", "费用", "花费", "账单", "趋势", "统计", "导出",
   ],
   harnesses: [
     "third-party", "clients", "claude code", "codex", "antigravity", "agy",
@@ -67,7 +67,8 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   ],
   voice: [
     "speech", "whisper", "stt", "microphone", "dictation", "transcribe",
-    "openai", "groq", "语音", "语音转文字", "麦克风", "识别",
+    "openai", "groq", "read aloud", "text to speech", "tts", "elevenlabs",
+    "rewrite selected text", "语音", "听写", "改写", "语音转文字", "麦克风", "识别", "朗读", "文字转语音",
   ],
   machines: [
     "devices", "ssh", "docker", "remote", "tailscale", "lan", "wifi", "phone",
@@ -75,7 +76,9 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   ],
   browser: [
     "bookmarks", "cookies", "history", "extension", "playwright", "clear data",
-    "浏览器", "书签", "历史", "扩展", "清除数据",
+    "websites", "site rules", "domains", "allow", "ask", "block", "payment", "sign-in",
+    "浏览器", "书签", "历史", "扩展", "清除数据", "网站", "网站规则", "域名", "允许", "询问", "阻止",
+    "付款", "登录",
   ],
   channels: [
     "telegram", "discord", "slack", "wechat", "bot", "pairing", "dispatch",
@@ -83,11 +86,16 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   ],
   import: [
     "claude code", "codex", "migrate", "history", "conversations", "transcript",
-    "导入", "对话", "迁移", "历史",
+    "cursor", "antigravity", "hermes", "mcp", "skills", "instructions", "memories",
+    "导入", "对话", "迁移", "历史", "技能", "指令", "记忆",
+  ],
+  backup: [
+    "back up", "restore", "export", "archive", "move", "migrate", "automatic",
+    "备份", "恢复", "还原", "导出", "迁移", "自动备份",
   ],
   versions: [
     "updates", "release", "channel", "preview", "stable", "rollback", "undo",
-    "upgrade", "cli", "版本", "更新", "通道", "回退", "升级",
+    "upgrade", "cli", "problem", "bug", "feedback", "diagnostics", "报告问题", "反馈", "诊断", "版本", "更新", "通道", "回退", "升级",
   ],
 };
 

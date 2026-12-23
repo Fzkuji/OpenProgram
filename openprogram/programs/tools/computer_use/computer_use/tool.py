@@ -39,7 +39,7 @@ from typing import Any
 from openprogram.runtime.agent.tool_execution import ToolReturn
 from openprogram.programs._host.runtime import function
 from openprogram.programs._authoring import guides, prechecks
-from openprogram.runtime.permissions import tool_profiles
+from openprogram.runtime.permissions import site_rules, tool_profiles
 
 from .code_mode import calls as code_mode
 from . import errors
@@ -51,6 +51,7 @@ from .context import NAME, operator
 from .type_guides import _provider_of, _register_guides, _target_guides
 from . import context
 from . import devices
+from . import site_access
 from . import trace
 
 
@@ -370,6 +371,15 @@ def evaluates(call: Any) -> bool:
     return found is not None and found.runs and not found.code and found.provider.runs_page_script(found.steps)
 
 
+def sites(call: Any) -> tuple[site_rules.Site, ...]:
+    """The web addresses a call opens, reads or acts on, for the owner's rules per website."""
+    found = facts(call)
+    if found is None or not found.runs:
+        return ()
+    session = context._session_id()
+    return site_access.planned(found.provider, found.subject, found.steps, found.code, session, operator(session))
+
+
 def _check_cancelled() -> None:
     try:
         from openprogram.runtime.conversation.run_control import check_cancelled
@@ -479,6 +489,10 @@ def _run(call: dict, session: str, active: trace.Trace) -> ToolReturn:
     # Code builds its own call from its timeout.
     call = Call(conversation=session, agent=agent, deadline=time.monotonic() + registry.FINISH_SECONDS,
                 check_cancelled=_check_cancelled)
+    if provider.family == "browser" and not code:
+        # Code checks each of its steps itself.
+        call.sites = site_rules.gates(NAME, session)(
+            site_access.planned(provider, subject, steps, False, session, agent))
     with ExitStack() as held:
         try:
             # Refused when the machine was switched off or removed since the target was resolved.
@@ -669,7 +683,8 @@ tool_profiles.register(NAME, tool_profiles.ToolProfile(
     rule_aliases=lambda call: rule_aliases(call),
     page_surface=lambda call: page_surface(call),
     resolves=lambda call: facts(call) is not None,
+    sites=lambda call: sites(call),
 ))
 
 
-__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_aliases", "rule_key", "run", "run_ended", "system_access"]
+__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_aliases", "rule_key", "run", "run_ended", "sites", "system_access"]

@@ -400,6 +400,28 @@ def test_uninstalling_removes_the_link_scheme_of_this_install_only() -> None:
     assert hook.count("DeleteRegKey") == 1
 
 
+def test_the_explorer_menu_entries_are_the_users_and_go_with_this_install() -> None:
+    source = INSTALLER.read_text(encoding="utf-8")
+    entry = _macro(source, "openProgramMenuEntry")
+    # Paths with spaces stay one argument, and nothing is written for the whole computer.
+    assert """'"$INSTDIR\\OpenProgram.exe" "--open-path=${PATH}"'""" in entry
+    assert "HKLM" not in source and "SHCTX" not in source and "SHELL_CONTEXT" not in source
+
+    added = [line.split('"')[1] for line in _macro(source, "customInstall").splitlines()
+             if "!insertmacro openProgramMenuEntry" in line]
+    assert added == [rf"Software\Classes\{kind}\shell\OpenProgram"
+                     for kind in ("*", "Directory", r"Directory\Background", "Drive")]
+    hook = _macro(source, "customUnInstall")
+    removed = [line.split('"')[1] for line in hook.splitlines() if "!insertmacro openProgramForgetMenuEntry" in line]
+    assert removed == added
+    assert hook.index("${ifNot} ${isUpdated}") < hook.index("openProgramForgetMenuEntry") < hook.index("openProgramForgetSignIn")
+
+    for name, deletion in (("openProgramForgetMenuEntry", 'DeleteRegKey HKCU "${KEY}"'),
+                           ("openProgramForgetSignIn", "DeleteRegValue HKCU")):
+        body = _macro(source, name)
+        assert body.index("openProgramCommandFolder") < body.index('${if} $1 == "$INSTDIR\\"') < body.index(deletion)
+
+
 def test_uninstalling_offers_to_delete_the_apps_own_data_with_no_as_the_default() -> None:
     hook = _macro(INSTALLER.read_text(encoding="utf-8"), "customUnInstall")
     package = json.loads((ROOT / "apps" / "desktop" / "package.json").read_text(encoding="utf-8"))

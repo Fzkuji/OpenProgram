@@ -64,8 +64,6 @@ export interface TranscriptLine {
 /** What the backend's `readiness` says about this computer. */
 export interface Readiness {
   speech: boolean;
-  ffmpeg: boolean;
-  ffmpeg_missing: string;
 }
 
 /** The application's state document. */
@@ -147,9 +145,12 @@ export function shownState(
 }
 
 /** The message for a refused or failed microphone capture, by the DOMException name. */
-export function captureErrorMessage(name: string, text: Text): string {
+export function captureErrorMessage(name: string, text: Text, windows = false): string {
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return text(
+    return windows ? text(
+      "Windows does not let OpenProgram use the microphone. In Settings → Privacy & security → Microphone, turn on “Let desktop apps access your microphone”, then start again.",
+      "Windows 不允许 OpenProgram 使用麦克风。请在“设置 → 隐私和安全性 → 麦克风”中打开“让桌面应用访问你的麦克风”，然后再开始。",
+    ) : text(
       "OpenProgram may not use the microphone. Allow OpenProgram under System Settings → Privacy & Security → Microphone, then start again.",
       "OpenProgram 没有使用麦克风的权限。请在“系统设置 → 隐私与安全性 → 麦克风”中允许 OpenProgram，然后再开始。",
     );
@@ -183,7 +184,7 @@ export function recordingNote(system: SystemAudio, text: Text): string {
     );
   }
   if (system.reason === "unsupported") {
-    return lead + " " + text("The computer's sound is recorded on macOS only.", "电脑声音只能在 macOS 上录制。");
+    return lead + " " + text("The computer's sound is recorded on macOS and on Windows 10 version 2004 or later.", "电脑声音可以在 macOS 和 Windows 10 2004 或更高版本上录制。");
   }
   return system.message ? `${lead} (${system.message})` : lead;
 }

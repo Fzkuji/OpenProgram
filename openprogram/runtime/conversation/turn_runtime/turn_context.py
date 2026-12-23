@@ -294,7 +294,7 @@ class TurnBindings:
             from openprogram.runtime.agent.runtime.factory import create_runtime as _create_rt
             from openprogram.runtime.conversation import turn_runtime as dispatcher
             from openprogram.runtime.conversation.session_settings.session_model import (
-                ensure_session_chat_model, read_session_chat_model, override_string,
+                ensure_session_chat_model, read_session_chat_model, override_string, settle_auto_model,
             )
 
             profile = (req.profile_snapshot if req.profile_snapshot is not None
@@ -311,6 +311,7 @@ class TurnBindings:
                 if override:
                     req.model_override = override
             from openprogram.runtime.harness_link import runs_in_harness
+            override = settle_auto_model(req, override)
             if runs_in_harness(req):
                 model = None
             else:

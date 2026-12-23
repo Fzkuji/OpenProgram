@@ -33,9 +33,9 @@
 <thead class="sr"><tr><th scope="col">设置分组</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">个人</th><td>通用（语言、建议、用户、通知、网页服务）、外观</td></tr>
-<tr><th scope="row">模型与能力</th><td>模型服务（<a href="../models/README.html">模型</a>、凭据、路由、行为）、Token 用量、<a href="../models/third-party-harnesses.zh.html">第三方 Harness</a>、记忆、网页搜索、语音</td></tr>
+<tr><th scope="row">模型与能力</th><td>模型服务（<a href="../models/README.html">模型</a>、凭据、路由、行为）、Token 用量（<strong>导出 CSV</strong> 保存当前时段的调用，每次一行，最多 50,000 行）、<a href="../models/third-party-harnesses.zh.html">第三方 Harness</a>、记忆、网页搜索、语音</td></tr>
 <tr><th scope="row">电脑与连接</th><td>机器（含这台电脑的系统权限）、浏览器、消息渠道</td></tr>
-<tr><th scope="row">数据</th><td>导入对话、版本与更新（应用版本和更新、保留的版本）</td></tr>
+<tr><th scope="row">数据</th><td>导入（<a href="../reference/session-import.zh.html#setup">其他应用的配置</a>和对话）、<a href="../server/backup.zh.html#app">备份</a>、版本与更新（应用版本和更新、保留的版本、报告问题）</td></tr>
 </tbody>
 </table>
 <details>
@@ -83,6 +83,7 @@
 <thead class="sr"><tr><th scope="col">按键（Windows、Linux 用 Ctrl 代替 Cmd）</th><th scope="col">操作</th></tr></thead>
 <tbody>
 <tr><th scope="row">Cmd+N</th><td>新聊天</td></tr>
+<tr><th scope="row">Cmd+Shift+N</th><td>新建<a href="#private-chat">私密对话</a></td></tr>
 <tr><th scope="row">Cmd+T、Cmd+W</th><td>新标签页、关闭标签页</td></tr>
 <tr><th scope="row">Cmd+Shift+T</th><td>重新打开刚关闭的标签页</td></tr>
 <tr><th scope="row">Cmd+Shift+] Cmd+Shift+[</th><td>下一个、上一个标签页</td></tr>
@@ -153,6 +154,7 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">斜杠命令</th><td>运行中或等待请求时按命令运行。<code translate="no">/compact</code>、<code translate="no">/rewind</code> 要求等待或先停止；<code translate="no">/task</code>、<code translate="no">/merge</code>、<code translate="no">/skill</code> 排到下一轮。</td></tr>
+<tr><th scope="row" id="side-question">旁支提问</th><td>点停止左边的按钮、按 Ctrl+;（macOS 上是 ⌘;）或输入 <code translate="no">/btw 问题</code>。会话的模型立刻在输入框上方的卡片里回答，依据是会话的文字，不使用工具。正在运行的任务继续进行，问题和回答都不写入会话。卡片保留它们以便追问，直到窗口关闭或重新加载。</td></tr>
 <tr><th scope="row">无法执行的命令</th><td>提示原因，文字留在输入框：<code translate="no">/skill</code> 没写名称、<code translate="no">/task</code> 没写内容、在新对话里用需要会话的命令。只输入 <code translate="no">/</code> 按回车不执行任何命令。</td></tr>
 <tr><th scope="row">插话长度</th><td>最多 4,096 字符，含每个附件的名称行；更长的留在队列</td></tr>
 <tr><th scope="row">插话附件</th><td>像已发送消息一样保存，按路径读取，支持图片的模型能看到</td></tr>
@@ -334,9 +336,36 @@
 <tr><th scope="row"><strong>让 agent 提交并创建 PR</strong></th><td>有未提交改动时；填入输入框，不发送</td></tr>
 <tr><th scope="row"><strong>查看 PR</strong></th><td>显示 CI 失败、运行中、通过的数量，打开时读取</td></tr>
 <tr><th scope="row"><strong>让 agent 修复未通过的检查</strong></th><td>填入输入框，不发送</td></tr>
+<tr><th scope="row"><strong>所有 PR</strong></th><td>打开下面的窗口。需要 <code translate="no">gh</code> 和 <code translate="no">origin</code> 远端。</td></tr>
 </tbody>
 </table>
 </details>
+<h3>拉取请求</h3>
+<p>窗口列出仓库中打开的拉取请求，以及它们的检查和审阅状态。打开其中一个会显示：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">可以做什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">检查</th><td>查看每一项并打开它的页面；把未通过的交给 agent</td></tr>
+<tr><th scope="row"><strong>自动修复未通过的检查</strong></th><td>默认关闭。新提交的检查未通过时，此对话中的 agent 会修复原因并推送：每个提交一轮，最多 3 轮。只在 OpenProgram 运行时工作，不适用于来自 fork 的拉取请求。</td></tr>
+<tr><th scope="row">审阅评论</th><td>回复、解决、重新打开；把未解决的交给 agent</td></tr>
+<tr><th scope="row">讨论</th><td>阅读和发表评论</td></tr>
+<tr><th scope="row">合并</th><td>按仓库允许的方式压缩、合并或变基，并且只合并你看到的那个提交。<strong>就绪后合并</strong>会交给 GitHub，等审阅和必需的检查齐全后合并。</td></tr>
+</tbody>
+</table>
+
+<h2 id="private-chat">私密对话</h2>
+<p>用于不想留下记录的对话。关闭后删除这个对话和它的文件，不能重新打开。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">新建</th><td>新聊天输入框上方的幽灵按钮、<code translate="no">/private</code>、Cmd+Shift+N，或命令面板里的<strong>新建私密对话</strong>。已有消息的聊天不能改成私密对话。</td></tr>
+<tr><th scope="row">标记</th><td>输入框上方显示<strong>私密对话</strong>，标签页也用这个名字</td></tr>
+<tr><th scope="row">不进入</th><td>聊天列表、搜索、记忆、自动标题、导出、备份和电脑之间的同步。对话中也不读取记忆。</td></tr>
+<tr><th scope="row">结束</th><td>关闭标签页或点标记。Worker 重启时、24 小时没有消息后也会结束。</td></tr>
+<tr><th scope="row">一起删除</th><td>消息、附件、命令及输出的记录、文件历史、它的智能体启动的聊天，以及 Claude Code、Codex 和 Antigravity CLI 为它保存的会话。这些会话在结束一分钟或更久之后删除。</td></tr>
+<tr><th scope="row">保留</th><td>智能体写进项目的文件、发到其他聊天或频道的消息、token 数和费用，以及模型提供方保存的内容。Cursor、Hermes、DeepSeek Harness、Gemini CLI 和 Antigravity 应用保存的会话留在那些工具里。</td></tr>
+</tbody>
+</table>
 
 <h2>分支与 DAG</h2>
 <figure>
@@ -368,6 +397,7 @@
 <tbody>
 <tr><th scope="row">轮次运行中</th><td>正在运行的分支上，重新生成、保存并重新发送和回退要等它结束；其他分支照常操作，切换分支从不被拒绝。会改动文件的回退在另一个分支运行时被拒绝，并给出先停止那个分支的按钮。</td></tr>
 <tr><th scope="row"><strong>复制</strong></th><td>每条消息都有。复制的是文字；消息附带的文件和它显示的图片会跟着走：把这段文字粘贴到这里的输入框，它们会重新附上。只记最近复制的一条，保留一天。</td></tr>
+<tr><th scope="row"><strong>朗读</strong></th><td>读出这条回复，跳过代码块和网址；朗读时按钮变为停止。<a href="voice-input.zh.html#read-aloud">语音</a></td></tr>
 <tr><th scope="row"><strong>重新生成</strong></th><td>把用户轮次作为同级重新运行</td></tr>
 <tr><th scope="row"><strong>保存并重新发送</strong>，编辑消息后</th><td>分叉该轮。磁盘文件不变。</td></tr>
 <tr><th scope="row">命令改过的文件</th><td>列在对话框里，不勾选就保持原样。被删除的文件连同所在文件夹一起恢复。勾选被移动文件的新路径，会删除那里的文件并把它恢复到原来的路径。</td></tr>
@@ -512,6 +542,7 @@
 <tr><th scope="row">从系统添加</th><td>拖到树上，每个最大 1 GiB；已有文件不变并计数</td></tr>
 <tr><th scope="row">删除</th><td>可恢复：<code translate="no">openprogram trash list</code>、<code translate="no">openprogram trash restore &lt;entry_id&gt;</code>，SSH 机器上的文件夹加 <code translate="no">--machine &lt;id&gt;</code>（<a href="../capabilities/permissions.zh.html#deleted-files">删掉的文件</a>）。恢复绝不覆盖。删除或重命名符号链接只作用于链接，不影响目标。</td></tr>
 <tr><th scope="row">未保存文件</th><td>删除时询问保存、导出或放弃。导出保留草稿；恢复后重新打开。</td></tr>
+<tr><th scope="row">在编辑器中打开</th><td>桌面应用中右键文件或文件夹：<a href="desktop.zh.html#code-editor">代码编辑器</a></td></tr>
 <tr><th scope="row">复制、剪切</th><td>保留来源项目；只能粘贴到该项目</td></tr>
 <tr><th scope="row">导航</th><td>回到窗口时重读打开的文件夹。前进后退在位置间移动，恢复树和滚动。路径的复制按钮给完整路径；悬停大小看字节数。</td></tr>
 </tbody>

@@ -326,6 +326,8 @@ export interface DesktopAttentionApi {
   onPrefs(cb: (prefs: DesktopAttentionPrefs) => void): () => void;
   notify(request: { key: string; title: string; body: string; sessionId: string; urgent?: boolean }): void;
   reportBusy(busy: boolean): void;
+  /** How many chats wait for the user, for the Windows taskbar button. Older shells lack it. */
+  reportWaiting?(count: number): void;
   onOpenSession(cb: (sessionId: string) => void): () => void;
 }
 
@@ -390,17 +392,32 @@ export interface DesktopBrowserDataApi {
   clear(options: { history: boolean; cookies: boolean }): Promise<{ ok: boolean }>;
 }
 
+/** A shell installed on this computer; the id is all the web side sends. */
+export interface DesktopTerminalShell { id: string; label: string }
+
+/** What one earlier run of a terminal wrote, at the size it was drawn for. */
+export interface DesktopTerminalRun { text: string; cols: number; rows: number; ended_at: number | null }
+
 export interface DesktopTerminalApi {
   start(request: {
     id: string;
     cwd?: string;
     preset: "shell" | "claude";
+    /** The shell of this one terminal; the default one without it. */
+    shell?: string;
     cols: number;
     rows: number;
-  }): Promise<{ ok: boolean; error?: string; reused?: boolean; pid?: number }>;
+  }): Promise<{ ok: boolean; error?: string; reused?: boolean; pid?: number; shell?: DesktopTerminalShell | null }>;
   write(id: string, data: string): void;
   resize(id: string, cols: number, rows: number): void;
   stop(id: string): void;
+  /** Output kept from before the App restarted, oldest first. Absent in an
+   *  older App, like the three below. */
+  history?(id: string): Promise<{ ok: boolean; platform?: string; runs: DesktopTerminalRun[] }>;
+  /** Stop keeping what this terminal wrote until now. */
+  forget?(id: string): void;
+  shells?(): Promise<{ ok: boolean; shells: DesktopTerminalShell[]; default_shell: string | null }>;
+  setDefaultShell?(id: string): Promise<{ ok: boolean }>;
   onData(cb: (payload: {
     id: string;
     data: string;

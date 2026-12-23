@@ -110,6 +110,13 @@ export function reviewHunks(diff: string, op?: string, continued = false): Revie
   });
 }
 
+/** The line of the working file where a hunk's first change is, for a code
+ *  editor: a removed line counts as the one that follows it. */
+export function hunkFirstChange(hunk: Pick<ReviewHunk, "new_start" | "lines">): number {
+  const before = hunk.lines.findIndex((line) => !line.startsWith(" "));
+  return Math.max(1, hunk.new_start + Math.max(0, before));
+}
+
 /** Where a diff row sits in its file: a removed line by its old number,
  *  any other by its new one. */
 export function rowLine(row: Pick<DiffLine, "kind" | "oldNo" | "newNo">): { side: "old" | "new"; line: number } {

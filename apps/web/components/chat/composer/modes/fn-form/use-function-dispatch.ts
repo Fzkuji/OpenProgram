@@ -12,6 +12,7 @@ import {
   dropDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import { setWelcomeVisible } from "@/lib/runtime-bridge/helpers";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import { setRunning } from "@/lib/chat/run/run-slot";
 import type { AgenticFunction } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
@@ -86,6 +87,7 @@ export function useFunctionDispatch({
     if (surface) body.surface_ref = surface;
     if (pendingProjectId) body.project_id = pendingProjectId;
     if (dispatchSessionId) body.session_id = dispatchSessionId;
+    if (isPrivateChat(dispatchSessionId)) body.private = true;
     if (options.forkOf) body.fork_of_node = options.forkOf;
     const requestId = crypto.randomUUID();
     body.client_request_id = requestId;

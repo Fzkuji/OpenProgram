@@ -32,6 +32,7 @@
 <tr><th scope="row">进行中的对话</th><td>上下文被压缩时写入。把 <code translate="no">memory.writer.trigger</code> 设为 <code translate="no">tokens</code>，则改为每积累 <code translate="no">memory.writer.trigger_tokens</code> 写一次。</td></tr>
 <tr><th scope="row">闲置的对话</th><td>闲置 <code translate="no">memory.writer.idle_minutes</code> 后写入，默认 360 分钟。</td></tr>
 <tr><th scope="row">从其他工具导入的对话</th><td>不写入，除非打开 <code translate="no">memory.writer.imported_sessions</code>。它们仍可作为对话阅读和搜索。</td></tr>
+<tr><th scope="row"><a href="../interfaces/web.zh.html#private-chat">私密对话</a></th><td>从不写入，对话中也不读取记忆。</td></tr>
 <tr><th scope="row">整理</th><td>写入积累后和 03:00 运行，只在 Topic 有改动时运行。每份记忆每天最多用 <code translate="no">memory.organize.daily_tokens</code>，默认 300,000。</td></tr>
 </tbody>
 </table>

@@ -22,6 +22,11 @@ assert.ok(withLiveMac.some((item) => item.label === "Live Control"));
 const withLiveWin = trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "win32");
 assert.ok(!withLiveWin.some((item) => item.label === "Live Control"));
 
+// The menu speaks the App's language.
+assert.deepEqual(trayMenuTemplate({ running: true }, { ...actions, screenshot: () => {} }, "win32", "zh").map((item) => item.label || item.type),
+  ["后台：运行中", "separator", "打开 OpenProgram", "截图", "停止后台"]);
+assert.equal(statusLabel({ running: false }, "zh"), "后台：未运行");
+
 // No approved icon, no tray.
 assert.equal(createWorkerTray({ iconRoot: "/nowhere", exists: () => false }), null);
 

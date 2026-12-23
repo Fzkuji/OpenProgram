@@ -1,5 +1,6 @@
 import type { CenterTab } from "@/lib/tabs/center-tabs-store";
 import type { useTranslation } from "@/lib/i18n";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import { builtinPageLabel } from "../pages/builtin-page-label";
 
 const pageLabels: Record<string, [string, string]> = {
@@ -15,7 +16,7 @@ const settingsLabels: Record<string, [string, string]> = {
   general: ["General", "通用"], appearance: ["Appearance", "外观"], providers: ["Model Services", "模型服务"],
   channels: ["Channels", "消息渠道"], browser: ["Browser", "浏览器"],
   memory: ["Memory", "记忆"], machines: ["Machines", "机器"], voice: ["Voice", "语音"],
-  import: ["Import", "导入对话"], versions: ["Versions and Updates", "版本与更新"],
+  import: ["Import", "导入"], backup: ["Backup", "备份"], versions: ["Versions and Updates", "版本与更新"],
   search: ["Web Search", "网页搜索"], usage: ["Token Usage", "Token 用量"],
   harnesses: ["Third-Party Clients", "第三方客户端"],
   auth: ["Accounts", "账户"],
@@ -36,10 +37,12 @@ export function labelOf(
 ): string {
   if (tab.navigationRoute) return routeLabel(tab.navigationRoute, text);
   if (tab.kind === "ntp") return text("New tab", "新标签页");
+  if (tab.terminalTab && tab.title) return tab.title;
   if (tab.kind === "builtin") return builtinPageLabel(tab.page, text);
   if (tab.kind === "file") return tab.title;
   if (tab.kind === "web") return tab.title || tab.url || "";
   if (tab.kind === "window") return tab.title || tab.nativeWindowApp || text("App window", "应用窗口");
+  if (isPrivateChat(tab.sessionId)) return text("Private chat", "私密对话");
   // "New conversation" is the backend's placeholder until the first reply
   // names the session; keep showing "New chat" instead of flipping label.
   if (tab.draft || tab.title === "New conversation") return text("New chat", "新会话");

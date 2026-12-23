@@ -27,7 +27,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "list_permission_presets", "list_permission_rules", "list_security_audit_events", "list_sessions", "load_session",
         "mark_session_read", "mark_sessions_read", "predict_next_prompt", "remove_permission_rule",
         "rename_session", "search_messages", "search_session", "set_message_chapter", "set_sandbox",
-        "set_window_hidden", "set_working_dirs", "test_permission_rule", "update_session_flags",
+        "set_site_rule", "set_window_hidden", "set_working_dirs", "side_question", "test_permission_rule", "update_session_flags",
     ),
     "permissions": (
         "set_permission",
@@ -89,6 +89,10 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
     "folder_git": (
         "git_create_pr", "git_create_worktree", "git_folder_pull_request", "git_folder_status",
         "git_switch_branch",
+    ),
+    "pull_requests": (
+        "git_pull_request", "git_pull_request_comment", "git_pull_request_merge",
+        "git_pull_request_repair", "git_pull_request_thread", "git_pull_requests",
     ),
     "project": (
         "add_session_workdir", "archive_project_chats", "cancel_project_worktree", "create_project",

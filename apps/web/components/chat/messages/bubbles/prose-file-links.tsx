@@ -22,7 +22,7 @@ import { FilePathMenuContent } from "@/components/files/file-path-menu";
 import { absRawFileUrl, useCurrentProject } from "@/lib/files/files-shared";
 import { lookupFilePaths } from "@/lib/files/file-path-lookup";
 import { openLocalFile } from "@/lib/files/open-local-file";
-import { codeSpanPath, imageSrcPath, linkHrefPath, localPathHref } from "@/lib/files/prose-file-paths";
+import { codeSpanPath, imageSrcPath, linkHrefPath, localPathHref, locationLine } from "@/lib/files/prose-file-paths";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 
@@ -32,7 +32,7 @@ const CHECKED = "fileChecked";
 /** Path-shaped strings asked about per scan; a reply rarely names more. */
 const MAX_CANDIDATES = 64;
 
-interface Candidate { element: HTMLElement; path: string }
+interface Candidate { element: HTMLElement; path: string; line?: number }
 
 /** Code spans, links, and local images of the rendered prose not looked at yet. */
 export function proseCandidates(root: ParentNode): Candidate[] {
@@ -43,15 +43,17 @@ export function proseCandidates(root: ParentNode): Candidate[] {
     element.dataset[CHECKED] = "1";
     if (element.tagName === "CODE") {
       if (element.closest("pre, a")) continue;
-      const path = codeSpanPath(element.textContent ?? "");
-      if (path) found.push({ element, path });
+      const span = element.textContent ?? "";
+      const path = codeSpanPath(span);
+      if (path) found.push({ element, path, line: locationLine(span) });
     } else if (element.tagName === "IMG") {
       const raw = element.getAttribute("data-local-src") ?? element.getAttribute("src") ?? "";
       const path = imageSrcPath(raw);
       if (path) found.push({ element, path });
     } else {
-      const path = linkHrefPath(element.getAttribute("href") ?? "");
-      if (path) found.push({ element, path });
+      const href = element.getAttribute("href") ?? "";
+      const path = linkHrefPath(href);
+      if (path) found.push({ element, path, line: locationLine(href) });
     }
   }
   return found;
@@ -59,8 +61,9 @@ export function proseCandidates(root: ParentNode): Candidate[] {
 
 /** Turn a confirmed candidate into a file link. A markdown link keeps its
  *  text and loses its address, so no path of it reaches the browser; a
- *  code span is wrapped, keeping its code look. */
-export function markFileLink(element: HTMLElement, absolutePath: string): void {
+ *  code span is wrapped, keeping its code look. `line` is where an editor
+ *  opens the file. */
+export function markFileLink(element: HTMLElement, absolutePath: string, line?: number): void {
   const link = element.tagName === "A" ? element : element.ownerDocument.createElement("a");
   if (link !== element) {
     element.replaceWith(link);
@@ -69,6 +72,7 @@ export function markFileLink(element: HTMLElement, absolutePath: string): void {
   link.removeAttribute("href");
   link.classList.add(LINK);
   link.dataset.filePath = absolutePath;
+  if (line) link.dataset.fileLine = String(line);
   link.setAttribute("role", "link");
   link.tabIndex = 0;
 }
@@ -98,6 +102,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
   const project = useCurrentProject({ sessionId: sessionId ?? null, chatKey: null });
   const ref = useRef<HTMLElement>(null);
   const [menuPath, setMenuPath] = useState<string | null>(null);
+  const [menuLine, setMenuLine] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     const root = ref.current;
@@ -110,7 +115,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
       if (!found.length) return;
       void lookupFilePaths(sessionId, found.map(item => item.path)).then(answers => {
         if (!live) return;
-        for (const { element, path } of found) {
+        for (const { element, path, line } of found) {
           const file = answers.get(path);
           if (!element.isConnected) continue;
           if (element.tagName === "IMG") {
@@ -123,7 +128,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
               img.replaceWith(fallback);
             }
           } else if (file) {
-            markFileLink(element, file);
+            markFileLink(element, file, line);
           }
         }
       });
@@ -167,12 +172,17 @@ export function ProseFileLinks({ sessionId, settled, children }: {
   // The menu is enabled only for a right-click (or the menu key) on a
   // file link, so everywhere else the reply keeps the browser's own menu
   // and a file card inside it keeps its own.
+  const showMenuFor = (target: EventTarget | null) => {
+    const link = fileLinkAt(target);
+    setMenuPath(link?.dataset.filePath ?? null);
+    setMenuLine(Number(link?.dataset.fileLine) || undefined);
+  };
   const onPointerDownCapture = (event: PointerEvent) => {
-    if (event.button === 2 || event.ctrlKey) setMenuPath(fileLinkAt(event.target)?.dataset.filePath ?? null);
+    if (event.button === 2 || event.ctrlKey) showMenuFor(event.target);
   };
   const onKeyDownCapture = (event: KeyboardEvent) => {
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-      setMenuPath(fileLinkAt(event.target)?.dataset.filePath ?? null);
+      showMenuFor(event.target);
     }
   };
 
@@ -190,7 +200,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
         {children}
       </ContextMenuTrigger>
       {menuPath ? (
-        <FilePathMenuContent path={menuPath} sessionId={sessionId} project={project} onOpen={() => open(menuPath)} />
+        <FilePathMenuContent path={menuPath} line={menuLine} sessionId={sessionId} project={project} onOpen={() => open(menuPath)} />
       ) : null}
     </ContextMenu>
   );

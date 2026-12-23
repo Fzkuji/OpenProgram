@@ -152,10 +152,11 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
   // The letters on the rows work while the menu is open, as in the
   // sidebar's chat menu (conv-menu.tsx). A modifier leaves the key alone.
   const actions: Record<"r" | "p" | "c" | "a" | "d", () => void> = {
-    r: () => ask("rename"),
-    p: () => setFlags({ pinned: !conv?.pinned }),
+    // No list has a private chat: it has no name, pin or archive.
+    r: () => { if (!conv?.private) ask("rename"); },
+    p: () => { if (!conv?.private) setFlags({ pinned: !conv?.pinned }); },
     c: copyLink,
-    a: () => setFlags({ archived: !conv?.archived }),
+    a: () => { if (!conv?.private) setFlags({ archived: !conv?.archived }); },
     d: () => ask("delete"),
   };
   const dialogs = (
@@ -263,6 +264,7 @@ export function SessionActionsMenu({
               </DropdownMenuItem>
               )}
               <DropdownMenuSeparator className={MENU_SEPARATOR} />
+              {conv?.private ? null : (<>
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.r}>
                 <MenuRow glyph="pen" label={t("sidebar.rename")} keys={{ key: "R" }} />
               </DropdownMenuItem>
@@ -275,6 +277,7 @@ export function SessionActionsMenu({
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.p}>
                 <MenuRow glyph="pin" label={conv?.pinned ? t("sidebar.unpin") : t("sidebar.pin")} keys={{ key: "P" }} />
               </DropdownMenuItem>
+              </>)}
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.c}>
                 <MenuRow glyph="link" label={t("sidebar.copy_link")} keys={{ key: "C" }} />
               </DropdownMenuItem>
@@ -284,9 +287,11 @@ export function SessionActionsMenu({
               >
                 <MenuRow glyph="copy" label={text("Copy conversation", "复制会话")} />
               </DropdownMenuItem>
+              {conv?.private ? null : (
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.a}>
                 <MenuRow glyph={conv?.archived ? "archive-up" : "archive"} label={conv?.archived ? t("sidebar.unarchive") : t("sidebar.archive")} keys={{ key: "A" }} />
               </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator className={MENU_SEPARATOR} />
               <DropdownMenuItem
                 className={cn(itemCls(false, true), MENU_ITEM_STATES, "data-[highlighted]:bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)] data-[highlighted]:text-accent-red")}

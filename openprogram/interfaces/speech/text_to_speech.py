@@ -58,6 +58,21 @@ def _api_key(env_name: str) -> str | None:
         return None
 
 
+#: The saved key each engine uses when ``tts.api_key_env`` names none.
+_KEY_NAMES = {"openai": "OPENAI_API_KEY", "elevenlabs": "ELEVENLABS_API_KEY"}
+
+
+def _key_name(engine: str, cfg: dict[str, Any]) -> str:
+    """The name of the key to send to ``engine``.
+
+    ``api_key_env`` stays in the settings when the engine is changed; the
+    key it then names belongs to the other service and is not sent here.
+    """
+    named = str(cfg.get("api_key_env") or "")
+    others = {name for other, name in _KEY_NAMES.items() if other != engine} | {"PLAYHT_API_KEY"}
+    return _KEY_NAMES[engine] if not named or named in others else named
+
+
 def _player_argv(path: str) -> list[str] | None:
     """Full argv for a non-blocking mp3 player given the file, or None.
 
@@ -135,7 +150,7 @@ def _openai_tts(text: str, cfg: dict[str, Any]) -> str | None:
     Uses `requests` which is already a transitive dep; avoids pulling
     in the full `openai` client just for this.
     """
-    key = _api_key(cfg.get("api_key_env") or "OPENAI_API_KEY")
+    key = _api_key(_key_name("openai", cfg))
     if not key:
         _log.warning("OPENAI_API_KEY missing — run `openprogram setup tts`.")
         return None
@@ -183,7 +198,7 @@ def _elevenlabs_tts(text: str, cfg: dict[str, Any]) -> str | None:
         voice       ElevenLabs voice id (default: 'Rachel' common id)
         model_id    ElevenLabs model id (default: 'eleven_turbo_v2')
     """
-    key = _api_key(cfg.get("api_key_env") or "ELEVENLABS_API_KEY")
+    key = _api_key(_key_name("elevenlabs", cfg))
     if not key:
         _log.warning("ELEVENLABS_API_KEY missing — run `openprogram setup tts`.")
         return None
@@ -236,7 +251,9 @@ def _edge_tts(text: str, cfg: dict[str, Any]) -> str | None:
         return None
     import asyncio
 
-    voice = cfg.get("voice") or "en-US-AriaNeural"
+    # An English voice gives no audio for Chinese text.
+    chinese = any("\u4e00" <= ch <= "\u9fff" for ch in text)
+    voice = cfg.get("voice") or ("zh-CN-XiaoxiaoNeural" if chinese else "en-US-AriaNeural")
     fd, path = tempfile.mkstemp(prefix="op-tts-", suffix=".mp3")
     os.close(fd)
 
@@ -299,6 +316,22 @@ def speak(text: str) -> None:
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
+
+
+def status() -> dict[str, Any]:
+    """The engine that reads aloud and which engines can be used here, without calling one."""
+    from importlib.util import find_spec
+
+    cfg = _read_tts_cfg()
+    return {
+        "provider": str(cfg.get("provider") or "none").lower(),
+        "voice": str(cfg.get("voice") or ""),
+        "engines": [
+            {"id": "openai", "available": bool(_api_key(_key_name("openai", cfg)))},
+            {"id": "elevenlabs", "available": bool(_api_key(_key_name("elevenlabs", cfg)))},
+            {"id": "edge-tts", "available": find_spec("edge_tts") is not None},
+        ],
+    }
 
 
 #: An artifact page's voices (yetone/magpie ``ttsVoices``, MIT License,

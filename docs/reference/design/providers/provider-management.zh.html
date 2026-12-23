@@ -180,6 +180,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
+<tr><th scope="row">自动</th><td>OpenProgram 自己的循环运行对话时的第一行（<code translate="no">openprogram/models/listing/auto_model.py</code>，存为 <code translate="no">auto</code>/<code translate="no">auto</code>）。它不是一个 Provider：每一轮在发送之前先换成选中的模型。每条回复在时间旁写明自己的模型</td></tr>
 <tr><th scope="row">行宽</th><td>状态词始终完整显示。右侧一列与其中最宽的一项等宽，这一列里的模型名超过 164 px 截断；面板达到 360 px 上限时，缩短的是服务商名称。右侧的小字在行高内上下居中，与图标和箭头一致</td></tr>
 <tr><th scope="row">语气</th><td>环和进度条用上下文用量表的颜色：用到 80% 起是警告色，95% 或用尽是危险色；超过 15 分钟的圆环画成半透明，子菜单里过时的数值改用弱化颜色，进度条填充画成半透明</td></tr>
 <tr><th scope="row">额度行</th><td>子菜单开头是这个供应商的额度行，最紧的在前：窗口或密钥限额是一行 <code translate="no">label reset ···· NN%</code>，下面一条通栏进度条；余额或点数只有一行 <code translate="no">label ···· amount</code>。什么都不报告的供应商没有这一段</td></tr>

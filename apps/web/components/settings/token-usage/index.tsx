@@ -7,8 +7,9 @@ import local from "./usage.module.css";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { usageUrls } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
-import { ChartNoAxesColumn } from "lucide-react";
+import { ChartNoAxesColumn, Download } from "lucide-react";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
+import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -255,6 +256,15 @@ function periodUsageUrls(days: PeriodDays, now = Date.now()) {
   };
 }
 
+/** The period's calls as a table, one row each: the Worker sends at most this
+ *  many, the newest first when there are more. */
+const EXPORT_ROWS = 50_000;
+
+export function usageExportUrl(days: PeriodDays, now = Date.now()): string {
+  const since = (Math.floor(now / 1000 / DAY_SECONDS) - days + 1) * DAY_SECONDS;
+  return `/api/usage/export?format=csv&since=${since}&limit=${EXPORT_ROWS}`;
+}
+
 export function TokenUsageSection() {
   const { t, text } = useTranslation();
   const [days, setDays] = useState<PeriodDays>(30);
@@ -346,19 +356,31 @@ export function TokenUsageSection() {
       description={t("usage.desc")}
       bodyClassName={local.usagePage}
       actions={
-        <ToggleGroup
-          type="single"
-          variant="segmented"
-          value={String(days)}
-          onValueChange={(value) => { if (value) setDays(Number(value) as PeriodDays); }}
-          aria-label={text("Time period", "统计时段")}
-        >
-          {PERIOD_OPTIONS.map((period) => (
-            <ToggleGroupItem key={period} value={String(period)}>
-              {text(`${period}d`, `${period} 天`)}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+        <div className="flex items-center gap-2">
+          <ToggleGroup
+            type="single"
+            variant="segmented"
+            value={String(days)}
+            onValueChange={(value) => { if (value) setDays(Number(value) as PeriodDays); }}
+            aria-label={text("Time period", "统计时段")}
+          >
+            {PERIOD_OPTIONS.map((period) => (
+              <ToggleGroupItem key={period} value={String(period)}>
+                {text(`${period}d`, `${period} 天`)}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          {totals && totals.events > 0 ? (
+            <HoverTip label={text("Every call of this period as a table for Excel or Numbers", "这段时间的每次调用，可用 Excel 或 Numbers 打开的表格")}>
+              <Button asChild variant="elevated">
+                <a href={usageExportUrl(days)} download={`openprogram-usage-${days}d.csv`}>
+                  <Download aria-hidden="true" />
+                  {text("Export CSV", "导出 CSV")}
+                </a>
+              </Button>
+            </HoverTip>
+          ) : null}
+        </div>
       }
     >
         {(!summary || !shownTrend) && <DelayedLoading loading rows={5} />}

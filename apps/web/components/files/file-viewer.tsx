@@ -46,6 +46,9 @@ const DiffPreview = lazy(() => import("./preview/diff-preview").then((module) =>
 const ModelPreview = lazy(() => import("./preview/model-preview").then((module) => ({ default: module.ModelPreview })));
 const WorkbenchPreview = lazy(() => import("@/components/workbench/workbench-preview").then((module) => ({ default: module.WorkbenchPreview })));
 
+/** The images `image_generate` can work from. */
+const EDITABLE_IMAGES = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
+
 /** Attachments already read, by session and path. An attachment does not
  *  change once sent, so a viewer opened again draws it on its first frame. */
 const attachmentReads = new Map<string, FileReadResult>();
@@ -141,7 +144,8 @@ export function FileViewer({
         </div>
       );
     }
-    return <div className={previewStyles.preview}><ImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} /></div>;
+    return <div className={previewStyles.preview}><ImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow}
+      editInChat={!sourceBlob && !inArchive && EDITABLE_IMAGES.has(format.ext)} /></div>;
   }
   if (format.preview === "pdf" || format.preview === "layered-image") {
     return (

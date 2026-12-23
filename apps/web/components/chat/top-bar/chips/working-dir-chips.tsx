@@ -39,6 +39,7 @@ import type { Project, ProjectBadge } from "../menus/project-menu";
 import { GitChip } from "./git-chip";
 import { FOLDER_PILL } from "./folder-pill";
 import { folderName } from "@/lib/files/prose-file-paths";
+import { FolderEditorMenu } from "@/components/files/open-in-editor";
 
 /** Stable empty list so the zustand selector doesn't churn renders. */
 const NO_WORKING_DIRS: string[] = [];
@@ -345,6 +346,7 @@ const WorkingDirPill = memo(function WorkingDirPill({
   const { text } = useTranslation();
   const remove = () => updateWorkingDirs((dirs) => dirs.filter((d) => d !== dir));
   return (
+    <FolderEditorMenu path={folderHere ? dir : null}>
     <span className={`${FOLDER_PILL} runtime-badge workdir-badge`} data-path={dir}>
       <span className="folder-pill-seg">
         <HoverTip
@@ -387,5 +389,6 @@ const WorkingDirPill = memo(function WorkingDirPill({
         onUseFolder={(next) => updateWorkingDirs((dirs) => dirs.map((d) => (d === dir ? next : d)))}
       />
     </span>
+    </FolderEditorMenu>
   );
 });

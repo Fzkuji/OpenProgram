@@ -50,6 +50,7 @@ import { cn } from "@/lib/utils";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
 import { GitChip } from "../chips/git-chip";
 import { FOLDER_PILL } from "../chips/folder-pill";
+import { FolderEditorMenu } from "@/components/files/open-in-editor";
 import {
   LOCAL_ID,
   ensureMachines,
@@ -519,6 +520,7 @@ export function ProjectBadge({
 
   return (
     <>
+    <FolderEditorMenu path={folderHere && !missing ? project?.path : null}>
     <span
       className={
         FOLDER_PILL +
@@ -601,6 +603,7 @@ export function ProjectBadge({
       } : undefined}
     />
     </span>
+    </FolderEditorMenu>
     {dialogs}
     </>
   );

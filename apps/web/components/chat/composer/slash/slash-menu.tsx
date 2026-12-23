@@ -31,6 +31,7 @@ const COMMAND_ICONS: Record<string, SolarIconName> = {
   "/skill": "stars",
   "/memory": "book-2",
   "/task": "users-group-rounded",
+  "/btw": "question-circle",
   "/merge": "git-pull-request",
   "/help": "question-circle",
   "/sandbox": "shield-check",
@@ -151,6 +152,8 @@ function slashDescription(c: SlashCommand, text: (en: string, zh: string) => str
       return text('Start a fresh conversation (equivalent to "New chat")', "开始新会话（等同于“新会话”）");
     case "/new":
       return text("Alias of /clear - open a brand-new conversation", "/clear 的别名，打开一个全新会话");
+    case "/private":
+      return text("Open a private chat: not in the list, search, memory or exports, and deleted when it is closed", "打开私密对话：不进入会话列表、搜索、记忆和导出，关闭后删除");
     case "/branch":
       return text("Branch the current conversation from this point", "从当前位置创建当前会话的分支");
     case "/skill":
@@ -161,6 +164,11 @@ function slashDescription(c: SlashCommand, text: (en: string, zh: string) => str
       return text(
         "Run another agent in this session as a new branch. Default inherits this conversation; --clean starts at a new root. Add --async to spawn a background job.",
         "在当前会话中以新分支运行另一个 Agent。默认继承当前会话；--clean 从新根开始；--async 放到后台运行。",
+      );
+    case "/btw":
+      return text(
+        "Ask a side question: answered beside the running task and kept out of the conversation",
+        "旁支提问：在运行中的任务旁边回答，不写入会话",
       );
     case "/merge":
       return text(

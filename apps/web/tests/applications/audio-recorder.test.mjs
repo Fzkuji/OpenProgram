@@ -19,6 +19,7 @@ await build({
 
 const asked = { user: [], display: 0 };
 const requests = [];
+let microphoneFormat = "";
 
 class FakeTrack {
   readyState = "live";
@@ -63,8 +64,8 @@ const BASE = "/api/application-instances/i1/audio";
 globalThis.fetch = async (url, init = {}) => {
   const sent = typeof init.body === "string" ? JSON.parse(init.body) : null;
   const path = String(url);
-  requests.push({ url: path, method: init.method ?? "GET", body: sent });
-  const recording = { id: "r1", key: sent?.key ?? "m1", state: path.endsWith("/stop") ? "processing" : "recording",
+  requests.push({ url: path, method: init.method ?? "GET", body: sent, type: init.headers?.["Content-Type"] });
+  const recording = { id: "r1", ...(microphoneFormat ? { microphone_format: microphoneFormat } : {}), key: sent?.key ?? "m1", state: path.endsWith("/stop") ? "processing" : "recording",
     elapsed_ms: 1200, system_audio: "unavailable", system_audio_reason: "permission", system_audio_message: "declined" };
   const body = path === BASE && init.method !== "POST" ? { recording } : recording;
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
@@ -87,7 +88,8 @@ test("start asks only for the microphone and keeps the worker's word on the comp
   assert.equal(asked.user.length, 1);
   assert.deepEqual(Object.keys(asked.user[0]), ["audio"]);
   assert.equal(asked.user[0].audio.echoCancellation, true);
-  assert.deepEqual(requests[0], { url: BASE, method: "POST", body: { key: "m1", tracks: ["mic", "system"], max_seconds: 600 } });
+  const { type: _type, ...first } = requests[0];
+  assert.deepEqual(first, { url: BASE, method: "POST", body: { key: "m1", tracks: ["mic", "system"], max_seconds: 600 } });
   assert.equal(started.status.recording.system_audio_reason, "permission");
   const microphone = useAudioRecorder.getState().microphones.i1;
   assert.equal(microphone.phase, "recording");
@@ -125,6 +127,29 @@ test("a chunk stopped within a few milliseconds of starting is not uploaded", as
   await useAudioRecorder.getState().stop("i1");
   assert.equal(requests.filter(request => request.url.includes("/chunks?")).length, 0,
     "a WebM header with no sound in it is not a chunk");
+});
+
+test("a worker without ffmpeg gets the microphone as WAV, or as recorded when it cannot be decoded", async () => {
+  const types = async () => {
+    requests.length = 0;
+    assert.equal((await useAudioRecorder.getState().start("i1", { key: "wav" })).ok, true);
+    await settle();
+    await useAudioRecorder.getState().stop("i1");
+    return requests.filter(request => request.url.includes("/chunks?")).map(request => request.type);
+  };
+  microphoneFormat = "wav";
+  globalThis.OfflineAudioContext = class {
+    constructor(_channels, _length, rate) { this.rate = rate; }
+    async decodeAudioData() { return { sampleRate: this.rate, getChannelData: () => new Float32Array(1600) }; }
+  };
+  try {
+    assert.deepEqual(await types(), ["audio/wav"]);
+    globalThis.OfflineAudioContext.prototype.decodeAudioData = async () => { throw new Error("cannot decode"); };
+    assert.deepEqual(await types(), ["audio/webm;codecs=opus"]);
+  } finally {
+    microphoneFormat = "";
+    delete globalThis.OfflineAudioContext;
+  }
 });
 
 test("each chunk carries its number and its offset from the recording's start", () => {

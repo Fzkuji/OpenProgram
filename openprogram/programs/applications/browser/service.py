@@ -32,11 +32,21 @@ def _session() -> str:
     return get_current_session_id() or ""
 
 
+def _site_refusal(*urls: Any) -> str:
+    """Why the owner's rules per website keep these addresses from the running conversation, or an empty string."""
+    from openprogram.runtime.permissions import site_rules
+    gate = site_rules.gates("computer_use", _session())(())
+    return next(filter(None, (gate.refusal(url) for url in urls)), "") if gate is not None else ""
+
+
 def open_tab(url: str) -> dict[str, Any]:
     """Open ``url`` in a background tab of the App, as ``create_tab`` of the browser target does."""
     from openprogram.host.resources.providers.builtin import _require_tool
 
     _require_tool("computer_use")
+    refused = _site_refusal(url)
+    if refused:
+        return {"ok": False, "reason_code": "site_rule", "error": refused}
     return tabs.driver().run("create_tab", {"url": url}, _session())
 
 
@@ -65,6 +75,10 @@ def authorized_page(arguments: Mapping[str, Any], window_id: str):
     if (descriptor.get("tab_id") != tab.tab_id or (window_id and descriptor.get("window_id") != window_id)
             or not desktop_link.request_bound_tab(tab.binding_id).get("ok")):
         raise ValueError("page_context_stale")
+    refused = _site_refusal(tabs.driver().address(tab.id, _session())[0],
+                            *(value for value in args[1:] if isinstance(value, str) and "://" in value))
+    if refused:
+        raise ValueError(refused)
     session_id, _, _ = current_owner()
     yield {**descriptor, "session_id": session_id}
 

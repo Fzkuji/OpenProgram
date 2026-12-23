@@ -284,7 +284,7 @@ def release_connection(ws) -> None:
     wake = []
     page_keys = []
     with _lock:
-        _desktop_windows.pop(ws, None)
+        last_window = _desktop_windows.pop(ws, None) is not None and not _desktop_windows
         connection_revision = _connection_revisions.pop(ws, None)
         for binding_id, entry in list(_bindings.items()):
             if entry[0] is ws:
@@ -317,6 +317,9 @@ def release_connection(ws) -> None:
         except Exception:
             # The socket is gone; its pages may still show as available.
             _log.warning("pages not marked unavailable after disconnect", exc_info=True)
+    if last_window:
+        from openprogram.host.web_preview import app_left
+        app_left()
 
 
 def registered_desktop_windows() -> list[tuple[Any, str, int]]:

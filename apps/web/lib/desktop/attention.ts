@@ -3,7 +3,8 @@
 // The worker's frames name what just happened: a turn ended, the agent
 // asked a question or wants approval, or it waits for system access. This
 // module turns those into notification requests for the desktop shell and
-// reports whether any session is running. The shell decides whether to show
+// reports whether any session is running and how many chats wait for the
+// user, the number the sidebar's bell shows. The shell decides whether to show
 // a notification (once per key, only while no app window has focus) and
 // holds the system awake (desktop/main/windows/attention-service.js). Outside the
 // desktop shell every call is a no-op.
@@ -12,6 +13,7 @@ import { translateText } from "@/lib/i18n";
 import { hasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { displayTitle } from "@/components/sidebar/sessions/helpers";
 
 export type AttentionKind = "done" | "failed" | "needs_input" | "system_access" | "report" | "reminder";
@@ -129,7 +131,8 @@ export function reportExecutionStatus(executionId: string, sessionId: string, st
 }
 
 /**
- * Report whether any session in this window's store is running, and open
+ * Report whether any session in this window's store is running and how many
+ * chats wait for the user, and open
  * the session a clicked notification names. Returns the cleanup.
  */
 export function startAttentionBridge(openSession: (sessionId: string) => void): () => void {
@@ -147,9 +150,18 @@ export function startAttentionBridge(openSession: (sessionId: string) => void): 
     busy = next;
     attention.reportBusy(busy);
   };
+  let waiting = 0;
+  const syncWaiting = () => {
+    const next = conversationTotals(useSessionStore.getState().conversations).attention.size;
+    if (next === waiting) return;
+    waiting = next;
+    attention.reportWaiting?.(waiting);
+  };
+  syncWaiting();
   const unsubscribeStore = useSessionStore.subscribe((state) => {
     watchRunningTasks(state.runningTasks);
     syncBusy();
+    syncWaiting();
   });
   const unsubscribeBranches = useOtherBranchRuns.subscribe(syncBusy);
   const unsubscribeOpen = attention.onOpenSession((sessionId) => {
@@ -160,5 +172,6 @@ export function startAttentionBridge(openSession: (sessionId: string) => void): 
     unsubscribeBranches();
     unsubscribeOpen();
     attention.reportBusy(false);
+    attention.reportWaiting?.(0);
   };
 }

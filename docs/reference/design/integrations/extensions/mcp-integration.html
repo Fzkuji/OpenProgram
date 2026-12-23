@@ -106,6 +106,7 @@
 <tr><th scope="row"><code translate="no">disclosure.py</code></th><td>What of a server's address and failure is shown</td></tr>
 <tr><th scope="row"><code translate="no">progress.py</code></th><td>Progress notifications of a call as bounded updates of its tool row</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>Global manager</td></tr>
+<tr><th scope="row"><code translate="no">connectors.py</code></th><td>The services the MCP page connects with one button</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE consent and loopback callback</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>: tokens, client registration, server metadata</td></tr>
 <tr><th scope="row"><code translate="no">sampling.py</code></th><td>Sampling callback on the configured host model</td></tr>
@@ -229,6 +230,17 @@
 <li>Persisted across restarts: tokens with absolute <code translate="no">expires_at</code>; the dynamic client registration, whose loopback port is reused so re-auth presents a registered <code translate="no">redirect_uri</code>; the discovered server metadata, so a cold-start refresh reaches the real token endpoint.</li>
 <li>An expired token renews in the background. Browser consent runs only on first auth or a rejected refresh, surfaced as <code translate="no">error_kind="needs_reauth"</code>.</li>
 <li>The browser opens for consent only when someone connects the server, from the App or the CLI. When the worker connects its servers by itself, at startup or on its own reconnects (<code translate="no">oauth_flow.unattended</code>), the link stays in <code translate="no">/api/mcp/auth/pending</code> and no browser comes in front of what the user is doing.</li>
+<li>The time a user takes to sign in does not count against <code translate="no">timeout_seconds</code>; it has its own limit of 240 s. While it runs, the server's status has <code translate="no">sign_in_url</code>. A sign-in that is refused or not finished ends as <code translate="no">needs_reauth</code> and is not retried, since a retry would open the browser again.</li>
+<li>The transport reaches the MCP server's origin alone. The sign-in's requests to an authorization server on another host leave as <code translate="no">mcp.oauth.sign_in</code>: public HTTPS addresses only.</li>
+<li>Removing a server deletes its stored sign-in.</li>
+</ul>
+</details>
+<details>
+<summary>Services with a Connect button</summary>
+<ul>
+<li><code translate="no">connectors.py</code> lists the makers' own remote servers that a user can connect with an account of their own. The browser sign-in needs a server that registers a client that asks (RFC 7591) and a maker that does not limit this to named clients; otherwise the entry takes a token the user creates.</li>
+<li>Not listed, because the maker asks for an application registered by OpenProgram or approves clients one by one: <a href="https://developers.google.com/workspace/guides/configure-mcp-servers">Gmail, Google Drive and Calendar</a>, <a href="https://learn.microsoft.com/en-us/microsoft-agent-365/tooling-servers-overview">Microsoft 365</a>, <a href="https://docs.slack.dev/ai/slack-mcp-server/">Slack</a>, <a href="https://help.dropbox.com/integrations/connect-dropbox-mcp-server">Dropbox</a>. Zapier covers these through the user's Zapier account.</li>
+<li><code translate="no">GET /api/mcp/catalog/suggested</code> returns the list as <code translate="no">connectors</code>; connecting is an ordinary <code translate="no">POST /api/mcp/servers</code>.</li>
 </ul>
 </details>
 <details>

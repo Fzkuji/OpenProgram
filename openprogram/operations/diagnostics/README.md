@@ -17,6 +17,7 @@ report``, which maps script positions through ``source_maps``.
 ## Files in this directory
 
 - **`background_passes.py`** — Every ten minutes, one line per owner of what the Worker did on its own
+- **`bundle.py`** — The support bundle: what a maintainer asks for, in one zip, without secrets
 - **`checks.py`** — Installation health checks
 - **`performance_comparison.py`** — The performance log since the last deploy, beside the days before it
 - **`performance_fields.py`** — What a line of the performance log may hold, by kind

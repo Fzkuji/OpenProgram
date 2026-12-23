@@ -419,6 +419,8 @@ def resolve_agent_runtime(
         override = override_string(provider, model_id)
         if override:
             req.model_override = override
+    from openprogram.runtime.conversation.session_settings.session_model import settle_auto_model
+    override = settle_auto_model(req, override, saved_model=(saved_runtime_contract or {}).get("model"))
     model = _dispatcher._resolve_model(agent_profile, override)
     _log.info(
         "turn model session=%r override=%r resolved=%s/%s api=%s",

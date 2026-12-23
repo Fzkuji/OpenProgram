@@ -350,12 +350,15 @@ def _client(url: str, *, same_host: bool = True, stream: bool = False):
     """A client for ``url``'s origin alone, as OpenProgram's MCP client
     reaches the server: a server at a private address the user set up is
     reached, and a redirect to another origin is refused, so the token
-    stays with the server's own host."""
+    stays with the server's own host. An authorization server on another
+    host is public (``same_host`` False)."""
     import httpx
 
-    from openprogram.host.security.safe_http import configured_safe_async_client
+    from openprogram.host.security.safe_http import configured_safe_async_client, safe_async_client
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
-    exception = OwnerURLException(consumer=CONSUMER, origin=normalize_origin(url)) if same_host else None
+    if not same_host:
+        return safe_async_client("mcp.oauth.sign_in", timeout=30.0)
+    exception = OwnerURLException(consumer=CONSUMER, origin=normalize_origin(url))
     timeout = httpx.Timeout(None if stream else 300.0, connect=30.0)
     return configured_safe_async_client(CONSUMER, url, owner_exception=exception, timeout=timeout,
                                         overall_timeout=24 * 3600.0 if stream else 600.0)

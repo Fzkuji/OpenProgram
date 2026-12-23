@@ -5,6 +5,7 @@
 <pre translate="no"><code>openprogram diagnostics                           # ./openprogram-diagnostics-&lt;date&gt;.zip
 openprogram diagnostics --output report.zip</code></pre>
 <p class="note">Prints the files it wrote.</p>
+<p>In the App: <strong>Report a problem…</strong> in the account menu at the bottom of the sidebar, in the command palette, or in Settings → Versions and Updates. <strong>Save diagnostic file</strong> makes the same zip. <strong>Open the GitHub form</strong> opens the bug form in the browser with your description, the version, the operating system and the Python version filled in. Nothing is sent before you submit it there; attach the zip yourself.</p>
 
 <h2>Contents</h2>
 <table class="stack fixed">
@@ -28,7 +29,7 @@ openprogram diagnostics --output report.zip</code></pre>
 <tr><th scope="row">Credential files</th><td>Never read. <code translate="no">credentials.json</code> comes from listing directory names in the auth store.</td></tr>
 </tbody>
 </table>
-<p class="note">Both layers run over every text file, logs and tracebacks included. They cannot know that a path, project name or prompt fragment is sensitive to you: read the zip before attaching it to a public issue.</p>
+<p class="note">Your home directory is written as <code translate="no">~</code> in every file. Both layers run over every text file, logs and tracebacks included. They cannot know that a path, project name or prompt fragment is sensitive to you: read the zip before attaching it to a public issue.</p>
 
 <p class="next"><a href="cli.html">CLI reference</a> · <a href="config.html">Configuration reference</a></p>
 

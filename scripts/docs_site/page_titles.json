@@ -1003,6 +1003,10 @@
     "en": "Title generation",
     "zh": "标题生成"
   },
+  "reference/design/runtime/session/private-chat.html": {
+    "en": "Private chat",
+    "zh": "私密对话"
+  },
   "reference/design/runtime/session/operations.html": {
     "en": "Operations",
     "zh": "操作流程"

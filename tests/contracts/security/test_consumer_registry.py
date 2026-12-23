@@ -67,6 +67,7 @@ EXPECTED_CONSUMERS = {
     "a2a.remote_agent",
     "a2a.push_notification",
     "mcp.oauth.refresh",
+    "mcp.oauth.sign_in",
     "mcp.oauth21.cimd",
     "runtime.webhooks.outbound",
     "forge.api",

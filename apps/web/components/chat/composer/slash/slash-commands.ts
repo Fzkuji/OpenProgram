@@ -10,6 +10,7 @@ import { translateText } from "@/lib/i18n";
 import { showToast } from "@/lib/format-utils/toast";
 import { openRewindPicker } from "@/lib/chat/rewind/rewind-actions";
 import { navigate } from "@/lib/nav/navigate";
+import { askSideQuestion, setSideQuestionsOpen } from "@/lib/chat/side-question";
 
 export interface SlashContext {
   sessionId: string | null;
@@ -30,6 +31,7 @@ export interface SlashContext {
   /** This conversation has a turn running or a request waiting. */
   busy: boolean;
   newConversation: () => void;
+  newPrivateConversation: () => void;
   setInput: (value: string, focus?: boolean) => void;
   /** Show `text` as a transient system row in this conversation. */
   showLocalReply: (text: string) => void;
@@ -134,6 +136,15 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: "/private",
+    description:
+      "Open a private chat — not in the list, search, memory or exports, and deleted when it is closed",
+    run(_rest, { newPrivateConversation }) {
+      newPrivateConversation();
+      return true;
+    },
+  },
+  {
     name: "/branch",
     args: "[name]",
     description:
@@ -187,6 +198,17 @@ export const SLASH_COMMANDS: SlashCommand[] = [
         return refuse("Write what the task should do: /task [label]: <prompt>", "请写上任务内容：/task [标签]: <内容>");
       }
       return sendChat("/task " + rest.trim());
+    },
+  },
+  {
+    // Runs beside a turn, so it neither waits for an idle chat nor is sent.
+    name: "/btw",
+    args: "[question]",
+    description: "Ask a side question: answered beside the running task and kept out of the conversation",
+    run(rest, { sessionId }) {
+      if (!sessionId) return startFirst();
+      if (!askSideQuestion(sessionId, rest)) setSideQuestionsOpen(sessionId, true);
+      return true;
     },
   },
   {

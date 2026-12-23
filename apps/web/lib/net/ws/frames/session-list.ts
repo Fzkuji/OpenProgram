@@ -189,7 +189,8 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
   const cursor = meta?.next_cursor ?? null;
 
   const kept = Object.values(held).filter((conv) => {
-    if (serverIds.has(conv.id)) return true;
+    // No list names a private chat; its tab shows it until it is closed.
+    if (serverIds.has(conv.id) || conv.private) return true;
     if (!partialFirstPage) return false;
     // Keep hydrated archived rows and older active pages when receiving page 1.
     if (conv.archived || conv.id === useSessionStore.getState().currentSessionId) return true;

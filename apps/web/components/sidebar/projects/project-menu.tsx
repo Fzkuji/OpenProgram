@@ -28,6 +28,7 @@ import styles from "./project-settings.module.css";
 
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { ProjectOperationDialog, type ProjectOperation } from "./project-operation-dialog";
+import { EditorDropdownItem } from "@/components/files/open-in-editor";
 import { LOCAL_ID, projectFolderHere, useMachines } from "@/lib/machines/store";
 import { generateProjectLogo, useProjectLogoCapabilities } from "@/lib/projects/project-logo";
 
@@ -133,6 +134,7 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
         </DropdownMenuSubContent></DropdownMenuSub>
         <DropdownMenuSeparator className={MENU_SEPARATOR}/>
         {folderHere&&<DropdownMenuItem className={item} onSelect={revealFolder}><MenuRow glyph="folder-path-connect" label={text("Reveal in file manager", "在文件管理器中显示")}/></DropdownMenuItem>}
+        {folderHere&&project.path&&<EditorDropdownItem path={project.path} folder/>}
         {folderHere&&<DropdownMenuItem className={item} onSelect={()=>setOperation("create_project_worktree")}><MenuRow glyph="git-branch" label={text("Create permanent worktree", "创建持久 worktree")}/></DropdownMenuItem>}
         <DropdownMenuItem className={item} onSelect={()=>setOperation("archive_project_chats")}><MenuRow glyph="archive" label={text("Archive chats", "归档聊天")}/></DropdownMenuItem>
         {!project.is_default&&<DropdownMenuItem className={item} onSelect={()=>setOperation("remove_project")}><MenuRow glyph="close-circle" label={text("Remove project", "移除项目")}/></DropdownMenuItem>}

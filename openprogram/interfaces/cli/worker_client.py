@@ -30,7 +30,8 @@ def require_backend_endpoint():
 
 
 def request(endpoint, method: str, path: str,
-            body: Optional[dict] = None, *, exit_if_unreachable: bool = True) -> tuple[int, Any]:
+            body: Optional[dict] = None, *, exit_if_unreachable: bool = True,
+            timeout: float = 120.0) -> tuple[int, Any]:
     """Send one JSON request to ``endpoint``; return ``(status, payload)``.
 
     An HTTP error answers with its status and body; an unreachable
@@ -51,7 +52,7 @@ def request(endpoint, method: str, path: str,
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=120) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             text = resp.read().decode("utf-8")
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "ndjson" in ctype or "text/plain" in ctype or "text/csv" in ctype:

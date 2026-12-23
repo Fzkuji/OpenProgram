@@ -232,6 +232,7 @@ _WANTED = {
     "RULE_OUTBOUND_HOLD": "the Agent holds what it sends for approval",
     "PLAN_EXIT": "leaving Plan mode asks",
     "SANDBOX_ESCALATION": "this command asks to leave the sandbox",
+    "SITE_ASK": "sign-in and payment pages are set to ask",
 }
 
 
@@ -290,6 +291,9 @@ def _no_approver_change(name: str, args: Any, wanted: str, rule: str | None, ori
                 "at the end of the Agent's Always-on tab")
     if wanted == "RULE_ASK":
         return f'the owner edits or removes the ask rule "{rule}" in Permission rules in {origin}'
+    if wanted == "SITE_ASK":
+        from openprogram.runtime.permissions.site_rules import SETTINGS_PLACE
+        return f"the owner sets this website to Allow in {SETTINGS_PLACE}"
     if wanted == "SANDBOX_ESCALATION":
         return "set the mode at the bottom to Bypass permissions, or turn off the Sandbox switch for this conversation"
     if standalone_mcp:

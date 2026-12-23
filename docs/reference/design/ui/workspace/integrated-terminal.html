@@ -39,7 +39,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Terminal tab</th><td>Login shell (zsh or bash on macOS, PowerShell on Windows) in the project directory. Switching tabs unmounts only the view; closing the tab, destroying the renderer or Stop releases the PTY.</td></tr>
+<tr><th scope="row">Terminal tab</th><td>Login shell (zsh or bash on macOS, PowerShell on Windows), or the default the user chose, in the project directory. Switching tabs unmounts only the view; closing the tab, destroying the renderer or Stop releases the PTY.</td></tr>
+<tr><th scope="row">Shell menu</th><td>Behind the shell's name in the toolbar. Opens a further tab with another installed shell, or sets the default for new terminals and for terminals the agent opens. Windows: PowerShell 7, Windows PowerShell, Command Prompt, Git Bash, each WSL distribution. macOS and Linux: <code translate="no">SHELL</code>, <code translate="no">/etc/shells</code>, and fish, nu and pwsh on <code translate="no">PATH</code>. A shell that was removed falls back to the default.</td></tr>
+<tr><th scope="row">After an App restart</th><td>The text of each terminal that was typed into returns, followed by a line that its program has ended, and a new shell starts. On Windows the text is in the scrollback, because the pseudoconsole clears the visible rows when it starts. Closing the tab, Clear and Restart drop the text.</td></tr>
 <tr><th scope="row">Claude Code tab</th><td>Runs <code translate="no">claude</code> directly in the same directory.</td></tr>
 <tr><th scope="row">Project not resolved</th><td>After a brief wait the shell starts in home instead of a blank page. A late answer does not restart it.</td></tr>
 <tr><th scope="row">Unavailable</th><td>Bridge, PTY module or CLI missing: the tab shows an explicit error. Web mode has no interactive controls.</td></tr>
@@ -62,7 +64,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Boundary</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Executable</th><td>The renderer picks only preset <code translate="no">shell</code> or <code translate="no">claude</code>; no arbitrary argv.</td></tr>
+<tr><th scope="row">Executable</th><td>The renderer picks only preset <code translate="no">shell</code> or <code translate="no">claude</code>; no arbitrary argv. A shell is an id that <code translate="no">terminal-shells.js</code> resolves among the installed ones.</td></tr>
+<tr><th scope="row">Kept text</th><td>Files in <code translate="no">terminal-history</code> of the App's data folder, readable by the user only on macOS and Linux. At most 200,000 characters and five runs per terminal, 64 terminals; written every 30 seconds, when a window closes and on quit. Full-screen programs are left out. Not kept: the text of terminals the agent opened.</td></tr>
 <tr><th scope="row"><code translate="no">cwd</code></th><td>Realpath, must be a directory. The PTY is bound to the renderer sender and terminal id.</td></tr>
 <tr><th scope="row">Limits</th><td>Agent input 16 KiB; human 64 KiB; cols 20–500, rows 5–200 from the tool. Replaced processes cannot emit into the new one.</td></tr>
 <tr><th scope="row">Privileges</th><td>The local App user's. No remote sandbox.</td></tr>
@@ -121,6 +124,7 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Status</th></tr></thead>
 <tbody>
 <tr><th scope="row">PTY terminals, launcher, theme, toolbar, keys</th><td>Implemented on macOS and Windows.</td></tr>
+<tr><th scope="row">Shell choice, text after a restart</th><td>Implemented in <code translate="no">terminal-shells.js</code>, <code translate="no">terminal-history.js</code> and <code translate="no">terminal-replay.ts</code>; installed-App acceptance pending.</td></tr>
 <tr><th scope="row"><code translate="no">terminal_use</code></th><td>Implemented; redeemed in <code translate="no">terminal-resource-ipc.js</code>.</td></tr>
 <tr><th scope="row">Shell observation</th><td>Implemented in source; installed-App acceptance pending. Arbitrary global profiles and dynamically replaced hooks unverified.</td></tr>
 </tbody>

@@ -192,6 +192,12 @@ def _create_runtime_for_visualizer(provider: str, model: str | None = None):
     """
     from openprogram.runtime.agent.runtime.factory import create_runtime
     from openprogram.models.providers.catalog.registry import PROVIDERS
+    from openprogram.models.auto_ref import is_auto_provider
+
+    if is_auto_provider(provider):
+        from openprogram.models.listing.auto_model import choose
+        picked = choose(record=False)
+        provider, model = picked.provider, picked.id
 
     # Persisted session meta stores ``runtime.model`` verbatim, which for
     # CLI/OAuth runtimes is the PREFIXED id (``openai-codex:gpt-5.5``). The
@@ -392,8 +398,8 @@ def _last_used_chat_model() -> tuple[str | None, str | None]:
     no longer enabled.
     """
     try:
-        from openprogram.models.providers.catalog.last_used import read_last_used_model
-        pair = read_last_used_model()
+        from openprogram.models.providers.catalog.last_used import read_last_pick
+        pair = read_last_pick()
     except Exception:
         pair = None
     if pair and _default_is_enabled(*pair):
@@ -528,6 +534,11 @@ def _get_session_runtime(session_id: str, msg_id: str = None):
             "(or install a CLI such as codex/claude/gemini, or set an API key)."
         )
 
+    from openprogram.models.auto_ref import is_auto_provider
+    if is_auto_provider(provider):
+        from openprogram.models.listing.auto_model import choose
+        picked = choose(session_id=session_id, record=False)
+        provider, model = picked.provider, picked.id
     rt = _create_runtime_for_visualizer(provider, model=model)
     if conv:
         conv["runtime"] = rt
@@ -625,9 +636,13 @@ def _default_is_enabled(provider: str | None, model: str | None) -> bool:
     if is_harness_provider(provider):
         # An outside agent's (Codex's) models are its own, not enabled in Settings.
         return True
+    from openprogram.models.auto_ref import is_auto_provider
     keys = _enabled_model_keys()
     if not keys:
         return False
+    if is_auto_provider(provider):
+        # Auto chooses among the enabled models, so any one of them is enough.
+        return True
     if model:
         bare = model.split(":", 1)[1] if ":" in model else model
         return (provider, model) in keys or (provider, bare) in keys

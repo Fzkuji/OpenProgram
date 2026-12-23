@@ -1,7 +1,21 @@
 <title>备份与恢复</title>
-<meta name="description" content="用 openprogram backup 快照并恢复 OpenProgram 的记忆、对话、配置和 channel 绑定。">
-<meta name="covers" content="openprogram/operations/backup.py">
+<meta name="description" content="在设置里或用 openprogram backup 备份并恢复 OpenProgram 的记忆、对话、配置和 channel 绑定。">
+<meta name="covers" content="openprogram/operations/backup.py openprogram/operations/backup_requests.py">
 <h1>备份与恢复</h1>
+
+<h2 id="app">在 App 里</h2>
+<p><strong>设置 → 备份</strong>与下面的命令作用相同，只供这台电脑的所有者使用。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">控件</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">创建备份</th><td>在备份目录里生成一个文件。<strong>包含密钥和登录信息</strong>会以明文加入<a href="#credentials">凭据</a></td></tr>
+<tr><th scope="row">自动备份</th><td><code translate="no">backup.automatic</code>：关闭（默认）、每天或每周，在 OpenProgram 运行时创建，不含凭据。只保留最新的五份自动备份，其他备份从不自动删除</td></tr>
+<tr><th scope="row">另存一份</th><td>下载这个文件，用于另一块磁盘或另一台电脑</td></tr>
+<tr><th scope="row">恢复、从文件恢复…</th><td>停止运行中的任务并重启 OpenProgram，在打开任何数据之前完成恢复，然后重新加载页面。之前的状态另存为一份备份。失败时页面说明原因，并还原之前的状态</td></tr>
+</tbody>
+</table>
+
+<h2 id="commands">命令</h2>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">目标</th><th scope="col">命令</th></tr></thead>
@@ -10,7 +24,7 @@
 <tr><th scope="row">查看已有备份</th><td><code translate="no">openprogram backup list</code></td></tr>
 <tr><th scope="row">查看恢复会覆盖什么</th><td><code translate="no">openprogram backup restore &lt;name&gt; --dry-run</code></td></tr>
 <tr><th scope="row">恢复</th><td><code translate="no">openprogram backup restore &lt;name&gt;</code><span class="arg"><code translate="no">-y</code> 跳过确认</span></td></tr>
-<tr><th scope="row">只保留最新 N 个</th><td><code translate="no">openprogram backup prune --keep 5</code><span class="arg">默认 5，小于 1 被拒绝。不会自动清理</span></td></tr>
+<tr><th scope="row">只保留最新 N 个</th><td><code translate="no">openprogram backup prune --keep 5</code><span class="arg">默认 5，小于 1 被拒绝。只有自动备份会自动清理</span></td></tr>
 </tbody>
 </table>
 <p class="note">归档：<code translate="no">~/.openprogram/backups/&lt;profile&gt;-&lt;timestamp&gt;.tar.gz</code>。每条命令只作用于当前 profile；<code translate="no">--profile alpha</code> 时是 <code translate="no">~/.openprogram-alpha/backups/</code>，恢复不能跨 profile。</p>

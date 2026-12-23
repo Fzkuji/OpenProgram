@@ -28,6 +28,7 @@ import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import { centerTabStripEntries } from "@/lib/tabs/center-tab-groups";
 import { dragCoordinator } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
+import { WindowPin } from "./window-pin";
 import { MainMenu } from "./main-menu";
 import { PhoneDrawerButton } from "../../layout/phone-drawer-button";
 import { PhoneTitleMenu } from "../../layout/phone-title-menu";
@@ -587,6 +588,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
       {/* Main menu (Chrome's ⋮) owns the reserved column at the right
          end of the strip; the ＋ above is therefore free to sit
          naturally after the last tab. */}
+      <WindowPin />
       <MainMenu />
       {tabMenu ? (
         <TabContextMenu

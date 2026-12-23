@@ -1,7 +1,21 @@
 <title>Backup and restore</title>
-<meta name="description" content="Snapshot and restore OpenProgram memory, conversations, configuration and channel bindings with openprogram backup.">
-<meta name="covers" content="openprogram/operations/backup.py">
+<meta name="description" content="Back up and restore OpenProgram memory, conversations, configuration and channel bindings in Settings or with openprogram backup.">
+<meta name="covers" content="openprogram/operations/backup.py openprogram/operations/backup_requests.py">
 <h1>Backup and restore</h1>
+
+<h2 id="app">In the App</h2>
+<p><strong>Settings → Backup</strong> does the same as the commands below, for the owner of this computer.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Control</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Create backup</th><td>One file in the backups folder. <strong>Include keys and sign-ins</strong> adds the <a href="#credentials">credentials</a> as plain text</td></tr>
+<tr><th scope="row">Automatic backup</th><td><code translate="no">backup.automatic</code>: off (default), every day or every week while OpenProgram runs, without credentials. The newest five automatic ones are kept; others are never removed</td></tr>
+<tr><th scope="row">Save a copy</th><td>Downloads the file, for another disk or computer</td></tr>
+<tr><th scope="row">Restore, Restore from a file…</th><td>Stops running tasks and restarts OpenProgram, which restores before it opens anything, then loads the page again. The state before is saved as a backup of its own. If it fails, the page says why and the earlier state is put back</td></tr>
+</tbody>
+</table>
+
+<h2 id="commands">Commands</h2>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Goal</th><th scope="col">Command</th></tr></thead>
@@ -10,7 +24,7 @@
 <tr><th scope="row">See what exists</th><td><code translate="no">openprogram backup list</code></td></tr>
 <tr><th scope="row">See what a restore overwrites</th><td><code translate="no">openprogram backup restore &lt;name&gt; --dry-run</code></td></tr>
 <tr><th scope="row">Restore</th><td><code translate="no">openprogram backup restore &lt;name&gt;</code><span class="arg"><code translate="no">-y</code> skips the confirmation</span></td></tr>
-<tr><th scope="row">Delete all but the newest N</th><td><code translate="no">openprogram backup prune --keep 5</code><span class="arg">default 5; below 1 is rejected. Nothing is ever pruned automatically</span></td></tr>
+<tr><th scope="row">Delete all but the newest N</th><td><code translate="no">openprogram backup prune --keep 5</code><span class="arg">default 5; below 1 is rejected. Only automatic backups are ever pruned by themselves</span></td></tr>
 </tbody>
 </table>
 <p class="note">Archives: <code translate="no">~/.openprogram/backups/&lt;profile&gt;-&lt;timestamp&gt;.tar.gz</code>. Each command acts on the active profile only; under <code translate="no">--profile alpha</code>, <code translate="no">~/.openprogram-alpha/backups/</code>, and a restore cannot cross profiles.</p>

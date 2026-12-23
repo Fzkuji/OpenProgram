@@ -258,6 +258,11 @@ ELEMENT_STATE_SCRIPT = """e => ({
   disabled: !!(e.disabled || e.getAttribute("aria-disabled") === "true"),
 })"""
 CHOOSER_WAIT_MS = 3000
+# Whether the page shows a card field or a password field, for the owner's setting that asks on such pages.
+FORM_KIND_SCRIPT = """() => {
+  const shown = selector => [...document.querySelectorAll(selector)].some(e => e.getClientRects().length > 0);
+  return shown('input[autocomplete^="cc-"]') ? "payment" : shown('input[type="password"]') ? "sign-in" : "";
+}"""
 
 
 class BrowserError(Exception):
@@ -285,6 +290,10 @@ class Tab:
     target_id: str = ""
     title: str = ""
     origin: str = ""
+    # The page's full address when an agent last looked at it, and the kind of form it showed then
+    # ("sign-in", "payment"); both empty once the tab is known to be elsewhere.
+    url: str = ""
+    form: str = ""
     visible: bool = False
     focused: bool = False
     asleep: bool = False
@@ -1122,6 +1131,8 @@ class Driver:
         tab.opener_tab_id = str(surface.get("opener_tab_id") or tab.opener_tab_id)
         tab.title = str(surface.get("title") or "")
         tab.origin = str(surface.get("origin") or "")
+        if tab.origin and not tab.url.startswith(tab.origin):
+            tab.url, tab.form = "", ""
         tab.visible = bool(surface.get("visible"))
         tab.focused = bool(surface.get("focused"))
         if not tab.target_id and tab.binding_id:
@@ -1167,6 +1178,47 @@ class Driver:
     def known(self, name: Any) -> Tab | None:
         """A tab this process has listed, by its id; nothing is asked of the App."""
         return self._find(str(name or "").strip())
+
+    def seen_address(self, name: Any, session: str, agent: str = "") -> tuple[str, str]:
+        """The address the named tab (else the agent's current one) had when it was last seen, and the kind of
+        form it showed; nothing is asked of the App."""
+        tab = self._find(str(name or "").strip() or self.current_tab(session, agent))
+        return ("", "") if tab is None else (tab.url or tab.origin, tab.form)
+
+    def address(self, name: Any, session: str, agent: str = "", *, forms: bool = False) -> tuple[str, str]:
+        """The address the tab an action would use has now and, with ``forms``, the kind of form it shows.
+
+        A sleeping tab is not woken: it reloads the address it had. No tab to act on gives an empty address;
+        the action itself then answers with what is wrong."""
+        token = _VIEWER.set(agent or session)
+        try:
+            tab = self._tab(name, session)
+            if tab.asleep:
+                return tab.url or tab.origin, tab.form
+            try:
+                return self._on_owner(self._address, tab, forms)
+            except BrowserError as exc:
+                if exc.reason_code != "tab_gone":
+                    raise
+                # The tab may have moved to another window, or the App restarted.
+                self._refresh()
+                tab = self._find(tab.id)
+                return ("", "") if tab is None else self._on_owner(self._address, tab, forms)
+        except BrowserError:
+            return "", ""
+        finally:
+            _VIEWER.reset(token)
+
+    def _address(self, tab: Tab, forms: bool) -> tuple[str, str]:
+        page = self._page(tab)
+        tab.url, tab.form = page.url, ""
+        if forms:
+            try:
+                tab.form = str(page.evaluate(FORM_KIND_SCRIPT) or "")
+            except Exception:
+                # A page between two documents runs no script; its address is still judged.
+                _log.debug("form kind unavailable tab=%s", tab.id, exc_info=True)
+        return tab.url, tab.form
 
     def tab(self, name: Any, session: str) -> Tab:
         """The tab a conversation names, by the rules its actions follow; ``BrowserError`` when there is none."""
@@ -1788,6 +1840,8 @@ class Driver:
             title = tab.title
         out: dict[str, Any] = {"ok": True, "tab": tab.id, "url": url, "title": title}
         tab.title = out["title"] or tab.title
+        if url != tab.url:
+            tab.url, tab.form = url, ""
         viewer = _VIEWER.get()
         others = sum(1 for sequence, agent in tab.writes if agent != viewer and sequence > tab.seen.get(viewer, 0))
         if others:
@@ -1959,6 +2013,11 @@ class Driver:
                       rest=rest)
 
     def _act(self, page, tab: Tab, action: str, args: dict[str, Any]) -> str:
+        if args.get("clear_logs") and action in ("navigate", "reload"):
+            # Whoever checks a page after a change reads only what the new load reports.
+            watch = self._watches[tab.target_id]
+            watch.console.clear()
+            watch.network.clear()
         if action == "navigate":
             url = _http_url(args.get("url"))
             page.goto(url, wait_until="domcontentloaded")

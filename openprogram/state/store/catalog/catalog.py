@@ -35,7 +35,7 @@ _log = logging.getLogger(__name__)
 RULE = 2
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
 SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "agent_trial",
-         "harness", "model_override", "external_archive_sync")
+         "harness", "model_override", "external_archive_sync", "private", "private_of")
 _FIELDS = ("title", "project", "agent_id", "source", "created", "updated", "archived", "pinned", "unread", "status",
            "removed", "branch", "imported_from", *SHOWN)
 #: The followed sources, as a space of a record.
@@ -162,7 +162,7 @@ def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str,
         more["origin"] = brought["agent"]       # an import that is not followed names no source
     created = fields.get("created")
     return (id, fields.get("project"), fields.get("agent_id"), fields.get("source"), plain(fields.get("title")),
-            _preview(record, db, head), created, fields.get("updated") or (last[0] if last else created),
+            "" if fields.get("private") else _preview(record, db, head), created, fields.get("updated") or (last[0] if last else created),
             *(int(bool(fields.get(name))) for name in ("archived", "pinned", "unread")),
             "running" if unfinished else fields.get("status") or "idle", messages, dumps(more), pages * page, stamp, RULE)
 
@@ -195,7 +195,7 @@ class Catalog(Derived):
     APPLICATION = 0x4F504341    # OPCA
     STEPS = (f"""
 {STATE};
--- One row for each conversation. `listed` is 0 for a draft; a row that is gone keeps its id for a while.
+-- One row for each conversation. `listed` is 0 for a draft and a private one; a row that is gone keeps its id for a while.
 CREATE TABLE conversation(
   id TEXT PRIMARY KEY, project TEXT, agent TEXT, source TEXT, title TEXT, preview TEXT, created INTEGER, updated INTEGER,
   archived INTEGER, pinned INTEGER, unread INTEGER, status TEXT, messages INTEGER, more TEXT, size INTEGER,
@@ -258,6 +258,12 @@ CREATE INDEX document_named ON document(name, open)
             row = db.execute(f"SELECT {_READ} FROM conversation WHERE id=? AND gone=0", (id,)).fetchone()
             return None if row is None else _conversation(row)
         return self.ask(get)
+
+    def private(self) -> list[Conversation]:
+        """The private conversations, which no list names."""
+        rows = self.ask(lambda db: db.execute(
+            f"SELECT {_READ} FROM conversation WHERE listed=0 AND gone=0 AND created IS NOT NULL").fetchall())
+        return [found for found in map(_conversation, rows) if found.more.get("private")]
 
     def latest(self) -> int:
         """The stamp of the last change of a row: :meth:`changes` of it names all that come after."""
@@ -351,7 +357,7 @@ CREATE INDEX document_named ON document(name, open)
         names = (*COLUMNS, "listed", "gone", "changed")
         w.sql(f"INSERT INTO conversation({','.join(names)}) VALUES({','.join('?' * len(names))}) "
               f"ON CONFLICT(id) DO UPDATE SET {','.join(f'{name}=excluded.{name}' for name in names[1:])}",
-              (*facts.row, int(created is not None), 0, w.stamp))
+              (*facts.row, int(created is not None and not _is_private(facts.row)), 0, w.stamp))
         return True
 
     @staticmethod
@@ -632,6 +638,10 @@ def _listed(**asked: Any) -> tuple[str, list[Any]]:
     """The condition for the rows of a list, on the columns that are asked for."""
     asked = {column: value for column, value in asked.items() if value is not None}
     return " AND ".join(["listed=1", *(f"{column}=?" for column in asked)]), list(asked.values())
+
+
+def _is_private(row: tuple[Any, ...]) -> bool:
+    return bool((loads(row[COLUMNS.index("more")]) or {}).get("private"))
 
 
 def _conversation(row: tuple[Any, ...]) -> Conversation:

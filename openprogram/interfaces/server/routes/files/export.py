@@ -50,7 +50,8 @@ def register(app):
         def render() -> str | None:
             # Read under the conversation's lock: in its lane, off the loop.
             db = default_db()
-            if db.get_session(session_id) is None:
+            row = db.get_session(session_id)
+            if row is None or row.get("private"):
                 return None
             return export_session(session_id, format, store=db)
 

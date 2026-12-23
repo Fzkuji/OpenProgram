@@ -96,6 +96,7 @@ const optionDomId = (index: number) => `quick-entry-dest-option-${index}`;
 export default function QuickEntryOverlayPage() {
   const { text } = useTranslation();
   const [prompt, setPrompt] = useState("");
+  const [withPicture, setWithPicture] = useState(false);
   const [appContext, setAppContext] = useState<QuickEntryAppContext | null>(null);
   const [targets, setTargets] = useState<QuickEntryTargetsResponse>({ projects: [], recent_sessions: [] });
   const [destination, setDestination] = useState<Destination | null>(null);
@@ -224,6 +225,7 @@ export default function QuickEntryOverlayPage() {
     const off = qe.onShow((ctx) => {
       openingRef.current += 1;
       setAppContext(ctx);
+      setWithPicture(false);
       setPrompt("");
       setSubmitting(false);
       setExpanded(false);
@@ -292,6 +294,7 @@ export default function QuickEntryOverlayPage() {
       projectName: fallbackDefaultName,
     };
     const opening = openingRef.current;
+    const includePicture = withPicture && Boolean(appContextRef.current?.windowId);
     setSubmitting(true);
     setExpanded(false);
     try {
@@ -303,6 +306,7 @@ export default function QuickEntryOverlayPage() {
               sessionId: target.sessionId,
               appContext: appContextRef.current,
               includeContext: Boolean(appContextRef.current),
+              includePicture,
               autoSend: true,
             }
           : {
@@ -311,6 +315,7 @@ export default function QuickEntryOverlayPage() {
               projectId: target.projectId,
               appContext: appContextRef.current,
               includeContext: Boolean(appContextRef.current),
+              includePicture,
               autoSend: true,
             },
       );
@@ -325,7 +330,7 @@ export default function QuickEntryOverlayPage() {
     } finally {
       if (openingRef.current === opening) setSubmitting(false);
     }
-  }, [prompt, submitting, destination, fallbackDefaultName, setExpanded]);
+  }, [prompt, submitting, destination, fallbackDefaultName, setExpanded, withPicture]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -371,7 +376,7 @@ export default function QuickEntryOverlayPage() {
 
             {appContext && (
               <span
-                className="inline-flex h-(--ui-button-h-xs) max-w-[360px] items-center gap-[6px] rounded-md bg-bg-input pl-[8px] pr-[2px] text-fs-xs text-text-primary shadow-raised"
+                className="inline-flex h-(--ui-button-h-xs) min-w-0 max-w-[360px] items-center gap-[6px] rounded-md bg-bg-input pl-[8px] pr-[2px] text-fs-xs text-text-primary shadow-raised"
               >
                 <SolarIcon name="monitor" size={14} className="text-text-secondary shrink-0" />
                 <span className="truncate">{contextLabel}</span>
@@ -383,6 +388,42 @@ export default function QuickEntryOverlayPage() {
                   onClick={() => setAppContext(null)}
                   aria-label={text("Detach active app context", "移除当前应用上下文")}
                   title={text("Detach active app context", "移除当前应用上下文")}
+                  className="size-(--ui-control-inline) shrink-0 rounded-sm text-text-muted hover:text-text-primary"
+                >
+                  <X size={12} aria-hidden="true" />
+                </Button>
+              </span>
+            )}
+
+            {appContext?.windowId && (
+              <Button
+                type="button"
+                variant="elevated"
+                size="icon-xs"
+                aria-pressed={withPicture}
+                onClick={() => { setWithPicture((on) => !on); focusInput(); }}
+                aria-label={text("Send a picture of this window", "附上该窗口的图片")}
+                title={text("Send a picture of this window", "附上该窗口的图片")}
+                className="shrink-0"
+              >
+                <SolarIcon name="gallery-add" size={14} />
+              </Button>
+            )}
+
+            {appContext?.selection && (
+              <span
+                title={appContext.selection.slice(0, 600)}
+                className="inline-flex h-(--ui-button-h-xs) max-w-[180px] shrink-0 items-center gap-[6px] rounded-md bg-bg-input pl-[8px] pr-[2px] text-fs-xs text-text-primary shadow-raised"
+              >
+                <SolarIcon name="text-selection" size={14} className="text-text-secondary shrink-0" />
+                <span className="truncate">{appContext.selection}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => setAppContext((ctx) => ctx && { ...ctx, selection: undefined })}
+                  aria-label={text("Leave out the selected text", "不附带选中的文字")}
+                  title={text("Leave out the selected text", "不附带选中的文字")}
                   className="size-(--ui-control-inline) shrink-0 rounded-sm text-text-muted hover:text-text-primary"
                 >
                   <X size={12} aria-hidden="true" />

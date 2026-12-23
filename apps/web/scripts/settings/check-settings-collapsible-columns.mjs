@@ -16,7 +16,7 @@ const tabs = [...tabsBlock.matchAll(/id: "([^"]+)"[^\n]*?href: "([^"]+)"/g)].map
 assert.deepEqual(
   tabs.map(([id]) => id),
   ["general", "permissions", "features", "appearance", "keyboard", "providers", "usage", "harnesses", "memory", "search", "voice",
-    "machines", "browser", "channels", "import", "versions"],
+    "machines", "browser", "channels", "import", "backup", "versions"],
   "Settings tab ids and order",
 );
 for (const [id, href] of tabs) assert.equal(href, `/settings/${id}`, `the ${id} tab lives at /settings/${id}`);

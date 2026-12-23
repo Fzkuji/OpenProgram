@@ -25,6 +25,7 @@ from openprogram.operations.forge import (
     scrub_forge_text,
     strip_preview_url_secrets,
 )
+from openprogram.operations import pull_request_repair
 from openprogram.operations.pr_watchdog import PRWatchdogService, get_pr_watchdog_service
 from openprogram.runtime.execution.forge_solver import ForgeRepairRequest, ForgeSolver
 from openprogram.state.forge_connections import (
@@ -1068,6 +1069,12 @@ class ForgeControlPlaneService:
         for binding in fstore.list_pr_bindings(status="active", limit=limit):
             meta = binding.get("metadata") or {}
             if not meta.get("auto_heal_ci"):
+                continue
+            if binding["installation_id"] == pull_request_repair.INSTALLATION_ID:
+                try:
+                    polled += pull_request_repair.check(binding)
+                except Exception:
+                    _log.debug("pull request %s was not checked", binding.get("binding_id"), exc_info=True)
                 continue
             try:
                 self.heal_binding(

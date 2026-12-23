@@ -301,6 +301,7 @@ def _broadcast_user_message(_s, ws, turn: _AdmittedTurn, user_msg: dict) -> None
 
 def _open_session(_s, req: _ChatRequest) -> dict:
     from openprogram.interfaces.server.branch_settings import prepare_initial_guard, materialized_guard
+    from openprogram.interfaces.server.server_runtime.private_chats import session_fields
     if req.session_id is None:
         req.session_id = "local_" + uuid.uuid4().hex[:10]
     req.initial_branch_id = prepare_initial_guard(req.session_id, req.cmd)
@@ -338,6 +339,7 @@ def _open_session(_s, req: _ChatRequest) -> dict:
                     session_id,
                     req.agent_id or _s._default_agent_id(),
                     project_id=project_id,
+                    **session_fields(cmd.get("private")),
                 )
         except Exception:
             # The turn proceeds; the first save creates the row without the
@@ -567,6 +569,7 @@ def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
         from openprogram.interfaces.server.branch_settings import (
             check_branch, branch_guard, prepare_initial_guard, materialized_guard,
         )
+        from openprogram.interfaces.server.server_runtime.private_chats import session_fields
         if req.initial_branch_id is None:
             req.initial_branch_id = prepare_initial_guard(session_id, req.cmd)
         req.cmd = materialized_guard(session_id, req.cmd, req.initial_branch_id)
@@ -574,7 +577,7 @@ def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
         creating = not session_db.is_created(session_id)
         if creating:
             session_db.create_session(session_id, req.agent_id or _s._default_agent_id(),
-                                      project_id=req.project_id)
+                                      project_id=req.project_id, **session_fields(req.cmd.get("private")))
             _bind_draft_channel(_s, req)
             req.cmd = materialized_guard(session_id, req.cmd, req.initial_branch_id)
         if req.agent_invocation is not None:

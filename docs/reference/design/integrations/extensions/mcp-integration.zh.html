@@ -106,6 +106,7 @@
 <tr><th scope="row"><code translate="no">disclosure.py</code></th><td>server 的地址和故障可以显示哪些内容</td></tr>
 <tr><th scope="row"><code translate="no">progress.py</code></th><td>把一次调用的进度通知变成其工具行上有上限的更新</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>全局管理器</td></tr>
+<tr><th scope="row"><code translate="no">connectors.py</code></th><td>MCP 页面上一键连接的服务</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE 授权和回环回调</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>：token、客户端注册、服务元数据</td></tr>
 <tr><th scope="row"><code translate="no">sampling.py</code></th><td>基于已配置宿主模型的采样回调</td></tr>
@@ -229,6 +230,17 @@
 <li>跨重启持久化：带绝对 <code translate="no">expires_at</code> 的 token；动态客户端注册，复用回环端口，重新认证时提供已注册的 <code translate="no">redirect_uri</code>；发现的服务元数据，冷启动刷新能到达真实 token 端点。</li>
 <li>过期 token 后台续期。浏览器授权只在首次认证或刷新被拒时运行，表现为 <code translate="no">error_kind="needs_reauth"</code>。</li>
 <li>只有在有人从 App 或 CLI 连接该服务器时才打开浏览器授权。工作进程自行连接服务器时（启动时或自己重连，<code translate="no">oauth_flow.unattended</code>），链接留在 <code translate="no">/api/mcp/auth/pending</code>，不会有浏览器挡到用户正在做的事前面。</li>
+<li>用户登录所用的时间不计入 <code translate="no">timeout_seconds</code>，另有 240 秒的时限。登录期间，该服务器的状态带有 <code translate="no">sign_in_url</code>。被拒绝或未完成的登录以 <code translate="no">needs_reauth</code> 结束，不再重试，因为重试会再次打开浏览器。</li>
+<li>传输只能到达 MCP 服务器自己的源。登录过程中发往其他主机上授权服务器的请求以 <code translate="no">mcp.oauth.sign_in</code> 发出：只允许公网 HTTPS 地址。</li>
+<li>移除服务器时会删除保存的登录信息。</li>
+</ul>
+</details>
+<details>
+<summary>带“连接”按钮的服务</summary>
+<ul>
+<li><code translate="no">connectors.py</code> 列出各厂商自己运行、用户用自己的账号就能连接的远程服务器。浏览器登录要求服务器接受客户端自行注册（RFC 7591），且厂商不把它限制在指定的客户端；否则该条目使用用户创建的令牌。</li>
+<li>以下服务没有列出，因为厂商要求 OpenProgram 注册应用，或逐个批准客户端：<a href="https://developers.google.com/workspace/guides/configure-mcp-servers">Gmail、Google 云端硬盘和日历</a>、<a href="https://learn.microsoft.com/en-us/microsoft-agent-365/tooling-servers-overview">Microsoft 365</a>、<a href="https://docs.slack.dev/ai/slack-mcp-server/">Slack</a>、<a href="https://help.dropbox.com/integrations/connect-dropbox-mcp-server">Dropbox</a>。用户可通过自己的 Zapier 账号使用它们。</li>
+<li><code translate="no">GET /api/mcp/catalog/suggested</code> 以 <code translate="no">connectors</code> 返回该列表；连接就是普通的 <code translate="no">POST /api/mcp/servers</code>。</li>
 </ul>
 </details>
 <details>

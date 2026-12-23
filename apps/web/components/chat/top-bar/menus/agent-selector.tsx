@@ -26,6 +26,9 @@
  * `provider_quota` frame; opening the menu reads the status route, which
  * also reads quota endpoints older than ten minutes in the background.
  *
+ * Auto comes first where OpenProgram's own loop runs the conversation: each
+ * message then goes to a model chosen for it (lib/models/auto-model.ts).
+ *
  * A conversation a harness (Codex) runs lists that harness's own models
  * first, then the providers above under "Through OpenProgram": their models
  * run in the harness through OpenProgram (`openprogram:<provider>/<model>`).
@@ -80,6 +83,7 @@ import {
   type Text,
 } from "@/lib/models/provider-state";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { AUTO, autoDetail, autoLabel, isAuto, matchesAuto } from "@/lib/models/auto-model";
 import { ProviderKeys } from "./provider-keys";
 import { QuotaRing, QuotaRows, StateWord } from "./provider-quota";
 import { agentName, gatewayRef, listedModel, type Harness } from "@/lib/models/harnesses";
@@ -260,6 +264,18 @@ export function AgentSelector({
   // The provider's key row, for a saved conversation (a draft has nothing to pin).
   const keys = (id: string) => <ProviderKeys provider={id} sessionId={currentSessionId || null} onClose={onClose} />;
 
+  // A harness runs the model it is given, so it has no choice per message.
+  const autoRow = !harness && models?.length && (!trimmedSearch || matchesAuto(trimmedSearch)) ? (
+    <DropdownMenuItem
+      onSelect={() => void pickModel(AUTO.provider, AUTO.model)}
+      className={cn(itemCls(false), MENU_ITEM_STATES)}
+      data-tip={autoDetail(text)}
+      data-picker-auto
+    >
+      <MenuRow icon={<ModelMark provider={AUTO.provider} />} label={autoLabel(text)} checked={isAuto(currentProvider)} />
+    </DropdownMenuItem>
+  ) : null;
+
   const noProvider = !!status && status.providers.length === 0;
 
   const filteredHarnessModels = trimmedSearch
@@ -340,10 +356,11 @@ export function AgentSelector({
   );
 
   const listContent = trimmedSearch ? (
-    filteredHarnessModels.length === 0 && filteredProviderModels.length === 0 ? (
+    filteredHarnessModels.length === 0 && filteredProviderModels.length === 0 && !autoRow ? (
       <div className={cn(MENU_NOTE, "pt-1")}>{text("No matching models.", "没有匹配的模型。")}</div>
     ) : (
       <>
+        {autoRow}
         {harness && filteredHarnessModels.length > 0 ? (
           <>
             <div className={GROUP_LABEL}>{harness.entry?.label ?? agentName(harness.id) ?? harness.id}</div>
@@ -405,7 +422,10 @@ export function AgentSelector({
         </>
       ) : (
         /* Grammar-A header naming the dimension. */
-        <div className={GROUP_LABEL}>{text("Models", "模型")}</div>
+        <>
+          <div className={GROUP_LABEL}>{text("Models", "模型")}</div>
+          {autoRow}
+        </>
       )}
       {/* Nothing until the list arrives, or the empty-state note flashes. */}
       {gateway ? body : null}

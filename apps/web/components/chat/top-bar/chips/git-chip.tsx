@@ -23,7 +23,9 @@
  *     (stash, switch, pop) instead of showing git's refusal raw,
  *   * creates a pull request with `gh` (push + `gh pr create --fill`),
  *     or hands "commit and open a PR" to the agent when there are
- *     uncommitted changes, or opens the branch's existing PR.
+ *     uncommitted changes, or opens the branch's existing PR,
+ *   * opens the window of the repository's pull requests: checks, review
+ *     comments, merge (../pull-requests/pull-requests-dialog.tsx).
  *
  * State is read on demand — on mount, when the menu opens, when a turn
  * ends, when the window regains focus and after any pill's mutation —
@@ -32,7 +34,7 @@
  * the menu does not wait for it. Folders sharing one checkout show a single pill
  * (git-chip-registry).
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { SolarIcon } from "@/components/solar-icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -48,6 +50,8 @@ import { useBoundChat } from "../bound-chat";
 import { notifyGitChanged, useGitRepoClaim } from "./git-chip-registry";
 import { GROUP_LABEL, MENU_PANEL, MENU_SEPARATOR, MENU_TAG, itemCls } from "@/components/ui/menu/menu-styles";
 import { checksLabel, fixChecksPrompt, type PrChecks } from "@/lib/git/pr-checks";
+
+const PullRequestsDialog = lazy(() => import("../pull-requests/pull-requests-dialog").then((m) => ({ default: m.PullRequestsDialog })));
 
 /** Each folder's git status as last read, so a chip drawn again shows it at once. */
 const gitStatusRead = new Map<string, GitFolderStatus>();
@@ -135,6 +139,7 @@ export function GitChip({
   const running = useSessionStore((s) => (sessionId ? Boolean(s.runningTasks?.[sessionId]) : false));
   const [status, setStatus] = useState<GitFolderStatus | null>(() => (path ? gitStatusRead.get(path) ?? null : null));
   const [open, setOpen] = useState(false);
+  const [pullsOpen, setPullsOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<GitMenuError | null>(null);
   const [showDetail, setShowDetail] = useState(false);
@@ -335,26 +340,28 @@ export function GitChip({
     }
   }
 
-  function askAgentForPr() {
+  /** Put an instruction in the composer (not sent). */
+  function draft(prompt: string) {
     const store = useSessionStore.getState();
+    store.setComposerInputFor(chatKey ?? store.activeChatKey, prompt);
+    store.focusComposer();
+    setOpen(false);
+    setPullsOpen(false);
+  }
+
+  function askAgentForPr() {
     const where = status?.repo_name ? ` in ${status.repo_name}` : "";
-    store.setComposerInputFor(
-      chatKey ?? store.activeChatKey,
+    draft(
       text(
         `Commit the current changes${where} on a feature branch with a clear message, push it, and open a pull request with gh.`,
         `把${status?.repo_name ? ` ${status.repo_name} 中` : ""}当前的修改提交到一个功能分支（写清楚提交信息），推送后用 gh 创建 pull request。`,
       ),
     );
-    store.focusComposer();
-    setOpen(false);
   }
 
   /** Ask the agent to fix the pull request's failing checks (not sent). */
   function askAgentToFixChecks(pr: NonNullable<GitFolderStatus["pr"]>) {
-    const store = useSessionStore.getState();
-    store.setComposerInputFor(chatKey ?? store.activeChatKey, fixChecksPrompt(pr, text));
-    store.focusComposer();
-    setOpen(false);
+    draft(fixChecksPrompt(pr, text));
   }
 
   const allBranches = status?.branches ?? (status?.branch ? [status.branch] : []);
@@ -599,6 +606,12 @@ export function GitChip({
               <span className="min-w-0 flex-1 truncate">{text("Fix failing checks with the agent…", "让 agent 修复未通过的检查…")}</span>
             </div>
           ) : null}
+          {status.gh_available && status.has_remote ? (
+            <div className={itemCls(false)} onClick={() => { setOpen(false); setPullsOpen(true); }}>
+              <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
+              <span className="min-w-0 flex-1 truncate">{text("All pull requests…", "所有 PR…")}</span>
+            </div>
+          ) : null}
           {dirty && !openPr ? (
             <div className={itemCls(false)} onClick={askAgentForPr}>
               <SolarIcon name="chat-round-dots" size={16} fit="fill" className="opacity-70" />
@@ -652,6 +665,18 @@ export function GitChip({
         </div>
       </PopoverContent>
     </Popover>
+    {pullsOpen ? (
+      <Suspense fallback={null}>
+        <PullRequestsDialog
+          path={path}
+          branch={status.branch ?? null}
+          sessionId={sessionId ?? null}
+          onDraft={draft}
+          onChanged={() => notifyGitChanged(status.root)}
+          onClose={() => setPullsOpen(false)}
+        />
+      </Suspense>
+    ) : null}
     </>
   );
 }

@@ -170,6 +170,7 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
         "errorCause": row.get("error_cause") if failed and isinstance(row.get("error_cause"), dict) else None,
         # The provider's credentials that took over before the reply started.
         "credentialNotices": _notices(row.get("credential_notices")),
+        "modelRef": _model_ref(row),
         "streamSeq": _number(row.get("stream_seq")),
         "thinking": thinking, "tools": tools or None, "blocks": blocks or None,
         "function": row.get("function") or None,
@@ -203,6 +204,12 @@ def reply_fields(row: dict) -> dict:
     drawn = _assistant_row({**row, "stream_seq": fact_of(row, "stream_seq") or None}, row["id"],
                            row.get("timestamp") or row.get("created_at"), False)
     return {name: value for name, value in drawn.items() if name not in AROUND_FIELDS}
+
+
+def _model_ref(row: dict) -> str | None:
+    """``provider/model`` of the model that wrote a reply; None on a row that names neither."""
+    provider, model = row.get("provider"), row.get("model")
+    return f"{provider}/{model}" if isinstance(provider, str) and provider and isinstance(model, str) and model else None
 
 
 def _notices(value: Any) -> list[dict] | None:

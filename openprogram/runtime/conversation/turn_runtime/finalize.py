@@ -295,6 +295,10 @@ def finalize_turn(
     None that step is skipped, matching the old inline behavior where a
     failed resolve fell through the try/except.
     """
+    if assistant_msg.get("status") != "cancelled":
+        # A turn on Auto: its outcome counts in the next choice of a model.
+        from openprogram.models.listing.auto_model import learn
+        learn(req.session_id, answered=assistant_msg.get("status") != "error")
     # 6. Update session bookkeeping (head_id, token tracking, model).
     # ``head_id`` is decided by the TurnWriter (turn_writer.py) — None
     # on a spawned turn, which update_session treats as "don't touch".
@@ -497,6 +501,8 @@ def finalize_error_turn(
     all run. A retry then forks from this node's predecessor and
     the failed line stays visible without entering the retry's context.
     """
+    from openprogram.models.listing.auto_model import learn
+    learn(req.session_id, answered=False)
     # Project auto-commit: the agent may well have edited files before
     # failing, and those edits are just as real as a successful turn's.
     try:

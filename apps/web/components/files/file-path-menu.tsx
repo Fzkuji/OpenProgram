@@ -8,6 +8,8 @@
  *   Open preview
  *   Copy ›  Absolute path / Relative path / Filename
  *   Reveal in Finder          (when the worker runs on this machine)
+ *   Open in <editor>          (in the desktop app, at the line the chat names)
+ *   Open in another editor ›  (when more than one is installed)
  *   Open in default app       (in the desktop app on this machine)
  *   ─
  *   Attach as context         (adds the file to the chat's message box)
@@ -31,7 +33,9 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 import { fileName, relativeTo } from "@/lib/files/prose-file-paths";
+import { useCodeEditors } from "@/lib/files/code-editors";
 import { canRevealFiles, revealAbsolutePath, revealLabel } from "@/lib/files/reveal-file";
+import { EditorContextItems } from "./open-in-editor";
 
 export interface FileMenuProject { id: string; path: string }
 
@@ -45,9 +49,11 @@ export function canOpenInDefaultApp(): boolean {
   return canBrowseLocalFiles() && typeof window.openprogramDesktop?.openFileInDefaultApp === "function";
 }
 
-export function FilePathMenuContent({ path, sessionId, project, onOpen }: {
+export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: {
   /** The file's absolute path. */
   path: string;
+  /** The line the chat names with it (`app.py:12`). */
+  line?: number;
   sessionId?: string;
   project?: FileMenuProject | null;
   /** Open preview; left out where the file has nothing to preview. */
@@ -55,6 +61,8 @@ export function FilePathMenuContent({ path, sessionId, project, onOpen }: {
 }) {
   const { text } = useTranslation();
   const relative = relativeTo(path, project?.path);
+  // Known before the menu opens, so its editor rows are there at once.
+  useCodeEditors();
   const copy = (value: string) => {
     void copyText(value).then(ok => {
       if (!ok) showToast(text("Couldn't copy.", "无法复制。"), { tone: "error" });
@@ -81,6 +89,7 @@ export function FilePathMenuContent({ path, sessionId, project, onOpen }: {
       {canRevealFiles()
         ? <ContextMenuItem onSelect={() => void reveal()}><MenuRow glyph="folder-path-connect" label={revealLabel(text)} /></ContextMenuItem>
         : null}
+      <EditorContextItems path={path} line={line} />
       {canOpenInDefaultApp()
         ? <ContextMenuItem onSelect={() => void openDefault()}><MenuRow glyph="square-arrow-right-up" label={text("Open in default app", "用默认应用打开")} /></ContextMenuItem>
         : null}

@@ -47,6 +47,7 @@ _LOCAL_ONLY_PATHS = frozenset(
         "/api/devices",
         "/api/projects/logo-capabilities",
         "/api/projects/logos/generate-all",
+        "/api/app-import",
         "/api/sessions/import",
         "/api/sessions/import/candidates",
         "/api/sessions/archive",

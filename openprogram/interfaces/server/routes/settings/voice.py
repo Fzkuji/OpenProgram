@@ -1,25 +1,45 @@
-"""Voice input routes — speech to text for the composer's microphone.
+"""Voice routes — speech to text for the composer's microphone, and answers read aloud.
 
 Endpoints:
   GET  /api/voice/status      engine choice, what ``auto`` resolves to, and
                               which engines are usable on this computer
+                              (``speech`` names the engine that reads aloud)
   POST /api/voice/transcribe  body = one recorded phrase as WAV → {text}
+  POST /api/voice/speak       {text} → MP3 by the engine of ``tts.provider``
 
-The engines live in :mod:`openprogram.interfaces.speech.speech_to_text`.
+The engines live in :mod:`openprogram.interfaces.speech.speech_to_text` and
+:mod:`openprogram.interfaces.speech.text_to_speech`.
 """
 from __future__ import annotations
 
 import asyncio
 
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+
+
+class SpeakRequest(BaseModel):
+    # The page sends an answer in pieces; OpenAI takes at most 4096 characters.
+    text: str = Field(min_length=1, max_length=4000)
 
 
 def register(app):
     @app.get("/api/voice/status")
     async def api_voice_status():
         from openprogram.interfaces.speech import speech_to_text as voice
-        return JSONResponse(await asyncio.to_thread(voice.status))
+        from openprogram.interfaces.speech import text_to_speech
+        status = await asyncio.to_thread(voice.status)
+        return JSONResponse({**status, "speech": await asyncio.to_thread(text_to_speech.status)})
+
+    @app.post("/api/voice/speak")
+    def api_voice_speak(body: SpeakRequest):
+        from openprogram.interfaces.speech import text_to_speech
+        audio = text_to_speech.synthesize(body.text)
+        if not audio:
+            return JSONResponse({"error": "The text-to-speech engine gave no audio. Check it in Settings > Voice."},
+                                status_code=422)
+        return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/voice/transcribe")
     async def api_voice_transcribe(request: Request):

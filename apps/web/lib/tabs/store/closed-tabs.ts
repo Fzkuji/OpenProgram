@@ -1,5 +1,6 @@
 /** Recently closed tabs for Cmd+Shift+T, newest last. Kept in memory only:
  *  a reload starts with an empty stack, like a fresh browser window. */
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import { sessionHistory } from "../navigation/session-history";
 import type { CenterTab } from "./types";
 
@@ -12,10 +13,10 @@ export interface ClosedTabEntry {
 }
 
 /** Drafts, new-tab pages, application windows (their instance is gone) and
- *  pages an agent opened are not worth bringing back. */
+ *  pages an agent opened are not worth bringing back; a private chat is deleted. */
 export function reopenableTab(tab: CenterTab): boolean {
   if (tab.canvasAnchor || tab.agentOpened) return false;
-  if (tab.kind === "session") return !!tab.sessionId && !tab.draft;
+  if (tab.kind === "session") return !!tab.sessionId && !tab.draft && !isPrivateChat(tab.sessionId);
   return tab.kind === "file" || tab.kind === "web" || tab.kind === "builtin";
 }
 

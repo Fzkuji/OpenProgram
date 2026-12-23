@@ -11,7 +11,7 @@ EXPECTED_SOURCES = {
         "read", "terminal_use", "worktree", "write", "write_stdin",
     },
     "web": {
-        "dependency_docs", "image_analyze", "image_generate", "pdf",
+        "dependency_docs", "image_analyze", "image_generate", "pdf", "project_preview",
         "web_fetch", "web_search",
     },
     "knowledge": {"memory", "read_conversation"},

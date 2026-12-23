@@ -71,6 +71,18 @@
 <tr><th scope="row">Disabled</th><td>With the reason: no <code translate="no">gh</code>, no <code translate="no">origin</code>, detached HEAD, or on the default branch. The backend also refuses no commits ahead.</td></tr>
 <tr><th scope="row"><code translate="no">gh</code> keeps its sign-in in macOS' keychain</th><td>"Look up this branch's pull request" and the reason. The menu does not look it up as it opens: <code translate="no">gh</code> then runs only on this row and on "Create pull request"</td></tr>
 <tr><th scope="row">Uncommitted changes</th><td>"Commit &amp; open PR with the agent…" places an instruction in the composer, unsent</td></tr>
+<tr><th scope="row"><code translate="no">gh</code> and <code translate="no">origin</code></th><td>"All pull requests…" opens the pull request window</td></tr>
+</tbody>
+</table>
+
+<h3>The pull request window</h3>
+<p><code translate="no">components/chat/top-bar/pull-requests/</code>. The open pull requests of the repository, then one of them: description, checks, review threads, conversation, merge. It reads when it opens, after an action and on Refresh. What other people wrote is shown as plain text.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Merge</th><td>By a click only, with <code translate="no">--match-head-commit</code>: a commit pushed since the read is not merged. The branch stays, or goes as the repository's own setting says. Where the base branch's rules are not met, "Merge when ready" switches on GitHub's auto-merge.</td></tr>
+<tr><th scope="row">Review threads</th><td>A thread's id is valid on all of GitHub, so the worker takes only ids this pull request has</td></tr>
+<tr><th scope="row">Automatic repair</th><td>Off by default, switched on for one pull request from one conversation. The control plane reads the checks about once a minute while the pull request is open. Failed ones start a turn in that conversation, with the settings of its last message: one for a commit, up to three; then it ends until it is switched on again. It waits for a busy conversation and, up to ten minutes, for checks still running. Cancelled checks do not count. Not for forks. On macOS, switching it on lets <code translate="no">gh</code> read its sign-in from the keychain in the background.</td></tr>
 </tbody>
 </table>
 
@@ -87,7 +99,7 @@
 </table>
 
 <h2>Freshness</h2>
-<p>Nothing polls. A pill reads on mount and folder change, when its menu opens (the only read that lists branches and worktrees; the PR is a second request, so the menu never waits for GitHub), when a turn ends, on window focus, on project change, and after a mutation on the same checkout, refused ones included (<code translate="no">op:git-changed</code>).</p>
+<p>A pill does not poll. It reads on mount and folder change, when its menu opens (the only read that lists branches and worktrees; the PR is a second request, so the menu never waits for GitHub), when a turn ends, on window focus, on project change, and after a mutation on the same checkout, refused ones included (<code translate="no">op:git-changed</code>).</p>
 <p>No answer is kept to be served again: a file can change without the index, <code translate="no">HEAD</code> or a ref changing. Requests are shared instead; one read per folder and kind runs at a time.</p>
 <table class="stack">
 <thead><tr><th scope="col">A request that arrives</th><th scope="col">Gets</th></tr></thead>
@@ -109,9 +121,16 @@
 <tr><th scope="row"><code translate="no">git_switch_branch</code></th><td><code translate="no">git_switch_branch_result</code></td><td><code translate="no">git switch [-c] &lt;branch&gt;</code>; with <code translate="no">carry</code>, stash around it. Refusal: <code translate="no">code</code> (<code translate="no">overwrite</code> with <code translate="no">files</code>, or <code translate="no">stash_conflict</code>), <code translate="no">detail</code></td></tr>
 <tr><th scope="row"><code translate="no">git_create_worktree</code></th><td><code translate="no">git_worktree_created</code></td><td><code translate="no">git worktree add [-b]</code>; the reply is the status of the folder that opens</td></tr>
 <tr><th scope="row"><code translate="no">git_create_pr</code></th><td><code translate="no">git_pr_created</code></td><td>Push, <code translate="no">gh pr create --fill</code>, returns the URL or the open PR</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_requests</code></th><td>the same name, as for the rows below</td><td><code translate="no">gh pr list</code>, 50 at most</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request</code></th><td><code translate="no">pull</code>, <code translate="no">repair</code></td><td><code translate="no">gh pr view</code>, and the review threads with <code translate="no">gh api graphql</code></td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_comment</code></th><td><code translate="no">url</code></td><td><code translate="no">gh pr comment</code>; with <code translate="no">thread</code>, a reply to it</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_thread</code></th><td><code translate="no">resolved</code></td><td>Resolves or reopens a review thread</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_merge</code></th><td><code translate="no">state</code></td><td><code translate="no">gh pr merge</code>; <code translate="no">when_ready</code> adds <code translate="no">--auto</code>, <code translate="no">cancel</code> takes that back</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_repair</code></th><td><code translate="no">repair</code></td><td>Switches the automatic repair</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">GIT_OPTIONAL_LOCKS=0</code> keeps status from contending with the user's git. <code translate="no">GIT_TERMINAL_PROMPT=0</code> makes a push needing credentials fail, not hang.</p>
+<p>The window's logic is in <code translate="no">openprogram/state/worktree/pull_requests.py</code>, the repair in <code translate="no">openprogram/operations/pull_request_repair.py</code>: a binding of the forge store that stands for the <code translate="no">gh</code> sign-in instead of a GitHub App, whose attempts the pull request watchdog counts.</p>
 </details>
 
 <h2>Implementation status</h2>

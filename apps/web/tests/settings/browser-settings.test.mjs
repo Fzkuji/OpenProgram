@@ -17,6 +17,8 @@ installLoader({
     "/components/ui/confirm-dialog.tsx": "export const confirmAction = async () => true;",
     "/lib/desktop/desktop-bridge.ts": "export const desktopBridge = () => globalThis.browserBridge ?? null;",
     "/lib/desktop/bridge/bridge-api.ts": "export const desktopBridge = () => globalThis.browserBridge ?? null;",
+    // The Websites section has its own test (site-rules.test.mjs).
+    "/components/settings/sections/site-rules-section.tsx": "export const SiteRulesSection = () => null;",
     "/components/center-tabs/browser/browser-home-page.tsx": "export const BrowserImportDialog = () => null;",
   },
 });

@@ -15,7 +15,9 @@ import asyncio
 import logging
 import threading
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
+from typing import Any
 
 from openprogram.host._platform import background_passes
 from openprogram.host.processes.store import ProcessStore
@@ -154,7 +156,29 @@ def _delivery_target(record: dict, processes: ProcessStore, store):
 
 
 def deliver(record: dict, processes: ProcessStore) -> bool:
-    """Admit the notice turn; False while the conversation is busy or cannot take one.
+    """Admit the notice turn; False while the conversation is busy or cannot take one."""
+    from openprogram.runtime.execution import default_store
+
+    store = default_store()
+    return admit_notice(
+        record["session_id"], source_name=_SOURCE, key=f"{_SOURCE}:{record['id']}", store=store,
+        target=lambda: _delivery_target(record, processes, store),
+        text=lambda: notice_text(record, processes.output(record["id"], last=_READ_TAIL_BYTES)),
+        # Not marked reported, the next sweep delivers it again.
+        admitted=lambda: processes.update(record["id"], reported=True),
+    )
+
+
+def admit_notice(
+    session_id: str, *, source_name: str, key: str, store, target: Callable[[], tuple],
+    text: Callable[[], str], admitted: Callable[[], Any],
+) -> bool:
+    """Start a turn of the runtime's own in ``session_id`` with the settings of
+    its last chat request; False while the conversation cannot take one.
+
+    ``target`` answers as :func:`_delivery_target` and is asked again once the
+    slot is taken. ``admitted`` records that the notice is told; when it raises,
+    the turn does not run. ``key`` admits a notice once.
 
     The turn takes its branch's run slot before it is admitted and holds it
     until it ends, like a message the owner types: clients show the
@@ -164,21 +188,17 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.runtime.events import emit_ws_frame
-    from openprogram.runtime.execution import default_store
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
-    session_id = record["session_id"]
-    store = default_store()
-    status, payload, source = _delivery_target(record, processes, store)
+    status, payload, source = target()
     if status != "ok":
         return status == "skip"
-    key = f"{_SOURCE}:{record['id']}"
     message_id = store.admission_execution_id(session_id, key) + "_user"
     request = dict(payload["request"])
     request.update(automation=inherited_automation(SimpleNamespace(**request)),
                    detached=detached_from_window(SimpleNamespace(**request)),
-                   user_text=notice_text(record, processes.output(record["id"], last=_READ_TAIL_BYTES)),
-                   source=_SOURCE, user_msg_id=message_id, user_already_persisted=False,
+                   user_text=text(),
+                   source=source_name, user_msg_id=message_id, user_already_persisted=False,
                    history_override=None, attachments=None, spawn_caller=None,
                    goal_context=None, goal_trigger=False, goal_verification=None,
                    goal_previous_execution=None, surface_context=None)
@@ -197,7 +217,7 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
         return False
     try:
         # A turn may have started or been cancelled before reserve() took the slot.
-        status, _, _ = _delivery_target(record, processes, store)
+        status, _, _ = target()
         if status != "ok":
             run_slot.release(session_id, message_id)
             return status == "skip"
@@ -212,11 +232,11 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
         run_slot.release(session_id, message_id)
         raise
     try:
-        processes.update(record["id"], reported=True)
+        admitted()
     except BaseException:
-        # Not marked reported, so the next sweep delivers it again: this
-        # admission must not run as well, nor keep the slot it reserved.
-        adapter.fail_admission(admission, reason_code="process_exit_activation_failed")
+        # The notice counts as not told: this admission must not run as
+        # well, nor keep the slot it reserved.
+        adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
         run_slot.release(session_id, message_id)
         raise
 
@@ -224,14 +244,14 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
         try:
             asyncio.run(adapter.activate(admission))
         except Exception:
-            adapter.fail_admission(admission, reason_code="process_exit_activation_failed")
+            adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
         finally:
             run_slot.finish(session_id, message_id, execution_id=admission.execution_id)
 
-    thread = threading.Thread(target=activate, daemon=True, name="process-exit-notice")
+    thread = threading.Thread(target=activate, daemon=True, name=f"{source_name.replace('_', '-')}-notice")
     if not run_slot.activate(session_id, message_id, execution_id=admission.execution_id,
                              status_version=getattr(admission, "status_version", 0), runner=thread):
-        adapter.fail_admission(admission, reason_code="process_exit_activation_failed")
+        adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
         run_slot.release(session_id, message_id)
         return True
     thread.start()

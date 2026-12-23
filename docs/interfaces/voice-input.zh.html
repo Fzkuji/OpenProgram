@@ -1,6 +1,6 @@
-<title>语音输入</title>
-<meta name="description" content="在聊天输入框里语音输入，并选择语音识别服务。">
-<h1>语音输入</h1>
+<title>语音输入与朗读</title>
+<meta name="description" content="在聊天输入框或任何程序里语音输入、朗读回答，并选择所用的服务。">
+<h1>语音输入与朗读</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">结果</th></tr></thead>
 <tbody>
@@ -12,6 +12,26 @@
 </table>
 <p>每次停顿时，这一句被转写并插入到光标处。点麦克风停止或松开 ⌥空格 会把文字留在输入框里继续编辑；录音时按 Enter 则直接停止录音，等最后一句转写完成后一并发送。</p>
 <p>录音时，发送按钮前的指示条在安静时显示一个点，说话时显示音量竖条。最后一句转写完成后按钮才恢复。浏览器或 App 第一次使用时请求麦克风权限。</p>
+<h2 id="any-program">在任何程序中</h2>
+<p>桌面 App 可以把你说的话写到当前程序的光标处，也可以改写你在那里选中的文字。在<strong>设置 → 快捷键</strong>里设置快捷键之前，两者都不启用。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">快捷键</th><th scope="col">按一次</th><th scope="col">再按一次</th></tr></thead>
+<tbody>
+<tr><th scope="row">在光标处听写</th><td>屏幕底部的小条开始录音并显示文字，光标留在你的程序里。</td><td>转写最后一句，然后把文字输入到光标处。点小条上的 <strong>×</strong> 放弃。</td></tr>
+<tr><th scope="row">改写选中的文字</th><td>小窗口显示选中的文字，并录下你的要求，例如“短一点”或“译成英文”。也可以直接输入。</td><td>由你最近使用的模型改写，结果替换选中的文字。按 <kbd>Enter</kbd> 效果相同；按 <kbd>Esc</kbd> 关闭窗口。</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">密码框，或以管理员身份运行的程序</th><td>小条说明原因，不录音，也不会在那里输入。</td></tr>
+<tr><th scope="row">光标不在文本框里，或程序不报告光标在哪里</th><td>文字会被复制，小条会提示；在需要的地方按 <kbd>Ctrl</kbd>+<kbd>V</kbd></td></tr>
+<tr><th scope="row">程序不报告选区</th><td>改写你已复制的文字，结果也会被复制</td></tr>
+<tr><th scope="row">期间选中的内容变了</th><td>不替换任何内容，新文字会被复制</td></tr>
+<tr><th scope="row">macOS 和 Linux</th><td>不向其他程序输入：听写的文字会被复制，改写的对象是你已复制的文字</td></tr>
+</tbody>
+</table>
+<p class="note">改写后的文字通过粘贴写入，剪贴板随后恢复原来的内容。一次最多改写 20,000 个字符，这些文字会发送给模型的提供商。录音满 10 分钟自动结束。</p>
 <h2>识别服务</h2>
 <p>所有选项都在 <strong>设置 → 语音</strong>，也可用 <code translate="no">openprogram config set voice.engine local</code>。</p>
 <table class="stack">
@@ -31,6 +51,32 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">auto</code> 的顺序：已下载模型的本地服务、OpenAI、Groq、需首次下载的本地服务。页面显示正在使用的服务和本机可用的服务。<a href="../capabilities/computer-use.html#recording-sound"><code translate="no">computer_use</code></a> 录下的声音也由同一服务转写。</p>
+<h2 id="read-aloud">朗读</h2>
+<p>点回复下方的喇叭按钮开始朗读，再点一次停止。同一时间只朗读一条回复。代码块、图片和网址会跳过。在<strong>设置 → 语音 → 朗读</strong>里选择服务。</p>
+<table class="stack">
+<thead><tr><th scope="col">服务 <code translate="no">tts.provider</code></th><th scope="col">默认语音</th><th scope="col">需要</th><th scope="col">文字</th></tr></thead>
+<tbody>
+<tr><th scope="row">系统语音 <code translate="no">none</code></th><td>操作系统的语音，按文字的语言选择</td><td>无；浏览器没有语音时会提示</td><td>留在这台电脑上</td></tr>
+<tr><th scope="row"><code translate="no">openai</code></th><td><code translate="no">alloy</code></td><td>OpenAI key</td><td>发送给 OpenAI</td></tr>
+<tr><th scope="row"><code translate="no">elevenlabs</code></th><td>Rachel</td><td>ElevenLabs key：<code translate="no">openprogram setup tts</code></td><td>发送给 ElevenLabs</td></tr>
+<tr><th scope="row"><code translate="no">edge-tts</code></th><td><code translate="no">en-US-AriaNeural</code>，中文用 <code translate="no">zh-CN-XiaoxiaoNeural</code></td><td><code translate="no">edge-tts</code> 软件包</td><td>发送给 Microsoft</td></tr>
+</tbody>
+</table>
+<p class="note"><code translate="no">tts.voice</code> 指定该服务的其他语音。选择系统语音以外的服务后，终端的纯文本聊天也会读出每条回复。</p>
+<h2 id="voice-conversation">语音对话</h2>
+<p>点空输入框里发送按钮前的声波按钮，即可与助手对话。麦克风保持打开：你说完停顿一下就发送，回复一边生成一边朗读。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">发送</th><td>停止说话 1.2 秒并且转写完成后发送。回复进行中时，你的话补充进当前这一轮，与按 Enter 相同。</td></tr>
+<tr><th scope="row">打断</th><td>朗读时直接开口：朗读立即停止，那段文字的剩余部分不再朗读。如果只是没有内容的杂音，朗读会继续。<strong>停止朗读</strong>或在输入框里按 Esc，这条回复的剩余部分不再朗读。</td></tr>
+<tr><th scope="row">服务</th><td>使用<strong>设置 → 语音</strong>里的识别服务和朗读服务。输入框上方的卡片写明这两个服务。</td></tr>
+<tr><th scope="row">本机识别</th><td>需要先在<strong>设置 → 功能</strong>里下载模型。语音对话不会下载任何内容。</td></tr>
+<tr><th scope="row">请求</th><td>有请求等待你决定时，你说的话不会发送。请在请求的卡片里处理。</td></tr>
+<tr><th scope="row">结束</th><td>点卡片上的<strong>结束</strong>，或切换到另一个对话</td></tr>
+</tbody>
+</table>
+<p class="note">使用扬声器时，麦克风也会听到系统语音。OpenProgram 会识别它的音量，因此要明显更大声才能打断；戴耳机可以避免这个问题。Linux 上许多浏览器没有系统语音，请选择一个朗读服务。</p>
 <h2>限制</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">限制</th><th scope="col">值</th></tr></thead>

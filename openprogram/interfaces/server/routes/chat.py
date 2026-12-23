@@ -40,6 +40,7 @@ _FUNCTION_BODY_CONTROL_KEYS = {
     "surface_ref",
     "client_request_id",
     "fork_of_node",
+    "private",
 }
 
 
@@ -372,6 +373,8 @@ def register(app):
         if archived:
             from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
             close_conversation_tabs_soon(session_id)
+            from openprogram.host.web_preview import stop_conversation
+            stop_conversation(session_id)
         with _s._sessions_lock:
             conv = _s._sessions.get(session_id)
             if conv is not None:
@@ -682,6 +685,15 @@ def register(app):
             if fork_of:
                 # The original fork target survives changes to the DAG.
                 dispatch_options["fork_of_node"] = fork_of
+        if body.get("private") is True and session_id:
+            # Before the function creates it: it is private from its first record on.
+            from openprogram.interfaces.server import server as _srv
+            from openprogram.interfaces.server.server_runtime.private_chats import session_fields
+            from openprogram.runtime.context.session_database import default_db
+            from openprogram.state.store.session.conversation_work import run_for_conversation
+
+            await run_for_conversation(session_id, lambda: default_db().create_session(
+                session_id, _srv._default_agent_id(), project_id=project_id or None, **session_fields(True)))
         # Session creation, the run slot and the call's records all take the
         # conversation's lock (the slot waits up to the store's budget):
         # off the event loop, so a held conversation delays this call only.
@@ -1222,6 +1234,9 @@ def run_agent_method_call(
         _fn_title = f"{name}({_arg_bits})"[:80]
         _existing = _rc_db2().get_session(session_id) or {}
         _meta_fields = {"title": _fn_title, "agent_id": agent_id}
+        if _existing.get("private"):
+            del _meta_fields["title"]       # it keeps the title that says so
+            _fn_title = ""
         # Stamp created_at on first use so the row sorts to the top of
         # the sidebar (build_sessions_list orders by created_at desc).
         if not _existing.get("created_at"):

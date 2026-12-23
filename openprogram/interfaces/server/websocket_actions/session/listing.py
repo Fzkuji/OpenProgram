@@ -107,6 +107,7 @@ def _format_session_row(
         "project": project_name(sid),
         # Being answered in its own app now (the Claude app, Codex): what it is doing.
         "app_activity": app_activity_fn(sid),
+        **({"private": True} if row.get("private") else {}),
     }
 
 
@@ -147,7 +148,7 @@ def build_session_row(session_id: str) -> dict | None:
 def broadcast_session_upsert(session_id: str) -> None:
     """Broadcast a single up-to-date session summary row (create or activity bump)."""
     row = build_session_row(session_id)
-    if row is None:
+    if row is None or row.get("private"):
         return
     from openprogram.interfaces.server import server as _s
     _s._broadcast(json.dumps({"type": "session_updated", "data": row}, default=str))

@@ -13,6 +13,8 @@ import { useTranslation } from "@/lib/i18n";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { Button } from "@/components/ui/button";
 import { ManageCatalogCard, managePageStyles as shared } from "@/components/ui/manage-page";
+import { ConnectorsSection, type Connector } from "./connectors-section";
+import type { ServerStatus } from "./mcp-detail-view";
 
 
 export interface CatalogServer {
@@ -39,12 +41,20 @@ interface CatalogData {
 
 type SortKey = "default" | "name";
 
+const NO_SERVERS: ServerStatus[] = [];
+const NOTHING = async () => {};
+
 export function CatalogPanel({
-  existingNames, query = "", onInstalled,
+  existingNames, servers = NO_SERVERS, query = "", onInstalled, onChanged = NOTHING, onOpen = NOTHING,
 }: {
   existingNames: Set<string>;
+  servers?: ServerStatus[];
   query?: string;
   onInstalled: (name: string) => Promise<void>;
+  /** The configured servers changed: read them again. */
+  onChanged?: () => Promise<void>;
+  /** Show the details of a configured server. */
+  onOpen?: (name: string) => void;
 }) {
   const { text } = useTranslation();
   const [url, setUrl] = useState("");
@@ -60,6 +70,7 @@ export function CatalogPanel({
     { label: string; url: string; description?: string }[]
   >([]);
   const [quickInstall, setQuickInstall] = useState<CatalogServer[]>([]);
+  const [connectors, setConnectors] = useState<Connector[]>([]);
   const needle = query.trim().toLowerCase();
   const sortList = (list: CatalogServer[]) => (
     sort === "name" ? [...list].sort((a, b) => a.name.localeCompare(b.name)) : list
@@ -90,10 +101,12 @@ export function CatalogPanel({
     jsonFetch<{
       suggested?: { label: string; url: string; description?: string }[];
       quick_install?: CatalogServer[];
+      connectors?: Connector[];
     }>("/api/mcp/catalog/suggested", { signal: ac.signal })
       .then((d) => {
         setSuggested(Array.isArray(d.suggested) ? d.suggested : []);
         setQuickInstall(Array.isArray(d.quick_install) ? d.quick_install : []);
+        setConnectors(Array.isArray(d.connectors) ? d.connectors : []);
       })
       .catch((error) => {
         if ((error as Error).name !== "AbortError") {
@@ -179,10 +192,20 @@ export function CatalogPanel({
           {text("Discover MCP servers", "发现 MCP 服务器")}
         </h2>
         <p className="mt-1 text-fs-2xs text-text-secondary">
-          {text("Install a curated server or load a compatible catalog URL.", "安装精选服务器，或载入兼容的目录 URL。")}
+          {text("Connect a service, install a curated server or load a compatible catalog URL.", "连接服务、安装精选服务器，或载入兼容的目录 URL。")}
         </p>
       </div>
       <div className="flex flex-col gap-4">
+          {connectors.length > 0 && (
+            <ConnectorsSection
+              connectors={connectors}
+              servers={servers}
+              query={query}
+              onChanged={onChanged}
+              onOpen={onOpen}
+            />
+          )}
+
           {suggested.length > 0 && (
             <section className="flex flex-col gap-1.5">
               <h3 className="text-fs-sm font-semibold text-text-bright">{text("Suggested catalogs", "推荐目录")}</h3>

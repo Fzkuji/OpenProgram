@@ -23,9 +23,13 @@ from openprogram.interfaces.cli import worker_client
 _require_backend_endpoint = worker_client.require_backend_endpoint
 
 
+#: A connection can wait four minutes for the user to sign in in the browser.
+_CONNECT_SECONDS = 360.0
+
+
 def _request(method: str, path: str,
-             body: Optional[dict] = None) -> tuple[int, Any]:
-    return worker_client.request(_require_backend_endpoint(), method, path, body)
+             body: Optional[dict] = None, *, timeout: float = 120.0) -> tuple[int, Any]:
+    return worker_client.request(_require_backend_endpoint(), method, path, body, timeout=timeout)
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +210,8 @@ def _cmd_mcp_rm(name: str) -> int:
 
 def _cmd_mcp_restart(name: str) -> int:
     code, payload = _request("POST",
-                              f"/api/mcp/servers/{urllib.parse.quote(name)}/restart")
+                              f"/api/mcp/servers/{urllib.parse.quote(name)}/restart",
+                              timeout=_CONNECT_SECONDS)
     if code == 200:
         print(_render_detail(payload))
         return 0
@@ -216,7 +221,8 @@ def _cmd_mcp_restart(name: str) -> int:
 
 def _cmd_mcp_enable(name: str) -> int:
     code, payload = _request("POST",
-                              f"/api/mcp/servers/{urllib.parse.quote(name)}/enable")
+                              f"/api/mcp/servers/{urllib.parse.quote(name)}/enable",
+                              timeout=_CONNECT_SECONDS)
     if code == 200:
         print(_render_detail(payload))
         return 0

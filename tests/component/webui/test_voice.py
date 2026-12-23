@@ -378,3 +378,32 @@ def test_local_engine_auto_passes_auto_without_prompt(monkeypatch, tmp_path):
         assert voice.transcribe(b"RIFF", language="auto")["text"] == "hello"
     assert seen["argv"][seen["argv"].index("-l") + 1] == "auto"
     assert "--prompt" not in seen["argv"]
+
+
+def test_reading_aloud_names_its_engine_and_returns_audio(monkeypatch, no_local):
+    from openprogram.interfaces.server.routes.settings import voice as routes
+    from openprogram.interfaces.speech import text_to_speech
+
+    app = FastAPI()
+    routes.register(app)
+    client = TestClient(app)
+    monkeypatch.setattr(voice, "_provider_key", lambda _: None)
+    monkeypatch.setattr(text_to_speech, "_read_tts_cfg", lambda: {"provider": "elevenlabs", "api_key_env": "OPENAI_API_KEY"})
+    asked = []
+    monkeypatch.setattr(text_to_speech, "_api_key", lambda name: asked.append(name) or None)
+    with patch("openprogram.state.user.config.read_config", return_value={}):
+        speech = client.get("/api/voice/status").json()["speech"]
+    assert speech["provider"] == "elevenlabs"
+    assert [row["id"] for row in speech["engines"]] == ["openai", "elevenlabs", "edge-tts"]
+
+    monkeypatch.setattr(text_to_speech, "synthesize", lambda text: b"ID3" if text == "hi" else None)
+    said = client.post("/api/voice/speak", json={"text": "hi"})
+    assert said.content == b"ID3" and said.headers["content-type"] == "audio/mpeg"
+    assert client.post("/api/voice/speak", json={"text": "no"}).status_code == 422
+    assert client.post("/api/voice/speak", json={"text": "x" * 4001}).status_code == 422
+
+    # The key saved for one service is never sent to another.
+    asked.clear()
+    assert text_to_speech._elevenlabs_tts("hi", {"api_key_env": "OPENAI_API_KEY"}) is None
+    assert asked == ["ELEVENLABS_API_KEY"]
+    assert text_to_speech._key_name("openai", {"api_key_env": "MY_KEY"}) == "MY_KEY"

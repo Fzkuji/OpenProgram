@@ -19,7 +19,7 @@ TurnRequest = Any
 from openprogram.runtime.permissions.approvals.file_state import capture as capture_file_state
 
 from openprogram.runtime import program_host
-from openprogram.runtime.permissions import refusal, tool_profiles
+from openprogram.runtime.permissions import refusal, site_rules, tool_profiles
 from openprogram.runtime.permissions.identity import RISKY_TOOLS, page_script
 from openprogram.runtime.permissions.policy import can_approve, one_shot_approval, permission_decision
 
@@ -62,15 +62,20 @@ _SESSION_SCOPE_TOOLS = {"computer_use"}
 
 def _persist_session_allow_rule(session_id: str, tool_name: str, args: dict) -> bool:
     """Write "allow for this conversation" as an exact rule in the session layer."""
+    try:
+        from openprogram.runtime.permissions.rule import exact_rule_for_call, rule_to_string
+        value = exact_rule_for_call(tool_name, args)
+    except Exception:
+        return False
+    return value is not None and _persist_session_rule(session_id, rule_to_string(value))
+
+
+def _persist_session_rule(session_id: str, serialized: str) -> bool:
+    """Add one allow rule to the conversation's own layer."""
     if not session_id:
         return False
     try:
-        from openprogram.runtime.permissions.rule import exact_rule_for_call, rule_to_string
         from openprogram.runtime.permissions.session_facts import facts
-        value = exact_rule_for_call(tool_name, args)
-        if value is None:
-            return False
-        serialized = rule_to_string(value)
         from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(session_id)
         if row is None:
@@ -245,13 +250,17 @@ def wrap_with_approval(
         import os
         from openprogram.runtime.permissions.rule import exact_rule_for_call
         scopes = ["once"]
-        if reason != "AUTO_REFUSAL_FALLBACK" and not one_shot_approval(name, args) and exact_rule_for_call(name, args) is not None:
+        asked_sites = _asked_sites(req, name, args) if reason == "SITE_ASK" else []
+        if asked_sites:
+            # A yes to a website: for this call, or for that site in this conversation.
+            scopes.append("session")
+        elif reason != "AUTO_REFUSAL_FALLBACK" and not one_shot_approval(name, args) and exact_rule_for_call(name, args) is not None:
             if name in _SESSION_SCOPE_TOOLS:
                 scopes.append("session")
             scopes.append("always")
         shown = _shown_args(name, args, req)
         detail = _approval_detail(name, shown)
-        warning = _no_sandbox_warning(name)
+        warning = site_rules.card_text(asked_sites) or _no_sandbox_warning(name)
         if warning:
             # The terminal UI and the chat channels show only the detail; the
             # web card shows the reason above the arguments instead.
@@ -434,7 +443,7 @@ def wrap_with_approval(
         with escalated_policy():
             return await _run_original(call_id, args, cancel, on_update)
 
-    async def _approve_then_run(call_id, args, cancel, on_update, *, layer="mode"):
+    async def _approve_then_run(call_id, args, cancel, on_update, *, layer="mode", code=""):
         if not can_approve(req):
             return _denied(refusal.local_owner_required(name, args))
         approval_args = args
@@ -458,7 +467,14 @@ def wrap_with_approval(
             if not targets or not all(_persist_always_allow_rule(target_sid, name, args) for target_sid in targets):
                 return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
                                              "Could not save the project approval rule, so the operation was not executed. Ask again."))
-        if scope == "session" and name in _SESSION_SCOPE_TOOLS:
+        asked_sites = _asked_sites(req, name, args) if scope == "session" and code == "SITE_ASK" else []
+        if asked_sites:
+            targets = _approval_sessions(req)
+            if not targets or not all(_persist_session_rule(sid, site_rules.conversation_rule(name, host, why))
+                                      for sid in targets for host, why in asked_sites):
+                return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
+                                             "Could not save the conversation approval rule, so the operation was not executed. Ask again."))
+        elif scope == "session" and name in _SESSION_SCOPE_TOOLS and code != "SITE_ASK":
             targets = _approval_sessions(req)
             if not targets or not all(_persist_session_allow_rule(target_sid, name, args) for target_sid in targets):
                 return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
@@ -486,7 +502,7 @@ def wrap_with_approval(
                 # an ordinary "ask" would have asked.
                 return await _escalate_then_run(call_id, args, cancel, on_update)
             if verdict.outcome == "ask":
-                return await _approve_then_run(call_id, args, cancel, on_update, layer=verdict.layer)
+                return await _approve_then_run(call_id, args, cancel, on_update, layer=verdict.layer, code=verdict.code)
             if verdict.outcome == "auto":
                 prepared = prepared_by_call.get(ckey)
                 if prepared is None or not prepared.matches(call_id, args):
@@ -600,6 +616,11 @@ def _json_form(value):
     """Compare an approval as stored: the wait keeps JSON, the live call may hold tuples."""
     import json
     return json.loads(json.dumps(value, default=str))
+
+
+def _asked_sites(req, name: str, args) -> list[tuple[str, str]]:
+    """The websites this call is asked about, each with why."""
+    return site_rules.questions(name, args, getattr(req, "permission_rules", None), getattr(req, "session_id", None))
 
 
 def _no_sandbox_warning(tool_name: str) -> str:

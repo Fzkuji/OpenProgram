@@ -174,6 +174,8 @@ export interface ConvSummary {
   status?: "needs_input" | "done" | "failed" | "running" | "idle" | (string & {});
   unread?: boolean;
   project?: string;
+  /** Shown by its tab alone, never by a list (lib/chat/private-chats.ts). */
+  private?: boolean;
   workspace_alignment?: {
     status?: "aligned" | "mismatch";
     reason?: string;

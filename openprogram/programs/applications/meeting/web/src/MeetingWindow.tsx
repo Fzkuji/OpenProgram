@@ -2,7 +2,7 @@
  * The Meetings window: record a call on this computer (the microphone and
  * the computer's sound), watch the transcript arrive, and read past
  * meetings' summaries and transcripts. Recording only ever starts from the
- * Start button; the first Start explains the two macOS permissions first.
+ * Start button; on macOS the first Start explains the two permissions first.
  * The host records (`openprogramApp.audio`), so closing this window does
  * not stop a recording; reopening it shows the recording still running.
  */
@@ -29,6 +29,8 @@ import {
 import styles from "./meeting.module.css";
 
 const MAX_SECONDS = 4 * 3600;
+const MACOS = /Mac OS X/.test(navigator.userAgent);
+const WINDOWS = /Windows/.test(navigator.userAgent);
 
 /**
  * Read until an answer comes: a failure warns and is asked again after a
@@ -163,11 +165,12 @@ export function MeetingWindow() {
   const errorText = !error ? "" : error.kind === "capture"
     ? (error.name === "NotSupportedError"
       ? text("This window cannot record audio. Use the OpenProgram desktop app.", "这个窗口无法录音。请使用 OpenProgram 桌面 App。")
-      : captureErrorMessage(error.name, text))
+      : captureErrorMessage(error.name, text, WINDOWS))
     : error.message;
   const rows = meetings.map(row => ({ ...row, state: shownState(row, audio?.recording ?? null, summarizing) }));
   const chosen = rows.find(row => row.id === selected) ?? null;
-  const explained = Boolean(doc?.prefs?.explained);
+  // Only macOS asks for permissions that need explaining.
+  const explained = !MACOS || Boolean(doc?.prefs?.explained);
 
   return <ManagePage>
     <ManagePageHeader
@@ -177,7 +180,6 @@ export function MeetingWindow() {
     {errorText && <div role="alert" className={shared.errorBar}>{errorText}</div>}
     <div className={shared.body}>
       <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6">
-        {ready && !ready.ffmpeg && <p className={styles.notice}>{ready.ffmpeg_missing}</p>}
         {ready && !ready.speech && <p className={styles.notice}>{text(
           "No speech engine is set up, so recordings cannot be transcribed. Add an OpenAI or Groq key in Settings → Model Services, or install whisper.cpp; Settings → Voice chooses the engine.",
           "还没有可用的语音识别引擎，录音无法转写。请在“设置 → 模型服务”添加 OpenAI 或 Groq 的 key，或安装 whisper.cpp；引擎在“设置 → 语音”中选择。",
@@ -230,7 +232,7 @@ export function MeetingWindow() {
               />
             </div>
             <div className="flex justify-end">
-              <Button type="button" disabled={starting || phase !== "idle" || !ready?.ffmpeg} onClick={() => explained ? void begin() : setAsking(true)}>
+              <Button type="button" disabled={starting || phase !== "idle"} onClick={() => explained ? void begin() : setAsking(true)}>
                 {starting ? text("Starting…", "正在开始…") : text("Start recording", "开始录制")}
               </Button>
             </div>

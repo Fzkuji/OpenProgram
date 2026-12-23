@@ -2,6 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import {
+  ArchiveRestore,
   Blocks,
   Bot,
   ChartNoAxesColumn,
@@ -34,7 +35,7 @@ import { ManagePageHeader } from "../ui/manage-page";
 import { RailGroupLabel, RailItem, RailSearch, RailSplit, RailToggle, SecondaryRail } from "../ui/secondary-rail";
 import { filterSettingsGroups } from "./settings-nav-search";
 
-export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "general" | "permissions" | "appearance" | "versions";
+export type SettingsTab = "providers" | "usage" | "harnesses" | "search" | "machines" | "channels" | "browser" | "features" | "voice" | "keyboard" | "memory" | "import" | "backup" | "general" | "permissions" | "appearance" | "versions";
 
 /** Keeps the pre-rail storage key, `settingsNavOpen`. */
 const SETTINGS_RAIL = "settings";
@@ -88,6 +89,7 @@ export function SettingsTabsLayout({
     if (pathname.startsWith("/settings/keyboard")) return "keyboard";
     if (pathname.startsWith("/settings/memory")) return "memory";
     if (pathname.startsWith("/settings/import")) return "import";
+    if (pathname.startsWith("/settings/backup")) return "backup";
     if (pathname.startsWith("/settings/permissions")) return "permissions";
     if (pathname.startsWith("/settings/general")) return "general";
     if (pathname.startsWith("/settings/appearance")) return "appearance";
@@ -133,6 +135,7 @@ export function SettingsTabsLayout({
       label: text("Data", "数据"),
       tabs: [
         { id: "import" as const, href: "/settings/import", label: t("settings.tab.import"), Icon: Import },
+        { id: "backup" as const, href: "/settings/backup", label: t("settings.tab.backup"), Icon: ArchiveRestore },
         { id: "versions" as const, href: "/settings/versions", label: t("settings.tab.versions"), Icon: History },
       ],
     },

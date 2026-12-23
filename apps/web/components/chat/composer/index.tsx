@@ -94,10 +94,14 @@ import { useComposerKeyDown } from "./input/use-composer-keydown";
 import { useNextPrompt } from "./input/use-next-prompt";
 import { useComposerInputEffects } from "./input/use-composer-input-effects";
 import { EnvironmentRow } from "./environment-row/environment-row";
+import { PrivateChip } from "./environment-row/chips/private-chip";
 import { ScopedDropOverlay } from "./attach/scoped-drop-overlay";
 import { ComposerBody } from "./modes/composer-body";
 import { useVoiceInput } from "./voice/use-voice-input";
 import { MicButton, VoiceStrip } from "./voice/voice-controls";
+import { useConversationComposer, useTalking, VoiceConversationButton, VoiceConversationCard } from "./voice/voice-conversation";
+import { stopSpeaking, useVoiceConversation } from "@/lib/voice/conversation";
+import { SideQuestionButton, SideQuestionPanel, useSideQuestionShortcut } from "./side-question/side-question";
 import { LiveControlDecision } from "./live-control/live-control-decision";
 import { LiveControlStrip } from "./live-control/live-control-strip";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
@@ -393,13 +397,15 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const tuck = useTuckedControls(wrapperRef, !fnFormActive && !liveControlFloatingSurface);
   const controlsRowRef = useRef<HTMLDivElement | null>(null);
   useCompactControlsRow(controlsRowRef);
+  // A voice conversation with this chat holds the microphone itself.
+  const talking = useTalking(draftOwner);
   // Voice input dictates into this chat's draft (chat mode only).
   const voice = useVoiceInput({
     textareaRef,
     input,
     setInput,
     wrapperRef,
-    disabled: fnFormActive,
+    disabled: fnFormActive || talking,
     owner: draftOwner,
     focusOnStart: !touchPhone,
   });
@@ -487,6 +493,10 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     outsideHarness,
   });
 
+  // Asked beside the turn. The button is there while one runs; the shortcut
+  // belongs to the conversation in front.
+  useSideQuestionShortcut(currentSessionId, currentSessionId === focusedSessionId);
+
   /* ---- Submit -------------------------------------------------------- */
 
   const dispatchFunction = useFunctionDispatch({
@@ -564,6 +574,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     void submitDraft(ready.mode);
   }, [voice.sendReady, fnFormActive, draftOwner, input, submitDraft]);
 
+  useConversationComposer({ chat: draftOwner, talking, blocked: liveControlActive, submit: submitDraft });
   useQuickPrompts({ activeChatKey, owner: draftOwner, blocked: fnFormActive, submit: submitDraft, textareaRef });
 
   // Pick a slash command. Commands with a REQUIRED argument (an
@@ -594,6 +605,12 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   });
   const nextPrompt = useNextPrompt(currentSessionId, isRunning, input);
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // The first Esc of a voice conversation silences the voice; the turn goes on.
+    if (e.key === "Escape" && talking && useVoiceConversation.getState().phase === "speaking") {
+      e.preventDefault();
+      stopSpeaking();
+      return;
+    }
     // Tab takes the suggested next message as a draft; it is not sent.
     if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && nextPrompt.suggestion) {
       e.preventDefault();
@@ -666,7 +683,9 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   }, [draftOwner, attachmentsLoading]);
   const hasAttachments = pendingImages.length > 0 || pendingDocs.length > 0 || !!pendingRecording;
   const voiceActive = voice.state !== "idle";
+  const sideQuestionShown = isRunning && !!currentSessionId && !fnFormActive && !touchPhone && !voiceActive && !liveControlActive;
   const sendEmpty = !input.trim() && !hasAttachments;
+  const conversationShown = !!draftOwner && sendEmpty && !isRunning && !talking && !fnFormActive && !voiceActive && !liveControlActive;
   const sendDisabled = fnFormActive
     ? false
     : voice.sending
@@ -761,13 +780,17 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         <LiveControlDecision />
         <PendingDecisionPanels sessionId={activeChatKey ?? currentSessionId} />
       </div>
-      {touchPhone && !newChat ? null : (
+      {touchPhone && !newChat ? (
+        <div className="mb-[4px] flex empty:hidden"><PrivateChip /></div>
+      ) : (
         <TuckRow store={tuck.store} enabled={tuck.enabled} side="above">
           <EnvironmentRow sessionId={currentSessionId} />
         </TuckRow>
       )}
       {/* Messages typed during the run dock directly above the input box. */}
       <QueuedMessages key={activeChatKey ?? currentSessionId ?? "new"} sessionId={activeChatKey ?? currentSessionId} />
+      <SideQuestionPanel sessionId={currentSessionId} />
+      {talking ? <VoiceConversationCard /> : null}
       {/* composerStack wraps {slashClip, inputWrapper} so the slash
           menu's vertical anchor is the wrapper's top edge — not a
           magic-number offset from the inputArea bottom. composerStack
@@ -798,6 +821,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         className={`${styles.inputWrapper} ${morphed ? styles.morphed : ""}`}
         data-tuckable={tuck.enabled ? "" : undefined}
         data-voice={voice.state !== "idle" ? voice.state : undefined}
+        data-side-question-shown={sideQuestionShown ? "" : undefined}
+        data-conversation-shown={conversationShown ? "" : undefined}
         data-phone-layout={touchPhone && !fnFormActive ? "" : undefined}
         data-phone-danger={touchPhone && !fnFormActive && phoneDanger ? "" : undefined}
         // Something to send or to stop: on the phone the button for it has
@@ -888,7 +913,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
 
         {/* Voice input: mic in the bottom-left corner, live level strip
             before send in the bottom-right. */}
-        {!fnFormActive ? (
+        {!fnFormActive && !talking ? (
           <MicButton
             state={liveControlActive ? (liveControlMicOn ? "recording" : "idle") : voice.state}
             onToggle={liveControlActive ? () => { void liveControlToggleMic(); } : voice.toggle}
@@ -902,6 +927,9 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             sending={liveControlActive ? false : voice.sending}
           />
         ) : null}
+
+        {sideQuestionShown ? <SideQuestionButton sessionId={currentSessionId} /> : null}
+        {conversationShown ? <VoiceConversationButton chat={draftOwner!} /> : null}
 
         {/* Chat and function-form actions stay independent of decision cards. */}
         <button

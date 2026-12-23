@@ -37,13 +37,8 @@ def _log_targets() -> list[tuple[str, Path]]:
     All are under the active profile state dir. ``worker.log`` sits at its
     root; runtime/Ink logs live in ``logs/``.
     """
-    from openprogram.state.paths import get_state_dir
-    state = get_state_dir()
-    return [
-        ("worker", state / "worker.log"),
-        ("runtime", state / "logs" / "runtime.log"),
-        ("ink-startup", state / "logs" / "ink-startup.log"),
-    ]
+    from openprogram.operations.diagnostics.bundle import log_files
+    return log_files()
 
 
 def _resolve(name: Optional[str]) -> Optional[Path]:

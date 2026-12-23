@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Eye, FileDiff, Minus, MoreHorizontal, Plus, Sparkles, Square } from "lucide-react";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { FileViewer } from "@/components/files/file-viewer";
+import { isAbsolutePath } from "@/lib/files/prose-file-paths";
+import { OpenInEditorButton, useOpenInEditor } from "@/components/files/open-in-editor";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 
@@ -43,7 +45,9 @@ import { requestReviewScope } from "./use-review-scope";
 import { cancelAgentReview, requestAgentReview, requestReviewDiff, requestRevertHunk, requestStage } from "./use-review-diff";
 import {
   findingFixText,
+  hunkFirstChange,
   hunkRange,
+  reviewHunks,
   reviewCommentsMessage,
   rowLine,
   type DiffLine,
@@ -431,6 +435,14 @@ const data = await requestReviewScope({
   const selectedIndex = scopeState.files.findIndex((file) => file.path === selectedPath);
   const previewable = selected ? canPreview(selected) : false;
   const showPreview = view === "preview" && previewable;
+  // The working file on this computer: not a deleted one, nor one of a
+  // paired computer.
+  const editorPath = selected && selected.op !== "delete" && isAbsolutePath(selected.path) ? selected.path : null;
+  const firstChange = () => {
+    const [hunk] = diffState.diff ? reviewHunks(diffState.diff, selected?.op, diffState.continued) : [];
+    return hunk ? hunkFirstChange(hunk) : undefined;
+  };
+  const codeEditor = useOpenInEditor({ path: editorPath ?? "" });
   const sourceLabel = scopeState.source === "git"
     ? "Git workspace"
     : text("Mutation journal", "修改日志");
@@ -823,6 +835,9 @@ const data = await requestReviewScope({
                         </Button>
                       </HoverTip>
                     ) : null}
+                    {editorPath ? (
+                      <OpenInEditorButton path={editorPath} line={firstChange} />
+                    ) : null}
                     {previewable ? (
                       <HoverTip label={showPreview ? text("Show changes", "查看改动") : text("Preview", "预览")}>
                         <Button
@@ -943,6 +958,8 @@ const data = await requestReviewScope({
                 onRevertHunk={scope === "staged" || selected.path.startsWith("mesh://") ? undefined : revertHunk}
                 staging={staging}
                 onStageHunk={stageChange}
+                onOpenLine={editorPath && codeEditor.current ? (line) => void codeEditor.open(undefined, line) : undefined}
+                openLineLabel={codeEditor.label}
                 onComment={commentOnLine}
                 comments={fileComments}
                 onEditComment={(id, body) => notes.editComment(sessionId, id, body)}

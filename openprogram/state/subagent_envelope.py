@@ -22,6 +22,7 @@ READ_ONLY_DENIED_TOOLS: frozenset[str] = frozenset({
     "worktree_merge",
     "terminal_use",
     "write_stdin",
+    "project_preview",
     "worktree_create",
     "worktree_discard",
     "worktree_keep",

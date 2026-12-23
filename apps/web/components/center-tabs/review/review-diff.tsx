@@ -17,13 +17,13 @@
  * carry one control per line.
  */
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { MessageSquarePlus, Minus, Plus, Undo2 } from "lucide-react";
+import { MessageSquarePlus, Minus, Plus, SquareCode, Undo2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
-import { hunkRange, reviewHunks, reviewRows, rowLine, type DiffLine, type ReviewHunk } from "./review-diff-rows.ts";
+import { hunkFirstChange, hunkRange, reviewHunks, reviewRows, rowLine, type DiffLine, type ReviewHunk } from "./review-diff-rows.ts";
 import type { ReviewComment, ReviewFinding } from "./review-tab-types";
 import styles from "./review-diff.module.css";
 
@@ -36,6 +36,8 @@ export function ReviewDiff({
   onRevertHunk,
   staging,
   onStageHunk,
+  onOpenLine,
+  openLineLabel,
   onComment,
   comments = [],
   onEditComment,
@@ -53,6 +55,9 @@ export function ReviewDiff({
   /** "stage" in the Unstaged scope, "unstage" in the Staged one. */
   staging?: "stage" | "unstage";
   onStageHunk?: (hunk: ReviewHunk) => Promise<void>;
+  /** Opens the working file at a line in the code editor `openLineLabel` names. */
+  onOpenLine?: (line: number) => void;
+  openLineLabel?: string;
   onComment?: (row: DiffLine, comment: string) => void;
   /** Pending comments on this file in this scope. */
   comments?: readonly ReviewComment[];
@@ -188,8 +193,22 @@ export function ReviewDiff({
                 ? text(`Lines ${range.from}–${range.to}`, `第 ${range.from}–${range.to} 行`)
                 : row.text}
               {range?.context ? <span className={styles.hunkContext}>{range.context}</span> : null}
-              {canStage || canRevert ? (
+              {canStage || canRevert || (onOpenLine && hunk) ? (
                 <span className={styles.hunkActions}>
+                  {onOpenLine && hunk ? (
+                    <HoverTip label={openLineLabel}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        className={styles.hunkAction}
+                        aria-label={openLineLabel}
+                        onClick={() => onOpenLine(hunkFirstChange(hunk))}
+                      >
+                        <SquareCode aria-hidden="true" />
+                      </Button>
+                    </HoverTip>
+                  ) : null}
                   {canRevert ? (
                     <HoverTip label={text("Put these lines back as they were", "把这些行恢复成改动前的样子")}>
                       <Button

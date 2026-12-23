@@ -151,6 +151,9 @@ def _status_dict(name: str, client: MCPClient) -> dict[str, Any]:
         # the stored bearer / client secret is masked alongside it.
         out["auth"] = {**client.auth_status(),
                        **cfg.to_response_dict()["auth"]}
+        # The page to sign in on, for a browser the worker could not open.
+        if sign_in_url := getattr(client, "sign_in_url", None):
+            out["sign_in_url"] = sign_in_url
     return out
 
 
@@ -261,7 +264,8 @@ async def add_server(cfg: MCPServerConfig) -> dict[str, Any]:
     after a worker restart.
 
     Returns the status dict (success → ``ready=True``, failure →
-    ``error`` populated and ``ready=False``).
+    ``error`` populated and ``ready=False``). ``KeyError`` when the server
+    was removed while it connected.
     """
     if cfg.name in _clients:
         await _stop_and_unregister(cfg.name)

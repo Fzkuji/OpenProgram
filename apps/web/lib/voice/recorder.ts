@@ -8,10 +8,14 @@ import { PhraseSegmenter, encodeWav } from "./segmenter";
 
 const SAMPLE_RATE = 16_000;
 const FRAME = 1024; // 64 ms at 16 kHz
+/** The time between two `onLevel` calls. */
+export const FRAME_MS = (FRAME / SAMPLE_RATE) * 1000;
 
 export interface RecorderCallbacks {
   onLevel(level: number, speaking: boolean): void;
   onPhrase(wav: Blob): void;
+  /** The microphone was unplugged or its permission withdrawn. */
+  onEnded?(): void;
 }
 
 export class VoiceRecorder {
@@ -20,6 +24,7 @@ export class VoiceRecorder {
   private processor: ScriptProcessorNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private segmenter: PhraseSegmenter | null = null;
+  private restarted = false;
 
   /** `deviceId` picks an input other than the system default. */
   constructor(private readonly callbacks: RecorderCallbacks, private readonly deviceId?: string) {}
@@ -31,6 +36,8 @@ export class VoiceRecorder {
         ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}),
       },
     });
+    const { onEnded } = this.callbacks;
+    if (onEnded) for (const track of this.stream.getAudioTracks()) track.addEventListener("ended", () => { if (this.stream) onEnded(); });
     this.context = new AudioContext({ sampleRate: SAMPLE_RATE });
     this.segmenter = new PhraseSegmenter({ sampleRate: this.context.sampleRate });
     this.source = this.context.createMediaStreamSource(this.stream);
@@ -40,11 +47,19 @@ export class VoiceRecorder {
     this.processor.onaudioprocess = (event) => {
       const frame = new Float32Array(event.inputBuffer.getChannelData(0));
       const result = this.segmenter!.push(frame);
+      this.restarted = false;
       this.callbacks.onLevel(result.level, result.speaking);
-      if (result.phrase) this.emit(result.phrase);
+      // A phrase that ended in this frame is dropped by a restart too.
+      if (result.phrase && !this.restarted) this.emit(result.phrase);
     };
     this.source.connect(this.processor);
     this.processor.connect(this.context.destination);
+  }
+
+  /** Drop what was heard except for the last `keepMs`, and go on listening. */
+  restart(keepMs = 0): void {
+    this.segmenter?.restart(keepMs);
+    this.restarted = true;
   }
 
   /** Stop and transcribe what was said since the last pause. */

@@ -11,7 +11,7 @@ openprogram mcp show drawio</code></pre>
 <tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>Adds a stdio server, effective at once. <code translate="no">--env KEY=VALUE</code> (repeatable), <code translate="no">--timeout</code> (seconds for the start and listings), <code translate="no">--disabled</code> (write config, do not start).</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp list</code></th><td>Status of every server</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp show NAME</code></th><td>Its tools and full schemas</td></tr>
-<tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>Stops it and deletes its config</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>Stops it and deletes its config and sign-in</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp restart NAME</code></th><td>Stops and starts it</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp enable</code>, <code translate="no">disable NAME</code></th><td>Toggles; disable keeps the config</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp test</code></th><td>Starts an ad-hoc server, confirms a tool list, writes nothing</td></tr>
@@ -19,6 +19,24 @@ openprogram mcp show drawio</code></pre>
 </tbody>
 </table>
 <p class="note">Management commands talk to the background worker: <code translate="no">openprogram worker start</code>, <code translate="no">openprogram status</code>. Servers connect in the background when the worker starts; the App and core API stay available meanwhile. Until ready its tools are unavailable; <code translate="no">mcp list</code> and the settings page show the status.</p>
+<h2 id="connect-a-service">Connect a service</h2>
+<p>On the MCP page of the App, open <strong>Discover</strong> and press <strong>Connect</strong> on a service. Your browser opens its sign-in page; the card shows <strong>Connected</strong> when the sign-in is done. You have four minutes; after that press <strong>Connect again</strong>. For a service that takes a token, a dialog links to the page where you create it.</p>
+<table class="stack">
+<thead><tr><th scope="col">Service</th><th scope="col">What it gives</th><th scope="col">Sign-in</th></tr></thead>
+<tbody>
+<tr><th scope="row">Zapier</th><td>Gmail, Google Calendar, Google Drive, Outlook, Slack and other apps connected to your Zapier account</td><td>A token you create</td></tr>
+<tr><th scope="row">GitHub</th><td>Repositories, issues, pull requests, workflow runs</td><td>A token you create</td></tr>
+<tr><th scope="row">Fastmail</th><td>Mail, calendars, contacts</td><td>Browser</td></tr>
+<tr><th scope="row">Cal.com</th><td>Bookings and free times</td><td>Browser</td></tr>
+<tr><th scope="row">Notion</th><td>Pages and databases</td><td>Browser</td></tr>
+<tr><th scope="row">Todoist, TickTick</th><td>Tasks</td><td>Browser</td></tr>
+<tr><th scope="row">Linear, Atlassian</th><td>Issues and projects; Atlassian also Confluence pages</td><td>Browser</td></tr>
+<tr><th scope="row">Airtable</th><td>Records of the bases you choose</td><td>Browser</td></tr>
+<tr><th scope="row">Granola</th><td>Meeting notes</td><td>Browser</td></tr>
+<tr><th scope="row">Sentry</th><td>Errors and events</td><td>Browser</td></tr>
+</tbody>
+</table>
+<p class="note">OpenProgram connects to the MCP server each service runs itself. Its plan, limits and administrator settings apply. Finish the browser sign-in on the computer where OpenProgram runs.</p>
 <h2 id="where-the-config-lives">Configuration</h2>
 <p><code translate="no">~/.openprogram/mcp_servers.json</code> (with <code translate="no">--profile &lt;name&gt;</code>, <code translate="no">~/.openprogram-&lt;name&gt;/mcp_servers.json</code>):</p>
 <pre translate="no" tabindex="0"><code>{
@@ -62,7 +80,7 @@ openprogram mcp show drawio</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">When</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">First connection</th><td>Opens the consent page and captures the redirect on localhost</td></tr>
+<tr><th scope="row">First connection</th><td>Opens the consent page and captures the redirect on localhost; waits four minutes for you</td></tr>
 <tr><th scope="row">Saved</th><td>Tokens, the client registration and discovered endpoints, in <code translate="no">~/.openprogram/mcp_tokens/&lt;server&gt;.json</code> (mode <code translate="no">0600</code>)</td></tr>
 <tr><th scope="row">Later connections</th><td>Reuse them; an expired token renews silently</td></tr>
 <tr><th scope="row">Refresh token rejected</th><td>The browser returns, and the management UI shows the server as needing re-authentication</td></tr>
