@@ -1,0 +1,276 @@
+"""The file tools on text in the system's code page or in an encoding the file declares."""
+from __future__ import annotations
+
+import asyncio
+import sys
+
+import pytest
+
+from openprogram.host._platform.ripgrep import ripgrep
+from openprogram.programs.tools.files import grep as grep_module
+from openprogram.programs.tools.files.apply_patch import execute as apply_patch
+from openprogram.programs.tools.files.edit import edit
+from openprogram.programs.tools.files.grep import grep
+from openprogram.programs.tools.files.read import execute as read_file
+from openprogram.programs.tools.files.write import execute as write_file
+from openprogram.state.files import text_encoding
+
+TEXT = "// 计算总价\r\nint total;  // 单位：元\nreturn total;\r\n"
+#: One character each, whose two bytes in code page 936 are valid UTF-8.
+SHORT = "学习"
+
+
+def _call(tool, **arguments):
+    result = asyncio.run(tool.execute("call", arguments, None, None))
+    return "".join(block.text for block in result.content)
+
+
+def _patch(path, *lines):
+    return apply_patch(patch="\n".join(["*** Begin Patch", f"*** Update File: {path}", "@@", *lines, "*** End Patch"]))
+
+
+@pytest.fixture
+def code_page(monkeypatch):
+    def use(name):
+        monkeypatch.setattr(text_encoding, "_FALLBACK", name)
+    monkeypatch.setattr(text_encoding, "_reads_simplified_chinese", lambda: False)
+    use("cp936")
+    return use
+
+
+@pytest.fixture(params=["with rg", "without rg"])
+def search_program(request, monkeypatch):
+    if request.param == "without rg":
+        monkeypatch.setattr(grep_module, "ripgrep", lambda: None)
+    elif ripgrep() is None:
+        pytest.skip("rg is not installed")
+
+
+@pytest.fixture
+def source(tmp_path, code_page):
+    path = tmp_path / "price.c"
+    path.write_bytes(TEXT.encode("cp936"))
+    return path
+
+
+def test_text_in_the_code_page_is_read_and_the_encoding_is_said(source):
+    note, header, *lines = read_file(str(source)).splitlines()
+    assert "not UTF-8" in note and "cp936 (GBK)" in note and header.startswith("# ")
+    assert lines == ["     1\t// 计算总价", "     2\tint total;  // 单位：元", "     3\treturn total;"]
+    assert "cp936" in read_file(str(source), offset=3)  # Also where the page itself is ASCII.
+
+
+@pytest.mark.parametrize("change", [
+    lambda path: _call(edit, file_path=str(path), old_string="单位：元", new_string="单位：分"),
+    lambda path: _patch(path, "-int total;  // 单位：元", "+int total;  // 单位：分"),
+], ids=["edit", "apply_patch"])
+def test_a_change_keeps_the_encoding_and_every_other_byte(source, change):
+    assert "in cp936 (GBK)" in change(source)
+    assert source.read_bytes() == TEXT.replace("单位：元", "单位：分").encode("cp936")
+
+
+@pytest.mark.parametrize("change", [
+    lambda path: _call(edit, file_path=str(path), old_string="元", new_string="😀"),
+    lambda path: _patch(path, "-return total;", "+return total;  // 😀"),
+    lambda path: write_file(str(path), "// 😀\n"),
+], ids=["edit", "apply_patch", "write"])
+def test_a_character_the_encoding_lacks_is_refused(source, change):
+    answer = change(source)
+    assert answer.startswith("Error: ") and "😀 (U+1F600) cannot be encoded" in answer and "cp936 (GBK)" in answer
+    assert source.read_bytes() == TEXT.encode("cp936")
+
+
+def test_a_patch_that_one_file_cannot_hold_changes_none(source, tmp_path):
+    other = tmp_path / "a.txt"
+    other.write_text("one\n", encoding="utf-8")
+    answer = apply_patch(patch=(f"*** Begin Patch\n*** Update File: {other}\n@@\n-one\n+two\n"
+                                f"*** Update File: {source}\n@@\n-return total;\n+😀\n*** End Patch"))
+    assert "cannot be encoded" in answer
+    assert other.read_text(encoding="utf-8") == "one\n"
+
+
+def test_a_patch_moves_a_file_in_its_encoding(source, tmp_path):
+    moved = tmp_path / "moved.c"
+    assert "Updated" in _patch(source, "-return total;", "+return 总价;")
+    answer = apply_patch(patch=(f"*** Begin Patch\n*** Update File: {source}\n*** Move to: {moved}\n@@\n"
+                                "-return 总价;\n+return 0;\n*** End Patch"))
+    assert answer.startswith(f"Moved {source}")
+    assert moved.read_bytes() == TEXT.replace("return total", "return 0").encode("cp936")
+
+
+def test_an_approved_change_writes_the_bytes_and_a_changed_file_is_refused(source, monkeypatch):
+    from openprogram.runtime.permissions.approvals import file_state
+
+    approved = file_state.capture("edit", {"file_path": str(source)})
+    monkeypatch.setattr(file_state, "current_files", lambda: approved)
+    assert "Edited" in _call(edit, file_path=str(source), old_string="单位：元", new_string="分")
+    changed = TEXT.replace("单位：元", "分").encode("cp936")
+    assert source.read_bytes() == changed
+    source.write_bytes(changed + b"x")
+    assert "File state changed" in _call(edit, file_path=str(source), old_string="分", new_string="元")
+    assert source.read_bytes() == changed + b"x"
+
+
+def test_a_file_written_anew_keeps_its_encoding(source):
+    assert "in cp936 (GBK)" in write_file(str(source), "新的内容\n")
+    assert source.read_bytes() == "新的内容\n".encode("cp936")
+
+
+@pytest.mark.parametrize(("content", "encoding"), [
+    ('<meta charset="utf-8">新\n', "utf-8"), ('<meta charset="gbk">新\n', "cp936"), ("\ufeff新\n", "utf-8"),
+])
+def test_an_encoding_the_new_text_states_decides(source, content, encoding):
+    write_file(str(source), content)
+    assert source.read_bytes() == content.encode(encoding)
+
+
+def test_a_file_with_lines_in_two_encodings_is_shown_and_not_changed(tmp_path, code_page):
+    path, data = tmp_path / "log.txt", "使用制表符\n".encode() + "使用制表符\nend\n".encode("cp936")
+    path.write_bytes(data)
+    page = read_file(str(path))
+    assert "beside lines in cp936" in page.splitlines()[0]
+    assert "     1\t使用制表符\n     2\t使用制表符" in page
+    for answer in (_call(edit, file_path=str(path), old_string="end", new_string="ende"), _patch(path, "-end", "+ende")):
+        assert answer.startswith("Error: ") and "beside lines in cp936" in answer
+    assert path.read_bytes() == data
+
+
+def test_a_change_to_utf8_that_the_code_page_fits_too_is_said(tmp_path, code_page):
+    path = tmp_path / "a.txt"
+    path.write_bytes(f"{SHORT} = 1\n".encode("cp936"))
+    path.read_bytes().decode("utf-8")
+    assert "UTF-8" not in _call(edit, file_path=str(path), old_string="= 1", new_string="= 2")
+    assert path.read_bytes() == f"{SHORT} = 2\n".encode("cp936")
+    assert "in UTF-8, though what the file held is valid cp936 (GBK) too" in _call(
+        edit, file_path=str(path), old_string="= 2", new_string="= 二")
+
+
+def test_a_single_byte_page_does_not_decide_over_an_east_asian_one(tmp_path, code_page):
+    code_page("cp1252")
+    path = tmp_path / "price.c"
+    text = f"{SHORT}\r\n{TEXT}"  # A line that is valid UTF-8 does not make it a file of two encodings.
+    path.write_bytes(text.encode("cp936"))
+    assert "Its bytes fit gb18030" in read_file(str(path)).splitlines()[0]
+    # The bytes of an ASCII change are the same in either encoding.
+    assert "Edited" in _call(edit, file_path=str(path), old_string="int total", new_string="long total")
+    changed = text.replace("int total", "long total").encode("cp936")
+    assert path.read_bytes() == changed
+    for answer in (_call(edit, file_path=str(path), old_string="long total", new_string="é"),
+                   _patch(path, "-return total;", "+return é;")):
+        assert "would store this change differently" in answer
+    assert path.read_bytes() == changed
+
+
+def test_a_change_inside_a_character_of_another_fitting_encoding_is_refused(tmp_path, code_page):
+    code_page("cp1252")
+    path, data = tmp_path / "a.txt", "癈\n".encode("gbk")
+    path.write_bytes(data)
+    second = chr(data[1])
+    assert second.isascii()
+    assert "would store this change differently" in _call(edit, file_path=str(path), old_string=second, new_string="0")
+    assert path.read_bytes() == data
+
+
+def test_text_only_a_single_byte_page_fits_is_changed_in_it(tmp_path, code_page):
+    code_page("cp1252")
+    path = tmp_path / "a.txt"
+    path.write_bytes("un café, déjà vu\r\n".encode("cp1252"))
+    assert "in cp1252," in _call(edit, file_path=str(path), old_string="vu", new_string="là")
+    assert path.read_bytes() == "un café, déjà là\r\n".encode("cp1252")
+
+
+def test_gb18030_text_past_the_code_page_is_changed_in_gb18030(tmp_path, code_page):
+    path, text = tmp_path / "a.txt", "姓名：𠮷田\n"
+    path.write_bytes(text.encode("gb18030"))
+    assert "𠮷田" in read_file(str(path))
+    assert "in gb18030" in _call(edit, file_path=str(path), old_string="田", new_string="野")
+    assert path.read_bytes() == text.replace("田", "野").encode("gb18030")
+
+
+@pytest.mark.parametrize("system", ["cp936", "cp1252", "utf-8"])
+def test_a_declared_encoding_holds_on_every_system(tmp_path, code_page, system):
+    code_page(system)
+    path, text = tmp_path / "page.html", '<meta charset="gb2312">\n<p>镕—“引”</p>\n'
+    path.write_bytes(text.encode("gbk"))  # Not all of it is in GB2312.
+    page = read_file(str(path))
+    assert "is in gbk, as it declares" in page.splitlines()[0] and "镕—“引”" in page
+    assert "Updated" in _patch(path, "-<p>镕—“引”</p>", "+<p>新</p>")
+    assert path.read_bytes() == '<meta charset="gb2312">\n<p>新</p>\n'.encode("gbk")
+
+
+def test_control_characters_do_not_rule_out_a_declared_encoding(tmp_path):
+    path = tmp_path / "a.py"
+    path.write_bytes(b"# coding: latin-1\nx = '\x92\xe9'\ny = 1\n")
+    assert "Edited" in _call(edit, file_path=str(path), old_string="y = 1", new_string="y = 2")
+    assert path.read_bytes() == b"# coding: latin-1\nx = '\x92\xe9'\ny = 2\n"
+
+
+def test_without_a_code_page_an_unstated_encoding_stays_unknown(tmp_path, code_page):
+    code_page("utf-8")
+    path = tmp_path / "a.txt"
+    path.write_bytes(TEXT.encode("cp936"))
+    assert "states no encoding; \ufffd marks" in read_file(str(path)).splitlines()[0]
+    for answer in (_call(edit, file_path=str(path), old_string="total;", new_string="x"), _patch(path, "-return total;", "+x")):
+        assert "is not valid UTF-8" in answer
+    assert write_file(str(path), "新\n") == f"Wrote 2 bytes to {path}"
+    assert path.read_text(encoding="utf-8") == "新\n"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_a_byte_order_mark_stays(tmp_path, encoding):
+    path = tmp_path / "a.txt"
+    path.write_bytes("一\r\n二\r\n".encode(encoding))
+    assert "Updated" in _patch(path, "-一", "+甲")
+    assert path.read_bytes() == "甲\r\n二\r\n".encode(encoding)
+    write_file(str(path), "丙\n")
+    assert path.read_bytes() == "丙\n".encode(encoding)
+
+
+def test_a_search_finds_and_shows_text_in_the_code_page(tmp_path, source, search_program):
+    other = tmp_path / "new.c"
+    other.write_text(TEXT, encoding="utf-8", newline="")
+    both = {str(source), str(other)}
+    assert set(_call(grep, pattern="单位", path=str(tmp_path)).splitlines()) == both
+    # ``.`` crosses the characters between the ASCII ends.
+    assert set(_call(grep, pattern="int.*元", path=str(tmp_path)).splitlines()) == both
+    assert set(_call(grep, pattern=";.+：", path=str(tmp_path), output_mode="count").splitlines()) == {f"{p}:1" for p in both}
+    for pattern in ("int total", "int total.*"):
+        shown = _call(grep, pattern=pattern, path=str(tmp_path), output_mode="content").splitlines()
+        assert set(shown) == {f"{path}:2:int total;  // 单位：元" for path in both} and len(shown) == 2
+    assert _call(grep, pattern="单位", path=str(source), output_mode="count").endswith("1")
+    assert _call(grep, pattern="没有", path=str(tmp_path)) == "No matches"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the ANSI code page of Windows")
+def test_the_code_page_of_this_windows_is_used(tmp_path):
+    page = text_encoding.code_page()
+    if page is None:
+        pytest.skip("the system's code page is UTF-8")
+    text = {"cp936": "中文", "cp932": "日本語", "cp949": "한국어", "cp950": "繁體"}.get(page, "naïve … à la")
+    try:
+        data = f"{text}\r\nend\r\n".encode(page)
+    except UnicodeEncodeError:
+        pytest.skip(f"no sample for {page}")
+    path = tmp_path / "a.txt"
+    path.write_bytes(data)
+    assert text in read_file(str(path)) and page in read_file(str(path)).splitlines()[0]
+    assert "Edited" in _call(edit, file_path=str(path), old_string="end", new_string="done")
+    assert path.read_bytes() == data.replace(b"end", b"done")
+
+
+def test_a_reader_of_chinese_gets_chinese_text_on_a_western_system(tmp_path, code_page, monkeypatch):
+    code_page("cp1252")
+    monkeypatch.setattr(text_encoding, "_reads_simplified_chinese", lambda: True)
+    path, text = tmp_path / "a.txt", "第一行：你好，世界。\r\nend\r\n"
+    path.write_bytes(text.encode("gb18030"))
+    assert "你好，世界" in read_file(str(path)) and "gb18030" in read_file(str(path)).splitlines()[0]
+    assert "Edited" in _call(edit, file_path=str(path), old_string="世界", new_string="中国")
+    assert path.read_bytes() == text.replace("世界", "中国").encode("gb18030")
+
+
+@pytest.mark.parametrize("data", [
+    "un café, déjà vu: où, là, Ünïcödé\r\n".encode("cp1252"), "これは日本語です。".encode("cp932"),
+    "這是繁體中文的文件。".encode("cp950"), "éàü ÀÉ ßß".encode("cp1252"),
+])
+def test_other_text_is_not_taken_for_chinese(data):
+    assert not text_encoding._is_simplified_chinese(data)

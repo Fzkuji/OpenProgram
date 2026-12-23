@@ -91,7 +91,7 @@
 <tr><th scope="row">响应标记</th><td>回复的有序块标出每次响应从哪里开始（<code translate="no">round_start</code>）；从检查点恢复的轮次从日志里取这些标记，每个决策一个。没有这些标记的回复（更早记录的、文字被转存的）每个调用单独一条消息，文字放最后。</td></tr>
 <tr><th scope="row">一轮的开销</th><td>存下的历史在本轮第一个请求之前只读取和渲染一次。和上一个请求发出的某条消息相等时，用那一条代替（<code translate="no">known_messages</code>），它的计数和线上形式因此跨轮次沿用。之后的步骤在列表后面追加，只计算追加的部分（<a href="../providers/requests/request-build.zh.html#kept-history">一次请求重新计算什么</a>）。</td></tr>
 <tr><th scope="row">旧工具结果</th><td>不管后面跟了多少轮，都按它那一轮发出的样子完整发送。没有老化；只有压缩会替换旧轮次。旧版本记下的 <code translate="no">render_manifest</code> 不再读取，那样的轮次也完整渲染。</td></tr>
-<tr><th scope="row">压缩</th><td>达到 <code translate="no">context.auto_compact_percent</code>（默认 80）、执行 <code translate="no">/compact</code> 或模型服务拒绝过长请求时，<code translate="no">engine.compact</code> 把最早的完整轮次总结成一个 <code translate="no">context/summary</code>，其 <code translate="no">covers_ids</code> 列出被替代的轮次。每个分支读完整位于自己链上、覆盖最远的那份摘要加保留尾部；没有的分支渲染原文。摘要必须非空且严格更小；被总结的内容里不带图片。<a href="compaction.html">压缩</a></td></tr>
+<tr><th scope="row">压缩</th><td>达到 <code translate="no">context.auto_compact_percent</code>（默认 80）、达到 <code translate="no">context.auto_compact_token_limit</code>（默认 400,000）、执行 <code translate="no">/compact</code> 或模型服务拒绝过长请求时，<code translate="no">engine.compact</code> 把最早的完整轮次总结成一个 <code translate="no">context/summary</code>，其 <code translate="no">covers_ids</code> 列出被替代的轮次。每个分支读完整位于自己链上、覆盖最远的那份摘要加保留尾部；没有的分支渲染原文。摘要必须非空且严格更小；被总结的内容里不带图片。<a href="compaction.html">压缩</a></td></tr>
 </tbody>
 </table>
 

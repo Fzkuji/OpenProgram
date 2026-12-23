@@ -6,13 +6,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">read</code></th><td>读取文件内容</td></tr>
+<tr><th scope="row"><code translate="no">read</code></th><td>读取文件内容。不是 UTF-8 的文本按文件声明的编码读取，在 Windows 上没有声明的按系统代码页（如 GBK）读取；结果写明编码</td></tr>
 <tr><th scope="row"><code translate="no">write</code></th><td>新建文件或整体覆盖</td></tr>
-<tr><th scope="row"><code translate="no">edit</code></th><td>文件内字符串替换</td></tr>
+<tr><th scope="row"><code translate="no">edit</code></th><td>文件内字符串替换，保持文件的编码和换行符</td></tr>
 <tr><th scope="row"><code translate="no">apply_patch</code></th><td>Codex 或 OpenClaw 格式的多文件结构化补丁</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>列出目录内容</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td>按文件名模式查找</td></tr>
-<tr><th scope="row"><code translate="no">grep</code></th><td>内容搜索：有 ripgrep 就用（更快），否则用 Python <code translate="no">re</code></td></tr>
+<tr><th scope="row"><code translate="no">grep</code></th><td>用 ripgrep 搜索内容：优先用电脑自带的 <code translate="no">rg</code>，没有就用内置的。遵循 <code translate="no">.gitignore</code>。ripgrep 无法运行时（例如 Windows 上路径超过 260 个字符的文件夹），改用较慢的 Python 搜索，它同样遵循 <code translate="no">.gitignore</code>，并列出因超过 2 MB 而没有搜索的文本文件</td></tr>
 <tr><th scope="row"><code translate="no">semble_search</code>、<code translate="no">semble_find_related</code></th><td>语义加词法代码搜索，返回排序后的代码块。第一次搜索时下载 semble 和它的代码模型（约 85 MB），设置 &gt; 功能里也能下载；源码开发者通过锁定环境安装 <code translate="no">search</code> extra。</td></tr>
 <tr><th scope="row"><code translate="no">lsp_diagnostics</code>、<code translate="no">lsp_references</code>、<code translate="no">lsp_definition</code></th><td>类型错误、真实调用点、真实定义：<a href="lsp.zh.html">语言服务器工具</a>。需要 <code translate="no">pyright</code>（Python）或 <code translate="no">typescript-language-server</code>（TypeScript）；缺失时工具会给出安装命令。</td></tr>
 </tbody></table>

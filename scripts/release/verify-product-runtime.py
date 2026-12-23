@@ -183,6 +183,16 @@ def _probe_json() -> None:
         raise RuntimeError("the JSON module does not follow its rules on this Python")
 
 
+def _probe_ripgrep() -> None:
+    """The ``rg`` the runtime carries starts, for a computer that has none."""
+    from openprogram.host._platform.ripgrep import bundled_ripgrep
+
+    program = bundled_ripgrep()
+    if program is None:
+        raise RuntimeError("the runtime carries no ripgrep")
+    subprocess.run([program, "--version"], check=True, capture_output=True, timeout=20)
+
+
 def _probe_python(product: dict) -> None:
     """The interpreter is the pinned one, with its own TLS library."""
     if platform.python_version() != product["python"]:
@@ -246,6 +256,7 @@ def _probe(
     _reject_excluded_runtime_wheels()
     _probe_python(product)
     _probe_json()
+    _probe_ripgrep()
 
     importlib.import_module("openprogram")
     frontend = importlib.import_module("openprogram.interfaces.server.frontend")

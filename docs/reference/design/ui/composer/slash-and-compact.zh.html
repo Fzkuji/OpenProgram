@@ -45,7 +45,7 @@
 <thead><tr><th scope="col">触发</th><th scope="col">条件</th><th scope="col">路径</th></tr></thead>
 <tbody>
 <tr><th scope="row">手动 <code translate="no">/compact</code></th><td>从输入框执行，可选保留最近 N token。是选中分支的前台操作（<code translate="no">op_kind: compact</code>）：每个客户端都在运行指示处显示“正在压缩上下文…”和停止按钮，刷新后也一样；停止发带 <code translate="no">op_id</code> 的 <code translate="no">operation.cancel</code>。该分支忙时被拒绝，并写明正在运行的是什么；其他分支照常运行。结束帧在槽释放后才发出，释放时发 <code translate="no">running_task_clear</code>。终端界面显示进度和结果。</td><td><code translate="no">action: compact</code>、<code translate="no">handle_compact</code></td></tr>
-<tr><th scope="row">自动，轮次开始前</th><td>预算达到 <code translate="no">context.auto_compact_percent</code>（默认 80）。压缩这一轮所在的链，任何分支都一样；head 不动。后台轮次跳过。</td><td><code translate="no">loop_runner.py</code></td></tr>
+<tr><th scope="row">自动，轮次开始前</th><td>预算达到 <code translate="no">context.auto_compact_percent</code>（默认 80）或 <code translate="no">context.auto_compact_token_limit</code>（默认 400,000 token）。压缩这一轮所在的链，任何分支都一样；head 不动。后台轮次跳过。</td><td><code translate="no">loop_runner.py</code></td></tr>
 <tr><th scope="row">自动，轮次之中</th><td>一轮工具结果越过同一阈值：每轮一次（<code translate="no">mid_turn</code>），然后继续这一轮。分支换到窗口更小的模型时，下一轮开始前由窗口更大的模型压缩（<code translate="no">model_downshift</code>）</td><td><code translate="no">loop_runner.py</code></td></tr>
 <tr><th scope="row">溢出恢复</th><td>模型返回 413 或 <code translate="no">prompt_too_long</code>：在 agent 循环里压缩，再发同一个请求；每个请求一次、每轮两次，这一轮不会从头重跑</td><td><code translate="no">models/providers/failures/overflow.py</code></td></tr>
 </tbody>

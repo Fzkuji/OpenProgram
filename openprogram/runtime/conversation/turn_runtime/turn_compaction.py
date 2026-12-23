@@ -101,7 +101,8 @@ class TurnCompaction:
             tools=provider_tools,
             history_tokens=history_tokens(known),
         ), measure.latest(self.req.session_id, self.model))
-        return bool(self.engine.should_auto_compact(SimpleNamespace(budget_pct=budget.input_used_pct)))
+        return bool(self.engine.should_auto_compact(SimpleNamespace(
+            budget_pct=budget.input_used_pct, context_window=budget.context_window)))
 
     async def __call__(self, messages: list, trigger: str) -> Optional[list]:
         if trigger == "mid_turn" and not self.over_threshold(messages):

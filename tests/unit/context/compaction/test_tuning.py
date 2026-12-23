@@ -2,6 +2,8 @@
 (runtime/context/token_accounting/tuning.py) and the two settings they advise."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from openprogram.runtime.context.token_accounting import tuning
@@ -9,11 +11,14 @@ from openprogram.runtime.context.engine import DefaultContextEngine
 from openprogram.runtime.context.token_accounting.tuning import (
     ANTHROPIC_WEIGHTS,
     Call,
+    Weights,
     advise_cache,
     advise_compaction,
     observe,
+    replay_compaction,
     streams,
 )
+from openprogram.runtime.context.types import BudgetAllocation, TurnPrep
 from openprogram.models.providers.settings.cache_spec import with_lifetime_setting
 from openprogram.state import settings
 
@@ -120,6 +125,107 @@ def test_the_compaction_share_is_read_live_from_settings(monkeypatch, stored, ex
     monkeypatch.setattr(settings.user_config, "read_config", lambda: stored)
     assert DefaultContextEngine().auto_compact_pct == expected / 100
     assert DefaultContextEngine(auto_compact_pct=0.5).auto_compact_pct == 0.5
+
+
+def _limit(monkeypatch, **stored):
+    monkeypatch.setattr(settings.user_config, "read_config", lambda: {"context": stored})
+    return settings.setting_value("context.auto_compact_token_limit")
+
+
+def _compacts(engine, used, window):
+    return engine.should_auto_compact(TurnPrep(
+        system_prompt="", budget=BudgetAllocation(context_window=window, history=used)))
+
+
+def test_a_long_window_is_compacted_at_the_token_limit(monkeypatch):
+    assert _limit(monkeypatch) == 400_000
+    engine = DefaultContextEngine()
+    for window in (1_000_000, 2_000_000, 1_048_576):
+        assert not _compacts(engine, 399_999, window)
+        assert _compacts(engine, 400_000, window)
+    # a window whose 80% comes first is compacted there
+    for window in (128_000, 200_000, 400_000, 500_000):
+        assert not _compacts(engine, window * 8 // 10 - 1, window)
+        assert _compacts(engine, window * 8 // 10, window)
+    # a share given to the engine holds alone
+    assert not _compacts(DefaultContextEngine(auto_compact_pct=0.8), 799_999, 1_000_000)
+
+
+@pytest.mark.parametrize(("used", "window", "over"), [
+    (380_000, 1_000_000, False), (390_000, 1_000_000, True),  # and a reserve of 16,384
+    (140_000, 200_000, False), (150_000, 200_000, True),
+])
+def test_a_running_turn_follows_the_token_limit(monkeypatch, used, window, over):
+    from openprogram.runtime.context import request_history
+    from openprogram.runtime.context.token_accounting import measure
+    from openprogram.runtime.conversation.turn_runtime.turn_compaction import TurnCompaction
+
+    _limit(monkeypatch)
+    monkeypatch.setattr(request_history, "history_tokens", lambda messages: used)
+    monkeypatch.setattr(measure, "latest", lambda session_id, model: None)
+    turn = TurnCompaction(
+        engine=DefaultContextEngine(), req=SimpleNamespace(session_id="s"), db=None, agent_profile=None,
+        model=SimpleNamespace(id="m", provider="p", context_window=window, max_tokens=8_000), tools=[],
+        system_prompt="", render_kwargs={}, turn_tip="t", prefix_len=0, on_event=lambda event: None,
+        cancel_event=None)
+    assert turn.over_threshold([]) is over
+
+
+def test_the_token_limit_is_off_or_moved_by_the_user(monkeypatch):
+    assert _limit(monkeypatch, auto_compact_token_limit=0) == 0
+    assert not _compacts(DefaultContextEngine(), 799_999, 1_000_000)
+    assert _compacts(DefaultContextEngine(), 800_000, 1_000_000)
+    assert _limit(monkeypatch, auto_compact_token_limit=250_000) == 250_000
+    assert _compacts(DefaultContextEngine(), 250_000, 1_000_000)
+
+
+@pytest.mark.parametrize(("stored", "limit", "at"), [
+    ({"auto_compact_percent": 80}, 0, 800_000),
+    ({"auto_compact_percent": 60}, 0, 600_000),
+    ({"auto_compact_percent": "60"}, 0, 600_000),
+    ({"auto_compact_percent": 60, "auto_compact_token_limit": 300_000}, 300_000, 300_000),
+    ({"auto_compact_percent": 20}, 400_000, 400_000),  # not a valid share, so none of the user's
+    ({"auto_compact_token_limit": 5_000}, 400_000, 400_000),  # not a valid limit
+])
+def test_a_share_of_the_users_own_holds_alone(monkeypatch, stored, limit, at):
+    assert _limit(monkeypatch, **stored) == limit
+    assert settings.auto_compact_tokens(1_000_000) == at
+    row = {r["key"]: r for r in settings.get_settings(key_prefix="context.")}["context.auto_compact_token_limit"]
+    if stored.get("auto_compact_token_limit") != 5_000:  # a row shows what is stored, valid or not
+        assert row["value"] == limit
+
+
+def test_the_token_limit_setting_takes_none_or_at_least_100000():
+    check = next(s for s in settings.SETTINGS if s.key == "context.auto_compact_token_limit").validate
+    assert check(0) is None and check(100_000) is None and check(1_000_000) is None
+    assert check(-1) and check(99_999) and check(True) and check("400000")
+
+
+def test_the_token_limit_costs_less_on_long_conversations():
+    """Generated conversations on a window of 1M, against 80% of it alone."""
+    uncached = Weights(read=1.25, write=1.25, write_hour=2.0, out=5.0)
+    long = streams(_conversation("a", calls=257, start=30_000))  # to 800K
+    short = streams(_conversation("a", calls=115, start=30_000))  # to 375K
+    share, limit = tuning._threshold(80, 1_000_000), tuning._threshold(80, 1_000_000, 400_000)
+    assert (share, limit) == (800_000 - 16_384, 400_000 - 16_384)
+    assert tuning._threshold(80, WINDOW, 400_000) == tuning._threshold(80, WINDOW)
+    for weights, saved in ((ANTHROPIC_WEIGHTS, 0.25), (uncached, 0.35)):
+        def cost(conversations, at):
+            return replay_compaction(conversations, at, 85_000, 30_000, 20_000, weights, weights.write)[0]
+        assert cost(long, limit) < (1 - saved) * cost(long, share)
+        assert cost(short, limit) == cost(short, share)
+
+
+def test_the_replay_counts_the_token_limit_in_effect():
+    calls = _conversation("a", calls=400, start=30_000)
+    alone = advise_compaction(calls, window=1_000_000, current=80, weigh=_weigh)
+    held = advise_compaction(calls, window=1_000_000, current=80, limit=400_000, weigh=_weigh)
+    assert alone.limit == 0 and held.limit == 400_000
+    assert held.cost < alone.cost
+    assert held.curve == alone.curve  # a share the user sets holds without the default limit
+    kept = advise_compaction(calls, window=1_000_000, current=80, limit=400_000, own_limit=400_000, weigh=_weigh)
+    assert {p.cost for p in kept.curve} == {kept.cost}  # one of the user's own stays beside any share
+    assert kept.best == 80
 
 
 @pytest.mark.parametrize(("setting", "asked", "expected"), [

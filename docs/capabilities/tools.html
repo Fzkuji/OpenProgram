@@ -7,13 +7,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">read</code></th><td>Read file contents</td></tr>
+<tr><th scope="row"><code translate="no">read</code></th><td>Read file contents. Text that is not UTF-8 is read in the encoding it declares, or on Windows in the system code page, such as GBK; the result names the encoding</td></tr>
 <tr><th scope="row"><code translate="no">write</code></th><td>Create a file or overwrite one wholesale</td></tr>
-<tr><th scope="row"><code translate="no">edit</code></th><td>String replacement inside a file</td></tr>
+<tr><th scope="row"><code translate="no">edit</code></th><td>String replacement inside a file, which keeps its encoding and line endings</td></tr>
 <tr><th scope="row"><code translate="no">apply_patch</code></th><td>Structured multi-file patches in Codex or OpenClaw format</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>List directory contents</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td>Find files by name pattern</td></tr>
-<tr><th scope="row"><code translate="no">grep</code></th><td>Content search: ripgrep when present (faster), else Python <code translate="no">re</code></td></tr>
+<tr><th scope="row"><code translate="no">grep</code></th><td>Content search with ripgrep: the computer's own <code translate="no">rg</code>, else the bundled one. <code translate="no">.gitignore</code> is followed. Where ripgrep cannot run, such as in a Windows folder whose path has more than 260 characters, a slower Python search follows <code translate="no">.gitignore</code> too and names the text files over 2 MB it did not search</td></tr>
 <tr><th scope="row"><code translate="no">semble_search</code>, <code translate="no">semble_find_related</code></th><td>Semantic and lexical code search returning ranked blocks. The first search downloads semble and its code model (about 85 MB), as Settings &gt; Features does; source developers install the <code translate="no">search</code> extra through the locked environment.</td></tr>
 <tr><th scope="row"><code translate="no">lsp_diagnostics</code>, <code translate="no">lsp_references</code>, <code translate="no">lsp_definition</code></th><td>Type-checker errors, real call sites, true definitions: <a href="lsp.html">language server tools</a>. Needs <code translate="no">pyright</code> (Python) or <code translate="no">typescript-language-server</code> (TypeScript); the tools name the install command when missing.</td></tr>
 </tbody></table>

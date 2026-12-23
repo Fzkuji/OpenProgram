@@ -131,6 +131,11 @@ dependencies = [
     # searching memory need this; only writing needs the agent SDK, which
     # is imported where a writer is actually constructed.
     "tiktoken>=0.7",
+    # The ripgrep program (``rg``) the search tools run when the computer has
+    # none of its own (programs/tools/files/_ripgrep.py). BurntSushi/ripgrep
+    # built unmodified by Bing-su/pip-binary-factory; its own project publishes
+    # no wheels. Its major version is held because its output is parsed.
+    "ripgrep-bin>=16.0.0,<17",
 ]
 
 [project.optional-dependencies]

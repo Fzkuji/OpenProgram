@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import importlib
 import os
-import shutil
 import subprocess
 import sys
 
 import pytest
 
+from openprogram.host._platform.ripgrep import ripgrep
+
 grep = importlib.import_module("openprogram.programs.tools.files.grep")
-needs_rg = pytest.mark.skipif(not shutil.which("rg"), reason="ripgrep is not installed")
+needs_rg = pytest.mark.skipif(not ripgrep(), reason="ripgrep is not installed")
 SEARCHES = [pytest.param(grep._run_rg, marks=needs_rg, id="rg"), pytest.param(grep._run_python_fallback, id="python")]
 
 

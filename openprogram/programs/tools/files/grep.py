@@ -1,24 +1,27 @@
-"""grep function — ripgrep-powered content search (falls back to Python re if rg missing)."""
+"""grep function — ripgrep-powered content search (falls back to Python re where rg cannot run)."""
 
 from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable, Iterable, Iterator
-from itertools import islice
+from collections.abc import Callable, Generator, Iterable, Iterator
+from functools import cache
+from itertools import chain, islice
 from typing import BinaryIO
 
 from openprogram.host._platform.filesystem import (
     deep_directory, exceeds_max_path, filesystem_path, is_directory_link, past_max_path, plain_path,
     resolved_path,
 )
+from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.state.files.text_encoding import wide_encoding
+from openprogram.state.files.text_encoding import (
+    UndecodableText, code_page, decoded, file_text, of_code_page, wide_encoding,
+)
 
 
 _DESCRIPTION = (
@@ -48,6 +51,7 @@ _SKIP_DIRS = frozenset({
     ".ruff_cache",
 })
 _MAX_FALLBACK_FILE_BYTES = 2 * 1024 * 1024
+_MAX_NAMED_LARGE_FILES = 20
 _FILE_TYPE_EXTS: dict[str, tuple[str, ...]] = {
     "py": (".py", ".pyi"),
     "python": (".py", ".pyi"),
@@ -80,6 +84,11 @@ _FILE_TYPE_EXTS: dict[str, tuple[str, ...]] = {
 
 _RG_TIMEOUT_SECONDS = 60
 _DEFAULT_HEAD_LIMIT = 500
+_MAX_ENCODING_CHECK_BYTES = 64 * 1024 * 1024
+#: rg's names for the East Asian code pages; it calls a single-byte one ``windows-1252``.
+_RG_CODE_PAGES = {"cp932": "shift_jis", "cp936": "gbk", "cp949": "euc-kr", "cp950": "big5"}
+#: What in a regex can match a character outside ASCII: ``.``, a class such as ``\w``, a negated set.
+_CROSSES_NON_ASCII_RE = re.compile(r"\.|\\[a-zA-Z]|\[\^")
 _RG_CONTEXT_LINE_RE = re.compile(rb"\d+-")
 # rg says this about a binary file on a line without the NUL that ends a path.
 _RG_BINARY_NOTE_RE = re.compile(
@@ -124,6 +133,7 @@ def _split_rg_record(record: bytes, output_mode: str) -> tuple[bytes, bytes] | N
 def _rg_lines(
     records: Iterable[bytes], output_mode: str, base_dir: str = "",
     denied: Callable[[str], bool] | None = None,
+    encoding_of: Callable[[str], str | None] = lambda path: None, wanted: Callable[[str], bool] | None = None,
 ) -> Iterator[str]:
     """The result lines for the records of ``rg --null``.
 
@@ -131,6 +141,8 @@ def _rg_lines(
     ``name:12:`` is still read whole. Relative paths are joined to
     ``base_dir``. Files the read policy denies are left out: rg runs
     in-process here (no OS sandbox wraps it), so the policy has no other seam.
+    So are those not ``wanted``. ``encoding_of`` says what the lines of a file
+    are decoded with, ``None`` for UTF-8.
     """
     held = b""  # The start of a path that contains a line break.
     started = separator = False
@@ -149,14 +161,42 @@ def _rg_lines(
         if raw != last:
             last = raw
             path = os.path.normpath(os.path.join(base_dir, raw.decode("utf-8", "surrogateescape"))) if raw else ""
-            hidden = bool(raw and denied is not None and denied(past_max_path(path)))
+            hidden = bool(raw and denied is not None and denied(past_max_path(path))
+                          or wanted is not None and not wanted(path))
             shown = path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
         if hidden:
             continue
         if separator:
             yield "--"
         started, separator = True, False
-        yield shown + rest.removesuffix(b"\r").decode("utf-8", "replace")
+        rest = rest.removesuffix(b"\r")
+        yield shown + rest.decode("utf-8" if rest.isascii() else encoding_of(path) or "utf-8", "replace")
+
+
+def _legacy_encoding(path: str) -> str | None:
+    """The encoding of a file that is neither UTF-8 nor has a byte order mark, where it is known."""
+    native = filesystem_path(path)
+    try:
+        if os.path.getsize(native) > _MAX_ENCODING_CHECK_BYTES:
+            return None
+        with open(native, "rb") as stream:
+            file = file_text(stream.read())
+    except (OSError, UndecodableText):
+        return None
+    return None if file.mark or file.encoding == "utf-8" else file.encoding
+
+
+def _rg_encoding(pattern: str, fixed_strings: bool) -> str | None:
+    """rg's name for the system's code page, when files in it need a search of their own.
+
+    rg reads every file as UTF-8, where a character of the code page is some
+    invalid bytes: nothing in a pattern matches them. A pattern that matches
+    ASCII alone finds the same lines either way.
+    """
+    page = code_page()
+    if page is None or pattern.isascii() and (fixed_strings or not _CROSSES_NON_ASCII_RE.search(pattern)):
+        return None
+    return _RG_CODE_PAGES.get(page) or (f"windows-{page[2:]}" if re.fullmatch(r"cp(125\d|874)", page) else None)
 
 
 def _compile_fallback_glob(glob_pat: str | None):
@@ -215,7 +255,7 @@ def _run_rg(
     head_limit: int | None = None,
     offset: int = 0,
 ) -> str:
-    cmd = ["rg", "--no-heading", "--color=never"]
+    cmd = [ripgrep() or "rg", "--no-heading", "--color=never"]
     if case_insensitive:
         cmd.append("-i")
     if fixed_strings:
@@ -244,15 +284,56 @@ def _run_rg(
     cmd.append("--null")
     if offset > 0:
         cmd.extend(["--sort", "path"])  # Pages of a search must follow one order.
-    cmd.extend(["--", pattern, "." if is_dir else path])
     from ._read_denier import read_denier
 
+    denied = read_denier()
+    legacy = cache(lambda found: _legacy_encoding(found or path))
+    problems: list[tuple[int | None, str]] = []
+
+    def search(options: list[str], wanted: Callable[[str], bool] | None = None) -> Generator[str, None, None]:
+        return _rg_search(
+            [*cmd, *options, "--", pattern, "." if is_dir else path], path if is_dir else None, output_mode,
+            lambda records: _rg_lines(records, output_mode, path if is_dir else "", denied,
+                                      lambda found: None if options else legacy(found), wanted),
+            problems,
+        )
+
+    def in_page(found: str) -> bool:
+        encoding = legacy(found)
+        return encoding is not None and of_code_page(encoding)
+
+    encoding = _rg_encoding(pattern, fixed_strings)
+    searches = [search([], (lambda found: not in_page(found)) if encoding else None)]
+    if encoding:
+        searches.append(search(["--encoding", encoding], in_page))
+    try:
+        out = _page(chain.from_iterable(searches), offset=offset, head_limit=head_limit)
+    finally:
+        for rows in searches:
+            rows.close()  # The page may be full; what rg still finds is not needed.
+    if not problems:
+        return out
+    code, said = problems[0]
+    if code == 2 and out != "No matches":
+        # rg also ends with 2 when it read every file but one, which another
+        # program has locked or the account may not open.
+        return f"{out}\n[Some files could not be searched, the first: {said.partition(chr(10))[0].strip()}]"
+    return f"Error: {said}" if code is None else f"Error: rg exited {code}: {said}"
+
+
+def _rg_search(
+    cmd: list[str], cwd: str | None, output_mode: str,
+    lines: Callable[[Iterator[bytes]], Iterator[str]], problems: list[tuple[int | None, str]],
+) -> Generator[str, None, None]:
+    """The result lines of one run of rg, which ends when they are read no further.
+
+    ``problems`` gets the exit code, ``None`` for a timeout, and what rg said.
+    """
     timed_out = threading.Event()
     with (
         tempfile.TemporaryFile() as errors,
         subprocess.Popen(
-            cmd, cwd=path if is_dir else None, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=errors,
+            cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
         ) as proc,
     ):
         def stop() -> None:
@@ -263,38 +344,20 @@ def _run_rg(
         timer = threading.Timer(_RG_TIMEOUT_SECONDS, stop)
         timer.daemon = True
         timer.start()
-        ended = False
-
-        def records() -> Iterator[bytes]:
-            nonlocal ended
-            assert proc.stdout is not None
-            yield from _rg_records(proc.stdout, b"\0" if output_mode == "files_with_matches" else b"\n")
-            ended = True
-
         try:
-            out = _page(
-                _rg_lines(records(), output_mode, path if is_dir else "", read_denier()),
-                offset=offset, head_limit=head_limit,
-            )
-            if not ended:
-                return out  # The page is full; what rg still finds is not needed.
+            assert proc.stdout is not None
+            yield from lines(_rg_records(proc.stdout, b"\0" if output_mode == "files_with_matches" else b"\n"))
             proc.wait()
         finally:
             timer.cancel()
             timer.join()
             proc.kill()
         if timed_out.is_set():
-            return (f"Error: rg timed out after {_RG_TIMEOUT_SECONDS}s; "
-                    "narrow `path` or add `glob`/`file_type`.")
-        if proc.returncode not in (0, 1):
+            problems.append((None, f"rg timed out after {_RG_TIMEOUT_SECONDS}s; "
+                                   "narrow `path` or add `glob`/`file_type`."))
+        elif proc.returncode not in (0, 1):
             errors.seek(0)
-            said = errors.read().decode("utf-8", "replace").strip()
-            if proc.returncode == 2 and out != "No matches":
-                # rg also ends with 2 when it read every file but one, which another
-                # program has locked or the account may not open.
-                return f"{out}\n[Some files could not be searched, the first: {said.partition(chr(10))[0].strip()}]"
-            return f"Error: rg exited {proc.returncode}: {said}"
-        return out
+            problems.append((proc.returncode, errors.read().decode("utf-8", "replace").strip()))
 
 
 def _matches_file_type(filename: str, file_type: str | None) -> bool:
@@ -339,6 +402,7 @@ def _run_python_fallback(
     content_lines: list[str] = []
     counts: dict[str, int] = {}
 
+    from ._ignore_files import IgnoreFiles
     from ._read_denier import read_denier
     denied = read_denier()
 
@@ -353,9 +417,14 @@ def _run_python_fallback(
         root_real = resolved_path(path)
         # The prefix a deep walk needs on Windows is not part of the answer.
         walked = str(deep_directory(path)) if os.name == "nt" else path
+        ignore_files = IgnoreFiles(walked)
+        named = glob_matcher is not None and not (glob or "").startswith("!")
         for root, dirs, files in os.walk(walked):
+            followed, kept = ignore_files.keep(root, dirs, files)
+            if not named:  # rg searches an ignored file that ``glob`` names, in a folder that is not ignored.
+                files = kept
             dirs[:] = [
-                d for d in dirs
+                d for d in followed
                 if d not in _SKIP_DIRS and not is_directory_link(os.path.join(root, d))
             ]
             rel_dir = os.path.relpath(root, walked)
@@ -379,23 +448,25 @@ def _run_python_fallback(
     b_ctx = max(0, int(before_context if before_context is not None else (context_lines or 0)))
     a_ctx = max(0, int(after_context if after_context is not None else (context_lines or 0)))
 
+    too_large: list[str] = []
     wanted = max(0, int(offset)) + (_DEFAULT_HEAD_LIMIT if head_limit is None else max(1, int(head_limit)))
     for fp in candidates:
         if len(content_lines if output_mode == "content" else files_with_matches) > wanted:
             break  # Enough for the page, and to say that more follow.
         try:
             native = filesystem_path(fp)
-            if os.path.getsize(native) > _MAX_FALLBACK_FILE_BYTES:
-                continue
             with open(native, "rb") as bf:
                 head = bf.read(4096)
                 wide = wide_encoding(head)
                 if b"\0" in head and wide is None:
                     continue
+                if os.path.getsize(native) > _MAX_FALLBACK_FILE_BYTES:
+                    too_large.append(fp)
+                    continue
                 raw = head + bf.read()
-            # rg reads UTF-16 by its byte order mark too.
-            encoding, mark = wide or ("utf-8", b"")
-            text = raw[len(mark):].decode(encoding, errors="replace")
+            text = file_text(raw).text
+        except UndecodableText:
+            text = decoded(raw)
         except OSError:
             continue
 
@@ -436,7 +507,12 @@ def _run_python_fallback(
         rows = [f"{fp}:{n}" for fp, n in counts.items()]
     else:
         rows = content_lines if output_mode == "content" else files_with_matches
-    return _page(rows, offset=offset, head_limit=head_limit)
+    out = _page(rows, offset=offset, head_limit=head_limit)
+    if too_large:
+        more = len(too_large) - _MAX_NAMED_LARGE_FILES
+        named_files = ", ".join(too_large[:_MAX_NAMED_LARGE_FILES]) + (f" and {more} more" if more > 0 else "")
+        out += f"\n[Not searched, larger than {_MAX_FALLBACK_FILE_BYTES // 1024 ** 2} MB: {named_files}]"
+    return out
 
 
 @function(
@@ -527,39 +603,20 @@ def grep(
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("grep", violation)
+    options = dict(
+        file_type=file_type, context_lines=context_lines, before_context=before_context,
+        after_context=after_context, multiline=multiline, fixed_strings=fixed_strings,
+        head_limit=head_limit, offset=offset,
+    )
+    out = None
     # Windows starts no program in a folder whose path needs the prefix.
-    if shutil.which("rg") and not (exceeds_max_path(root) and os.path.isdir(filesystem_path(root))):
-        out = _run_rg(
-            pattern,
-            root,
-            glob,
-            output_mode,
-            case_insensitive,
-            file_type=file_type,
-            context_lines=context_lines,
-            before_context=before_context,
-            after_context=after_context,
-            multiline=multiline,
-            fixed_strings=fixed_strings,
-            head_limit=head_limit,
-            offset=offset,
-        )
-    else:
-        out = _run_python_fallback(
-            pattern,
-            root,
-            glob,
-            output_mode,
-            case_insensitive,
-            file_type=file_type,
-            context_lines=context_lines,
-            before_context=before_context,
-            after_context=after_context,
-            multiline=multiline,
-            fixed_strings=fixed_strings,
-            head_limit=head_limit,
-            offset=offset,
-        )
+    if ripgrep() and not (exceeds_max_path(root) and os.path.isdir(filesystem_path(root))):
+        try:
+            out = _run_rg(pattern, root, glob, output_mode, case_insensitive, **options)
+        except OSError:  # The system does not start this program, as when a policy blocks it.
+            out = None
+    if out is None:
+        out = _run_python_fallback(pattern, root, glob, output_mode, case_insensitive, **options)
     return f"{outside_warning}\n{out}" if outside_warning else out
 
 

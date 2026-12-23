@@ -34,11 +34,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows, replace_file
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
+from openprogram.state.files.text_encoding import FileText, UndecodableText, UnwritableText, file_text
 from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_abort_edit,
     checkpoint_after_edit,
@@ -355,6 +357,18 @@ def _apply_hunks_to_text(
     return mark + text, None, applied, used
 
 
+def _load_text(path: str) -> FileText:
+    with open(filesystem_path(path), "rb") as stream:
+        return file_text(stream.read())
+
+
+def _patched(before: FileText, body: list[str], path: str) -> tuple[str | None, str | None, int, list[str]]:
+    """:func:`_apply_hunks_to_text` on the file's text. The new text has no byte order mark."""
+    mark = "\ufeff" if before.mark else ""
+    text, err, applied, used = _apply_hunks_to_text(mark + before.text, body, path)
+    return text.removeprefix(mark) if text else text, err, applied, used
+
+
 def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> str:
     if not os.path.lexists(filesystem_path(path)):
         return f"Error: Update File target not found: {path}"
@@ -432,15 +446,15 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
         return f"{msg}\n{diag_note}" if diag_note else msg
 
     try:
-        with open(filesystem_path(path), "r", encoding="utf-8", newline="") as f:
-            text = f.read()
-    except UnicodeDecodeError as exc:
-        return f"Error: {path} is not valid UTF-8 ({exc}) and cannot be patched as text"
-
-    text, err, applied, used = _apply_hunks_to_text(text, body, path)
-    if err:
-        return err
-    assert text is not None
+        before = _load_text(path)
+        text, err, applied, used = _patched(before, body, path)
+        if err:
+            return err
+        assert text is not None
+        payload = before.encoded(text)
+    except (UndecodableText, UnwritableText) as exc:
+        return f"Error: {path} {exc}"
+    encoding_note = before.written_note(text)
 
     if dest is not None:
         import stat as _stat
@@ -464,10 +478,10 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
                 and os.path.samefile(filesystem_path(path), filesystem_path(dest))
             )
             if same_inode:
-                write_checked(path, text)
+                write_checked(path, payload)
                 replace_file(path, dest)
             else:
-                write_checked(dest, text)
+                write_checked(dest, payload)
                 if src_mode is not None:
                     os.chmod(filesystem_path(dest), src_mode)
                 os.remove(filesystem_path(path))
@@ -487,13 +501,13 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
         _emit_file_changed(path, "delete")
         diag_note = _emit_file_changed(dest, "add", content=text)
         note = f"; matched after normalizing {' and '.join(used)}" if used else ""
-        msg = f"Moved {path} -> {dest} ({applied} hunk{'s' if applied != 1 else ''}{note})"
+        msg = f"Moved {path} -> {dest} ({applied} hunk{'s' if applied != 1 else ''}{note}{encoding_note})"
         return f"{msg}\n{diag_note}" if diag_note else msg
 
     prepared = checkpoint_before_edit(path)
     try:
         from openprogram.runtime.permissions.approvals.file_state import write_checked
-        write_checked(path, text)
+        write_checked(path, payload)
     except Exception as exc:
         if prepared:
             checkpoint_abort_edit(path, str(exc))
@@ -507,7 +521,7 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
         _log.debug("read baseline not recorded for %s", path, exc_info=True)
     diag_note = _emit_file_changed(path, "update", content=text)
     note = f"; matched after normalizing {' and '.join(used)}" if used else ""
-    msg = f"Updated {path} ({applied} hunk{'s' if applied != 1 else ''}{note})"
+    msg = f"Updated {path} ({applied} hunk{'s' if applied != 1 else ''}{note}{encoding_note})"
     return f"{msg}\n{diag_note}" if diag_note else msg
 
 
@@ -579,9 +593,10 @@ def execute(patch: str, **_: Any) -> str:
     # Apply every section in memory first so a later failure does not
     # leave an earlier file already written. Track existence separately from
     # decoded text so deleting binary files or checking Add File collisions
-    # never attempts a UTF-8 decode.
+    # never attempts to decode it.
     exists_state: dict[str, bool] = {}
     drafts: dict[str, str] = {}
+    files: dict[str, FileText] = {}  # As on disk, for the encoding a draft is written in.
     moved_sources: dict[str, str] = {}
     fresh_ok: set[str] = set()
     errors: list[str] = []
@@ -604,12 +619,11 @@ def execute(patch: str, **_: Any) -> str:
             _log.debug("freshness check unavailable for %s", p, exc_info=True)
         return None
 
-    def _load_draft_text(p: str) -> str:
+    def _draft(p: str) -> FileText:
         if p not in drafts:
-            disk_src = moved_sources.get(p, p)
-            with open(filesystem_path(disk_src), encoding="utf-8", newline="") as f:
-                drafts[p] = f.read()
-        return drafts[p]
+            files[p] = _load_text(moved_sources.get(p, p))
+            drafts[p] = files[p].text
+        return replace(files[p], text=drafts[p]) if p in files else FileText(b"", drafts[p])
 
     for op, path, move_to, body in resolved_ops:
         if not path or not os.path.isabs(path):
@@ -628,6 +642,7 @@ def execute(patch: str, **_: Any) -> str:
                 else:
                     exists_state[path] = True
                     drafts[path] = _add_content(body)
+                    files.pop(path, None)
                     moved_sources.pop(path, None)
                     fresh_ok.add(path)
             elif op == "update":
@@ -660,6 +675,9 @@ def execute(patch: str, **_: Any) -> str:
                 if dest is not None and not has_hunks:
                     if path in drafts:
                         drafts[dest] = drafts.pop(path)
+                        files.pop(dest, None)
+                        if path in files:
+                            files[dest] = files.pop(path)
                         moved_sources.pop(dest, None)
                     else:
                         moved_sources[dest] = moved_sources.pop(path, path)
@@ -669,11 +687,13 @@ def execute(patch: str, **_: Any) -> str:
                     fresh_ok.add(dest)
                     continue
                 try:
-                    text = _load_draft_text(path)
-                except UnicodeDecodeError as exc:
-                    errors.append(f"Error: {path} is not valid UTF-8 ({exc}) and cannot be patched as text")
+                    before = _draft(path)
+                    new_text, err, _applied, _used = _patched(before, body, path)
+                    if new_text is not None:
+                        before.encoded(new_text)
+                except (UndecodableText, UnwritableText) as exc:
+                    errors.append(f"Error: {path} {exc}")
                     continue
-                new_text, err, _applied, _used = _apply_hunks_to_text(text, body, path)
                 if err:
                     errors.append(err)
                 else:
@@ -685,6 +705,9 @@ def execute(patch: str, **_: Any) -> str:
                         fresh_ok.discard(path)
                         exists_state[dest] = True
                         drafts[dest] = new_text
+                        files.pop(dest, None)
+                        if path in files:
+                            files[dest] = files.pop(path)
                         moved_sources.pop(dest, None)
                         fresh_ok.add(dest)
                     else:
