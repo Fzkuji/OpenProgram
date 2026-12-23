@@ -104,6 +104,18 @@ def persist_turn_file_summary(
         return None
 
 
+def record_left_running(session_id: str, *, last: bool = False) -> None:
+    """Record what commands and outside agents that outlived their turn changed since then.
+
+    ``last``: the conversation's next turn starts, and an outside agent's
+    earlier work is over.
+    """
+    from openprogram.state.store.snapshot.checkpoint.helpers import record_left_running as record
+
+    for turn_id in record(session_id, last=last):
+        persist_turn_file_summary(session_id, turn_id)
+
+
 def _shadow_root_for(session_id: str, paths: list[str]) -> Optional[str]:
     """Which directory to treat as the project root for this turn.
 
@@ -192,7 +204,7 @@ def commit_turn_to_shadow_git(
 
         store = default_store()
         paths = CheckpointStore(
-            store._session_dir(session_id)).list_backed_paths(assistant_msg_id)
+            store._session_dir(session_id)).list_backed_paths(assistant_msg_id, in_snapshots=False)
         if not paths:
             # The ordinary case — the turn edited nothing. Said out loud
             # anyway: this and the two below all surface to the caller as

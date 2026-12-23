@@ -40,6 +40,7 @@ FROM_AUTOMATIC_GOAL = "automatic_goal"
 _DESTRUCTIVE_COMMAND = re.compile(
     r"(?:^|[\s;&|(`/\\])(?:rm|rmdir|unlink|shred)(?:\.exe)?(?:\s|$)"
     r"|\bremove-item\b|\bfind\b[^;|&]*\s-delete\b"
+    r"|\brobocopy(?:\.exe)?\s[^;|&]*\s//?(?:mir|purge|move)\b"
     r"|\bgit(?:\.exe)?\s+clean\b|\bgit(?:\.exe)?\s+branch\s+(?:-d|--delete)\b"
     r"|\bkubectl(?:\.exe)?\s+delete\b|\bterraform(?:\.exe)?\s+destroy\b"
     r"|\bdrop\s+(?:database|schema|table)\b|\btruncate\s+table\b",

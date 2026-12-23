@@ -317,6 +317,20 @@ SETTINGS: list[SettingSpec] = [
              "started from then on delete for good. The sandbox and permission rules are unchanged.",
     ),
     SettingSpec(
+        key="execution.file_snapshots", path=("execution", "file_snapshots"),
+        group="Execution", label="Record files around commands", widget="enum",
+        apply=APPLY_LIVE, default="snapshots", choices=lambda: ["snapshots", "compare", "scan"],
+        choice_labels={"snapshots": ("Snapshots of the project", "项目快照"),
+                       "compare": ("Both, and log differences", "两种都做并记录差异"),
+                       "scan": ("Scan for small files", "扫描小文件")},
+        help="How the files a command deletes or overwrites are kept for Rewind. snapshots: a copy of the "
+             "project folder before and after each command, for 30 days. scan: only files up to 512 KB, "
+             "64 for each command. compare: both, and what only the scan found is written to the log.",
+        label_zh="记录命令前后的文件",
+        help_zh="命令删除或覆盖的文件怎样保存，供回退使用。snapshots：每条命令前后各保存一份项目文件夹的快照，保留 30 天。"
+                "scan：只保存 512 KB 以内的文件，每条命令最多 64 个。compare：两种都做，只有扫描发现的改动写入日志。",
+    ),
+    SettingSpec(
         key="execution.trash_retention_days", path=("execution", "trash_retention_days"),
         group="Execution", label="Keep deleted files (days)", widget="number",
         apply=APPLY_LIVE, default=30, minimum=0,

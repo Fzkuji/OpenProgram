@@ -32,6 +32,7 @@ test("files changed while a command ran open the dialog and say why one cannot b
   assert.equal(logic.shellGapLine([], text), "");
   assert.match(logic.shellGapLine(["scan_limit"], text), /too many files/);
   assert.match(logic.shellGapLine(["background", "scan_limit"], text), /background/);
+  assert.match(logic.shellGapLine(["snapshot_failed"], text), /could not be recorded/);
 });
 
 test("a row that deletes a file says so, and names the file that comes back with it", () => {

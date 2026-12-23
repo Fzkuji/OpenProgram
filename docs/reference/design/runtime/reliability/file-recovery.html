@@ -1,9 +1,9 @@
 <title>File recovery</title>
-<meta name="description" content="Plan, not implemented: one list to restore files from, and a snapshot of the project before and after each command.">
+<meta name="description" content="Plan, snapshots implemented: one list to restore files from, and a snapshot of the project before and after each command.">
 <meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/shadow_git/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
 <h1>File recovery</h1>
 
-<p><strong>Plan. None of it is implemented.</strong> Getting back files that an Agent changed or deleted.</p>
+<p><strong>Plan. The snapshots around commands (step 5) are implemented; see <a href="#status">Implementation status</a>.</strong> Getting back files that an Agent changed or deleted.</p>
 
 <h2 id="decision">Decision asked</h2>
 <p>Should OpenProgram show every file it can bring back in one list, and record the project folder in a snapshot before and after each command, as OpenCode does?</p>
@@ -113,7 +113,7 @@
 <tbody>
 <tr><th scope="row">Store</th><td>One private Git repository per project folder in OpenProgram's state folder. The project's own <code translate="no">.git</code> is only read</td><td>The project need not use Git. Hermes and Roo Code do the same</td></tr>
 <tr><th scope="row">When</th><td>Before and after each command; before the first edit of a turn; at the end of a turn</td><td>OpenCode takes one around every model step; a proposal in its own project asks for this narrower rule</td></tr>
-<tr><th scope="row">First snapshot</th><td>In a folder under Git it starts from a copy of the index, Git's list of files with their times, and copies the contents in the background. Until that is complete, the scan covers commands</td><td>420 ms instead of 14.9 s when the index is up to date. Without the copy, <code translate="no">git gc</code> in the project can remove what a snapshot needs</td></tr>
+<tr><th scope="row">First snapshot</th><td>In a folder under Git it starts from a copy of the index, Git's list of files with their times, and of the contents it names. The first command waits up to 5 seconds for it; until it is complete, the scan covers commands</td><td>420 ms instead of 14.9 s when the index is up to date. Without the copy, <code translate="no">git gc</code> in the project can remove what a snapshot needs</td></tr>
 <tr><th scope="row">Files Git is told to ignore changes of</th><td>Read from disk: <code translate="no">assume-unchanged</code>, <code translate="no">skip-worktree</code> and sparse checkouts</td><td>With the index as it is, the snapshot held the committed text instead of the user's, and did not list the deletion</td></tr>
 <tr><th scope="row">Left out</th><td>The folders today's scan skips (<code translate="no">node_modules</code>, <code translate="no">build</code>, <code translate="no">dist</code>, <code translate="no">.venv</code>, <code translate="no">.git</code> and similar), and files above 10 MB; not where Git tracks them</td><td>10 MB is Hermes's limit. OpenCode uses 2 MiB for untracked files</td></tr>
 <tr><th scope="row"><code translate="no">.gitignore</code></th><td>Not used. Small ignored files such as <code translate="no">.env</code> are kept</td><td>Users of OpenCode and Cline lost files when an edit of <code translate="no">.gitignore</code> was undone</td></tr>
@@ -122,7 +122,7 @@
 <tr><th scope="row">File changed since</th><td>Left as it is and named. The present state is saved before any restore</td><td>Hermes does this. In OpenCode, a revert deleted files of another session</td></tr>
 <tr><th scope="row">Contents</th><td>Byte for byte, without line-ending or filter rules. <code translate="no">core.fscache</code>, Git's cache of file times on Windows, is off</td><td>With it on, a file another program held open was stored with its old content</td></tr>
 <tr><th scope="row">Permissions, empty folders</th><td>Noted beside the snapshot, with the read-only mark, and set again by a restore. The modified time is that of the restore</td><td>Git keeps only the executable bit. A private <code translate="no">.env</code> could come back readable by other accounts</td></tr>
-<tr><th scope="row">Links and nested checkouts</th><td>A link to a folder is never followed. A checkout or worktree inside the project gets its own snapshots at the same times; its files count towards the limits below</td><td>Git follows a Windows junction, so a restore could write outside the project. Of a nested checkout it stores only the commit id; today's scan does read its files</td></tr>
+<tr><th scope="row">Links and nested checkouts</th><td>A link to a folder is never followed. The files of a checkout or worktree inside the project are stored one by one like all others, so they count towards the limits below; its <code translate="no">.git</code> is left out</td><td>Git follows a Windows junction, so a restore could write outside the project. Of a nested checkout it stores only the commit id; today's scan does read its files</td></tr>
 <tr><th scope="row">Kept for</th><td>30 days, and longer while a Rewind point of an existing conversation needs it (its last 100 turns, as today). 5 GB over all projects; above that, the oldest snapshots of the largest project go first</td><td>30 days and 5 GB are the trash's values. By age alone, one large project would remove the history of the others</td></tr>
 <tr><th scope="row">Largest project</th><td>50,000 files and 2 GB, with twice the project's size free on the disk. Checked before the first copy and afterwards</td><td>Full disks are the most frequent complaint about the others. The values are proposals; step 5 measures them</td></tr>
 </tbody>
@@ -276,4 +276,12 @@
 </table>
 
 <h2 id="status">Implementation status</h2>
-<p>Unimplemented, all seven steps. Only the Git part was tried, in a prototype outside the repository that was connected to no tool or page. The size limits, the expiry and setting permissions and empty folders again were not tried. The mechanisms in use: <a href="../security/recoverable-delete.html">Recoverable delete</a> and <a href="../operations/file-management.html">File changes, Review and recovery</a>.</p>
+<p>Step 5 is implemented in <code translate="no">state/store/snapshot/project_snapshots</code>: snapshots around the command tool, read by Rewind, by the comparison in Review and by the document history. <a href="../operations/file-management.html#project-snapshots">Snapshots around a command</a> describes them. The setting <code translate="no">execution.file_snapshots</code> returns to the scan, or runs both and logs what only the scan found.</p>
+<p>Open in step 5:</p>
+<ul>
+<li>The size limits, the expiry and the times were measured on one Windows computer with up to 20,000 files, not on macOS and Linux nor with 100,000 files.</li>
+<li>A snapshot before the first edit of a turn and at its end comes with step 6. The other code tools have the scan's place in the same two functions, <code translate="no">prepare_bash_checkpoint</code> and <code translate="no">record_bash_mutations</code>.</li>
+<li>The Rewind dialog does not say that a project has no snapshots, nor which other conversation ran a command at the same time. The store records both for the list of step 3.</li>
+<li>A program that overwrites a file with as many bytes and sets its old time again is not noticed on Windows. The scan does not notice it either.</li>
+</ul>
+<p>The other mechanisms in use: <a href="../security/recoverable-delete.html">Recoverable delete</a> and <a href="../operations/file-management.html">File changes, Review and recovery</a>.</p>

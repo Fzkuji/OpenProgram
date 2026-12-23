@@ -35,7 +35,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref, steering
+from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_files
 from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
 
@@ -703,6 +703,7 @@ class ClaudeTurn:
     def _opening(self, note: Optional[str]) -> dict:
         """The opening message, its uuid kept first: a sync reading it then knows it as this turn's."""
         message = self._opening_message(note)
+        turn_files.ready(self.cwd)
         # A session started in place of one that is gone is kept once it begins (``init``).
         if self.session_id and not self.fresh:
             self._save_own()

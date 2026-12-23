@@ -153,7 +153,7 @@ REGENERATED: tuple[str, ...] = (
     "mcp",  # the download caches of MCP servers started with npx or uvx
     # results and history that only serve the current machine
     "tool_results", "browser-states", "chrome-profile", "computer-use", "cli-questions",
-    "trash", "shadow-git", "logs", "telemetry", "user_errors.jsonl", "run-state", "mutation-locks",
+    "trash", "shadow-git", "project-snapshots", "logs", "telemetry", "user_errors.jsonl", "run-state", "mutation-locks",
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
     "state_adapter.db",  # pluggable local KV/lock/counter state cache

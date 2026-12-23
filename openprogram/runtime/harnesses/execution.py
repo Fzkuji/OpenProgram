@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for
+from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, turn_files
 from .capabilities import ENGINES, EngineCapabilities
 
 
@@ -108,9 +108,10 @@ class ExternalTurn:
                 self._refuse(f"Goal limit {limit}")
         if stopped():
             return "", external_usage(self.provider, {}, cancellation="not_started"), []
-        text, usage, tools = engine.run_turn(
-            req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
-        )
+        with turn_files.recorded(req, self.provider, stopped):
+            text, usage, tools = engine.run_turn(
+                req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
+            )
         usage = usage or {}
         cancellation = None
         if stopped():

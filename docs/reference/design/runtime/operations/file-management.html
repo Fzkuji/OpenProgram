@@ -335,8 +335,24 @@
 </table>
 <p class="note">Multi-file recovery is not one filesystem atomic operation. The guarantee comes from durable intents, rollback staging, per-file atomic replacement and restart recovery. A preflight over thousands of files pages its conflicts; once applying, it finishes or rolls back.</p>
 
+<h3 id="project-snapshots">Snapshots around a command</h3>
+<p>In a conversation with a project, <code translate="no">project_snapshots</code> records the project folder before and after each command. The changes enter the turn's records as <code translate="no">observed</code>. The records name the stored content; a rewind copies it beside its own when it is applied.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Store</th><td>One private Git repository per project folder or worktree, in <code translate="no">project-snapshots/</code> of the state folder. A snapshot is a commit without a parent: the files, and <code translate="no">notes.json</code> with what they do not say. The project's own repository is only read, at the first snapshot for its index and the contents that are the files byte for byte</td></tr>
+<tr><th scope="row">Covered</th><td>The whole project, also when the command runs in one of its folders, and what <code translate="no">.gitignore</code> names. Dependency, cache and build folders, <code translate="no">.git</code>, links and files above 10 MB are left out, except files Git tracks</td></tr>
+<tr><th scope="row">Contents</th><td>Byte for byte: no line-ending rule, filter or configuration of the user applies. The permission bits, the read-only mark and empty folders are in the notes; a rewind sets them again</td></tr>
+<tr><th scope="row">Not known</th><td>The notes name what is left out and what could not be read. Such a file is never recorded as new, so nothing offers to delete it; when it changes, it is listed as not saved</td></tr>
+<tr><th scope="row">Cost</th><td>Two snapshots with nothing changed: 0.15 s for 1,000 files, 0.65 s for 20,000, on one Windows computer. A first copy: 2 to 4 s for a checkout of 20,000 files, longer for a folder without Git, where every file is read</td></tr>
+<tr><th scope="row">At the same time</th><td>A lock per store orders the snapshots of all conversations and processes. A change seen by two commands is recorded in both conversations, each naming the other</td></tr>
+<tr><th scope="row">Kept for</th><td>30 days, and longer while a turn of an existing conversation names it; 5 GB for all projects, above which the oldest changes of the largest store go. It is gone over once a day</td></tr>
+<tr><th scope="row">No snapshot</th><td>The home folder, a computer without Git, more than 50,000 files or 2 GB, less free space than twice the project, an error of Git, or the setting <code translate="no">execution.file_snapshots</code>. The scan below then covers the command. When only the snapshot afterwards fails, the rewind says that files may be missing from its list</td></tr>
+</tbody>
+</table>
+
 <h3 id="shell-scan">The scan around a shell command</h3>
-<p>A command can change any file, so <code translate="no">workspace_scan.py</code> reads the stat of every file it covers before and after each one. What the last scan read is taken again wherever the stat is unchanged: a second command in an unchanged folder opens no file, lists no folder and starts no process.</p>
+<p>Where no snapshot covers a command, <code translate="no">workspace_scan.py</code> reads the stat of every file it covers before and after each one. What the last scan read is taken again wherever the stat is unchanged: a second command in an unchanged folder opens no file, lists no folder and starts no process.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>

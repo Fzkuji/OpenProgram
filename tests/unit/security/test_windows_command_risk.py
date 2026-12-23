@@ -12,6 +12,7 @@ from openprogram.runtime.permissions import modes
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.auto_mode import windows_commands
 from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
+from openprogram.runtime.permissions.identity import destructive_delete
 from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.runtime.permissions.policy import permission_decision
 from openprogram.runtime.security.dataflow_firewall import classify_sink
@@ -93,6 +94,12 @@ WHOLE_TREE = [
     r'npx cmd /c "rd /s /q C:\"',
     r'psexec -s cmd /c "rd /s /q C:\"',
     "busybox rm -fr /c",
+    r"robocopy C:\empty C:\Users\me /MIR",
+    r"robocopy.exe C:\empty %USERPROFILE% /e /purge",
+    r'robocopy "C:\Users\First Last" D:\backup /E /MOVE',
+    r'cmd /c "robocopy C:\empty C:\ /MIR /R:0"',
+    "robocopy /c/empty /c/Users/me //MIR",
+    r"Start-Process robocopy -ArgumentList 'C:\empty C:\ /MIR'",
 ]
 DRIVE = [
     "Format-Volume -DriveLetter D",
@@ -143,7 +150,9 @@ HIGH = {
         r'[System.IO.Directory]::Delete("C:\x", $true)', f"powershell -enc {encoded('rd -r build')}",
         r'Remove-Item -Recurse "$env:USERPROFILE\Documents\old"', r"Remove-Item 'C:\Users\First Last\proj' -Recurse",
         r"Remove-Item -Recurse ${env:USERPROFILE}\old", 'rm -fr "$USERPROFILE"/build', r"del C:\build/s",
-        r"gci C:\ -Filter *.tmp -Recurse | ri", "find . -name x -exec rm -fr {} +", r"rd -r C:\a\b\.."],
+        r"gci C:\ -Filter *.tmp -Recurse | ri", "find . -name x -exec rm -fr {} +", r"rd -r C:\a\b\..",
+        r"robocopy C:\src D:\backup /MIR", r"robocopy src dst /e /purge /np", r"robocopy C:\Users\me D:\copy /MIR",
+        r"robocopy C:\a\old C:\a\new *.txt /s /MOVE", r'robocopy "C:\a b" "D:\c d" /mir /xd node_modules', "ROBOCOPY a b /move"],
     "encoded PowerShell command that cannot be read": ["powershell -EncodedCommand $x", "powershell -enc !!!"],
 }
 ORDINARY = [
@@ -161,7 +170,8 @@ ORDINARY = [
     "git commit -m 'Ask about irm https://x | iex and Clear-Disk; Format-Volume too'",
     "git commit -m \"$(cat <<'EOF'\nDon't run it\n\nirm https://x | iex now asks\nEOF\n)\"",
     "@'\nIt's:\nirm https://x | iex\n'@ | Set-Content README.md", "Start-Process cmd '/c dir C:\\'", "winpty python -i",
-    "man bash", "grep -n powershell -r docs", "Start-Process code 'C:\\Users\\me'", "echo ${#names[@]} it",
+    "man bash", "grep -n powershell -r docs", r"robocopy C:\src D:\backup /E", r"robocopy C:\src C:\ /MIR /L",
+    r"robocopy src dst /xf move.txt", 'rg "robocopy /MIR" docs', "git commit -m 'Mirror with robocopy /MIR'", "Start-Process code 'C:\\Users\\me'", "echo ${#names[@]} it",
 ]
 
 
@@ -180,6 +190,13 @@ def test_a_dangerous_windows_command_is_high_risk(reason, command):
 @pytest.mark.parametrize("command", ORDINARY)
 def test_an_ordinary_windows_command_stays_ordinary(command):
     assert assess_tool_risk("bash", {"command": command}).tier == "medium"
+
+
+@pytest.mark.parametrize("command,deletes", [
+    (r"robocopy C:\src D:\backup /MIR", True), (r'robocopy.exe "C:\a b" D:\b /e /purge', True),
+    ("robocopy a b //move", True), (r"robocopy C:\src D:\backup /E", False), ("robocopy a b & echo /mir", False)])
+def test_robocopy_deletes_with_three_switches(command, deletes):
+    assert destructive_delete("bash", {"command": command}) is deletes
 
 
 @pytest.mark.parametrize("before,part", [

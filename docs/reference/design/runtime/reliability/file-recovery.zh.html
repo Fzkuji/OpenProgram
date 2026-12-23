@@ -1,9 +1,9 @@
 <title>文件恢复</title>
-<meta name="description" content="方案，未实现：用一个列表恢复文件，并在每条命令前后给项目拍快照。">
+<meta name="description" content="方案，快照已实现：用一个列表恢复文件，并在每条命令前后给项目拍快照。">
 <meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/shadow_git/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
 <h1>文件恢复</h1>
 
-<p><strong>这是方案，全部未实现。</strong>内容是如何找回被 Agent 修改或删除的文件。</p>
+<p><strong>计划。命令前后的快照（第 5 步）已经实现，见<a href="#status">实现状态</a>。</strong>内容是如何找回被 Agent 修改或删除的文件。</p>
 
 <h2 id="decision">需要决定的事</h2>
 <p>OpenProgram 是否用一个列表显示所有能找回的文件，并像 OpenCode 那样，在每条命令执行前后各给项目文件夹拍一次快照？</p>
@@ -113,7 +113,7 @@
 <tbody>
 <tr><th scope="row">存储</th><td>每个项目文件夹一个私有 Git 仓库，放在 OpenProgram 的状态目录。项目自己的 <code translate="no">.git</code> 只读取</td><td>项目不必使用 Git。Hermes 和 Roo Code 也这样做</td></tr>
 <tr><th scope="row">时机</th><td>每条命令前后；一轮里第一次编辑之前；一轮结束时</td><td>OpenCode 在每个模型步骤前后都做；它自己项目里的一份提案要求改成这里的较窄范围</td></tr>
-<tr><th scope="row">第一次快照</th><td>由 Git 管理的文件夹，从索引（Git 的文件清单，含各文件的时间）的副本开始，再在后台复制内容。完成之前，命令由扫描覆盖</td><td>索引是最新的时候，420 毫秒，而不是 14.9 秒。不复制的话，项目里的 <code translate="no">git gc</code> 可能删掉快照需要的对象</td></tr>
+<tr><th scope="row">第一次快照</th><td>由 Git 管理的文件夹，从索引（Git 的文件清单，含各文件的时间）的副本和它指明的内容的副本开始。第一条命令最多等待 5 秒；完成之前，命令由扫描覆盖</td><td>索引是最新的时候，420 毫秒，而不是 14.9 秒。不复制的话，项目里的 <code translate="no">git gc</code> 可能删掉快照需要的对象</td></tr>
 <tr><th scope="row">用户让 Git 忽略其改动的文件</th><td>从磁盘读取：<code translate="no">assume-unchanged</code>、<code translate="no">skip-worktree</code> 和稀疏检出</td><td>直接使用索引时，快照存的是已提交的内容，不是用户的内容，文件被删也没有列出</td></tr>
 <tr><th scope="row">不包含</th><td>现有扫描跳过的文件夹（<code translate="no">node_modules</code>、<code translate="no">build</code>、<code translate="no">dist</code>、<code translate="no">.venv</code>、<code translate="no">.git</code> 等）和超过 10 MB 的文件；Git 跟踪的除外</td><td>10 MB 是 Hermes 的上限。OpenCode 对未跟踪文件用 2 MiB</td></tr>
 <tr><th scope="row"><code translate="no">.gitignore</code></th><td>不使用。<code translate="no">.env</code> 这类被忽略的小文件也保存</td><td>撤销对 <code translate="no">.gitignore</code> 的修改时，OpenCode 和 Cline 的用户丢过文件</td></tr>
@@ -122,7 +122,7 @@
 <tr><th scope="row">之后又变过的文件</th><td>保持不动并列出名字。任何恢复之前先保存当前状态</td><td>Hermes 这样做。OpenCode 的一次撤销删掉了另一个会话的文件</td></tr>
 <tr><th scope="row">内容</th><td>逐字节保存，不应用换行和过滤规则。关闭 <code translate="no">core.fscache</code>，即 Git 在 Windows 上对文件时间的缓存</td><td>打开它时，另一个程序正占用的文件被存成了旧内容</td></tr>
 <tr><th scope="row">权限、空文件夹</th><td>与只读标记一起记在快照旁边，恢复时重新设置。修改时间是恢复时的时间</td><td>Git 只保存可执行位。私有的 <code translate="no">.env</code> 恢复后可能变成其他账户也能读</td></tr>
-<tr><th scope="row">链接和嵌套检出</th><td>不跟随指向文件夹的链接。项目内的其他 Git 检出或工作树，在相同时机各自做快照，文件计入下面的上限</td><td>Git 会跟随 Windows 的目录联接，恢复时可能写到项目外。对嵌套检出，Git 只保存提交编号，而现有扫描会读取其中的文件</td></tr>
+<tr><th scope="row">链接和嵌套检出</th><td>不跟随指向文件夹的链接。项目内的其他 Git 检出或工作树，文件与其他文件一样逐个保存，因此计入下面的上限；其中的 <code translate="no">.git</code> 不包含</td><td>Git 会跟随 Windows 的目录联接，恢复时可能写到项目外。对嵌套检出，Git 只保存提交编号，而现有扫描会读取其中的文件</td></tr>
 <tr><th scope="row">保留时间</th><td>30 天；现有对话的 Rewind 恢复点还需要它时更久（最近 100 轮，与现在相同）。所有项目合计 5 GB，超过时先删最大项目的最旧快照</td><td>30 天和 5 GB 与回收站的数值相同。只按时间删除，一个大项目就会挤掉其他项目的历史</td></tr>
 <tr><th scope="row">项目大小上限</th><td>50,000 个文件和 2 GB，并且磁盘剩余空间是项目大小的两倍。第一次复制之前检查，之后也检查</td><td>占满磁盘是其他框架最常见的投诉。这些数值是建议，由第 5 步测量确定</td></tr>
 </tbody>
@@ -276,4 +276,12 @@
 </table>
 
 <h2 id="status">实现状态</h2>
-<p>未实现，七步都是。只有 Git 部分在仓库之外的原型里试过，没有接入任何工具或页面。大小上限、过期清理、重新设置权限和空文件夹都没有试过。现在使用的机制见<a href="../security/recoverable-delete.zh.html">可恢复删除</a>和<a href="../operations/file-management.zh.html">文件变更、Review 与恢复</a>。</p>
+<p>第 5 步已实现，代码在 <code translate="no">state/store/snapshot/project_snapshots</code>：在命令工具前后建立快照，由 Rewind、Review 里的对比和文档历史读取。<a href="../operations/file-management.zh.html#project-snapshots">命令前后的快照</a>说明了它们。设置项 <code translate="no">execution.file_snapshots</code> 可以改回扫描，也可以两种都运行，并把只有扫描发现的改动写入日志。</p>
+<p>第 5 步尚未完成的部分：</p>
+<ul>
+<li>大小上限、过期清理和用时只在一台 Windows 电脑上测过，最多 20,000 个文件；没有在 macOS 和 Linux 上测，也没有用 100,000 个文件测。</li>
+<li>每一轮第一次编辑之前和这一轮结束时的快照属于第 6 步。其他代码工具用同样的两个函数接入：<code translate="no">prepare_bash_checkpoint</code> 和 <code translate="no">record_bash_mutations</code>。</li>
+<li>Rewind 对话框还没有说明某个项目没有快照，也没有说明同一时间哪个对话在运行命令。快照存储已经记录这两项，供第 3 步的列表使用。</li>
+<li>在 Windows 上，程序用同样多的字节覆盖文件并把时间改回原值时不会被发现。扫描同样发现不了。</li>
+</ul>
+<p>其他正在使用的机制见<a href="../security/recoverable-delete.zh.html">可恢复删除</a>和<a href="../operations/file-management.zh.html">文件变更、Review 与恢复</a>。</p>

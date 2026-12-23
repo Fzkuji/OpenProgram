@@ -7,6 +7,7 @@ processes in ``FAKE_CODEX_STATE``), each a list of steps:
 * ``{"send": {...}}`` sends a notification (``$TURN`` and ``$THREAD`` are filled in);
 * ``{"request": {...}}`` sends a request of Codex's and waits for its answer;
 * ``{"wait_for": "turn/interrupt"}`` reads until that method arrives;
+* ``{"run": [...]}`` runs a program to its end, as a command of the agent does;
 * ``{"hang": true}`` stops answering (a Codex that ignores Stop);
 * ``{"exit": 3}`` exits the process.
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -146,6 +148,8 @@ def run_turn(message: dict) -> None:
                     break
         elif "sleep" in step:
             time.sleep(step["sleep"])
+        elif "run" in step:
+            subprocess.run(step["run"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         elif step.get("hang"):
             while True:
                 incoming = read()

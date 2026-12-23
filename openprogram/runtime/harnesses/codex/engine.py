@@ -17,7 +17,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref, steering
+from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_files
 from openprogram.runtime.harnesses.codex import items as codex_items
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
 
@@ -622,6 +622,7 @@ class CodexTurn:
                 self.turn_id = None
                 if self.cancel_event.is_set():
                     break
+                turn_files.ready(cwd)
                 answer = server.request("turn/start", params)
                 self.turn_id = self.turn_id or ((answer or {}).get("turn") or {}).get("id")
                 self._note_turn()
@@ -652,6 +653,8 @@ class CodexTurn:
                                provider=PROVIDER, model=self.model_id) from exc
         finally:
             unlisten()
+            if self.open_cards and server.alive:
+                turn_files.goes_on()  # A command Codex keeps in its background.
             self._close_open_cards()
             if crashed or not server.alive:
                 pool().discard(self.pool_key, server)

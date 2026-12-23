@@ -115,6 +115,7 @@ def execute(
     from openprogram.host._platform.command_shell import resolve_shell
     from openprogram.host.sandbox import SandboxPathDenied, resolve_policy, unconfined_note
     from openprogram.runtime.permissions import refusal
+    from openprogram.state.store.snapshot.checkpoint.helpers import prepare_bash_checkpoint, record_bash_mutations
     from openprogram.state.worktree.context import current_worktree_path
 
     backend = get_active_backend()
@@ -144,6 +145,7 @@ def execute(
         # than an unvalidated caller-supplied cwd, so sandboxed execution never
         # triggers unsandboxed host writes outside the workspace.
         stage_dir = run_cwd or os.getcwd()
+        before = prepare_bash_checkpoint(stage_dir, worktree=worktree, tool=NAME)
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".py", prefix=".openprogram-execute-",
             dir=stage_dir, delete=False, encoding="utf-8",
@@ -180,6 +182,7 @@ def execute(
                 os.unlink(script_path)
             except OSError:
                 pass
+            record_bash_mutations(stage_dir, before, tool=NAME)
     elif not getattr(backend, "spawns", True):
         # No process to write to: the source is an argument. A Windows peer
         # runs exactly this form in OpenProgram's own interpreter.

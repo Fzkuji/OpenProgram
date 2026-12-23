@@ -116,7 +116,7 @@
 <li>在 Windows 上，写给 <code translate="no">git</code> 的拒绝或询问规则也适用于 <code translate="no">git.exe</code>、<code translate="no">git.cmd</code>、该程序的完整路径，以及 <code translate="no">cmd /c</code> 或 <code translate="no">powershell -Command</code> 里的命令。允许规则只匹配命令原文。</li>
 <li>PowerShell 命令含有变量或脚本块、又可能删除、移动或复制文件时，写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则会让 OpenProgram 先询问。</li>
 <li>在 Windows 上，路径规则同时适用于 <code translate="no">C:\Users\me</code>、Git Bash 的写法 <code translate="no">/c/Users/me</code>，以及本机共享的写法，例如 <code translate="no">\\localhost\C$\Users\me</code>。命令在 Git Bash 里运行时，<code translate="no">/tmp/x</code> 就是命令用这个名字访问的、位于你的临时文件夹里的文件。</li>
-<li>在 Windows 上，Auto 对 PowerShell 和命令提示符命令的判定与 POSIX 命令相同：<code translate="no">Remove-Item -Recurse</code>、<code translate="no">rd /s</code>、<code translate="no">Format-Volume</code>、<code translate="no">irm … | iex</code>，写在 <code translate="no">cmd /c</code>、<code translate="no">powershell -Command</code> 和 <code translate="no">-EncodedCommand</code> 里也一样。</li>
+<li>在 Windows 上，Auto 对 PowerShell 和命令提示符命令的判定与 POSIX 命令相同：<code translate="no">Remove-Item -Recurse</code>、<code translate="no">rd /s</code>、带 <code translate="no">/MIR</code>、<code translate="no">/PURGE</code> 或 <code translate="no">/MOVE</code> 的 <code translate="no">robocopy</code>、<code translate="no">Format-Volume</code>、<code translate="no">irm … | iex</code>，写在 <code translate="no">cmd /c</code>、<code translate="no">powershell -Command</code> 和 <code translate="no">-EncodedCommand</code> 里也一样。</li>
 </ul>
 </details>
 <h2 id="understand-a-refusal">拒绝信息</h2>
@@ -176,7 +176,7 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row">已配对协同电脑</th><td>存在那台电脑上 OpenProgram 自己的回收站：在那台电脑上运行 <code translate="no">openprogram trash list</code> 和 <code translate="no">restore</code></td></tr>
 <tr><th scope="row">本机不恢复</th><td><code translate="no">.env</code>、<code translate="no">.mcp.json</code>、shell 启动文件，以及其他含密钥或会被别的程序执行的文件。错误信息写明文件保存在哪里，请自己移回去</td></tr>
 <tr><th scope="row">保留</th><td>一次运行最后一次删除后 30 天，本机上限 5 GB（<a href="../server/configuration.zh.html"><code translate="no">execution.trash_retention_days</code>、<code translate="no">execution.trash_max_mb</code></a>）。<code translate="no">openprogram trash clean</code> 立即按此清理。</td></tr>
-<tr><th scope="row">拦不住</th><td><code translate="no">/bin/rm</code> 这样的绝对路径、<code translate="no">rsync --delete</code>、覆盖文件（<code translate="no">&gt;</code>、<code translate="no">truncate</code>、<code translate="no">mv</code> 到已有文件上），以及不经这些命令自己删除的程序。Windows 上还有 PowerShell 的 <code translate="no">Remove-Item</code>、命令提示符的 <code translate="no">del</code> 和 <code translate="no">rd</code>，以及 WSL2 沙箱里的命令：没有 Git Bash 时 Agent 使用 PowerShell，这些命令删掉的文件不能恢复</td></tr>
+<tr><th scope="row">拦不住</th><td><code translate="no">/bin/rm</code> 这样的绝对路径、<code translate="no">rsync --delete</code>、覆盖文件（<code translate="no">&gt;</code>、<code translate="no">truncate</code>、<code translate="no">mv</code> 到已有文件上），以及不经这些命令自己删除的程序。Windows 上还有 PowerShell 的 <code translate="no">Remove-Item</code>、命令提示符的 <code translate="no">del</code> 和 <code translate="no">rd</code>，以及 WSL2 沙箱里的命令：没有 Git Bash 时 Agent 使用 PowerShell。在项目里，这些命令删除或覆盖的文件可以用<a href="../interfaces/web.zh.html">回退</a>恢复；在其他位置不能恢复</td></tr>
 <tr><th scope="row">远程沙箱</th><td>没有回收站，删掉的文件不能恢复</td></tr>
 <tr><th scope="row">关闭</th><td>打开 <code translate="no">execution.native_delete</code>：之后的命令直接删除</td></tr>
 </tbody></table>

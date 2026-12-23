@@ -26,6 +26,7 @@ import stat
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -408,6 +409,7 @@ class PromptCheckpoints:
         user_ids_oldest_first: list[str],
         first_writes: dict[str, int],
         other_writes: dict[str, int],
+        recorded: dict[str, dict] | None = None,
     ) -> tuple[dict[str, dict], set[str]]:
         """Targets for paths that turns of other prompts also wrote.
 
@@ -418,13 +420,14 @@ class PromptCheckpoints:
         is the earliest listing read between the two. A path with no such
         listing, or whose other write comes after the first write and so sits
         on top of the listed turns' own edits, cannot be put back without
-        losing the other turn's work: those are the second value.
+        losing the other turn's work: those are the second value. ``recorded``
+        are further listings: what a snapshot before a command found.
         """
         seen: dict[str, str] = {}
         listings = [
             {file_key(path, seen): entry for path, entry in (row.get("files") or {}).items()}
             for row in map(self.get, user_ids_oldest_first) if row
-        ]
+        ] + [{file_key(path, seen): entry for path, entry in (recorded or {}).items()}]
         targets: dict[str, dict] = {}
         overwritten: set[str] = set()
         for path, newest in other_writes.items():
@@ -442,7 +445,7 @@ class PromptCheckpoints:
 
     def _with_blob(self, entry: dict) -> dict:
         value = dict(entry)
-        if value.get("kind") not in {"regular", "mesh_file"}:
+        if value.get("kind") not in {"regular", "mesh_file"} or value.get("snapshot"):
             return value
         blob = self.blob_path(str(value.get("digest") or ""))
         if not blob.is_file():
@@ -588,11 +591,11 @@ def _read_writers(path: str) -> tuple[dict[str, int], dict[str, int]]:
 
 def _earlier_writers_files(path: str) -> list[Path]:
     """Files named after a path as given, before Windows spellings were compared."""
-    current = _writers_file(path)
-    named = {_writers_file_named(path)}
-    if os.name == "nt":
-        named.add(_writers_file_named(path.replace("\\", "/")))
-    return sorted(named - {current})
+    return sorted(_earlier_writers_files_named(path) - {_writers_file(path)})
+
+
+def _earlier_writers_files_named(path: str) -> set[Path]:
+    return {_writers_file_named(path)} | ({_writers_file_named(path.replace("\\", "/"))} if os.name == "nt" else set())
 
 
 def _read_writers_file(file: Path) -> tuple[dict[str, int], dict[str, int]]:
@@ -639,6 +642,24 @@ def writers_after(path: str, sequence: int) -> list[tuple[str, int]]:
     for session, value in (*finished.items(), *started.items()):
         latest[session] = max(latest.get(session, 0), int(value))
     return [(session, value) for session, value in latest.items() if value > sequence]
+
+
+def written_since(paths: Iterable[str], sequence: int) -> dict[str, set[str]]:
+    """The sessions that wrote each of ``paths`` with a trusted tool after ``sequence``.
+
+    For many paths as the disk spells them: only those that any tool ever wrote are looked up.
+    """
+    try:
+        listed = set(os.listdir(_writers_root()))
+    except OSError:
+        return {}
+    found = {}
+    for path in paths:
+        if _writers_file_named(os.path.normcase(path)).name in listed or any(
+                file.name in listed for file in _earlier_writers_files_named(path)):
+            if sessions := {session for session, _ in writers_after(path, sequence)}:
+                found[path] = sessions
+    return found
 
 
 def current_mutation_sequence() -> int:

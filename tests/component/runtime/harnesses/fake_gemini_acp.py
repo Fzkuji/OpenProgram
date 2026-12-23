@@ -18,6 +18,7 @@ a ``session/load`` of ``gone`` fails.
 
 * ``{"update": {...}}`` sends a ``session/update`` of the prompt's session;
 * ``{"permission": {...}}`` asks ``session/request_permission`` about that tool call and waits;
+* ``{"run": [...]}`` runs a program to its end, as a tool of the agent does;
 * ``{"wait_cancel": true}`` reads until ``session/cancel`` and ends the prompt as ``cancelled``;
 * ``{"error": "<message>"}`` fails the prompt with that message.
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import re
 import sys
 import time
@@ -150,6 +152,8 @@ def run_prompt(request_id, session_id: str) -> None:
                 "sessionId": session_id, "toolCall": step["permission"], "options": OPTIONS}})
             while "result" not in read():
                 pass
+        elif "run" in step:
+            subprocess.run(step["run"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         elif step.get("wait_cancel"):
             while read().get("method") != "session/cancel":
                 pass

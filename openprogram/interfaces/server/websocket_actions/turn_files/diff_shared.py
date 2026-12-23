@@ -9,6 +9,8 @@ import os
 import stat
 from pathlib import Path
 
+from openprogram.state.store.snapshot.project_snapshots import contents as snapshot_contents
+
 from .shared import _MAX_DIFF_BYTES
 from .shared import _valid_turn_id
 
@@ -106,6 +108,13 @@ def _open_directory_no_symlinks(path: Path) -> int:
 def _state_bytes(session_dir: Path, turn_id: str, state: dict) -> tuple[bytes, str]:
     if state.get("kind") in _ABSENT_KINDS:
         return b"", "available"
+    if state.get("kind") in _FILE_KINDS and snapshot_contents.is_stored(state):
+        if int(state.get("size") or 0) > _MAX_DIFF_BYTES:
+            return b"", "large"
+        raw = snapshot_contents.read([state], max_bytes=_MAX_DIFF_BYTES).get(state.get("digest"))
+        if raw is None:
+            raise OSError("the snapshot is no longer kept")
+        return (b"", "binary") if b"\0" in raw else (raw, "available")
     if state.get("kind") not in _FILE_KINDS or not state.get("blob_ref"):
         raise OSError("recorded state is unavailable")
     from openprogram.state.store.snapshot.checkpoint.paths import turn_backup_dir

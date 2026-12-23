@@ -2,7 +2,8 @@
 
 Trusted file mutators persist a prepared receipt before writing and commit
 the exact before/after digest, snapshots, operation, and bounded line stats
-after success. Ordinary Bash and external writes never enter this journal.
+after success. What changed while a command ran is recorded as ``observed``,
+from a snapshot of the project (``project_snapshots``) or a scan of the folder.
 
 Modules:
 

@@ -335,8 +335,24 @@
 </table>
 <p class="note">多文件恢复不是文件系统的单次原子操作。保证来自持久意图、回滚暂存、逐文件原子替换和重启恢复。数千文件的预检分页列出冲突；开始应用后只能完成或回滚。</p>
 
+<h3 id="project-snapshots">命令前后的快照</h3>
+<p>对话绑定了项目时，<code translate="no">project_snapshots</code> 在每条命令前后记录项目文件夹，改动以 <code translate="no">observed</code> 写入这一轮的记录。记录只写明内容存放在哪里；应用回退时再把内容复制到回退自己的存储里。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">存储</th><td>每个项目文件夹或 worktree 一个私有 Git 仓库，位于状态文件夹的 <code translate="no">project-snapshots/</code>。一个快照是一个没有父提交的提交：包含文件，以及记录文件本身不能说明的信息的 <code translate="no">notes.json</code>。项目自己的仓库只读取：第一次快照时读取它的 index，以及与文件逐字节相同的内容</td></tr>
+<tr><th scope="row">覆盖范围</th><td>整个项目，命令在它的某个子文件夹里运行时也一样；<code translate="no">.gitignore</code> 里的文件也包括在内。不包含依赖、缓存和构建文件夹、<code translate="no">.git</code>、链接和超过 10 MB 的文件，Git 跟踪的文件除外</td></tr>
+<tr><th scope="row">内容</th><td>逐字节保存：不应用换行规则、过滤器，也不读取用户的配置。权限位、只读标记和空文件夹写在 notes 里，回退时重新设置</td></tr>
+<tr><th scope="row">未知的内容</th><td>notes 列出不包含和无法读取的内容。这样的文件不会记为新文件，因此不会提议删除它；它变化时列为没有保存内容</td></tr>
+<tr><th scope="row">用时</th><td>没有变化时两次快照共 0.15 秒（1,000 个文件）和 0.65 秒（20,000 个文件），在一台 Windows 电脑上测得。第一次复制：20,000 个文件的检出需要 2 到 4 秒；不在 Git 下的文件夹要读取每个文件，时间更长</td></tr>
+<tr><th scope="row">同时进行</th><td>每个存储一把锁，让所有对话和进程的快照依次进行。两条命令都看到的改动记录在两个对话里，并各自注明另一个对话</td></tr>
+<tr><th scope="row">保留时间</th><td>30 天；仍有对话的某一轮用到它时更久。所有项目合计 5 GB，超过后先清理最大的存储里最早的改动。每天检查一次</td></tr>
+<tr><th scope="row">没有快照</th><td>主文件夹、没有 Git 的电脑、超过 50,000 个文件或 2 GB、剩余空间不到项目的两倍、Git 出错，或设置项 <code translate="no">execution.file_snapshots</code> 关闭了它。这时由下面的扫描覆盖这条命令。只有命令之后的快照失败时，回退会说明列表里可能缺少文件</td></tr>
+</tbody>
+</table>
+
 <h3 id="shell-scan">Shell 命令前后的扫描</h3>
-<p>命令可能修改任何文件，所以 <code translate="no">workspace_scan.py</code> 在每条命令前后读取所覆盖的每个文件的 stat。stat 没变的部分沿用上次扫描读到的内容：在没有变化的文件夹里，第二条命令不打开文件、不列出文件夹、不启动进程。</p>
+<p>没有快照覆盖命令时，<code translate="no">workspace_scan.py</code> 在每条命令前后读取所覆盖的每个文件的 stat。stat 没变的部分沿用上次扫描读到的内容：在没有变化的文件夹里，第二条命令不打开文件、不列出文件夹、不启动进程。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>

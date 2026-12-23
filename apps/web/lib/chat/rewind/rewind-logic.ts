@@ -264,6 +264,12 @@ export function shellGapLine(gaps: readonly string[], text: Text): string {
       "有命令在后台继续运行，它之后改过的文件没有列出。",
     );
   }
+  if (gaps.includes("snapshot_failed")) {
+    return text(
+      "The project could not be recorded after a command. Files it changed may not be listed.",
+      "有命令结束后没能记录项目文件夹，它改过的文件可能没有列出。",
+    );
+  }
   return gaps.length
     ? text(
       "The folder has too many files to check them all. Commands may have changed files that are not listed.",
