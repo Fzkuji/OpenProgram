@@ -279,9 +279,10 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tbody>
 <tr><th scope="row"><code translate="no">scripts/git-hooks/pre-push</code></th><td>没有 <code translate="no">OPENPROGRAM_GITHUB_PUBLISH=1</code>（脚本设置）或发送的不是本地 <code translate="no">main</code> 的 <code translate="no">refs/heads/main</code> 推送；任何其他分支的推送，那会上传工作历史；不是脚本推送或不指向本地 <code translate="no">main</code> 的标签，因为标签代表一次发布</td><td>删除远端分支或标签</td></tr>
 <tr><th scope="row"><code translate="no">scripts/git-hooks/pre-commit</code></th><td>检出 <code translate="no">main</code> 时的提交；暂存文档未通过 <code translate="no">scripts.docs_site.check</code> 的提交；暂存的 Python 导入了更高一层或在层内形成环的提交（<code translate="no">scripts.testing.layer_check</code>）；暂存改动未通过基于索引的 Ruff、凭据泄露或单元测试分层检查的提交（<code translate="no">scripts.checks.staged_checks</code>）；设置了 <code translate="no">openprogram-gate.refuse</code> 时，<code translate="no">dev</code> 上没有<a href="../testing/test-system.zh.html#gate">测试记录</a>的提交，未设置时只报告</td><td>其他所有分支</td></tr>
+<tr><th scope="row"><code translate="no">scripts/git-hooks/commit-msg</code></th><td>不拒绝；删掉把 AI 工具写成作者的行（<code translate="no">Co-Authored-By</code>、“Generated with …”），<code translate="no">publish-github.sh</code> 对压缩后的提交做同样处理</td><td>说明里的其他内容，包括真人的共同作者</td></tr>
 </tbody>
 </table>
-<p class="note">本机全局 hook（<code translate="no">core.hooksPath</code>）把两者委托给仓库的 <code translate="no">.git/hooks</code>，所以脚本装在那里。</p>
+<p class="note">本机全局 hook（<code translate="no">core.hooksPath</code>）把它们委托给仓库的 <code translate="no">.git/hooks</code>，所以脚本装在那里。</p>
 
 <h2 id="rules-for-sessions">会话规则</h2>
 <dl class="commands">

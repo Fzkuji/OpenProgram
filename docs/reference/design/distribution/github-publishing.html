@@ -279,9 +279,10 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tbody>
 <tr><th scope="row"><code translate="no">scripts/git-hooks/pre-push</code></th><td>A push to <code translate="no">refs/heads/main</code> without <code translate="no">OPENPROGRAM_GITHUB_PUBLISH=1</code> (set by the script) or not sending local <code translate="no">main</code>; a push of any other branch, which would upload the working history; a tag not pushed by the script or not naming local <code translate="no">main</code>, because a tag marks a release</td><td>Deleting a remote branch or tag</td></tr>
 <tr><th scope="row"><code translate="no">scripts/git-hooks/pre-commit</code></th><td>A commit while <code translate="no">main</code> is checked out; a commit whose staged docs fail <code translate="no">scripts.docs_site.check</code>; a commit whose staged Python imports a higher layer or closes a cycle inside one (<code translate="no">scripts.testing.layer_check</code>); a commit whose staged changes fail index-only Ruff, credential-leak, or unit-layout checks (<code translate="no">scripts.checks.staged_checks</code>); with <code translate="no">openprogram-gate.refuse</code> set, a commit on <code translate="no">dev</code> without a <a href="../testing/test-system.html#gate">recorded test run</a>, which is otherwise only reported</td><td>Every other branch</td></tr>
+<tr><th scope="row"><code translate="no">scripts/git-hooks/commit-msg</code></th><td>Nothing; it takes out lines that name an AI tool as author (<code translate="no">Co-Authored-By</code>, “Generated with …”), and <code translate="no">publish-github.sh</code> does the same to the squashed commit</td><td>Everything else in the message, people as co-authors included</td></tr>
 </tbody>
 </table>
-<p class="note">The machine's global hooks (<code translate="no">core.hooksPath</code>) delegate both to the repository's <code translate="no">.git/hooks</code>, which is why the script installs them there.</p>
+<p class="note">The machine's global hooks (<code translate="no">core.hooksPath</code>) delegate them to the repository's <code translate="no">.git/hooks</code>, which is why the script installs them there.</p>
 
 <h2 id="rules-for-sessions">Rules for sessions</h2>
 <dl class="commands">

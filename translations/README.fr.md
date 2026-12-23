@@ -26,20 +26,14 @@
 <a id="models-and-integrations"></a>
 <a id="acknowledgements"></a>
 
-<p align="center"><b>Les agents programment tout.</b><br>Des workflows, des applications avec l’IA intégrée, et les agents eux-mêmes. Un harness d’agents open source où les agents sont des programmes Python.</p>
+<p align="center"><b>Les agents programment tout.</b> Des workflows, des applications avec l’IA intégrée, et les agents eux-mêmes.<br>Un harness d’agents open source où les agents sont des programmes Python.</p>
 
 <p align="center">
   <a href="https://github.com/Fzkuji/OpenProgram/releases/latest"><img alt="Version" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FFzkuji%2FOpenProgram%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue&style=flat-square"></a>
   <a href="https://github.com/Fzkuji/OpenProgram/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Fzkuji/OpenProgram?style=flat-square"></a>
   <a href="https://github.com/Fzkuji/OpenProgram/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square"></a>
-  <a href="https://arxiv.org/abs/2606.15874"><img alt="Paper" src="https://img.shields.io/badge/arXiv-2606.15874-b31b1b?style=flat-square"></a>
-</p>
-
-<p align="center">
-  <a href="https://openprogram.io/"><b>Site web</b></a> · <a href="https://openprogram.io/docs/"><b>Documentation</b></a> · <a href="https://openprogram.io/docs/install/download.html"><b>Télécharger l’App</b></a> · <a href="https://arxiv.org/abs/2606.15874"><b>Article</b></a>
-</p>
-
-<p align="center">
+  &nbsp;
+  <a href="https://openprogram.io/"><b>Site web</b></a> · <a href="https://openprogram.io/docs/"><b>Documentation</b></a> · <a href="https://openprogram.io/docs/install/download.html"><b>Télécharger l’App</b></a><br>
   <a href="../README.md">English</a> · <a href="README.zh.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.ru.md">Русский</a>
 </p>
 
@@ -164,6 +158,14 @@ Voir [écrire des workflows](https://openprogram.io/docs/capabilities/workflows/
   booktitle = {KDD 2026 Workshop on Agentic Software Engineering (AgenticSE)},
   year      = {2026},
   url       = {https://arxiv.org/abs/2606.15874},
+}
+
+@inproceedings{fu2026selfevolving,
+  title     = {Self-Evolving Agentic Workflows via Semantic Decomposition of Complex Tasks},
+  author    = {Fu, Zichuan and Qi, Junjia and Wu, Xian and Zhang, Wenlin and Deng, Yimin and Guo, Kaifeng and Zhao, Xiangyu},
+  booktitle = {NeurIPS 2026 Workshop on Interpreting Agent Behavior (IAB)},
+  year      = {2026},
+  url       = {https://arxiv.org/abs/2611.01840},
 }
 ```
 

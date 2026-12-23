@@ -16,7 +16,7 @@ from weakref import WeakKeyDictionary
 
 from openprogram.host._platform import locking
 from openprogram.state.memory.backend import MemoryWriteFailureCode
-from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.host._platform.atomic_file import atomic_write_text
 
 from ..workspace_layout import runtime_dir
 

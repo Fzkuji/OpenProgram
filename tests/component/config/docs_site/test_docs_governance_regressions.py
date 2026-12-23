@@ -647,7 +647,7 @@ def test_docs_tool_failure_is_labelled_and_need_not_block(tmp_path, monkeypatch,
 
 
 def _hooks_repo(repo: Path) -> Path:
-    for name in ('pre-commit', 'pre-push', 'post-merge', 'install.sh'):
+    for name in ('pre-commit', 'commit-msg', 'pre-push', 'post-merge', 'install.sh'):
         (repo / 'scripts/git-hooks').mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / 'scripts/git-hooks' / name, repo / 'scripts/git-hooks' / name)
     commit(repo)

@@ -138,7 +138,7 @@ def record_install(
             files[relative] = {
                 "sha256": entry["sha256"], "ids": entry["ids"], "origin": origin,
             }
-        from openprogram.state.store.session.files.atomic_file import atomic_write_text
+        from openprogram.host._platform.atomic_file import atomic_write_text
 
         atomic_write_text(
             _path(memory_dir),

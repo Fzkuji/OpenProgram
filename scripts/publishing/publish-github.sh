@@ -353,6 +353,7 @@ else
     fi
     printf '\nLocal-Source: %s\n' "$source_commit"
   } >"$message_file"
+  sh scripts/git-hooks/commit-msg "$message_file"
   printf 'sync of %s on top of main %s\n\n' \
     "$(git rev-parse --short "$source_commit")" "${main_head:+$(git rev-parse --short "$main_head")}"
   cat "$message_file"

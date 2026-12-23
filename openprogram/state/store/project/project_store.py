@@ -62,7 +62,7 @@ from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
 from openprogram.state.store.project import registry
 from openprogram.state.store.project.registry import ProjectStoreError
-from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.host._platform.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.files.text_encoding import read_text

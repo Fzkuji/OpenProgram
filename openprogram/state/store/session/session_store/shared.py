@@ -48,7 +48,7 @@ _REWIND_RECOVERY_SESSIONS: ContextVar[frozenset[tuple[object, str]]] = ContextVa
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER, ROLE_LLM, is_spawn_branch_root  # noqa: F401
 from openprogram.host._platform.filesystem import remove_tree  # noqa: F401
 from .._message_adapter import _msg_to_node, _node_to_msg, _node_to_outline, _row_to_session, _summary_to_msg  # noqa: F401
-from ..files.atomic_file import atomic_write_text, read_text_with_retry  # noqa: F401
+from openprogram.host._platform.atomic_file import atomic_write_text, read_text_with_retry  # noqa: F401
 from ..change_notices import report_foreign_change  # noqa: F401
 from ..files.session_state_file import SessionStateFile  # noqa: F401
 from ..files.placement import is_deleted, iter_session_dirs, session_looks_present  # noqa: F401

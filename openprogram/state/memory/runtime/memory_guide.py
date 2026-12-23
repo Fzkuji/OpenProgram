@@ -369,7 +369,7 @@ def refresh_outside_map(memory_dir: Path) -> bool:
         if not tail:
             path.unlink(missing_ok=True)
             return True
-        from openprogram.state.store.session.files.atomic_file import atomic_write_text
+        from openprogram.host._platform.atomic_file import atomic_write_text
 
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(path, tail)

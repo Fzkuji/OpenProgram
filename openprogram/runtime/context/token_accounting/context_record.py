@@ -56,7 +56,7 @@ def write(session_id: str, head_id: Optional[str], breakdown: dict, *, db=None) 
         "context_window": breakdown.get("context_window"),
         "breakdown": {key: value for key, value in breakdown.items() if key != "_context_rev"},
     }
-    from openprogram.state.store.session.files.atomic_file import atomic_write_text
+    from openprogram.host._platform.atomic_file import atomic_write_text
 
     try:
         atomic_write_text(folder / FILE_NAME, json.dumps(record, ensure_ascii=False, default=str))
@@ -80,7 +80,7 @@ def read(session_id: str, *, db=None) -> Optional[dict]:
     folder = _session_dir(session_id, db)
     if folder is None:
         return None
-    from openprogram.state.store.session.files.atomic_file import read_text_with_retry
+    from openprogram.host._platform.atomic_file import read_text_with_retry
 
     try:
         record = json.loads(read_text_with_retry(folder / FILE_NAME))

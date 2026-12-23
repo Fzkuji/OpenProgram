@@ -34,7 +34,7 @@ from openprogram.operations.self_update.types import (
     UpdateRecord,
     _validate_update_id,
 )
-from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.host._platform.atomic_file import atomic_write_text
 
 
 @dataclass(frozen=True)
@@ -177,7 +177,7 @@ def _build_candidate(_record: UpdateRecord, _update_dir: Path) -> Artifact:
         validate_candidate_snapshot,
         validate_registered_worktree,
     )
-    from openprogram.state.store.session.files.atomic_file import atomic_write_text
+    from openprogram.host._platform.atomic_file import atomic_write_text
     from openprogram.state.worktree.manager import get_manager
 
     record = _record

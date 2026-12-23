@@ -46,6 +46,7 @@ def synthetic_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "scripts/checks/__init__.py",
         "scripts/checks/staged_checks.py",
         "scripts/git-hooks/pre-commit",
+        "scripts/git-hooks/commit-msg",
         "scripts/git-hooks/pre-push",
         "scripts/git-hooks/post-merge",
         "scripts/git-hooks/install.sh",

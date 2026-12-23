@@ -602,7 +602,7 @@ def _build_publishing(folder: Path) -> None:
     _file(repository / "scripts/docs_site/check_landing.py", "")  # so has the landing check
     for relative in (
         "scripts/publishing/publish-github.sh", "scripts/git-hooks/pre-push",
-        "scripts/git-hooks/pre-commit", "scripts/git-hooks/install.sh",
+        "scripts/git-hooks/pre-commit", "scripts/git-hooks/commit-msg", "scripts/git-hooks/install.sh",
         "scripts/publishing/retired_accounts.py", "scripts/release/release-version.py",
         "scripts/release/office-archive.py",
     ):

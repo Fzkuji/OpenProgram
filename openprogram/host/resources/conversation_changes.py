@@ -70,7 +70,7 @@ def _tell_the_worker() -> None:
         return
     try:
         from openprogram.state.paths import get_state_dir
-        from openprogram.state.store.session.files.atomic_file import atomic_write_text
+        from openprogram.host._platform.atomic_file import atomic_write_text
 
         atomic_write_text(get_state_dir() / MARKER, f"{time.time()}\n")
     except Exception:  # noqa: BLE001 - the window reads again when it is next shown

@@ -40,7 +40,7 @@ from openprogram.operations.self_update.types import (
     UpdateRecord,
     is_terminal,
 )
-from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.host._platform.atomic_file import atomic_write_text
 
 EVIDENCE = "backend:dev_deploy"
 TIMEOUT_SECONDS = 3600
