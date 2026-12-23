@@ -57,7 +57,9 @@ await esbuild.build({
   loader: { ".woff2": "file" }, assetNames: "fonts/[name]", nodePaths, logLevel: "warning",
 });
 
-const css = `@import "tailwindcss";
+// A path of Windows is written with "/": "\\" is an escape in CSS.
+const source = (path) => `@source "${path.replaceAll("\\", "/")}";`;
+const css = `@import "tailwindcss" source(none);
 @import "tw-animate-css";
 @import "./styles/design/tailwind.css";
 @import "./styles/design/index.css";
@@ -67,9 +69,9 @@ const css = `@import "tailwindcss";
 @import "./styles/base/scrollbar.css";
 @import "./styles/chat/messages/bubbles.css";
 @import "./styles/chat/messages/file-links.css";
-@source "${join(web, "components/ui")}";
-@source "${join(web, "lib/format-utils")}";
-@source "${join(here, "src")}";
+${source(join(web, "components/ui"))}
+${source(join(web, "lib/format-utils"))}
+${source(join(here, "src"))}
 html, body, #root { height: 100%; margin: 0; }
 `;
 const from = join(web, "app", "standalone.css");
