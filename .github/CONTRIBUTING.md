@@ -18,6 +18,13 @@ cd OpenProgram
 uv sync --locked --extra dev
 ```
 
+On Windows, if you work in a terminal inside an app from the Microsoft Store or
+an MSIX package, such as Claude Desktop, create the environment with a full
+Python version first, for example `uv venv --python 3.12.16`. With a shorter
+version uv points the environment at a folder link in `AppData`, and every file
+opened through that link from inside such an app leaves kernel memory behind
+that only a restart gives back.
+
 The [documentation](https://openprogram.io/docs/) covers the architecture,
 public APIs, installation profiles, and current capabilities.
 
