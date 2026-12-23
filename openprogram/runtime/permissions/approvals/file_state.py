@@ -91,14 +91,17 @@ def check_current(path: str | None = None) -> None:
     validate(files)
 
 
-def write_checked(path: str, content: str) -> None:
-    """Do not truncate a changed file or recreate a deleted approved target."""
+def write_checked(path: str, content: str | bytes) -> None:
+    """Do not truncate a changed file or recreate a deleted approved target.
+
+    A ``str`` is written as UTF-8; ``bytes`` are a text its caller encoded.
+    """
     from openprogram.state.files.text_encoding import for_powershell
-    content = for_powershell(path, content)
+    payload = for_powershell(path, content).encode('utf-8') if isinstance(content, str) else content
     files = current_files()
     expected = files.get(os.path.abspath(path))
     if expected is None:
-        Path(filesystem_path(path)).write_text(content, encoding='utf-8', newline='')
+        Path(filesystem_path(path)).write_bytes(payload)
         return
     validate({path: expected})
     native = filesystem_path(path)
@@ -128,7 +131,7 @@ def write_checked(path: str, content: str) -> None:
         if resolved_path(path) != expected['resolved']:
             raise ValueError('File path changed before writing; operation was not applied')
         stream.seek(0)
-        stream.write(content.encode('utf-8'))
+        stream.write(payload)
         stream.truncate()
         stream.flush()
     files[os.path.abspath(path)] = fingerprint(path)

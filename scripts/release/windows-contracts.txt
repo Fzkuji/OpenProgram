@@ -89,9 +89,11 @@ tests/component/programs/test_auto_research_host_commands.py
 tests/component/programs/test_export_launcher.py
 tests/component/programs/test_program_install_from_folder.py
 tests/component/programs/tools/test_computer_use_windows_host.py
+tests/component/programs/tools/test_file_tools_legacy_encodings.py
 tests/component/programs/tools/test_file_tools_long_and_wide_files.py
 tests/component/programs/tools/test_git_bash_paths.py
 tests/component/programs/tools/test_powershell_scripts_on_windows.py
+tests/component/programs/tools/test_search_without_rg.py
 tests/component/providers/gateway/test_claude_plan_windows_console.py
 tests/component/providers/gateway/test_windows_artifact_comments.py
 tests/component/providers/gateway/test_windows_powershell_names.py

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import io
 import itertools
 import logging
 import mimetypes
@@ -16,7 +17,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.state.files.text_encoding import wide_encoding
+from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
 from openprogram.state.worktree.path_resolve import resolve_path
 
 _log = logging.getLogger(__name__)
@@ -500,6 +501,34 @@ def _is_not_utf8(file_path: str, lines: int) -> bool:
     return False
 
 
+def _legacy_text(file_path: str) -> tuple[str, str] | None:
+    """``(text, what the model is told)`` of a file that is not UTF-8 and whose encoding is
+    declared or is the system's code page. ``None`` for UTF-8 and for an unknown encoding."""
+    native = filesystem_path(file_path)
+    try:
+        utf8 = codecs.getincrementaldecoder("utf-8")()
+        with open(native, "rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                utf8.decode(chunk)
+        utf8.decode(b"", final=True)
+        return None
+    except UnicodeDecodeError:
+        pass
+    with open(native, "rb") as stream:
+        raw = stream.read()
+    try:
+        file = file_text(raw)
+    except UndecodableText as exc:
+        return (decoded(raw), f"[this file {exc}]") if exc.mixed else None
+    if file.declared:
+        return file.text, f"[this file is in {file.name}, as it declares; an edit keeps this encoding]"
+    note = f"this file is not UTF-8 and states no encoding; it is shown in {file.name}"
+    if file.also:
+        return file.text, (f"[{note}, the code page of this system. Its bytes fit {' and '.join(file.also)} too, "
+                           "so text that looks garbled is in one of these]")
+    return file.text, f"[{note}, and an edit keeps this encoding]"
+
+
 def _read_text_streamed(
     file_path: str,
     offset: int,
@@ -529,7 +558,11 @@ def _read_text_streamed(
         wide = wide_encoding(first)
         # Each of these reads the byte order mark and leaves it out, as edit does.
         encoding = wide[0][:6] if wide else "utf-8-sig" if first.startswith(codecs.BOM_UTF8) else "utf-8"
-        with open(filesystem_path(file_path), "r", encoding=encoding, errors="replace") as f:
+        legacy = _legacy_text(file_path) if encoding == "utf-8" and file_size <= _MAX_BASELINE_BYTES else None
+        if legacy:
+            warning = f"{warning}\n{legacy[1]}" if warning else legacy[1]
+        with (io.StringIO(legacy[0], newline=None) if legacy
+              else open(filesystem_path(file_path), "r", encoding=encoding, errors="replace")) as f:
             for line_idx, (line_text, raw_chars) in enumerate(_iter_bounded_lines(f, MAX_LINE_LENGTH + 1)):
                 total = line_idx + 1
                 if line_idx < start:
@@ -548,7 +581,7 @@ def _read_text_streamed(
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
 
-    if not wide and any("\ufffd" in text for text in window) and _is_not_utf8(file_path, start + len(window)):
+    if not wide and not legacy and any("\ufffd" in text for text in window) and _is_not_utf8(file_path, start + len(window)):
         warning = f"{warning}\n{_NOT_UTF8}" if warning else _NOT_UTF8
 
     # Record the full-file baseline whenever the file is within the bounded fingerprint size

@@ -11,6 +11,7 @@ command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
 ``terminal_process`` (a program in a Windows pseudo console, like a ``Popen``),
 ``environment`` (browser, WSL, release and service backends),
 ``tool_folders`` (where a Windows user's command-line tools are besides PATH),
+``ripgrep`` (the ``rg`` the search tools run, the computer's own or the bundled one),
 ``own_browser`` (the switches that keep a browser OpenProgram starts from asking
 for a password),
 ``screen_capture_audio`` (audio-only ScreenCaptureKit streams on macOS),

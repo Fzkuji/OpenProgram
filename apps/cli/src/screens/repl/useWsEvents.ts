@@ -724,6 +724,10 @@ export function useWsEvents(ctx: WsEventsCtx) {
         } else {
           c.setSettingsRows((rows) =>
             rows.map((r) => (r.key === d.key ? { ...r, value: d.value } : r)));
+          // The token limit's default follows whether this share is the user's own.
+          if (d.key === 'context.auto_compact_percent') {
+            client.send({ action: 'get_settings', session_id: c.conversationId });
+          }
           const when = d.applied === 'next_start' ? ' — takes effect next start' : '';
           c.pushSystem(`[settings] ${d.key} saved${when}${d.note ? ` (${d.note})` : ''}`);
         }

@@ -53,6 +53,7 @@ WRITABLE = {
     "model_fallback.models": "the models a failed request is sent on to, in order",
     "models.prompt_cache_ttl": "how long a provider keeps a prompt's cache",
     "context.auto_compact_percent": "how full a context window is before it is compacted",
+    "context.auto_compact_token_limit": "the tokens at which a conversation is compacted at the latest, 0 for no limit",
     "harnesses.context_cap": "the largest context window the gateway tells an outside agent of, 0 for none",
 }
 _SECRET_WORDS = ("key", "secret", "token", "login", "account", "password", "cookie", "auth")

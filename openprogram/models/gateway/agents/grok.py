@@ -33,7 +33,8 @@ home of its own and is built here from its own :class:`GrokKind`.
 The ``effort`` field sets ``[models] default_reasoning_effort``, the effort
 new sessions start with; only words Grok knows are written (any other stops
 it at start-up). Each table's ``auto_compact_threshold_percent`` is
-OpenProgram's own ``context.auto_compact_percent``, so Grok compacts where
+OpenProgram's own ``context.auto_compact_percent``, less on a window where
+``context.auto_compact_token_limit`` comes first, so Grok compacts where
 OpenProgram would, or the "Compact at" percent picked for Grok Build itself
 (``compact_pct``, magpie ``AgentCompactPcts``: kept outside the stash, so it
 outlives disconnecting); a percent the user set in a table, or one
@@ -178,17 +179,17 @@ def picked_pct(values: dict[str, str]) -> int:
 
 def compact_tokens(model: dict[str, Any]) -> int:
     """Where OpenProgram compacts ``model``'s conversations: at
-    ``context.auto_compact_percent`` of its window (magpie ``grokCompactAt``
-    from its Long-conversations setting); 0 when the window isn't known."""
+    ``context.auto_compact_percent`` of its window, at the latest at
+    ``context.auto_compact_token_limit`` (magpie ``grokCompactAt`` from its
+    Long-conversations setting); 0 when the window isn't known."""
     context = window(model)
     if not context:
         return 0
-    from openprogram.state.settings import setting_value
+    from openprogram.state.settings import auto_compact_tokens
     try:
-        percent = int(setting_value("context.auto_compact_percent"))
+        return auto_compact_tokens(context)
     except (TypeError, ValueError):
         return 0
-    return context * percent // 100
 
 
 def _compact_at(tables: dict[str, Any], table: str, model: dict[str, Any], context: int,

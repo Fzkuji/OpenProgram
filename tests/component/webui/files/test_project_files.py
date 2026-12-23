@@ -1317,3 +1317,30 @@ def test_upload_stays_inside_the_project(client, project_root, path):
         pytest.skip("creating symlinks requires Windows Developer Mode or elevation")
     assert _upload(client, path).status_code in {400, 403, 409}
     assert not (project_root.parent / "outside" / "x.txt").exists()
+
+
+@pytest.mark.parametrize("raw, shown", [
+    ("中文。\r\n旧文件\r\n".encode("gbk"), "中文。\r\n旧文件\r\n"),
+    (b"\xef\xbb\xbf" + "标记\n".encode(), "标记\n"),
+])
+def test_saving_keeps_the_encoding_of_the_file(project_root, monkeypatch, raw, shown):
+    from openprogram.state.files import text_encoding
+    monkeypatch.setattr(text_encoding, "_FALLBACK", "cp936")
+    path = Path(project_root) / "old.txt"
+    path.write_bytes(raw)
+    read = _run(ws_files.handle_project_file_read, {"project_id": "p1", "path": "old.txt"})["data"]
+    assert read["content"] == shown
+    data = _write({"project_id": "p1", "path": "old.txt", "content": shown + "新\n", "expected_mtime": read["mtime"]})
+    assert data["ok"] is True
+    assert path.read_bytes() == raw + "新\n".encode("gbk" if raw[0] != 0xEF else "utf-8")
+
+
+def test_a_file_in_an_unknown_encoding_is_not_overwritten(project_root, monkeypatch):
+    from openprogram.state.files import text_encoding
+    monkeypatch.setattr(text_encoding, "_FALLBACK", "utf-8")
+    path, raw = Path(project_root) / "old.txt", b"caf\xe9 \xff\xfe\n"
+    path.write_bytes(raw)
+    read = _run(ws_files.handle_project_file_read, {"project_id": "p1", "path": "old.txt"})["data"]
+    data = _write({"project_id": "p1", "path": "old.txt", "content": "x\n", "expected_mtime": read["mtime"]})
+    assert "not valid UTF-8" in data["error"]
+    assert path.read_bytes() == raw

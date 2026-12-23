@@ -2,7 +2,8 @@
 
 Two settings trade tokens against each other in ways that depend on how one
 person works: the share of the window automatic compaction runs at
-(``context.auto_compact_percent``), and how long an Anthropic prompt cache
+(``context.auto_compact_percent``, at the latest at
+``context.auto_compact_token_limit``), and how long an Anthropic prompt cache
 lives (``models.prompt_cache_ttl``). Compacting sooner reads less on every
 call but pays for more summaries and for reading back what they left out;
 an hour's cache costs more to write and pays off only for someone who comes
@@ -183,6 +184,7 @@ class CompactionAdvice:
     low: float  # with ``best``
     curve: list[Point] = field(default_factory=list)
     facts: Facts = field(default_factory=Facts)
+    limit: int = 0  # the token limit ``current`` runs with, 0 for none
 
 
 @dataclass
@@ -297,10 +299,12 @@ def replay_compaction(
     return cost, made
 
 
-def _threshold(percent: int, window: int) -> int:
-    """The prompt automatic compaction runs at for ``percent`` of ``window``
-    (the engine counts the reply's reserve in the share)."""
-    return int(percent / 100 * window) - output_reserve_for(window)
+def _threshold(percent: int, window: int, limit: int = 0) -> int:
+    """The prompt automatic compaction runs at for ``percent`` of ``window``,
+    at the latest at ``limit`` tokens, 0 for none (the engine counts the
+    reply's reserve in both)."""
+    at = int(percent / 100 * window)
+    return (min(at, limit) if limit else at) - output_reserve_for(window)
 
 
 def _cheaper_enough(cost: float, low: float) -> bool:
@@ -308,9 +312,13 @@ def _cheaper_enough(cost: float, low: float) -> bool:
 
 
 def advise_compaction(
-    calls: list[Call], *, window: int, current: int, weigh: Weigh = weights_for,
+    calls: list[Call], *, window: int, current: int, limit: int = 0, own_limit: int = 0,
+    weigh: Weigh = weights_for,
 ) -> CompactionAdvice | None:
-    """The compaction share for one model's calls, or None with too little to go on."""
+    """The compaction share for one model's calls, or None with too little to
+    go on. ``limit`` is the token limit in effect beside ``current``;
+    ``own_limit`` the one the user set, which stays beside a share advised
+    (the default one goes once a share is set)."""
     ss = streams(calls)
     f = observe(ss)
     if f.calls < MIN_CALLS or window <= 0:
@@ -324,14 +332,14 @@ def advise_compaction(
     # over: keep half the summary's size, or twenty calls' growth, free
     floor = after + max(after // 2, 20 * f.growth)
 
-    def run(percent: int) -> Point:
+    def run(percent: int, limit: int) -> Point:
         cost, made = replay_compaction(
-            ss, max(after + 1, _threshold(percent, window)), after, base, rework, w, w.write
+            ss, max(after + 1, _threshold(percent, window, limit)), after, base, rework, w, w.write
         )
         return Point(percent=percent, cost=cost, compactions=made)
 
-    now = run(current)
-    curve = [run(p) for p in PERCENTS if _threshold(p, window) >= floor]
+    now = run(current, limit)
+    curve = [run(p, own_limit) for p in PERCENTS if _threshold(p, window, own_limit) >= floor]
     if not curve:
         return None
     low = min(p.cost for p in curve)
@@ -340,7 +348,7 @@ def advise_compaction(
     best = max((p for p in curve if p.cost <= low * 1.01), key=lambda p: p.percent)
     advice = CompactionAdvice(
         model=calls[0].model, window=window, current=current, best=current,
-        cost=now.cost, low=now.cost, curve=curve, facts=f,
+        cost=now.cost, low=now.cost, curve=curve, facts=f, limit=limit,
     )
     if _cheaper_enough(now.cost, best.cost):
         advice.best, advice.low = best.percent, best.cost
@@ -462,7 +470,7 @@ def tune(
     window_of: Callable[[str], int] = _window_of, weigh: Weigh = weights_for,
 ) -> Tuning:
     """Replay the settings on the user's calls of the last ``days``."""
-    from openprogram.state.settings import setting_value
+    from openprogram.state.settings import setting_is_stored, setting_value
 
     if ledger is None:
         from openprogram.models.usage.ledger import default_ledger as ledger
@@ -471,11 +479,14 @@ def tune(
     calls = calls_from(ledger.calls(since=since, call_kinds=TURN_KINDS))
     result = Tuning(days=days)
     current = int(setting_value("context.auto_compact_percent"))
+    limit = int(setting_value("context.auto_compact_token_limit"))
+    own_limit = limit if setting_is_stored("context.auto_compact_token_limit") else 0
     by_model: dict[str, list[Call]] = defaultdict(list)
     for c in calls:
         by_model[c.model].append(c)
     for model, own in sorted(by_model.items()):
-        advice = advise_compaction(own, window=window_of(model), current=current, weigh=weigh)
+        advice = advise_compaction(own, window=window_of(model), current=current, limit=limit,
+                                   own_limit=own_limit, weigh=weigh)
         if advice is not None:
             result.compaction.append(advice)
     result.cache = advise_cache(

@@ -226,6 +226,21 @@ def test_raycast_providers_not_a_list(home) -> None:
     assert path.read_text() == "providers:\n  id: x\n"
 
 
+@pytest.mark.parametrize(("stored", "long", "short"), [
+    ({}, 400_000, 160_000),
+    ({"auto_compact_token_limit": 0}, 800_000, 160_000),
+    ({"auto_compact_percent": 70}, 700_000, 140_000),
+    ({"auto_compact_percent": 70, "auto_compact_token_limit": 300_000}, 300_000, 140_000),
+])
+def test_grok_compacts_where_openprogram_would(monkeypatch, stored, long, short) -> None:
+    from openprogram.models.gateway.agents import grok
+    from openprogram.state import settings
+    monkeypatch.setattr(settings.user_config, "read_config", lambda: {"context": stored})
+    assert grok.compact_tokens({"id": "a/long", "context_window": 1_000_000}) == long
+    assert grok.compact_tokens({"id": "a/short", "context_window": 200_000}) == short
+    assert grok.compact_tokens({"id": "a/unknown"}) == 0
+
+
 def test_grok_effort_and_compact_percent(home, monkeypatch) -> None:
     from openprogram.models.gateway.agents import engine, find, grok
     from openprogram.state import settings

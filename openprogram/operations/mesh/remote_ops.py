@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import secrets
 import shlex
-import shutil
 import signal
 import stat
 import subprocess
@@ -21,6 +20,7 @@ from typing import Any
 
 from openprogram.host._platform.filesystem import drive_path, is_directory_link, renamed_by_windows, replace_file, walk
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
+from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.host.sandbox.recoverable_delete import SHIMS_ENV, bind_trash_scope, prepare_child_env
 from openprogram.operations.mesh.coordinator import _MAX_HOPS, MeshCoordinator, MeshCoordinatorError
 from openprogram.state.files.patch_line_endings import with_crlf_of_files
@@ -234,7 +234,7 @@ def _grep_with_rg(
     head_limit: int | None = None,
     offset: int = 0,
 ) -> list[dict[str, Any]] | None:
-    rg_bin = shutil.which("rg")
+    rg_bin = ripgrep()
     if not rg_bin:
         return None
     cmd = [

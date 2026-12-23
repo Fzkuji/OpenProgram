@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 
 from openprogram.host._platform.filesystem import (
     deep_directory, exceeds_max_path, filesystem_path, is_directory_link, past_max_path, plain_path,
     resolved_path,
 )
+from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 
@@ -88,13 +88,14 @@ def _safe_mtime(path: str) -> float:
 
 
 def _discover_with_rg(root: str, pattern: str, *, include_ignored: bool) -> list[str] | None:
+    program = ripgrep()
     # Windows starts no program in a folder whose path needs the prefix.
-    if not shutil.which("rg") or exceeds_max_path(root):
+    if not program or exceeds_max_path(root):
         return None
     pat_norm = _normalize_glob_pattern(pattern)
     if not pat_norm:
         return []
-    cmd = ["rg", "--files", "--color=never"]
+    cmd = [program, "--files", "--color=never"]
     if include_ignored:
         cmd.extend(["--no-ignore", "--hidden"])
     if "/" in pat_norm and "**" not in pat_norm:
@@ -127,6 +128,7 @@ def _discover_with_rg(root: str, pattern: str, *, include_ignored: bool) -> list
 
 
 def _discover_with_walk(root: str, pattern: str, *, include_ignored: bool) -> list[str]:
+    from ._ignore_files import IgnoreFiles
     from ._remote import _glob_regex
 
     pat_norm = _normalize_glob_pattern(pattern)
@@ -139,7 +141,10 @@ def _discover_with_walk(root: str, pattern: str, *, include_ignored: bool) -> li
     matches: list[str] = []
     # The prefix a deep walk needs on Windows is not part of the answer.
     walked = str(deep_directory(root)) if os.name == "nt" else root
+    ignore_files = None if include_ignored else IgnoreFiles(walked)
     for cur_root, dirs, files in os.walk(walked):
+        if ignore_files is not None:
+            dirs[:], files = ignore_files.keep(cur_root, dirs, files)
         rel_dir = os.path.relpath(cur_root, walked)
         cur_depth = 0 if rel_dir == "." else (rel_dir.count(os.sep) + 1)
         # rg follows no links; ``os.walk`` would enter a junction.

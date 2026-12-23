@@ -67,6 +67,23 @@ def test_the_released_app_installs_orjson_for_its_oldest_system(wheels) -> None:
                 *(package for package in lock["package"] if package["name"] != "orjson"), only_newer]}, target, PRODUCT)
 
 
+def test_every_target_installs_ripgrep(wheels) -> None:
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    for target in wheels["TARGETS"]:
+        installed = wheels["installed_packages"](lock, target, PRODUCT["python"])
+        assert "ripgrep-bin" in {package["name"] for package in installed}, target
+
+
+def test_the_build_fails_on_a_runtime_without_a_ripgrep_that_starts(verifier, monkeypatch) -> None:
+    from openprogram.host._platform import ripgrep
+
+    monkeypatch.setattr(ripgrep, "bundled_ripgrep", lambda: sys.executable)  # A program that answers --version.
+    verifier["_probe_ripgrep"]()
+    monkeypatch.setattr(ripgrep, "bundled_ripgrep", lambda: None)
+    with pytest.raises(RuntimeError, match="carries no ripgrep"):
+        verifier["_probe_ripgrep"]()
+
+
 def test_the_build_fails_on_a_runtime_that_reads_json_without_orjson(verifier, monkeypatch) -> None:
     verifier["_probe_json"]()
     for name in [name for name in sys.modules if name.split(".")[0] == "orjson"]:

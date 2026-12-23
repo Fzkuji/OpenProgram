@@ -1,8 +1,8 @@
 """The file tools take the paths a command prints in Git Bash, and no walk enters a directory link."""
 from __future__ import annotations
 
+import importlib
 import os
-import shutil
 from pathlib import Path
 
 import pytest
@@ -38,7 +38,8 @@ def project(tmp_path) -> Path:
 
 @pytest.fixture
 def without_rg(monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None)
+    for name in ("grep", "glob"):
+        monkeypatch.setattr(importlib.import_module(f"openprogram.programs.tools.files.{name}"), "ripgrep", lambda: None)
 
 
 @windows

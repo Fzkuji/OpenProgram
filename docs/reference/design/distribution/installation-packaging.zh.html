@@ -11,6 +11,7 @@
 <tr><th scope="row">产品运行时</th><td>薄壳 + seed。macOS 没有签名或更新密钥时：平台归档 + Electron</td><td>平台归档</td><td>相同能力 + 开发覆盖层</td></tr>
 <tr><th scope="row">系统 Python、Node.js</th><td>不需要</td><td>不需要</td><td>需要工具链</td></tr>
 <tr><th scope="row">Git</th><td>内置、固定版本，排在 <code translate="no">PATH</code> 最前</td><td>相同</td><td>需要系统 Git</td></tr>
+<tr><th scope="row">ripgrep</th><td>来自锁定的 <code translate="no">ripgrep-bin</code> wheel（由 <a href="https://github.com/Bing-su/pip-binary-factory">pip-binary-factory</a> 从 BurntSushi 的源码构建，下载约 2 MB）。电脑没有 <code translate="no">rg</code> 时供 <code translate="no">grep</code> 和 <code translate="no">glob</code> 使用；不在 <code translate="no">PATH</code> 上</td><td>相同</td><td>相同，由锁定的环境安装</td></tr>
 <tr><th scope="row">升级目标</th><td>已发布的运行时</td><td>同左</td><td>明确的 Git ref</td></tr>
 <tr><th scope="row">渠道</th><td><code translate="no">stable</code></td><td><code translate="no">stable</code></td><td><code translate="no">dev</code></td></tr>
 </tbody>

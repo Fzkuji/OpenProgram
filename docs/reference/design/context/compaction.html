@@ -102,7 +102,7 @@
 <thead><tr><th scope="col">Caller</th><th scope="col">Chain</th><th scope="col">Stop signal</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/compact</code> (<code translate="no">trigger_compaction</code>)</th><td>The session head as it reads it</td><td>Not passed</td></tr>
-<tr><th scope="row">Auto-compact (budget at <code translate="no">context.auto_compact_percent</code>, default 80%, before a turn and between a turn's steps)</th><td>The turn's own branch</td><td>The turn's</td></tr>
+<tr><th scope="row">Auto-compact (budget at <code translate="no">context.auto_compact_percent</code>, default 80%, or at <code translate="no">context.auto_compact_token_limit</code>, default 400,000 tokens, before a turn and between a turn's steps)</th><td>The turn's own branch</td><td>The turn's</td></tr>
 <tr><th scope="row">Overflow recovery</th><td>The turn's own branch</td><td>The turn's</td></tr>
 </tbody>
 </table>
@@ -304,16 +304,39 @@
 <details id="tuning">
 <summary>Choosing the share from the user's own calls</summary>
 <p>Compacting sooner reads less per call but pays for more summaries and rework. <code translate="no">context.auto_compact_percent</code> (Settings → Model Services → Behavior → Summarize long conversations at, 50–95, read at each decision) is advised by <code translate="no">GET /api/usage/tuning?days=30</code> (<code translate="no">runtime/context/token_accounting/tuning.py</code>), replaying every share from 50% to 95% on the period's chat, exec and subagent calls, per model. Follows magpie's tune (yetone/magpie, MIT).</p>
+<p><code translate="no">context.auto_compact_token_limit</code> (Summarize long conversations no later than, on the same page; 0 or at least 100,000) comes before the share on a window over 500,000 tokens; a smaller window reaches 80% first. A share the user stored holds alone (the limit then reads 0) until they store a limit too.</p>
+<p>The agents on the gateway that take OpenProgram's share take the limit as well (<a href="../integrations/model-gateway.html">Model gateway</a>).</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Replay</th><td>Calls replay in order, each prompt growing as it really grew, with recorded compactions (a drop to under 60% of a prompt of at least 20K) removed</td></tr>
-<tr><th scope="row">Past the threshold</th><td>The threshold is the share of the window less the reply reserve. A compaction reads the whole prompt and writes a summary as long as those seen (or 10K over the start when none were). The next call writes it to cache; later ones read back what recorded compactions were followed by (at least 10K until five were seen)</td></tr>
+<tr><th scope="row">Past the threshold</th><td>The threshold is the share of the window, or the token limit where that is less, less the reply reserve. A compaction reads the whole prompt and writes a summary as long as those seen (or 10K over the start when none were). The next call writes it to cache; later ones read back what recorded compactions were followed by (at least 10K until five were seen)</td></tr>
 <tr><th scope="row">Prices</th><td>Tokens are weighed against plain input with catalog prices or the vendor's usual ratios</td></tr>
 <tr><th scope="row">Advice</th><td>Shares leaving less than half a summary, or twenty calls' growth, of room are not tried. Of those within 1% of the cheapest, the largest is advised, only if it saves at least 3% over the current one. Fewer than 50 calls: no advice</td></tr>
 <tr><th scope="row">Cache lifetime</th><td>The same endpoint advises <code translate="no">models.prompt_cache_ttl</code> (<code translate="no">5m</code> or <code translate="no">1h</code>) for Anthropic API and Bedrock calls: hour-long writes cost twice input, and a call after expiry writes its whole prompt again. The setting lengthens only a plain cache (<code translate="no">with_lifetime_setting</code> in <code translate="no">providers/settings/cache_spec.py</code>)</td></tr>
 </tbody>
 </table>
+<p>What the token limit saves, by the same replay on generated conversations: a window of 1M, Anthropic's price ratios, 30K at the start, 3K more per call on average, 85K left by a compaction and 20K read back after it. The change is against 80% alone. Cached: every call reads the cache. Uncached: the cache has expired before every call.</p>
+<table>
+<thead><tr><th scope="col">Conversation grows to about</th><th scope="col">Cached</th><th scope="col">Uncached</th></tr></thead>
+<tbody>
+<tr><th scope="row">Up to 380K</th><td>No change</td><td>No change</td></tr>
+<tr><th scope="row">420K</th><td>+1%</td><td>−8%</td></tr>
+<tr><th scope="row">500K</th><td>−12%</td><td>−23%</td></tr>
+<tr><th scope="row">800K</th><td>−33%</td><td>−44%</td></tr>
+<tr><th scope="row">1.5M</th><td>−33%</td><td>−43%</td></tr>
+</tbody>
+</table>
+<p class="note">Least favourable case tried, 6K more per call and 100K read back: cached +12% at 420K, +6% at 500K, −12% at 800K. The replay prices everything a compaction leaves over the start as summary output, the kept turns too, so it understates the saving. It says nothing about what the model forgets.</p>
+<details class="why"><summary>Why this design</summary>
+<table class="stack">
+<thead><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">400,000 tokens</th><td>Claude Code (2.1.334) compacts near 400K on most models with a 1M window, OpenCode (2.6.0) at 367,200 on Claude's. Compared: a lower share for every window, which would also compact a 200K window sooner, where the share already bounds the cost.</td></tr>
+<tr><th scope="row">A share of the user's own holds alone</th><td>Someone who raised it to keep more of a conversation keeps that after an update.</td></tr>
+</tbody>
+</table>
+</details>
 </details>
 
 <details id="extension-points">

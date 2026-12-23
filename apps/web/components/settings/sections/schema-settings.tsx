@@ -187,6 +187,8 @@ function Control({ row, onSave }: { row: SettingRow; onSave: (k: string, v: unkn
   const initial = String(row.value ?? "");
   return (
     <Input
+      // A new value (one setting's default can follow another's value) is shown at once.
+      key={initial}
       type="text"
       aria-label={text(row.label, row.label_zh || row.label)}
       inputMode={isNumber ? "numeric" : undefined}

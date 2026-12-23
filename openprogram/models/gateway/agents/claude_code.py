@@ -68,7 +68,9 @@ Where it compacts (magpie ``writeCompact`` and ``writePct``, after Grok's
 picked for Claude Code (a kept choice), else, on a model that isn't Claude,
 OpenProgram's own ``context.auto_compact_percent`` of the window each model is
 told; with no window told each model, ``CLAUDE_CODE_AUTO_COMPACT_WINDOW`` is
-the main model's at that percent (:func:`compact_where`). "Auto mode" puts
+the main model's at that percent (:func:`compact_where`). Where that percent
+of a window is over ``context.auto_compact_token_limit``, the ``autoCompactWindow``
+told is held to the one it is that percent of (:func:`openprogram_window`). "Auto mode" puts
 Claude Code's auto mode classifier on a model of OpenProgram's
 (``CLAUDE_CODE_AUTO_MODE_MODEL``; Claude Code refuses Opus 5, Opus 5.5 and
 Sonnet 5.5 there), and "Advisor model" its advisor (``advisorModel``, with
@@ -99,7 +101,7 @@ import re
 import sys
 import threading
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Optional
 
 from openprogram.state.files.text_encoding import read_text
@@ -822,6 +824,19 @@ def openprogram_percent() -> int:
     return pct if 0 < pct < 100 else 0
 
 
+def openprogram_window() -> int:
+    """The window whose :func:`openprogram_percent` is
+    ``context.auto_compact_token_limit``, 0 for no limit: told as a longer
+    model's ``autoCompactWindow``, it has Claude Code compact at the limit."""
+    percent = openprogram_percent()
+    try:
+        from openprogram.state.settings import setting_value
+        limit = int(setting_value("context.auto_compact_token_limit") or 0)
+    except Exception:  # noqa: BLE001 - no setting: no limit
+        return 0
+    return limit * 100 // percent if percent else 0
+
+
 def compact_where(own: Own, rows: list[dict[str, Any]], budgeted: bool, user_window: bool) -> tuple[int, int]:
     """Where Claude Code compacts on the gateway, as (``CLAUDE_CODE_AUTO_COMPACT_WINDOW``,
     ``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE``), 0 for none of either (magpie
@@ -839,7 +854,8 @@ def compact_where(own: Own, rows: list[dict[str, Any]], budgeted: bool, user_win
     if budgeted or not percent:
         return 0, percent
     window = int((_row(rows, own.main) or {}).get("context_window") or 0)
-    return compact_cap(window * percent // 100), 0
+    held = openprogram_window()
+    return compact_cap((min(window, held) if held else window) * percent // 100), 0
 
 
 def written_here(path: Path) -> dict[str, list[Any]]:
@@ -955,10 +971,18 @@ def plan_writes(path: Path, rows: list[dict[str, Any]], own: Optional[Own], desk
     budgets = [*(own.budgets if own else []), *(desktop.budgets if desktop else [])]
     context = f"env.{CONTEXT_ENV}"
     budgeted = False
+    user_window = "autoCompactWindow" in doc and not ours("autoCompactWindow")
     if theirs(CONTEXT_ENV):
         deletes += compact_plan_writes(path, [], wrote)[1]
     else:
         windows, stale, top = compact_plan_writes(path, budgets, wrote)
+        # where OpenProgram's own percent is written below, no window is longer
+        # than the one it is OpenProgram's token limit of
+        held = openprogram_window() if own and not (
+            own.pct or claude_model(own.main) or user_window or theirs(PCT_ENV)) else 0
+        if held and top > held:
+            windows, stale, _top = compact_plan_writes(path, [
+                replace(b, window=min(b.window or (LONG_WINDOW if b.long else 0), held)) for b in budgets], wrote)
         budgeted = bool(windows)
         sets.update(windows)
         deletes += stale
@@ -1017,7 +1041,6 @@ def plan_writes(path: Path, rows: list[dict[str, Any]], own: Optional[Own], desk
             else:
                 drop(PICKER)
         # where it compacts; a window or percent of the user's stays
-        user_window = "autoCompactWindow" in doc and not ours("autoCompactWindow")
         window, pct = compact_where(own, rows, budgeted, user_window)
         for name, value in ((COMPACT_ENV, window), (PCT_ENV, pct)):
             if theirs(name):

@@ -7,6 +7,7 @@ import stat
 
 from openprogram.programs._host.runtime import function
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows
+from openprogram.state.files.text_encoding import UnwritableText, rewritten
 from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_abort_edit,
     checkpoint_after_edit,
@@ -24,7 +25,8 @@ _DESCRIPTION = (
     "\n"
     "- Paths MUST be absolute.\n"
     "- Prefer the `edit` tool for modifying existing files — it sends only the diff "
-    "and is safer for concurrent edits. Use `write` for new files or full rewrites."
+    "and is safer for concurrent edits. Use `write` for new files or full rewrites.\n"
+    "- A new file is UTF-8. A file written anew keeps its byte order mark, and a legacy encoding that the result names."
     "\n- For binary documents, stage the completed ordinary local file and pass `source_path`; "
     "`content` and `source_path` are mutually exclusive. Sources are limited to 64 MiB."
 )
@@ -79,7 +81,7 @@ def execute(file_path: str, content: str | None = None,
 
     Args:
         file_path: Absolute path of the file to write.
-        content: Full UTF-8 file contents to write.
+        content: Full text of the file to write.
         source_path: Existing ordinary local file to publish byte-for-byte.
     """
     if (content is None) == (source_path is None):
@@ -117,6 +119,7 @@ def execute(file_path: str, content: str | None = None,
     payload: str | bytes
     source_state: dict[str, dict] = {}
     target_state = None
+    encoding_note = ""
     if source_path is not None:
         source_path, _source_warning = resolve_path(source_path)
         if not os.path.isabs(source_path):
@@ -146,6 +149,17 @@ def execute(file_path: str, content: str | None = None,
         except Exception:
             # Fail open: a tracking failure must not block the write.
             _log.debug("freshness check unavailable for %s", file_path, exc_info=True)
+        if content is not None:
+            try:
+                info = os.stat(native)
+                if stat.S_ISREG(info.st_mode) and info.st_size <= _MAX_SOURCE_BYTES:
+                    with open(native, "rb") as stream:
+                        payload, encoding_note = rewritten(file_path, stream.read(), content)
+            except UnwritableText as exc:
+                return f"Error: {file_path} {exc}"
+            except OSError:
+                # Whether it can be written is for the write below to find out.
+                _log.debug("encoding of %s unknown", file_path, exc_info=True)
 
     parent = os.path.dirname(file_path)
     if parent and not os.path.exists(filesystem_path(parent)):
@@ -168,7 +182,6 @@ def execute(file_path: str, content: str | None = None,
             write_checked_atomic(file_path, payload, expected_state=target_state,
                                  source_state=source_state)
         else:
-            assert isinstance(payload, str)
             write_checked(file_path, payload)
     except Exception as e:
         if prepared:
@@ -196,10 +209,10 @@ def execute(file_path: str, content: str | None = None,
     diag_note = sync_after_file_mutation(
         file_path,
         op="write",
-        content=payload if isinstance(payload, str) else None,
+        content=content,
     )
 
-    msg = f"Wrote {len(payload)} bytes to {file_path}"
+    msg = f"Wrote {len(payload)} bytes to {file_path}{encoding_note}"
     if outside_warning:
         msg = f"{outside_warning}\n{msg}"
     if diag_note:

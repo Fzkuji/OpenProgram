@@ -15,6 +15,7 @@ command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
 ``terminal_process`` (a program in a Windows pseudo console, like a ``Popen``),
 ``environment`` (browser, WSL, release and service backends),
 ``tool_folders`` (where a Windows user's command-line tools are besides PATH),
+``ripgrep`` (the ``rg`` the search tools run, the computer's own or the bundled one),
 ``own_browser`` (the switches that keep a browser OpenProgram starts from asking
 for a password),
 ``screen_capture_audio`` (audio-only ScreenCaptureKit streams on macOS),
@@ -59,6 +60,7 @@ and ``asyncio``.
 - **`process_loopback_audio.py`** — What programs on Windows play, captured through WASAPI process loopback
 - **`process_ownership.py`** — Platform process ownership
 - **`processes.py`** — Platform processes
+- **`ripgrep.py`** — The ripgrep program (``rg``) the search tools run
 - **`runtime_layout.py`** — Where everything lives under ``<state>/runtime``, and whether we run from it
 - **`scheduled_task.py`** — What a Windows scheduled task runs, with a console that has no window
 - **`screen_capture_audio.py`** — Audio-only ScreenCaptureKit streams on macOS, and the WAV their samples become

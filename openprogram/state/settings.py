@@ -60,6 +60,8 @@ class SettingSpec:
     help_zh: str = ""
     secret: bool = False
     minimum: int | None = None
+    # The default read from the stored config, for one that depends on another setting.
+    default_from: Optional[Callable[[dict], Any]] = None
 
 
 # validators / choice providers
@@ -169,6 +171,30 @@ def _validate_auto_compact_percent(v: Any) -> Optional[str]:
     if not isinstance(v, int) or not 50 <= v <= 95:
         return "must be a whole number from 50 to 95"
     return None
+
+
+#: Where automatic compaction runs at the latest, in tokens, on a window whose
+#: share is more. Claude Code starts near 400,000 on a one-million window,
+#: OpenCode at 367,200.
+AUTO_COMPACT_TOKEN_LIMIT = 400_000
+#: A compaction can leave some 85,000 tokens on a long window, so a lower limit
+#: would compact over and over; Claude Code's least is the same.
+AUTO_COMPACT_TOKEN_LIMIT_MIN = 100_000
+
+
+def _validate_auto_compact_token_limit(v: Any) -> Optional[str]:
+    if type(v) is not int or (v != 0 and v < AUTO_COMPACT_TOKEN_LIMIT_MIN):
+        return f"must be 0 (no limit) or a whole number from {AUTO_COMPACT_TOKEN_LIMIT_MIN}"
+    return None
+
+
+def _default_auto_compact_token_limit(cfg: dict) -> int:
+    """No limit beside a compaction share the user set: theirs alone holds."""
+    try:
+        own = _coerce("number", _get_at(cfg, ("context", "auto_compact_percent"), None))
+    except (TypeError, ValueError):
+        return AUTO_COMPACT_TOKEN_LIMIT
+    return AUTO_COMPACT_TOKEN_LIMIT if _validate_auto_compact_percent(own) else 0
 
 
 def _validate_limit(v: Any) -> Optional[str]:
@@ -870,6 +896,20 @@ SETTINGS: list[SettingSpec] = [
         help_zh="对话占到模型能容纳内容的这个比例时，较早的消息会换成一段简短摘要，让对话能继续下去。调低：每条消息用的 token 更少，但模型更早丢失细节。调高：模型记得更多，但每条消息用的 token 更多。大多数人保持 80 即可。",
     ),
     SettingSpec(
+        key="context.auto_compact_token_limit", path=("context", "auto_compact_token_limit"),
+        group="Models", label="Summarize long conversations no later than (tokens)", widget="number",
+        apply=APPLY_LIVE, default=AUTO_COMPACT_TOKEN_LIMIT, minimum=0,
+        validate=_validate_auto_compact_token_limit,
+        default_from=_default_auto_compact_token_limit,
+        help="For models that can hold very long conversations, such as one million tokens: "
+             "the summary is made at this many tokens even when the percentage above is not "
+             "reached, because every message sends the whole conversation again. Models with "
+             "smaller windows follow the percentage alone. 0 turns the limit off. Once you set "
+             "the percentage yourself, it is used alone until you set a limit here too.",
+        label_zh="对话最迟到多少 token 时自动摘要",
+        help_zh="用于能容纳很长对话的模型，例如一百万 token：即使还没达到上面的比例，对话到这个 token 数时也会摘要，因为每条消息都会重新发送整个对话。窗口较小的模型只按比例。填 0 关闭这个上限。你自己设置过比例后，只按你的比例，除非你在这里也设置上限。",
+    ),
+    SettingSpec(
         key="models.prompt_cache_ttl", path=("models", "prompt_cache_ttl"),
         group="Models", label="Anthropic conversation cache", widget="enum",
         apply=APPLY_LIVE, default="5m",
@@ -1479,7 +1519,7 @@ def get_settings(
     for s in SETTINGS:
         if key_prefix is not None and not s.key.startswith(key_prefix):
             continue
-        raw = _get_at(cfg, s.path, s.default)
+        raw = _get_at(cfg, s.path, s.default_from(cfg) if s.default_from else s.default)
         row: dict = {
             "key": s.key,
             "group": s.group,
@@ -1567,16 +1607,32 @@ def setting_value(key: str) -> Any:
     """One setting's stored value, or its default when none is stored or
     the stored one is not valid for it (a hand-edited config)."""
     spec = _BY_KEY[key]
-    raw = _get_at(user_config.read_config(), spec.path, spec.default)
+    cfg = user_config.read_config()
+    default = spec.default_from(cfg) if spec.default_from else spec.default
+    raw = _get_at(cfg, spec.path, default)
     try:
         value = _coerce(spec.widget, raw)
     except (TypeError, ValueError):
-        return spec.default
+        return default
     if spec.validate is not None and spec.validate(value):
-        return spec.default
+        return default
     if spec.widget == "enum" and spec.choices is not None and value not in spec.choices():
-        return spec.default
+        return default
     return value
+
+
+def setting_is_stored(key: str) -> bool:
+    """Whether the user's config holds a value for the setting."""
+    return _get_at(user_config.read_config(), _BY_KEY[key].path, None) is not None
+
+
+def auto_compact_tokens(window: int) -> int:
+    """Where automatic compaction runs in a ``window``-token context, the
+    reply's reserve counted in: at ``context.auto_compact_percent`` of it, or
+    at ``context.auto_compact_token_limit`` where that is less."""
+    share = window * int(setting_value("context.auto_compact_percent")) // 100
+    limit = int(setting_value("context.auto_compact_token_limit") or 0)
+    return min(share, limit) if limit else share
 
 
 def set_setting(key: str, value: Any) -> dict:

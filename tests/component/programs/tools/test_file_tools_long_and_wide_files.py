@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import codecs
+import importlib
 import os
-import shutil
 from pathlib import Path
 
 import pytest
 
 from openprogram.host._platform.filesystem import deep_directory
+from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.programs.tools.files.apply_patch import execute as apply_patch
 from openprogram.programs.tools.files.edit import edit
 from openprogram.programs.tools.files.glob import glob_tool
@@ -38,11 +39,17 @@ def deep(tmp_path) -> Path:
     return folder
 
 
+def _hide_rg(monkeypatch) -> None:
+    """The search tools find no ripgrep, neither the computer's nor the bundled one."""
+    for name in ("grep", "glob"):
+        monkeypatch.setattr(importlib.import_module(f"openprogram.programs.tools.files.{name}"), "ripgrep", lambda: None)
+
+
 @pytest.fixture(params=["with rg", "without rg"])
 def search_program(request, monkeypatch):
     if request.param == "without rg":
-        monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None)
-    elif shutil.which("rg") is None:
+        _hide_rg(monkeypatch)
+    elif ripgrep() is None:
         pytest.skip("rg is not installed")
 
 
@@ -102,7 +109,7 @@ def test_text_with_a_wide_byte_order_mark_is_read_as_text(tmp_path, monkeypatch,
     assert "(lines 1-2 of 2)" in page
     assert "     1\tfirst line\n     2\t第二行 needle" in page
     if encoding.startswith("utf-16"):
-        monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None)
+        _hide_rg(monkeypatch)
         assert _call(grep, pattern="needle", path=str(tmp_path), output_mode="count") == f"{target}:1"
 
 
@@ -112,7 +119,10 @@ def test_a_binary_file_that_starts_like_a_byte_order_mark_stays_binary(tmp_path)
     assert "(binary, 402 bytes" in read_file(str(target))
 
 
-def test_text_in_an_unknown_encoding_is_said_to_be_undecodable(tmp_path):
+def test_text_in_an_unknown_encoding_is_said_to_be_undecodable(tmp_path, monkeypatch):
+    from openprogram.state.files import text_encoding
+
+    monkeypatch.setattr(text_encoding, "_FALLBACK", "utf-8")  # As outside Windows, which has a code page.
     target, own = tmp_path / "gbk.txt", tmp_path / "own.txt"
     target.write_bytes("编码\nplain\n".encode("gbk"))
     own.write_text("the character \ufffd itself\n", encoding="utf-8")
