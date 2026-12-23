@@ -7,6 +7,9 @@
                                 also carry follow_cli_enabled and follow_cli_source
   PUT  /api/harnesses/models    {"harness", "model", "tiers"?, "terminal"?}
                                 or {"harness", "follow_cli_enabled"}
+                                or {"harness", "restore_sign_in": true}: give an
+                                app its own sign-in back (rows with ``signIn``),
+                                whether or not its connection is recorded here
   POST /api/harnesses/restart   {"harness"}: restart its app on the new config
                                 (after a connect, or a disconnect)
   POST /api/harnesses/import    {"harness"}: hand an app its import link
@@ -205,8 +208,18 @@ def register(app) -> None:
             except Exception as exc:  # noqa: BLE001 - return the reason and leave the flag unchanged
                 return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
             return JSONResponse(_row(agent))
-        current = _row(agent)
         from openprogram.models.gateway.agents import cli_follow
+        if body.get("restore_sign_in") is True:
+            if not agent.sign_in:
+                return JSONResponse({"error": f"{agent.name} keeps its own sign-in"}, status_code=400)
+            try:
+                cli_follow.leave(agent.id)
+                disconnect(agent.id)
+            except AgentConfigError as exc:
+                return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
+            cli_follow.sync_source(agent.id)
+            return JSONResponse(_row(agent))
+        current = _row(agent)
         following_cli = agent.id in cli_follow.FOLLOWERS and cli_follow._setting(agent.id)
         if following_cli and ("model" in body or "terminal" in body):
             return JSONResponse({"error": "This desktop follows its CLI model source; turn off following before changing it."},

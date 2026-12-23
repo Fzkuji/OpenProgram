@@ -3,8 +3,10 @@
 #
 # The background worker and its logon task run from the version store in the
 # user's state directory, so removing the App's own folder leaves both running.
-# This stops the worker and removes the task. It deletes nothing else: the
-# conversations, the settings and the version store all stay where they are.
+# This stops the worker, disconnects the other Apps that were connected to its
+# model gateway, so Claude Desktop and Claude Code are back on the user's own
+# sign-in, and removes the task. It deletes nothing else: the conversations,
+# the settings and the version store all stay where they are.
 param(
     [string]$InstallRoot = "",
     [string]$StateDir = "",
@@ -81,17 +83,23 @@ function Get-BackgroundProcess {
 }
 
 # 1. Ask the worker to stop, so it saves what its running tasks were doing.
+#    Then give the connected Apps their own settings and sign-in back.
 $Command = Join-Path $Store "bin\openprogram.cmd"
 if (Test-Path -LiteralPath $Command -PathType Leaf) {
-    try {
-        $Stop = Start-Process -FilePath $env:ComSpec -ArgumentList "/d /s /c `"`"$Command`" worker stop`"" `
-            -WindowStyle Hidden -PassThru
-        if (-not $Stop.WaitForExit($StopSeconds * 1000)) {
-            Stop-Process -Id $Stop.Id -Force -ErrorAction SilentlyContinue
-            $Notes.Add("the worker did not answer the stop request in $StopSeconds seconds")
+    foreach ($Request in "worker stop", "gateway disconnect-all") {
+        try {
+            $Run = Start-Process -FilePath $env:ComSpec -ArgumentList "/d /s /c `"`"$Command`" $Request`"" `
+                -WindowStyle Hidden -PassThru
+            $null = $Run.Handle  # without it Windows PowerShell reads no exit code
+            if (-not $Run.WaitForExit($StopSeconds * 1000)) {
+                Stop-Process -Id $Run.Id -Force -ErrorAction SilentlyContinue
+                $Notes.Add("'$Request' did not finish in $StopSeconds seconds")
+            } elseif ($Run.ExitCode -ne 0) {
+                $Notes.Add("'$Request' ended with exit code $($Run.ExitCode)")
+            }
+        } catch {
+            $Notes.Add("'$Request' could not be started: $($_.Exception.Message)")
         }
-    } catch {
-        $Notes.Add("the stop request could not be sent: $($_.Exception.Message)")
     }
 }
 

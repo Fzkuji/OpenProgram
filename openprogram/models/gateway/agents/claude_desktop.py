@@ -18,8 +18,8 @@ beside it; the gateway is a profile in ``Claude-3p/configLibrary``, the one
       "inferenceGatewayBaseUrl":"http://127.0.0.1:<port>/gateway/anthropic",
       "inferenceGatewayApiKey":"<this agent's own gateway key>",
       "inferenceGatewayAuthScheme":"bearer",
-      "disableDeploymentModeChooser":true,"coworkEgressAllowedHosts":["*"],
-      "claudeAiImport":{…},"toolSearchEnabled":true,"modelPrefer1mContext":true}
+      "coworkEgressAllowedHosts":["*"],"claudeAiImport":{…},
+      "toolSearchEnabled":true,"modelPrefer1mContext":true}
     Claude-3p/configLibrary/_meta.json     {"appliedId":"<id>",
       "entries":[…,{"id":"<id>","name":"OpenProgram"}]}
 
@@ -39,6 +39,15 @@ With no ``inferenceModels`` Desktop lists the gateway's ``/v1/models``, which
 the gateway gives it by ids it keeps (``gateway/desktop.py``); while a model
 is picked for a tier the profile lists them, each pick with the Claude model
 it behaves as.
+
+The way back to the Anthropic sign-in stays open. OpenProgram's profile never
+holds ``disableDeploymentModeChooser``, with which Desktop offers no Anthropic
+sign-in, and a reconnect of OpenProgram's own (a moved port, a model that
+left) leaves the mode or the profile the user went to in Desktop. The profile
+in ``_meta.json`` counts as connected with or without a record here, and a
+disconnect then always takes it out: no other profile is applied but the one
+known to be the user's, and with none applied no ``deploymentMode`` "3p" stays,
+so Desktop starts with its own sign-in.
 
 Desktop's own sign-in is never read or passed on: the profile carries an
 OpenProgram gateway key, and the gateway answers with OpenProgram's own
@@ -84,7 +93,6 @@ IMPORT_ON = {"enabled": True, "bannerBehavior": "detect"}
 #: Policies written once each, where the profile has none (magpie
 #: desktopSeedOnce): the user may tighten them in Desktop.
 SEEDS = {
-    "disableDeploymentModeChooser": True,
     "coworkEgressAllowedHosts": ["*"],    # Cowork's network egress, as magpie opens it
     "claudeAiImport": IMPORT_ON,          # Settings → Import of the signed-in sessions
     "toolSearchEnabled": True,            # MCP tools behind ToolSearch
@@ -93,6 +101,9 @@ SEEDS = {
 #: Seeded once where the profile points beyond loopback, for SSH remote
 #: sessions, which 3p mode allows no host for until it says so (magpie desktopSeedSSH).
 SSH_SEED = ("sshHostAllowlist", ["*"])
+#: The policy that hides Desktop's Anthropic sign-in: taken out of
+#: OpenProgram's profile wherever it is true.
+CHOOSER_OFF = "disableDeploymentModeChooser"
 _LOCALE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 APP = App("com.anthropic.claudefordesktop", ("Claude.app",),
           instance=lambda command: desktop_instance(command), reopen=lambda run: reopen_isolated(run))
@@ -590,8 +601,9 @@ def _entry_id(entry: Any) -> str:
 
 
 def wired(paths: Optional[Paths] = None) -> bool:
-    """``_meta.json`` lists OpenProgram's profile."""
-    return any(_ours(entry) for entry in _entries(_doc((paths or current_paths()).meta)))
+    """``_meta.json`` lists or applies OpenProgram's profile."""
+    meta = _doc((paths or current_paths()).meta)
+    return meta.get("appliedId") == PROFILE_ID or any(_ours(entry) for entry in _entries(meta))
 
 
 def _wired_any(sets: list[Paths]) -> bool:
@@ -762,8 +774,12 @@ def _managed_servers(paths: Paths, prof: dict[str, Any], saved: dict[str, Any], 
     A set newly on the gateway starts from the list its profile kept, the
     user's entries in it, as the rest of that profile comes back after."""
     key = desktop_managed.KEY
-    ours = list(managed.get(paths.key) or []) if already else []
     have = desktop_managed.listed(prof)
+    ours = list(managed.get(paths.key) or []) if already else []
+    if already and paths.key not in managed:
+        # the record is gone: an entry as it is given now is OpenProgram's
+        ours = [entry["name"] for entry in give
+                if any(isinstance(e, dict) and all(e.get(k) == entry[k] for k in ("name", "url")) for e in have or [])]
     current = have if already or key in prof else desktop_managed.listed(saved)
     if have is None or current is None:
         # Desktop can't read it either: left as it is, OpenProgram's names kept
@@ -788,6 +804,7 @@ def _wire_set(at: Wiring, paths: Paths, rows: list[dict[str, Any]], source: Opti
     meta = _doc(paths.meta)
     entries = _entries(meta)
     already = any(_ours(entry) for entry in entries)
+    held = wired(paths)
     writes: list[Write] = []
 
     # the profile: the gateway's address and key; Desktop's own settings in
@@ -809,13 +826,13 @@ def _wire_set(at: Wiring, paths: Paths, rows: list[dict[str, Any]], source: Opti
     for key, value in seeds.items():
         if key not in marked and key not in prof and key not in saved and key not in (kept.get("originals") or {}):
             sets[key] = value
-    deletes: list[str] = []
+    deletes: list[str] = [CHOOSER_OFF] if prof.get(CHOOSER_OFF) is True else []
     want = desktop.inference_models(rows, at.values)
     wrote = kept.get("wrote") or {}
 
     def ours(key: str) -> bool:
         present, current = get_path(prof, key)
-        return present and (wrote.get(key) or {}).get("set", object()) == current
+        return present and (not kept or (wrote.get(key) or {}).get("set", object()) == current)
 
     # inferenceModels: OpenProgram's only while it is what it wrote; the
     # user's own list is never written over (magpie desktopSyncModels), and
@@ -836,7 +853,7 @@ def _wire_set(at: Wiring, paths: Paths, rows: list[dict[str, Any]], source: Opti
     theirs = applied_gateway(paths) if already else None
     if theirs is None and managed is not None:
         _managed_servers(paths, prof, saved, already, give or [], managed, sets, deletes)
-    writes.append(Write(paths.prof, "json", sets=sets, deletes=deletes, listing=True))
+    writes.append(Write(paths.prof, "json", sets=sets, deletes=deletes, listing=True, wired=held))
 
     # that profile is given a key the gateway takes (magpie
     # desktopKeyApplied): one it takes stays, and so does one Desktop sealed
@@ -851,14 +868,20 @@ def _wire_set(at: Wiring, paths: Paths, rows: list[dict[str, Any]], source: Opti
                 fix["inferenceGatewayAuthScheme"] = "bearer"
             writes.append(Write(theirs, "json", keep=fix, loose=tuple(fix), listing=True))
 
+    # what the user went to in Desktop since the connect (the Anthropic
+    # sign-in, another profile) stays through a reconnect of OpenProgram's own
+    automatic = bool(kept) and (at.syncing or bool(at.options.get("automatic")))
+    applied_theirs = automatic and meta.get("appliedId") not in (None, PROFILE_ID)
+    signs_in = automatic and _doc(paths.config3p).get("deploymentMode") == "1p"
+
     # _meta.json: OpenProgram's entry, applied
     meta_sets: dict[str, Any] = {}
     if not already:
         meta_sets["entries"] = [*entries, {"id": PROFILE_ID, "name": PROFILE_NAME}]
-    if theirs is None:
+    if theirs is None and not applied_theirs:
         meta_sets["appliedId"] = PROFILE_ID
     if meta_sets:
-        writes.append(Write(paths.meta, "json", sets=meta_sets))
+        writes.append(Write(paths.meta, "json", sets=meta_sets, wired=held))
 
     # the language picked signed in with Anthropic (magpie desktopCarryLocale)
     app = source or paths.app
@@ -868,9 +891,10 @@ def _wire_set(at: Wiring, paths: Paths, rows: list[dict[str, Any]], source: Opti
             writes.append(Write(paths.app3p, "json", sets={"locale": locale}))
 
     # the mode last: until here Desktop still starts as it did
-    writes.append(Write(paths.config3p, "json", sets={"deploymentMode": "3p"}))
-    if paths.config != paths.config3p:  # the copy's mode and 3p file are one
-        writes.append(Write(paths.config, "json", sets={"deploymentMode": "3p"}))
+    if not signs_in:
+        writes.append(Write(paths.config3p, "json", sets={"deploymentMode": "3p"}, wired=held))
+        if paths.config != paths.config3p:  # the copy's mode and 3p file are one
+            writes.append(Write(paths.config, "json", sets={"deploymentMode": "3p"}, wired=held))
     # Claude-3p's file is given the MCP servers added signed in (magpie
     # desktopCarryMCP), on a sync too for a set not given them yet
     if carry:
@@ -1028,7 +1052,8 @@ def _saved(paths: Paths, applied: Any) -> dict[str, Any]:
     if not saved:
         own = _gateway_profile(paths, applied)
         saved = _doc(own) if own is not None else {}
-    return {key: value for key, value in saved.items() if not key.startswith("inferenceGateway")}
+    return {key: value for key, value in saved.items()
+            if not key.startswith("inferenceGateway") and key != CHOOSER_OFF}
 
 
 def _merge_absent(path: Path, extra: dict[str, Any]) -> None:
@@ -1054,8 +1079,13 @@ def _keep_profile(paths: Paths, record: dict[str, Any]) -> None:
     doc = _doc(paths.prof)
     if not doc:
         return
-    wrote = (_files(record).get(str(paths.prof)) or {}).get("wrote") or {}
-    for key, written in wrote.items():
+    kept = _files(record).get(str(paths.prof)) or {}
+    if paths.key not in (record.get(desktop_managed.RECORD) or {}):
+        # the connection's record is gone: these can't be told from the user's
+        for key in ("inferenceModels", "modelDiscoveryEnabled", desktop_managed.KEY):
+            doc.pop(key, None)
+    doc.pop(CHOOSER_OFF, None)
+    for key, written in (kept.get("wrote") or {}).items():
         if key in SEEDS or key == SSH_SEED[0] or key == desktop_managed.KEY:
             continue
         if written_ours(written, *get_path(doc, key)):
@@ -1080,10 +1110,11 @@ def _profile_on(paths: Paths, record: dict[str, Any]) -> None:
 def _set_off(paths: Paths, record: dict[str, Any]) -> None:
     """What is left of one set's wiring once its files are put back (magpie
     ``desktopOff``): OpenProgram's entry out of _meta.json where the list
-    changed since, the profile applied before (else the first one left, else
-    none) applied again, a _meta.json OpenProgram made gone once it holds
-    nothing, and the profile gone."""
-    from .engine import remove_made
+    changed since, the profile applied before applied again, else none, a
+    _meta.json OpenProgram made gone once it holds nothing, and the profile
+    gone. With no profile applied no "3p" stays in the mode files, whoever
+    wrote it: Desktop starts with its own sign-in."""
+    from .engine import _copy_path, remove_made
     files = _files(record)
     kept_meta = files.get(str(paths.meta)) or {}
     meta = _doc(paths.meta)
@@ -1101,9 +1132,8 @@ def _set_off(paths: Paths, record: dict[str, Any]) -> None:
     before = original.get("value") if original.get("had") else None
     ids = [_entry_id(entry) for entry in entries]
     if applied == PROFILE_ID or (applied is not None and applied == before and applied not in ids):
-        following = before if before and before != PROFILE_ID and before in ids else (ids[0] if ids else "")
-        if following:
-            sets["appliedId"] = following
+        if before and before != PROFILE_ID and before in ids:
+            sets["appliedId"] = before
         else:
             deletes.append("appliedId")
     if sets or deletes:
@@ -1114,7 +1144,13 @@ def _set_off(paths: Paths, record: dict[str, Any]) -> None:
             remove_made(kept_meta)
     if paths.prof.exists():
         paths.prof.unlink(missing_ok=True)
+    _copy_path(paths.prof).unlink(missing_ok=True)  # one an earlier version took of its own profile
     remove_made(files.get(str(paths.prof)) or {})
+    if not _doc(paths.meta).get("appliedId"):
+        for path in dict.fromkeys((paths.config3p, paths.config)):
+            if _doc(path).get("deploymentMode") == "3p":
+                text = ConfigText.read(path)
+                text.write(edit.edit("json", text.text, deletes=["deploymentMode"], where=str(path)))
 
 
 def _unwire(record: dict[str, Any]) -> None:
@@ -1280,7 +1316,9 @@ def _detect() -> bool:
 
 
 # What it says after a change (magpie noticeClaudedesktop1–5, Isolated, IsolatedOff)
-NOTICE_ON = "Claude Desktop reads this at start-up — quit and reopen it to run on OpenProgram (Code and Cowork, no Anthropic sign-in)."
+NOTICE_ON = ("Claude Desktop reads this at start-up — quit and reopen it. Its Code and Cowork tabs then run on OpenProgram "
+             "instead of your Anthropic sign-in. To get the sign-in back, choose Client Default in OpenProgram, then "
+             "quit and reopen Desktop.")
 NOTICE_OFF = "Claude Desktop reads this at start-up — quit and reopen it to sign in with Anthropic again."
 NOTICE_KEPT = ("Chats and projects from your Anthropic sign-in stay in Desktop's own profile, not shown on "
                "OpenProgram; nothing is deleted, and turning this off brings them back.")
@@ -1309,7 +1347,8 @@ def _keep() -> None:
     """While Desktop is on the gateway, a change to OpenProgram's MCP
     servers reaches its profile (magpie ``changeMCP`` syncing each agent
     the library changed for): the servers given now, compared with those
-    given last, are written by a sync when they differ."""
+    given last, are written by a sync when they differ. So is a profile that
+    hides the Anthropic sign-in (:data:`CHOOSER_OFF`)."""
     import logging
     from .. import stash
     from .engine import AgentConfigError, owned, sync
@@ -1320,14 +1359,16 @@ def _keep() -> None:
     if not record:
         return
     now = desktop_managed.fingerprint(desktop_managed.given())
-    if record.get(desktop_managed.GIVEN) == now:
+    hidden = any(_doc(paths.prof).get(CHOOSER_OFF) is True for paths in current_sets())
+    if record.get(desktop_managed.GIVEN) == now and not hidden:
         return
     try:
         if owned(AGENT_ID):
             sync(AGENT_ID)
     except AgentConfigError as exc:
         logging.getLogger(__name__).info("Claude Desktop's MCP servers not written: %s", exc)
-    stash.update(AGENT_ID, **{desktop_managed.GIVEN: now})
+    if record.get(desktop_managed.GIVEN) != now:
+        stash.update(AGENT_ID, **{desktop_managed.GIVEN: now})
 
 
 def _efforts() -> list[tuple[str, str]]:
@@ -1367,5 +1408,8 @@ def agent() -> Agent:
         # adds beside OpenProgram's and the Code tab's settings the user sets
         # are theirs.
         loose=("deploymentMode", "appliedId", "entries", "inferenceModels", "modelDiscoveryEnabled",
-               desktop_managed.KEY, *SEEDS, SSH_SEED[0], *CODE_LOOSE),
+               desktop_managed.KEY, CHOOSER_OFF, *SEEDS, SSH_SEED[0], *CODE_LOOSE),
+        # connected on the files' word: the record of it may be lost, or
+        # another OpenProgram's
+        sign_in="Anthropic", wired=lambda: _wired_any(usual_sets()),
     )

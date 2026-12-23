@@ -626,18 +626,25 @@ def _host_runtime():
 
 
 def test_external_project_pytest_runs_sdk_and_script_roles_with_real_home(tmp_path):
-    """An external project running pytest against the user's real HOME is not blocked."""
+    """An external project running pytest on the account's own home is not blocked.
+
+    Its process takes a stand-in for the account's home."""
     import os
     from pathlib import Path
     import subprocess
-    import openprogram.state.paths as paths
 
-    account_home = paths._account_home()
-    assert account_home is not None
+    account_home = str(tmp_path / "account")
+    os.mkdir(account_home)
 
     ext_dir = tmp_path / "ext_project"
     tests_dir = ext_dir / "tests"
     tests_dir.mkdir(parents=True)
+    (tests_dir / "conftest.py").write_text(
+        "import os\n"
+        "from openprogram.state import paths\n"
+        "paths._account_home_cache[:] = [os.path.realpath(os.path.expanduser('~'))]\n",
+        encoding="utf-8",
+    )
     (tests_dir / "test_external_sdk_app.py").write_text(
         "import sys\n"
         "from openprogram import Agent, App, Context, JsonSchemaOutput, script_roles\n"

@@ -1,6 +1,7 @@
 """``openprogram gateway <verb>`` CLI commands."""
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
@@ -18,6 +19,7 @@ def _agent_status_dict(agent) -> dict[str, Any]:
         "name": agent.name,
         "kind": agent.kind,
         "protocol": agent.protocol,
+        "connected": bool((st.get("config") or {}).get("applied")),
         **st,
     }
 
@@ -80,6 +82,8 @@ def _cmd_connect(agent_id: str, *, model: str | None = None, as_json: bool = Fal
     from openprogram.models.gateway.kept_picks import kept
 
     values = {**kept(agent.id), **({"model": model} if model else {})}  # the agent's own choices stay
+    if note := engine.sign_in_note(agent):
+        print(note, file=sys.stderr)
     try:
         with explicit_act():
             res = engine.connect(agent.id, values)
@@ -93,7 +97,7 @@ def _cmd_connect(agent_id: str, *, model: str | None = None, as_json: bool = Fal
 
 
 def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
-    from openprogram.models.gateway.agents import engine, find
+    from openprogram.models.gateway.agents import cli_follow, engine, find
 
     agent = find(agent_id)
     if agent is None:
@@ -101,6 +105,7 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
     from openprogram.host._platform.keychain import explicit_act
 
     try:
+        cli_follow.leave(agent.id)  # else the next Worker start connects it again
         with explicit_act():
             res = engine.disconnect(agent.id)
     except Exception as exc:
@@ -109,14 +114,18 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
         emit_json({"agent_id": agent.id, **res})
     else:
         print(f"Disconnected gateway agent {agent.id!r}")
+        if res.get("notice"):
+            print(res["notice"])
     return 0
 
 
 def _cmd_disconnect_all(*, as_json: bool = False) -> int:
-    from openprogram.models.gateway.agents import engine
+    from openprogram.models.gateway.agents import cli_follow, engine
 
     from openprogram.host._platform.keychain import explicit_act
 
+    for desktop in cli_follow.FOLLOWERS:
+        cli_follow.leave(desktop)
     with explicit_act():
         errors = engine.disconnect_all()
     if errors:

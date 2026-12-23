@@ -107,7 +107,7 @@ def _set_desktop_model(desktop: str, model: str) -> None:
         if row.get("config", {}).get("applied"):
             disconnect(desktop)
         return
-    from .lifecycle import options_for
+    from .lifecycle import automatic_options
     row = status(desktop)
     if row.get("config", {}).get("applied") and (row.get("values") or {}).get("model") == model:
         return
@@ -115,7 +115,7 @@ def _set_desktop_model(desktop: str, model: str) -> None:
     values = dict(backup.get("values") or {})
     values.update(row.get("values") or {})
     values["model"] = model
-    connect(desktop, values, options=options_for(desktop))
+    connect(desktop, values, options=automatic_options(desktop))
 
 
 def _restore(desktop: str) -> None:
@@ -187,6 +187,18 @@ def set_follow(desktop: str, enabled: bool) -> None:
             except Exception as exc:
                 _ERRORS[desktop] = str(exc)
                 raise
+        _save_backup(desktop, None)
+        _ERRORS.pop(desktop, None)
+
+
+def leave(desktop: str) -> None:
+    """Stop following with the desktop's source as it is: the user
+    disconnects it, which the next :func:`reconcile` would undo."""
+    if desktop not in FOLLOWERS or not (_setting(desktop) or _backup(desktop)):
+        return
+    with _LOCK:
+        if _setting(desktop):
+            _set_setting(desktop, False)
         _save_backup(desktop, None)
         _ERRORS.pop(desktop, None)
 

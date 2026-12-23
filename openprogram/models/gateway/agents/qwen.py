@@ -80,5 +80,5 @@ def agent() -> Agent:
         protocol="openai-chat", bin="qwen", dir=home, path=config_path,
         # QwenCode/<version> (core/openaiContentGenerator/provider/default.ts buildHeaders)
         # a key naming Qwen Code, not the gateway key, in its settings file
-        ua=("qwencode",), named_key=True, wire=_wire, notice=_notice,
+        ua=("qwencode",), named_key=True, wire=_wire, notice=_notice, sign_in="Qwen",
     )

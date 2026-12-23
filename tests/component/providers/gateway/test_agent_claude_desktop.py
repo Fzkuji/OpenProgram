@@ -97,7 +97,7 @@ def test_fresh_desktop_is_wired_and_put_back(home) -> None:
     assert _json(home.prof) == {
         "inferenceProvider": "gateway", "inferenceGatewayBaseUrl": "http://127.0.0.1:18100/gateway/anthropic",
         "inferenceGatewayApiKey": token_for("claude_desktop"), "inferenceGatewayAuthScheme": "bearer",
-        "disableDeploymentModeChooser": True, "coworkEgressAllowedHosts": ["*"],
+        "coworkEgressAllowedHosts": ["*"],
         "claudeAiImport": {"enabled": True, "bannerBehavior": "detect"},
         "toolSearchEnabled": True, "modelPrefer1mContext": True,
     }
@@ -163,10 +163,10 @@ def test_mode_is_checked_as_desktop_reads_it(home) -> None:
     quiet()
     _write(home.config, "{}")
     quiet()
-    _write(home.config3p, '{"deploymentMode":"1p"}')  # the chooser is off: still 3p
-    quiet()
-    home.prof.write_text(edit("json", home.prof.read_text(), sets={"disableDeploymentModeChooser": False}))
+    _write(home.config3p, '{"deploymentMode":"1p"}')  # the user went back to Claude.ai in Desktop
     assert "is 1p now" in engine.status("claude_desktop")["config"]["error"]
+    home.prof.write_text(edit("json", home.prof.read_text(), sets={"disableDeploymentModeChooser": True}))
+    quiet()  # a profile that turns the chooser off is 3p whatever the mode says
     _write(home.config3p, "{}")
     quiet()
     meta = _json(home.meta)
@@ -375,7 +375,8 @@ def test_isolated_desktop_runs_beside_the_users_own(home, tmp_path, monkeypatch)
     assert cd.code_settings() == code / "settings.json"
     assert _json(code / "settings.json")["env"][claude_code.EXPLORE_ENV] == "1"
     assert _json(shared) == {"theme": "dark"}
-    assert _on(runs_in="isolated")["notice"] == cd.NOTICE_ISOLATED
+    row = _on(runs_in="isolated")
+    assert row["notice"] == cd.NOTICE_ISOLATED and row["signIn"] == ""  # the user's own stays signed in
     # only the copy's process is OpenProgram's to restart
     assert cd.desktop_instance(f"/A/Claude --user-data-dir={iso.dir3p}")
     assert not cd.desktop_instance(f"/A/Claude --user-data-dir={iso.dir3p}-x")
@@ -494,7 +495,7 @@ def test_seeds_are_written_once(home) -> None:
     _on()
     prof = _json(home.prof)
     assert "coworkEgressAllowedHosts" not in prof and "toolSearchEnabled" not in prof
-    assert prof["disableDeploymentModeChooser"] is True
+    assert prof["modelPrefer1mContext"] is True
 
 
 def test_largest_window_lists_a_1m_model_once(home) -> None:

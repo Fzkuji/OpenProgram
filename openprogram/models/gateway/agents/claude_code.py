@@ -1523,7 +1523,7 @@ def agent() -> Agent:
         wire=_wire_at(config_path, main_row=True, global_at=_global), unwire=_unonboard,
         after=_after_at("claude_code", config_path, choices=choices),
         apply_kept=choices.apply, read_back=choices.read_back,
-        notice=_notice, held_at=_held, detect_only=True, loose=OWN_LOOSE,
+        notice=_notice, held_at=_held, detect_only=True, loose=OWN_LOOSE, sign_in="Claude",
     )
     made.detect = lambda: _installed(made)
     return made
@@ -1591,6 +1591,7 @@ def extra_agents(user_home: Optional[Path] = None) -> list[Agent]:
             fields=_fields(choices), wire=_wire_at(settings, global_at=lambda folder=folder: claude_global(folder)),
             unwire=_unonboard, after=_after_at(f"claude_code#{name}", settings, choices=choices),
             apply_kept=choices.apply, read_back=choices.read_back, notice=_notice, loose=OWN_LOOSE,
+            sign_in="Claude",
             # the claude_code row keeps the command, the names and the requests
             detect=(lambda folder=folder: dir_is_claude(folder)),
         ))

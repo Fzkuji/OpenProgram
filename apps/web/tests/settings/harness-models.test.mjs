@@ -219,3 +219,39 @@ test("a permission to use the macOS keychain says what for before it is given", 
   }
   await view.unmount();
 });
+
+
+test("a row says before the pick that connecting replaces the app's sign-in, and gives it back", async () => {
+  const connected = { path: "", applied: true, drift: [], error: null };
+  let row = { ...base, id: "claude_desktop", label: "Claude Desktop", harness: false, fields: [], model: "", signIn: "Anthropic" };
+  const calls = [];
+  globalThis.request = async (_url, init) => {
+    if (!init) return { harnesses: [row, { ...base, id: "zed", label: "Zed", harness: false, fields: [], model: "", signIn: "" }] };
+    calls.push(JSON.parse(init.body));
+    row = { ...row, model: "", config: { ...connected, applied: false } };
+    return row;
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const view = await render(h(QueryClientProvider, { client }, h(HarnessModels))); await settle(view);
+  const before = /While connected, Claude Desktop runs on OpenProgram instead of your Anthropic sign-in; choose Client Default here/;
+  const restores = () => [...view.container.querySelectorAll('button, [role="menuitem"]')].filter(b => b.textContent.includes("Restore Anthropic Sign-In"));
+  assert.match(view.container.textContent, before);
+  assert.doesNotMatch(view.container.textContent, /While connected, Zed/);
+  assert.equal(restores().length, 0);
+  // connected: the action is in the row's menu
+  row = { ...row, model: "test/model", config: connected };
+  await view.act(async () => { await client.invalidateQueries(); await settle(view); });
+  assert.doesNotMatch(view.container.textContent, before);
+  assert.equal(restores().length, 1);
+  // connected with no record here: the row says so, with the action beside it
+  row = { ...row, model: "" };
+  await view.act(async () => { await client.invalidateQueries(); await settle(view); });
+  assert.match(view.container.textContent, /settings still point to OpenProgram/);
+  assert.match(view.container.querySelector(".modelStatus").textContent, /Through OpenProgram/);
+  const button = restores().find(b => b.closest('[role="menuitem"]') === null);
+  assert.ok(button);
+  await view.act(async () => { button.click(); await settle(view); });
+  assert.deepEqual(calls, [{ harness: "claude_desktop", restore_sign_in: true }]);
+  assert.match(view.container.textContent, before);
+  await view.unmount();
+});
