@@ -16,6 +16,8 @@ export type RewindRow = {
   reason?: string | null;
   additions?: number;
   deletions?: number;
+  /** The file now at this path was moved there; this is the path it goes back to. */
+  restores?: string | null;
 };
 
 /** A file that changed while a command ran: the command, the user or another
@@ -208,6 +210,7 @@ function skipCause(reason: string | null | undefined, text: Text): string {
     case "other_session": return text("another conversation changed it later", "之后被另一段对话改过");
     case "unsafe_path": return text("it is not safe to write there", "该位置无法安全写入");
     case "parent_missing": return text("its folder no longer exists", "所在文件夹已不存在");
+    case "only_copy": return text("it may be the only copy of a file that can't be put back", "它可能是另一个无法恢复的文件的唯一副本");
     case "no_backup": return text("no saved copy exists", "没有保存的副本");
     case "changed_while_reading": return text("it changed while being checked", "检查时文件发生了变化");
     case "changed_since_edit": return text("it changed after this conversation edited it", "这段对话编辑之后它又被改过");
@@ -226,14 +229,31 @@ export function skippedLine(skipped: RewindRow[], text: Text): string {
   return text(`Not restored: ${names}${cause}`, `未恢复：${names}${cause}`);
 }
 
+/** Files that go back whether or not they are selected: the edit tools' own
+ *  changes delete the only other copy of each. */
+export function requiredPaths(plan: RewindPlan | null | undefined): Set<string> {
+  const listed = new Map((plan?.observed ?? []).map(row => [row.path, row]));
+  const required = new Set((plan?.files ?? []).flatMap(row => row.restores && !listed.has(row.path) ? [row.restores] : []));
+  // What goes back may take the place of another moved file. A Set also visits what is added.
+  for (const path of required) {
+    const next = listed.get(path)?.restores;
+    if (next) required.add(next);
+  }
+  return required;
+}
+
 /** Beside each file's checkbox: its name, with parent folders when two files
- *  share it, and why it cannot be selected. By path. */
+ *  share it, and what selecting it deletes or why it cannot be selected. By path. */
 export function observedLabels(rows: readonly ObservedRow[], text: Text): Map<string, string> {
   const parents = duplicateNamePrefixes(rows.map(row => ({ id: row.path, name: basename(row.path), path: row.path })));
+  const nameOf = (path: string) => parents.get(path) ? `${parents.get(path)}/${basename(path)}` : basename(path);
   return new Map(rows.map(row => {
-    const parent = parents.get(row.path);
-    const name = parent ? `${parent}/${basename(row.path)}` : basename(row.path);
-    return [row.path, row.action === "skip" ? `${name}: ${skipCause(row.reason, text)}` : name];
+    const name = nameOf(row.path);
+    if (row.action === "skip") return [row.path, `${name}: ${skipCause(row.reason, text)}`];
+    if (row.action === "restore") return [row.path, name];
+    return [row.path, row.restores
+      ? text(`${name}: selecting it deletes this file and puts back ${nameOf(row.restores)}`, `${name}: 勾选后会删除这个文件，并恢复 ${nameOf(row.restores)}`)
+      : text(`${name}: selecting it deletes this file`, `${name}: 勾选后会删除这个文件`)];
   }));
 }
 

@@ -39,7 +39,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Machine</th><th scope="col">How</th></tr></thead>
 <tbody>
-<tr><th scope="row">This computer</th><td>A PATH folder with <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code> (Python), and <code translate="no">find</code> and <code translate="no">git</code> (shell that only starts Python for <code translate="no">-delete</code> and <code translate="no">clean</code>); <code translate="no">sitecustomize</code> for Python; a Node preload that also updates ES module exports</td></tr>
+<tr><th scope="row">This computer</th><td>A PATH folder with <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code> (Python), and <code translate="no">find</code> and <code translate="no">git</code> (shell that only starts Python for <code translate="no">-delete</code> and <code translate="no">clean</code>); <code translate="no">sitecustomize</code> for Python, which puts the folder OpenProgram is installed in on the module search path only while it loads; a Node preload that also updates ES module exports</td></tr>
 <tr><th scope="row">Docker container</th><td>The command is prefixed with a POSIX shell prelude that installs <code translate="no">remote_delete.sh</code> once per version. The trash is a folder of this computer mounted at its own path, so it outlives the container and lists with the local trash.</td></tr>
 <tr><th scope="row">SSH host</th><td>The same prelude; the trash is <code translate="no">$HOME/.openprogram/trash</code> on the host. <code translate="no">openprogram trash list --machine</code> and <code translate="no">restore --machine</code> run through the SSH backend.</td></tr>
 <tr><th scope="row">Paired mesh computer</th><td>The request names the owner, run and origin of the deletion. The computer's OpenProgram starts the command with the shims it uses for its own agents and keeps the files under <code translate="no">trash/mesh-&lt;session&gt;/&lt;turn&gt;</code> of its own trash; <code translate="no">origin.json</code> there holds the sender's node id.</td></tr>
@@ -115,6 +115,7 @@
 </tbody>
 </table>
 <p class="note">Pruning runs when a run's trash is prepared, at most once an hour. An SSH host prunes by age once a day in the prelude.</p>
+<p class="note">Third-party harness sessions in <code translate="no">trash/sessions/&lt;agent&gt;</code> are not runs. Neither limit removes them and they do not count towards the size; they stay until <strong>Empty Trash</strong> (<a href="../../integrations/third-party-harnesses.html#manage">Managing sessions</a>).</p>
 
 <h2 id="peers">Choices and their source</h2>
 <table class="stack fixed">

@@ -111,7 +111,7 @@ def _cmd_trash_restore(entry_id: str, machine_id: str | None = None) -> int:
     except FileNotFoundError:
         print(f"Trash entry is no longer available: {entry_id}", file=sys.stderr)
         return 1
-    except (LookupError, OSError, RuntimeError) as exc:
+    except (LookupError, OSError, RuntimeError, ValueError) as exc:
         print(f"Failed to restore trash entry {entry_id}: {exc}", file=sys.stderr)
         return 1
     print(f"Restored {entry_id} to {destination}")

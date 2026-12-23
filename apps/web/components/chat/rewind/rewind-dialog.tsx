@@ -22,6 +22,7 @@ import {
   noCodeLine,
   observedLabels,
   promptPreview,
+  requiredPaths,
   shellGapLine,
   skippedLine,
   statsLine,
@@ -63,6 +64,7 @@ export function RewindDialog() {
   const skipped = !checking && preview.kind === "files" ? skippedLine(preview.skipped, text) : noCode ? skippedLine(flow.plan?.skipped ?? [], text) : "";
   const observed = !checking && preview.kind === "files" ? flow.plan?.observed ?? [] : [];
   const labels = observedLabels(observed, text);
+  const required = requiredPaths(flow.plan);
   const gap = checking || noCode ? "" : shellGapLine(flow.plan?.shell_gaps ?? [], text);
   // The block keeps its height when hidden, so changing the option does not
   // resize the dialog under the pointer.
@@ -126,7 +128,7 @@ export function RewindDialog() {
                     <label key={row.path} data-tip={row.path} className="flex min-w-0 items-center gap-2 text-fs-sm">
                       <Checkbox
                         checked={flow.observed.includes(row.path)}
-                        disabled={row.action === "skip"}
+                        disabled={row.action === "skip" || required.has(row.path)}
                         onCheckedChange={next => void setObservedSelected(row.path, next === true)}
                       />
                       <span className="truncate">{labels.get(row.path)}</span>

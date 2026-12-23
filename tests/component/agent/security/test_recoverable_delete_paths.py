@@ -146,6 +146,26 @@ def test_a_python_program_on_an_ssh_host_removes_an_empty_folder(state):
     assert not (work / "empty").exists()
 
 
+def test_a_python_program_on_a_remote_host_cleans_up_its_temporary_directory(tmp_path):
+    # The shell shim is replaced by the system call, so this runs without a POSIX shell too.
+    program = (
+        "import os, subprocess, sys, tempfile, types\n"
+        "def shim(argv, **_options):\n"
+        "    sys.modules[os.name].rmdir(argv[-1])\n"
+        "    return types.SimpleNamespace(returncode=0, stderr='')\n"
+        "subprocess.run = shim\n"
+        "tempfile.TemporaryDirectory(dir='.').cleanup()\n"
+    )
+    env = {name: value for name, value in os.environ.items() if name != "OPENPROGRAM_DELETE_PYTHON"}
+    env.update({rd.TRASH_ENV: str(tmp_path / "trash"), rd.SHIMS_ENV: str(tmp_path / "bin"),
+                "PYTHONPATH": str(Path(rd.__file__).with_name("shims"))})
+    work = tmp_path / "work"
+    work.mkdir()
+    done = subprocess.run([sys.executable, "-c", program], env=env, cwd=work, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert os.listdir(work) == []
+
+
 def test_without_agent_work_an_ssh_command_is_left_alone(state):
     home = state / "home"
     (home / "work").mkdir(parents=True)

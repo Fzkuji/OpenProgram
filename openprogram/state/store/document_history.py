@@ -59,7 +59,7 @@ def _relative(path: str) -> str:
     return candidate.as_posix()
 
 
-def resolve_document(project_id: str, relative: str) -> tuple[Path, str]:
+def resolve_document(project_id: str, relative: str, *, folder_may_be_gone: bool = False) -> tuple[Path, str]:
     relative = _relative(relative)
     project = _owner(project_id)
     from openprogram.state.store.project.location import bound_execution_state, refresh_project_location
@@ -85,7 +85,7 @@ def resolve_document(project_id: str, relative: str) -> tuple[Path, str]:
             raise DocumentHistoryError("linked document paths are not writable", "INVALID_REQUEST")
     if not Path(resolved_path(target)).is_relative_to(root):
         raise DocumentHistoryError("path escapes project root", "INVALID_REQUEST")
-    if not os.path.isdir(filesystem_path(target.parent)):
+    if not folder_may_be_gone and not os.path.isdir(filesystem_path(target.parent)):
         raise DocumentHistoryError("parent directory does not exist", "NOT_FOUND")
     return target, relative
 
@@ -335,7 +335,8 @@ class DocumentHistory:
                 if existing["result_json"]:
                     return json.loads(existing["result_json"])
                 return self._operation_result(db, existing)
-            target, relative = resolve_document(project_id, relative)
+            # A version that is restored brings its folder back; a save does not.
+            target, relative = resolve_document(project_id, relative, folder_may_be_gone=restored_from is not None)
             native = filesystem_path(target)
             self._store(project_id, relative).put_back_document(target)
             # A fresh read is used only for grouping. CheckpointStore independently
@@ -377,6 +378,7 @@ class DocumentHistory:
                 self._store(project_id, relative).publish_document(
                     operation_id, str(target), str(source), expected_revision=current_revision,
                     expected_mtime=expected_mtime, fingerprint=fingerprint,
+                    make_below=str(target.parents[len(Path(relative).parts) - 1]) if restored_from else None,
                     metadata={"project_id": project_id, "path": relative, "actor": "user", "restored_from": restored_from})
             receipt = self._receipt(project_id, relative, operation_id)
             if same_group and receipt.get("status") == "committed":

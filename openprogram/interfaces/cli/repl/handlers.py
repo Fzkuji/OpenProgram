@@ -524,12 +524,13 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
             f"[dim]{plan['turns_reverted']} turn(s), "
             f"{len(plan['files'])} file(s)[/]"
         )
-        if plan.get("observed"):
+        left = [row for row in plan.get("observed") or [] if not row.get("selected")]
+        if left:
             console.print(
                 "[dim]Changed while a command ran, so left as they are "
                 "(the app's Rewind dialog can put them back):[/]"
             )
-            for row in plan["observed"]:
+            for row in left:
                 console.print(f"  [dim]{row['path']}[/]")
         if plan.get("shell_gaps"):
             console.print("[dim]Commands may have changed other files that were not recorded.[/]")

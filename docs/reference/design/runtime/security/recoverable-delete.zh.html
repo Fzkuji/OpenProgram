@@ -39,7 +39,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">机器</th><th scope="col">方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">本机</th><td>PATH 上的一个文件夹：<code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>（Python），<code translate="no">find</code> 和 <code translate="no">git</code>（shell，只在 <code translate="no">-delete</code> 和 <code translate="no">clean</code> 时才启动 Python）；Python 用 <code translate="no">sitecustomize</code>；Node 用预加载脚本，同时更新 ES 模块的导出</td></tr>
+<tr><th scope="row">本机</th><td>PATH 上的一个文件夹：<code translate="no">rm</code>、<code translate="no">rmdir</code>、<code translate="no">unlink</code>（Python），<code translate="no">find</code> 和 <code translate="no">git</code>（shell，只在 <code translate="no">-delete</code> 和 <code translate="no">clean</code> 时才启动 Python）；Python 用 <code translate="no">sitecustomize</code>，它只在自己加载期间把 OpenProgram 的安装文件夹放进模块搜索路径；Node 用预加载脚本，同时更新 ES 模块的导出</td></tr>
 <tr><th scope="row">Docker 容器</th><td>命令前加一段 POSIX shell 前导，每个版本只安装一次 <code translate="no">remote_delete.sh</code>。回收站是本机的一个文件夹，按原路径挂进容器，所以容器重建后还在，并和本机回收站一起列出。</td></tr>
 <tr><th scope="row">SSH 主机</th><td>同一段前导；回收站在主机的 <code translate="no">$HOME/.openprogram/trash</code>。<code translate="no">openprogram trash list --machine</code> 和 <code translate="no">restore --machine</code> 通过 SSH 后端执行。</td></tr>
 <tr><th scope="row">已配对协同电脑</th><td>请求里写明删除所属的 owner、run 和来源。那台电脑的 OpenProgram 用它给自己的 agent 用的同一拦截层启动命令，文件存进它自己回收站的 <code translate="no">trash/mesh-&lt;session&gt;/&lt;turn&gt;</code>；那里的 <code translate="no">origin.json</code> 记着发送方的节点 id。</td></tr>
@@ -115,6 +115,7 @@
 </tbody>
 </table>
 <p class="note">准备一次运行的回收站时清理，最多一小时一次。SSH 主机在前导里按天数清理，一天一次。</p>
+<p class="note"><code translate="no">trash/sessions/&lt;agent&gt;</code> 里的第三方 Harness 会话不是运行。两个限制都不删它们，也不计入大小；它们一直保留到<strong>清空回收站</strong>（<a href="../../integrations/third-party-harnesses.zh.html#manage">管理会话</a>）。</p>
 
 <h2 id="peers">选择和依据</h2>
 <table class="stack fixed">

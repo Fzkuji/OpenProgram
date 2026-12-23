@@ -43,6 +43,8 @@ TRASH_ENV = "OPENPROGRAM_RECOVERABLE_TRASH"
 SHIMS_ENV = "OPENPROGRAM_DELETE_SHIMS"
 ORIGIN_FILE = "origin.json"
 CONTAINERS_DIR = "containers"
+#: The folder of the trash for third-party harness sessions (``app_removals.trash_root``); no runs.
+SESSIONS_DIR = "sessions"
 #: The commands whose deletions the shell shims take over.
 SHIMMED_COMMANDS = ("rm", "rmdir", "unlink", "find", "git")
 _rename = os.rename
@@ -701,16 +703,18 @@ def _validate_restore_paths(root: Path, source: str, destination: str) -> None:
     from openprogram.host.sandbox import _glob_to_regex, _regex_path, protected_writes
     from openprogram.state.sandbox.settings import DEFAULT_DENY_READ
 
+    # The item is not lost with the refusal: the user can move it from there.
+    kept = f"; the item is kept at {source}" if _exists(source) else ""
     real_dest = _comparable(os.path.realpath(_tree_path(destination)))
     dest_dir = os.path.dirname(real_dest) or real_dest
     reason = protected_writes.denial(real_dest, cwd=dest_dir, roots=[])
     if reason:
-        raise ValueError(f"refusing to restore into protected path: {reason}")
+        raise ValueError(f"refusing to restore into protected path: {reason}{kept}")
     norm_dest = _regex_path(real_dest)
     for pattern in (*protected_writes.name_globs(), *DEFAULT_DENY_READ):
         rx = _glob_to_regex(pattern)
         if rx and re.match(rx, norm_dest):
-            raise ValueError(f"refusing to restore into protected or denied path: {destination!r}")
+            raise ValueError(f"refusing to restore into protected or denied path: {destination!r}{kept}")
 
 
 def restore_deleted(
@@ -924,7 +928,6 @@ def prepare_child_env(base: dict[str, str] | None = None) -> dict[str, str] | No
     trash_retention.prune_if_due(trash_base(), keep=root)
     bin_dir = _write_shell_shims(root)
     shim_dir = Path(__file__).with_name("shims")
-    package_root = Path(__file__).resolve().parents[3]
     env[TRASH_ENV] = str(root)
     env[SHIMS_ENV] = str(bin_dir)
     env["OPENPROGRAM_DELETE_PYTHON"] = sys.executable
@@ -933,8 +936,10 @@ def prepare_child_env(base: dict[str, str] | None = None) -> dict[str, str] | No
         # Where the user runs shortcuts by name, native programs would open the links too.
         env["PATHEXT"] = os.pathsep.join(
             ext for ext in env["PATHEXT"].split(os.pathsep) if ext.strip().upper() != ".LNK")
+    # Not the folder OpenProgram is installed in: the packages beside it would
+    # come before those of the child's own environment. The shim adds it.
     env["PYTHONPATH"] = os.pathsep.join(
-        part for part in (str(shim_dir), str(package_root), env.get("PYTHONPATH", "")) if part
+        part for part in (str(shim_dir), env.get("PYTHONPATH", "")) if part
     )
     preload = shim_dir / "node_preload.cjs"
     if os.name == "nt":
@@ -980,7 +985,9 @@ def install_python_shims() -> None:
     def path_rmdir(self):
         move_to_trash(self, expect="empty_directory")
 
-    def rmtree(path, ignore_errors=False, onerror=None, *, onexc=None, dir_fd=None):
+    def rmtree(path, ignore_errors=False, onerror=None, *, onexc=None, dir_fd=None,
+               _onexc_kwargs=False):
+        # tempfile passes _onexc_kwargs, to be given arguments its handler can do without.
         try:
             move_to_trash(_dir_fd_path(path, dir_fd), expect="tree")
         except Exception as exc:

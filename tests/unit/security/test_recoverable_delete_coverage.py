@@ -263,6 +263,25 @@ def test_the_size_limit_removes_the_oldest_runs_first(tmp_path):
     assert trash_retention.prune(base, trash_retention.Policy(0, 0)) == []
 
 
+@pytest.mark.parametrize("policy", [trash_retention.Policy(30, 0), trash_retention.Policy(0, 1300)])
+def test_third_party_sessions_stay_until_the_user_empties_their_trash(settings, policy):
+    from openprogram.state.store.session.external_import.app_removals import trash_root
+
+    base = rd.trash_base()
+    session = trash_root() / "codex" / "20260101T000000.000000-s1"
+    (session / "files").mkdir(parents=True)
+    (session / "files" / "0-rollout.jsonl").write_bytes(b"x" * 2000)
+    (session / "manifest.json").write_text("{}")
+    stamp = time.time() - 40 * 86400
+    for path in (session, session.parent):
+        os.utime(path, (stamp, stamp))
+    run = _run(base, "s1", "a", age_days=1, size=600)
+
+    # Neither old nor counted: the run beside them is below the size limit by itself.
+    assert trash_retention.prune(base, policy) == []
+    assert (session / "files" / "0-rollout.jsonl").exists() and run.exists()
+
+
 def test_pruning_runs_at_most_once_an_hour(tmp_path, settings, monkeypatch):
     calls = []
     monkeypatch.setattr(trash_retention, "prune", lambda base, policy, keep=None: calls.append(policy))
