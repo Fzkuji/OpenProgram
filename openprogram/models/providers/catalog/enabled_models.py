@@ -363,8 +363,11 @@ def use_model_in_process(provider: str, model_id: str) -> bool:
     the App shows as enabled, is not written. Returns whether the model is
     usable.
     """
+    from openprogram.models.auto_ref import is_auto_provider
     from .models import get_model
 
+    if is_auto_provider(provider):
+        return True  # each turn names one of the enabled models
     if get_model(provider, model_id) is not None or register_model_from_config(provider, model_id):
         return True
     try:

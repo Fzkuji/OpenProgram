@@ -584,6 +584,8 @@ const CORRELATED_ACTIONS = new Set([
   "review_scope", "review_file_diff",
   "turn_history_state", "revert_turn", "reapply_turn",
   "git_folder_status", "git_folder_pull_request",
+  "git_pull_requests", "git_pull_request", "git_pull_request_comment",
+  "git_pull_request_thread", "git_pull_request_merge", "git_pull_request_repair",
 ]);
 
 type FrameHandler = (frame: WsFrame) => void;

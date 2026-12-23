@@ -148,6 +148,38 @@ def test_screen_capture_source_is_unsupported_off_macos_and_without_pyobjc(monke
     assert missing.value.reason == "unsupported" and "ScreenCaptureKit" in missing.value.message
 
 
+def test_windows_records_everything_through_process_loopback(monkeypatch):
+    from openprogram.host._platform import process_loopback_audio
+
+    opened = []
+
+    class Loopback:
+        def __init__(self, pid, sink):
+            opened.append((pid, sink))
+
+        def start(self):
+            opened.append("started")
+
+        def stop(self):
+            opened.append("stopped")
+
+    monkeypatch.setattr(system_audio.sys, "platform", "win32")
+    monkeypatch.setattr(system_audio, "_windows_build", lambda: system_audio.WINDOWS_BUILD)
+    monkeypatch.setattr(system_audio, "_installed", lambda module: module == "comtypes")
+    monkeypatch.setattr(process_loopback_audio, "ProcessLoopback", Loopback)
+    assert system_audio.support() == {"available": True, "reason": ""}
+    source = system_audio.default_source()
+    source.start(print)
+    source.stop()
+    assert opened == [(None, print), "started", "stopped"]
+
+    monkeypatch.setattr(system_audio, "_windows_build", lambda: 18363)
+    assert not system_audio.support()["available"]
+    with pytest.raises(system_audio.Unavailable) as old:
+        system_audio.default_source().start(print)
+    assert old.value.reason == "unsupported" and "version 2004" in old.value.message
+
+
 def test_screen_capture_errors_are_told_apart(monkeypatch):
     declined = RuntimeError("Error Domain=com.apple.ScreenCaptureKit.SCStreamErrorDomain Code=-3801 "
                             "\"The user declined TCCs for application, window, display capture\"")

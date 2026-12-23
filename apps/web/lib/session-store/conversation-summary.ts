@@ -1,11 +1,17 @@
+import { translateText } from "@/lib/i18n";
 import type { ConvSummary } from "./types";
+
+/** What a private chat is called everywhere: nothing it says makes a title. */
+export function privateChatTitle(): string {
+  return translateText("Private chat", "私密对话");
+}
 
 /** The summary a row of the list, a change to it or a load of the
  *  conversation gives; what else they carry stays out of the list. */
 export function conversationSummary(c: { id?: unknown; [field: string]: unknown }): ConvSummary {
   return {
     id: String(c.id),
-    title: typeof c.title === "string" ? c.title : "",
+    title: c.private ? privateChatTitle() : typeof c.title === "string" ? c.title : "",
     created_at: c.created_at as number | undefined,
     // Recency-sort key. The server sends it and the sidebar sorts on
     // `updated_at || created_at`; dropping it here made every reloaded row
@@ -22,13 +28,14 @@ export function conversationSummary(c: { id?: unknown; [field: string]: unknown 
     model: (c.model as string | null | undefined) || undefined,
     account_id: (c.account_id as string | null | undefined) || undefined,
     peer: (c.peer as string | null | undefined) || undefined,
-    preview: (c.preview as string | null | undefined) ?? null,
+    preview: c.private ? null : (c.preview as string | null | undefined) ?? null,
     pinned: !!c.pinned,
     archived: !!c.archived,
     group: (c.group as string | null | undefined) ?? "",
     status: (c.status as ConvSummary["status"] | null | undefined) || undefined,
     unread: !!c.unread,
     project: (c.project as string | null | undefined) ?? "",
+    private: c.private ? true : undefined,
     sort_at: (c.sort_at as number | undefined) || 0,
     sort_since: (c.sort_since as number | undefined) || 0,
     workspace_alignment: (

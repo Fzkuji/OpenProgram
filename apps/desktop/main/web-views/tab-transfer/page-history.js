@@ -21,6 +21,14 @@ function copyNavigationFields(tab, normalized, boundedString) {
   }
 }
 
+/** A further shell tab keeps its own name, and the shell it runs. */
+function copyTerminalFields(tab, normalized, boundedString) {
+  for (const field of ["terminalTab", "terminalShell"]) {
+    boundedString(tab[field], field, 256);
+    if (tab[field] !== undefined) normalized[field] = tab[field];
+  }
+}
+
 function copyPageHistory(tab, normalized, normalizePage) {
   const history = tab.pageHistory;
   if (history === undefined) return;
@@ -39,4 +47,4 @@ function copyPageHistory(tab, normalized, normalizePage) {
   normalized.pageHistory = { entries, index: history.index };
 }
 
-module.exports = { copyNavigationFields, copyPageHistory };
+module.exports = { copyNavigationFields, copyPageHistory, copyTerminalFields };

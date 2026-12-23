@@ -180,6 +180,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
+<tr><th scope="row">Auto</th><td>The first row where OpenProgram's own loop runs the conversation (<code translate="no">openprogram/models/listing/auto_model.py</code>, stored as the pair <code translate="no">auto</code>/<code translate="no">auto</code>). It never stands for a provider: each turn replaces it with the model chosen before anything is sent. Every reply names its model beside its time</td></tr>
 <tr><th scope="row">Row width</th><td>A state word is always whole. The trailing column is as wide as its widest entry, a model name there truncates at 164 px, and when the panel reaches its 360 px the provider name is what shortens. The smaller trailing text is centred on the row's height, like the icon and the chevron</td></tr>
 <tr><th scope="row">Tones</th><td>The ring and the bars use the context meter's tokens: warning from 80 % used, danger from 95 % or when spent; a ring older than 15 minutes is drawn at half opacity; in the submenu a stale value is muted and its bar fill drawn at half opacity</td></tr>
 <tr><th scope="row">Quota rows</th><td>A submenu starts with the provider's quota rows, worst first: a window or key limit is a line <code translate="no">label reset ···· NN%</code> over a full-width bar, a balance or credits is the line <code translate="no">label ···· amount</code> alone. A provider that reports nothing has no header</td></tr>

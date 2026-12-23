@@ -15,6 +15,7 @@ import {
   saveQueuedAttachments,
   type StoredAttachments,
 } from "@/components/chat/composer/attach/attach-idb";
+import { withoutPrivateChats } from "../private-chats";
 import { queuedAttachmentIds, queuedFilesReady, queuedHasAttachments, snapshotQueuedAttachments, type QueuedAttachments } from "./queued-attachments";
 
 export interface QueuedAttachmentBackend {
@@ -48,7 +49,7 @@ function serial(write: () => Promise<void>): Promise<void> {
 
 function rowsWithFiles(queues: Queues): Map<string, Row> {
   const rows = new Map<string, Row>();
-  for (const list of Object.values(queues)) {
+  for (const list of Object.values(withoutPrivateChats(queues))) {
     for (const row of list) if (queuedHasAttachments(row) || row.attachmentsPending || row.storedAttachmentIds) rows.set(row.id, row);
   }
   return rows;

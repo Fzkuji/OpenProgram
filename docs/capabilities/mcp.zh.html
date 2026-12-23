@@ -11,7 +11,7 @@ openprogram mcp show drawio</code></pre>
 <tr><th scope="row"><code translate="no">openprogram mcp add NAME COMMAND…</code></th><td>添加 stdio server，立即生效。<code translate="no">--env KEY=VALUE</code>（可重复）、<code translate="no">--timeout</code>（启动和列表的秒数）、<code translate="no">--disabled</code>（只写配置不启动）。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp list</code></th><td>每个 server 的状态</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp show NAME</code></th><td>其工具和完整 schema</td></tr>
-<tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>停止并删除配置</td></tr>
+<tr><th scope="row"><code translate="no">openprogram mcp rm NAME</code></th><td>停止并删除配置和登录信息</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp restart NAME</code></th><td>停止后重新启动</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp enable</code>、<code translate="no">disable NAME</code></th><td>切换；禁用保留配置</td></tr>
 <tr><th scope="row"><code translate="no">openprogram mcp test</code></th><td>启动临时 server，确认能返回工具列表，不写磁盘</td></tr>
@@ -19,6 +19,24 @@ openprogram mcp show drawio</code></pre>
 </tbody>
 </table>
 <p class="note">管理命令与后台 worker 通信：<code translate="no">openprogram worker start</code>、<code translate="no">openprogram status</code>。worker 启动时 server 在后台连接，App 和核心 API 不受影响。就绪前其工具不可用，<code translate="no">mcp list</code> 和设置页显示状态。</p>
+<h2 id="connect-a-service">连接服务</h2>
+<p>在 App 的 MCP 页面打开<strong>发现</strong>，在某个服务上点<strong>连接</strong>。浏览器会打开它的登录页面，登录完成后卡片显示<strong>已连接</strong>。登录时限为四分钟，超时后点<strong>重新连接</strong>。需要令牌的服务会弹出对话框，并给出创建令牌的页面链接。</p>
+<table class="stack">
+<thead><tr><th scope="col">服务</th><th scope="col">内容</th><th scope="col">登录方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">Zapier</th><td>连接到你 Zapier 账号的 Gmail、Google 日历、Google 云端硬盘、Outlook、Slack 等应用</td><td>你创建的令牌</td></tr>
+<tr><th scope="row">GitHub</th><td>代码仓库、议题、拉取请求、工作流运行</td><td>你创建的令牌</td></tr>
+<tr><th scope="row">Fastmail</th><td>邮件、日历、通讯录</td><td>浏览器</td></tr>
+<tr><th scope="row">Cal.com</th><td>预约和空闲时间</td><td>浏览器</td></tr>
+<tr><th scope="row">Notion</th><td>页面和数据库</td><td>浏览器</td></tr>
+<tr><th scope="row">Todoist、TickTick</th><td>任务</td><td>浏览器</td></tr>
+<tr><th scope="row">Linear、Atlassian</th><td>议题和项目，Atlassian 还包括 Confluence 页面</td><td>浏览器</td></tr>
+<tr><th scope="row">Airtable</th><td>所选数据库中的记录</td><td>浏览器</td></tr>
+<tr><th scope="row">Granola</th><td>会议笔记</td><td>浏览器</td></tr>
+<tr><th scope="row">Sentry</th><td>错误和事件</td><td>浏览器</td></tr>
+</tbody>
+</table>
+<p class="note">OpenProgram 连接的是各服务自己运行的 MCP server，套餐、限额和管理员设置由该服务决定。浏览器登录要在运行 OpenProgram 的电脑上完成。</p>
 <h2 id="where-the-config-lives">配置</h2>
 <p><code translate="no">~/.openprogram/mcp_servers.json</code>（使用 <code translate="no">--profile &lt;name&gt;</code> 时为 <code translate="no">~/.openprogram-&lt;name&gt;/mcp_servers.json</code>）：</p>
 <pre translate="no" tabindex="0"><code>{
@@ -62,7 +80,7 @@ openprogram mcp show drawio</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">首次连接</th><td>打开授权页，并在 localhost 捕获回调</td></tr>
+<tr><th scope="row">首次连接</th><td>打开授权页，并在 localhost 捕获回调；等待四分钟</td></tr>
 <tr><th scope="row">保存</th><td>令牌、客户端注册和发现的端点，存到 <code translate="no">~/.openprogram/mcp_tokens/&lt;server&gt;.json</code>（权限 <code translate="no">0600</code>）</td></tr>
 <tr><th scope="row">之后的连接</th><td>直接复用，过期令牌静默续期</td></tr>
 <tr><th scope="row">refresh token 被拒绝</th><td>再次打开浏览器，管理界面显示该 server 需要重新认证</td></tr>

@@ -32,6 +32,7 @@ CALL_KIND_SUBAGENT = "subagent"
 CALL_KIND_TOOL = "tool"            # LLM call from inside a tool (e.g. moa)
 CALL_KIND_TITLE = "title"
 CALL_KIND_PREDICTION = "prediction"  # suggested next message in the composer
+CALL_KIND_SIDE_QUESTION = "side_question"  # answered beside a conversation, outside its history
 CALL_KIND_PERMISSION = "permission"  # safety check on a tool call
 CALL_KIND_DIRECT = "direct"        # code called a model with no turn or Runtime around it
 CALL_KIND_BATCH = "batch"          # /v1/batches asynchronous job item (50% pricing tier)

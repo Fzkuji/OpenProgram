@@ -35,7 +35,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
   };
   const state = (entry) => ({
     terminal_id: entry.id, generation: entry.generation, preset: entry.preset,
-    status: entry.status, start_cwd: entry.cwd, pid: entry.pty.pid || null,
+    shell: entry.shell, status: entry.status, start_cwd: entry.cwd, pid: entry.pty.pid || null,
     exit_code: entry.exitCode ?? null, output_end: entry.end,
     shell_integration: entry.protocol?.snapshot() ?? { status: "unavailable", mode: null, reason: entry.integrationReason || "unsupported_launch", event_sequence: 0, cwd: null, cycle: null },
     shared: entry.shared, session_ids: [...entry.associations],
@@ -139,6 +139,8 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
         cols: request.cols || 100, rows: request.rows || 30, useConpty: launch.useConpty === true,
       });
       entry = { id: request.id, host, pty, preset: request.preset, cwd: launch.cwd,
+        shell: launch.shell || null, cols: request.cols || 100, rows: request.rows || 30,
+        keepFrom: 0, keptEnd: 0, dropped: false,
         generation: randomId(), status: "starting", buffer: "", end: 0,
         shared: request.shared === true, privateSession: request.session_id || "",
         associations: new Set(request.session_id ? [request.session_id] : []),
@@ -229,8 +231,9 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     }
     if (action === "resize") {
       if (!Number.isInteger(request.cols) || !Number.isInteger(request.rows)) return fail("invalid_size");
-      try { entry.pty.resize(Math.min(500, Math.max(20, request.cols)), Math.min(200, Math.max(5, request.rows))); }
-      catch { return fail("resize_failed"); }
+      const cols = Math.min(500, Math.max(20, request.cols)), rows = Math.min(200, Math.max(5, request.rows));
+      try { entry.pty.resize(cols, rows); } catch { return fail("resize_failed"); }
+      entry.cols = cols; entry.rows = rows;
       return { ok: true, ...state(entry) };
     }
     return fail("unsupported_action");
@@ -302,6 +305,27 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     while (entry.receipts.size > 128) entry.receipts.delete(entry.receipts.keys().next().value);
     return result;
   }
+  /** The text of terminals that were typed into and wrote more since the last
+   *  call. A shell nobody used has nothing to keep but its prompt. */
+  function textsToKeep(host = null) {
+    const texts = [];
+    for (const entry of records.values()) {
+      if ((host && entry.host !== host) || entry.dropped || !entry.inputRevision || entry.end === entry.keptEnd) continue;
+      const held = entry.end - entry.buffer.length;
+      const text = entry.buffer.slice(Math.max(0, entry.keepFrom - held));
+      entry.keptEnd = entry.end;
+      if (text) texts.push({ id: entry.id, text, cols: entry.cols, rows: entry.rows });
+    }
+    return texts;
+  }
+  /** The text written until now is not kept; nor is anything a terminal
+   *  that is closing still writes. */
+  function dropText(id, host) {
+    const entry = find(id, host);
+    if (!entry) return;
+    entry.keepFrom = entry.keptEnd = entry.end;
+    if (entry.status === "stopping" || ended(entry)) entry.dropped = true;
+  }
   function releaseHost(host) {
     if (!host || typeof host !== "object") return;
     releasedHosts.add(host);
@@ -315,7 +339,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     trimHistory();
   }
   function dispose() { disposed = true; for (const entry of records.values()) beginStop(entry, "app_closed"); }
-  return { open, agent, human, releaseHost, sweep, dispose };
+  return { open, agent, human, textsToKeep, dropText, releaseHost, sweep, dispose };
 }
 
 module.exports = { createTerminalResourceManager, MAX_INPUT, MAX_READ, MAX_OUTPUT };

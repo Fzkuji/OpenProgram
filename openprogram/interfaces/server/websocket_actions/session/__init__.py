@@ -17,6 +17,7 @@ from .lifecycle import handle_delete_session
 from .lifecycle import _rename_tasks
 from .lifecycle import handle_rename_session
 from .lifecycle import handle_predict_next_prompt
+from .lifecycle import handle_side_question
 from .lifecycle import handle_update_session_flags
 from .lifecycle import handle_clear_sessions
 from .load import _session_io
@@ -30,6 +31,7 @@ from .run_state import handle_follow_up_answer
 from .permission_rules import handle_list_permission_rules
 from .permission_rules import handle_add_permission_rule
 from .permission_rules import handle_remove_permission_rule
+from .permission_rules import handle_set_site_rule
 from .permission_rules import handle_list_permission_presets
 from .permission_rules import handle_apply_permission_preset
 from .permission_rules import handle_test_permission_rule
@@ -70,6 +72,7 @@ ACTIONS = {
     "set_window_hidden": handle_set_window_hidden,
     "rename_session": handle_rename_session,
     "predict_next_prompt": handle_predict_next_prompt,
+    "side_question": handle_side_question,
     "update_session_flags": handle_update_session_flags,
     "clear_sessions": handle_clear_sessions,
     "load_session": handle_load_session,
@@ -86,6 +89,7 @@ ACTIONS = {
     "list_permission_rules": handle_list_permission_rules,
     "add_permission_rule": handle_add_permission_rule,
     "remove_permission_rule": handle_remove_permission_rule,
+    "set_site_rule": handle_set_site_rule,
     "list_permission_presets": handle_list_permission_presets,
     "apply_permission_preset": handle_apply_permission_preset,
     "test_permission_rule": handle_test_permission_rule,
@@ -109,6 +113,7 @@ __all__ = [
     "_rename_tasks",
     "handle_rename_session",
     "handle_predict_next_prompt",
+    "handle_side_question",
     "handle_update_session_flags",
     "handle_clear_sessions",
     "_session_io",

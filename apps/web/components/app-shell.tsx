@@ -29,6 +29,7 @@ import {
   setDesktopSplitLayoutAvailable,
 } from "@/lib/desktop/desktop-bridge";
 import { CommandPalette } from "./command-palette/command-palette-shell";
+import { ReportProblem } from "./support/report-problem-shell";
 import { ZoomIndicator } from "./ui/zoom-indicator";
 import { Composer } from "./chat/composer";
 import { WelcomeScreen } from "./chat/welcome/welcome-screen";
@@ -316,7 +317,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (tab.page === "terminal" && tab.terminalId) {
         return <AgentTerminalTab tabId={tab.id} terminalId={tab.terminalId} sessionId={tab.terminalSessionId} />;
       }
-      if (tab.page === "terminal") return <TerminalPage preset="shell" />;
+      if (tab.page === "terminal") return <TerminalPage key={tab.id} preset="shell" tab={tab.terminalTab} shell={tab.terminalShell} />;
       if (tab.page === "claude") return <TerminalPage preset="claude" />;
       return <BuiltinTabPane page={tab.page} />;
     }
@@ -467,6 +468,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {isDesktop ? <AfterStartup><FirstRunPermissions /></AfterStartup> : null}
       <AppNotices />
       <CommandPalette />
+      <ReportProblem />
       </div>
     </div>
   );

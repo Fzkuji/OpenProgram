@@ -14,12 +14,13 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { Radio } from "lucide-react";
+import { Bug, Radio } from "lucide-react";
 import { useAppRouter } from "@/lib/nav/use-app-router";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 import { useTranslation } from "@/lib/i18n";
 import { useLiveControlAvailable } from "@/lib/live-control/use-live-control-bar";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { openReportProblem } from "@/lib/support/report-problem";
 import { Avatar } from "@/components/avatar/avatar";
 import {
   type AnimatedNavIconHandle,
@@ -191,6 +192,12 @@ export function UserMenuFooter() {
             />
           </DropdownMenuItem>
           <DropdownMenuSeparator className={MENU_SEPARATOR} />
+          <DropdownMenuItem className={menuItemClass} onSelect={openReportProblem}>
+            <MenuRow
+              icon={<Bug size={16} aria-hidden="true" />}
+              label={text("Report a problem…", "报告问题…")}
+            />
+          </DropdownMenuItem>
           <DropdownMenuItem
             asChild
             className={menuItemClass}

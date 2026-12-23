@@ -74,6 +74,10 @@ export interface CenterTab {
    *  user's own shell, and the conversation it belongs to. */
   terminalId?: string;
   terminalSessionId?: string;
+  /** Further shell tabs only — the name that keeps their terminals apart,
+   *  and the id of the shell this one tab runs. */
+  terminalTab?: string;
+  terminalShell?: string;
   /** Review tab only — current scope and source turn. */
   reviewSessionId?: string;
   reviewMsgId?: string;
@@ -228,6 +232,8 @@ export interface CenterTabsState {
   openWindowTabFor: (target: { id: number; app: string; title: string }) => void;
   /** A terminal the Agent uses, in a tab of its own (the same terminal, not a new shell). */
   openTerminalResourceTab: (terminalId: string, title: string, sessionId?: string) => void;
+  /** A further terminal tab of the user's own, running this shell. */
+  openShellTab: (shell: { id: string; label: string }) => void;
   setWindowTabTarget: (id: string, target: { id: number; app: string; title: string } | null) => void;
   setWindowTabTitle: (id: string, title: string) => void;
   openReviewTab: (

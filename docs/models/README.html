@@ -41,10 +41,26 @@
 <tr><th scope="row">Stored in</th><td><code translate="no">~/.openprogram/config.json</code> (<code translate="no">~/.openprogram-&lt;name&gt;/</code> with <code translate="no">--profile</code>), <code translate="no">providers.&lt;id&gt;</code>: an <code translate="no">enabled</code> flag and <code translate="no">models</code> rows with context window, pricing and so on. Hand-added models carry <code translate="no">source: "manual"</code>.</td></tr>
 <tr><th scope="row">Read by</th><td><code translate="no">openprogram/models/providers/catalog/enabled_models.py</code>, at startup; config changes apply on reload</td></tr>
 <tr><th scope="row">Empty selection</th><td>Allowed, even for the last model; stays empty after reload and restart</td></tr>
-<tr><th scope="row">New chats</th><td>No default model. Starts on the top-level <code translate="no">last_used_model</code>, the one last picked or sent with. A fresh install asks. Disabling that model clears it.</td></tr>
+<tr><th scope="row">New chats</th><td>No default model. Starts on the top-level <code translate="no">last_used_model</code>, the one last picked or sent with. A fresh install asks. Disabling that model clears it. After <a href="#auto">Auto</a>, on Auto.</td></tr>
 <tr><th scope="row">Other uses</th><td>Titles, memory writes, MCP sampling and Auto permission review use that model when they have no conversation of their own</td></tr>
 <tr><th scope="row">Provider settings</th><td>Open from saved models and cached catalogues, without waiting for the remote endpoint</td></tr>
 <tr><th scope="row">Brand icons</th><td>Bundled locally; custom or unrecognized providers show an initial</td></tr>
 </tbody>
 </table>
+<h2 id="auto">Auto</h2>
+<p><strong>Auto</strong>, at the top of the model menu, picks one of your enabled models for each message. An Agent can be set to it too.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Fact</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which model answered</th><td>Named beside the time under each reply, with the provider on hover</td></tr>
+<tr><th scope="row">Choice</th><td>Enabled chat models of providers that are signed in and within their limits. An ordinary message goes to a mid-priced model, a hard one (long, code, analysis) to a stronger one; earlier outcomes count. Without a price the model's name decides (<code translate="no">mini</code>, <code translate="no">opus</code>).</td></tr>
+<tr><th scope="row">Left out</th><td>Models that do not read images when the message has one, and models whose window the conversation does not fit</td></tr>
+<tr><th scope="row">When</th><td>Once per message: tool calls and the reply stay on one model. The next message keeps it for five minutes while the scores are close, so the prompt cache is used.</td></tr>
+<tr><th scope="row">Thinking effort</th><td>Low, medium or high; the chosen model takes the nearest level it has</td></tr>
+<tr><th scope="row">Titles, memory writes</th><td>Run on the model last picked by name, or the first one Auto chose</td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram --print --model auto/auto "…"</code></td></tr>
+<tr><th scope="row">Not in</th><td>Conversations a <a href="third-party-harnesses.html">third-party harness</a> runs: the harness is given one model</td></tr>
+</tbody>
+</table>
+<p class="note">Auto spends where the chosen model spends. Enable only models you are willing to use.</p>
 <p class="next"><a href="local-models.html">Local models</a> · <a href="providers.html">Providers</a> · <a href="auth.html">Authentication</a> · <a href="several-keys.html">Use several keys</a> · <a href="fast-tier.html">Fast mode</a> · <a href="thinking-effort.html">Thinking effort</a> · <a href="token-tracking.html">Token tracking</a> · <a href="third-party-harnesses.html">Third-Party Harnesses</a></p>

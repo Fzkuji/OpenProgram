@@ -38,6 +38,22 @@ test("a preset whose built-in tab was closed has its process stopped", () => {
   assert.deepEqual(all.stopped, ["terminal:w7:shell", "terminal:w7:claude"]);
 });
 
+test("closing a further shell tab ends its own terminal and drops its text", () => {
+  const b = bridge(), forgotten = [];
+  b.terminal.forget = (id) => forgotten.push(id);
+  const first = { kind: "builtin", page: "terminal" }, claude = { kind: "builtin", page: "claude" };
+  const further = { kind: "builtin", page: "terminal", terminalTab: "a1" };
+  assert.equal(desktopTerminalId(b, "shell", "a1"), "terminal:w7:shell:a1");
+  destroyStaleTerminals(b, [first, claude, further]);
+  assert.deepEqual(b.stopped, []);
+  destroyStaleTerminals(b, [first, claude]);
+  destroyStaleTerminals(b, [first, claude]);
+  assert.deepEqual(b.stopped, ["terminal:w7:shell:a1"]);
+  assert.deepEqual(forgotten, ["terminal:w7:shell:a1"]);
+  destroyStaleTerminals(b, [claude, further]);
+  assert.equal(b.stopped.at(-1), "terminal:w7:shell", "a further tab does not keep the first terminal");
+});
+
 test("a shell without terminal support is left alone", () => {
   assert.doesNotThrow(() => destroyStaleTerminals({ windowId: "w7" }, []));
 });

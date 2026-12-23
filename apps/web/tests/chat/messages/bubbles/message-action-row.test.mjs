@@ -1,5 +1,5 @@
 // The message action row: a user message has Copy, Edit message, Rewind to
-// here and Fork from here; a reply has Copy, Regenerate and Pin as chapter (which pins the
+// here and Fork from here; a reply has Copy, Read aloud, Regenerate and Pin as chapter (which pins the
 // turn above it, on that turn's user message). Neither has Quote (selecting
 // text quotes) or Branch (copying the conversation is in its ⋯ menu). The
 // `< N/M >` version arrows switch versions through /api/chat/checkout.
@@ -30,6 +30,8 @@ export const selectViewRows=(view)=>(state)=>state.rowsByView[view]??{};
     r.requests.push({action,payload,type,opts}); return r.reply(action,payload);};`,
   rewindActions: `export const requestRewind=(...a)=>globalThis.__row.rewinds.push(a);
     export const forkFromMessage=(s,id)=>{const r=globalThis.__row;r.forks.push([s,r.store.messageOrder.S?.at(-1)??id]);};`,
+  readAloud: `export const useReadAloud=sel=>sel({id:globalThis.__row.reading??null});
+    export const toggleReading=async(id,text)=>{globalThis.__row.read.push([id,text]);};`,
   anim: 'export const useActionIconAnimation=()=>({ref:null,handlers:{}});',
 };
 const routes = [
@@ -38,7 +40,7 @@ const routes = [
   [/run\/run-slot$/, 'handlers'], [/lib\/clipboard$/, 'clipboard'],
   [/ui\/tooltip$/, 'tooltip'], [/animated-icons$/, 'icons'], [/use-action-icon-animation$/, 'anim'],
   [/net\/ws\/ws-request$/, 'wsRequest'],
-  [/rewind\/rewind-actions$/, 'rewindActions'],
+  [/rewind\/rewind-actions$/, 'rewindActions'], [/voice\/read-aloud$/, 'readAloud'],
 ];
 await build({
   absWorkingDir: web,
@@ -53,6 +55,7 @@ await build({
 });
 
 const {window} = parseHTML('<html><body></body></html>');
+window.location = new URL('http://127.0.0.1/');
 Object.assign(globalThis, {window, document: window.document, HTMLElement: window.HTMLElement,
   Element: window.Element, IS_REACT_ACT_ENVIRONMENT: true});
 const row = globalThis.__row = {toasts: [], sent: [], copied: [], fetches: [], requests: [], reply: null, store: null};
@@ -61,7 +64,7 @@ const {createRoot} = await import('react-dom/client');
 const {MessageActions, rowToShow} = await import(pathToFileURL(join(dir, 'test.mjs')));
 
 function reset() {
-  Object.assign(row, {toasts: [], sent: [], copied: [], fetches: [], requests: [], composer: [], answers: {}, rewinds: [], forks: []});
+  Object.assign(row, {toasts: [], sent: [], copied: [], fetches: [], requests: [], composer: [], answers: {}, rewinds: [], forks: [], read: [], reading: null});
   row.reply = (action, payload) => ({session_id: payload.session_id, message_id: payload.message_id,
     chapter: payload.pinned ? {pinned_at: 1_700_000_100} : null, action});
   rowToShow.message = null;
@@ -120,15 +123,34 @@ test('a reply has Copy and Regenerate, and Pin as chapter once its turn is known
   const view = await mount({msg: reply});
   try {
     const all = [...view.host.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
-    assert.deepEqual(all, ['Copy', 'Regenerate']);
+    assert.deepEqual(all, ['Copy', 'Read aloud', 'Regenerate']);
   } finally { await view.close(); }
   reset();
   seedTurn();
   const turn = await mount({msg: reply});
   try {
     const all = [...turn.host.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
-    assert.deepEqual(all, ['Copy', 'Regenerate', 'Pin as chapter']);
+    assert.deepEqual(all, ['Copy', 'Read aloud', 'Regenerate', 'Pin as chapter']);
   } finally { await turn.close(); }
+});
+
+test('Read aloud hands the reply over, and stops it while it is read', async () => {
+  reset();
+  const view = await mount({msg: reply});
+  try {
+    await view.click('Read aloud');
+    assert.deepEqual(row.read, [['r1', 'first answer']]);
+  } finally { await view.close(); }
+  reset();
+  row.reading = 'r1';
+  const reading = await mount({msg: reply});
+  try {
+    assert.equal(reading.button('Read aloud'), null);
+    assert.equal(reading.button('Stop reading').getAttribute('aria-pressed'), 'true');
+  } finally { await reading.close(); }
+  reset();
+  const empty = await mount({msg: {...reply, content: ''}});
+  try { assert.equal(empty.button('Read aloud'), null); } finally { await empty.close(); }
 });
 
 function seedTurn(pinnedAt) {

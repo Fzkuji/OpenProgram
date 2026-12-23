@@ -125,6 +125,13 @@ BOUNDARY_MANIFEST = (
         call_counts=(("socket.create_connection", 1),),
     ),
     BoundaryExclusion(
+        path="host/web_preview.py",
+        boundary_owner="owner-control-plane",
+        reason="asks whether the user's own development server listens on a port of this computer; nothing is sent",
+        kinds=frozenset({"socket.create_connection"}),
+        call_counts=(("socket.create_connection", 1),),
+    ),
+    BoundaryExclusion(
         path="interfaces/server/frontend.py",
         boundary_owner="owner-control-plane",
         reason="the development Worker proxies its page to the live UI server, whose address it accepts only on loopback",

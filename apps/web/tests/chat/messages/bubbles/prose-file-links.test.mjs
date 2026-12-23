@@ -46,6 +46,7 @@ test("a settled reply links the files the worker confirmed, and only those", asy
   assert.deepEqual(asked.sort(), ["/work/repo/notes.md", "exports/plan.pptx", "gone.pdf"], "one question per path-shaped string; app links, commands and code blocks are not asked about");
   const links = [...view.container.querySelectorAll(".md-file-link")];
   assert.deepEqual(links.map(link => link.dataset.filePath), ["/work/repo/exports/plan.pptx", "/work/repo/notes.md"]);
+  assert.deepEqual(links.map(link => link.dataset.fileLine), [undefined, "4"], "the line the link names is kept for the editor");
   assert.ok(links.every(link => !link.hasAttribute("href") && link.getAttribute("role") === "link"));
   assert.equal(links[0].querySelector("code")?.textContent, "exports/plan.pptx", "the code span keeps its look inside the link");
   assert.equal(view.container.querySelector('a[href="/s/s-1#m-2"]')?.className ?? "", "", "a link to a page of the app stays a link");

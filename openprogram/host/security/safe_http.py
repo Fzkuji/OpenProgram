@@ -489,6 +489,11 @@ _SPECS = (
             allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"POST"}),
             allowed_ports=frozenset({443}), redirect_policy="deny",
             max_decoded_body_bytes=1024 * 1024),
+    # An MCP server's authorization server on another host: its metadata, client
+    # registration and token endpoint, for a sign-in and its renewal.
+    replace(_api("mcp.oauth.sign_in", URLTrustClass.UNTRUSTED_PUBLIC),
+            allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"GET", "POST"}),
+            allowed_ports=frozenset({443}), max_decoded_body_bytes=1024 * 1024),
     # The Client ID Metadata Document at the URL an OAuth client gives as its client_id.
     replace(_api("mcp.oauth21.cimd", URLTrustClass.UNTRUSTED_PUBLIC),
             allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"GET"}),

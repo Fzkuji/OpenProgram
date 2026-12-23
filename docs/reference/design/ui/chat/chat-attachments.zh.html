@@ -85,10 +85,13 @@
 <tr><th scope="row">打开预览</th><td>即点击的动作；卡片上的文件这里无法显示时不出现</td></tr>
 <tr><th scope="row">复制 ›</th><td>绝对路径、相对路径（相对对话的项目，项目外不可用）、文件名</td></tr>
 <tr><th scope="row">在 Finder 中显示</th><td>按平台为资源管理器或文件管理器，经 <code translate="no">POST /api/file-reveal</code>；仅当 Worker 在本机运行</td></tr>
-<tr><th scope="row">用默认应用打开</th><td>桌面应用的 <code translate="no">files:open-default</code>：系统像双击一样打开文件，演示文稿会在 Keynote 或 PowerPoint 里打开。拒绝文件夹、可执行文件和系统会运行的东西（脚本、应用、安装包、快捷方式；在 Windows 上还有 Python 和 Java 归档、帮助和控制台文件、Office 加载项、编译后的 Access 文件、磁盘映像和备用数据流）。浏览器里或其他机器上没有这一项</td></tr>
+<tr><th scope="row">在<em>编辑器</em>中打开</th><td>用当前使用的代码编辑器打开，定位到回复写出的行（<code translate="no">app.py:12</code>）。桌面应用在安装文件夹和 <code translate="no">PATH</code> 中查找已安装的编辑器（VS Code 及基于它的编辑器、Zed、JetBrains IDE、Visual Studio、Sublime Text、Notepad++ 等）。页面只发送编辑器的 id，不发送程序或参数；程序不经 shell 启动，所以脚本只显示、不运行</td></tr>
+<tr><th scope="row">用其他编辑器打开 ›</th><td>安装了多个时出现。选中的编辑器此后就是当前使用的编辑器，保存在桌面应用数据文件夹的 <code translate="no">editor-prefs.json</code> 里</td></tr>
+<tr><th scope="row">用默认应用打开</th><td>桌面应用的 <code translate="no">files:open-default</code>：系统像双击一样打开文件，演示文稿会在 Keynote 或 PowerPoint 里打开。拒绝文件夹、可执行文件和系统会运行的东西（脚本、应用、安装包、快捷方式；在 Windows 上还有 Python 和 Java 归档、帮助和控制台文件、Office 加载项、编译后的 Access 文件、磁盘映像和备用数据流）；这样的文件若是文本，就在代码编辑器中打开。浏览器里或其他机器上没有这一项</td></tr>
 <tr><th scope="row">作为上下文附加</th><td>在对话输入框里加上该文件的 <code translate="no">@</code> 引用</td></tr>
 </tbody>
 </table>
+<p>文件树的菜单、项目的菜单和输入框上方文件夹的菜单里有同样的编辑器项；文件查看器和审阅面板有按钮。审阅打开到文件或某个改动块的第一处改动；文件查看器先保存你的编辑，再打开到光标或选区所在的行。</p>
 <p class="note">右键回复的其他地方保留浏览器自己的菜单，回复里的卡片保留各自的菜单。改动文件卡片里已删除的文件没有菜单。</p>
 
 <h2 id="now-out">出站</h2>
@@ -339,7 +342,7 @@
 <dt>路由</dt><dd><code translate="no">openprogram/interfaces/server/routes/files/file_search.py</code>、<code translate="no">archives.py</code></dd>
 <dt>读取标记</dt><dd><code translate="no">apps/web/lib/chat/transcript/message-attachments.ts</code></dd>
 <dt>chip、卡片</dt><dd><code translate="no">apps/web/components/chat/messages/attachments/</code></dd>
-<dt>回复里的路径、文件菜单</dt><dd><code translate="no">apps/web/components/chat/messages/bubbles/prose-file-links.tsx</code>、<code translate="no">apps/web/lib/files/prose-file-paths.ts</code>、<code translate="no">file-path-lookup.ts</code>、<code translate="no">apps/web/components/files/file-path-menu.tsx</code>、<code translate="no">apps/desktop/main/files/open-default.js</code></dd>
+<dt>回复里的路径、文件菜单</dt><dd><code translate="no">apps/web/components/chat/messages/bubbles/prose-file-links.tsx</code>、<code translate="no">apps/web/lib/files/prose-file-paths.ts</code>、<code translate="no">file-path-lookup.ts</code>、<code translate="no">apps/web/components/files/file-path-menu.tsx</code>、<code translate="no">apps/desktop/main/files/open-default.js</code>、<code translate="no">open-in-editor.js</code>、<code translate="no">apps/web/lib/files/code-editors.ts</code>、<code translate="no">apps/web/components/files/open-in-editor.tsx</code></dd>
 <dt>查看器</dt><dd><code translate="no">apps/web/components/files/file-viewer.tsx</code>、<code translate="no">preview/archive-preview.tsx</code></dd>
 </dl>
 </details>

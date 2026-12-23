@@ -333,6 +333,7 @@ Changed devices, as they are now:
 <tr><th scope="row"><code translate="no">list(kind, args, call)</code></th><td>applications, windows, tabs, displays</td></tr>
 <tr><th scope="row"><code translate="no">get_state(subject, options, call)</code></th><td>the state text and an optional screenshot</td></tr>
 <tr><th scope="row"><code translate="no">act(subject, steps, call)</code></th><td>steps in order, stopping at the first failure, never repeating a sent step</td></tr>
+<tr><th scope="row"><code translate="no">page_address(tab, conversation, agent)</code></th><td>a browser's page as it was last seen, for the owner's <a href="../../runtime/security/permission-decision.html#the-decision-path">rules per website</a>; a step checks the page it finds again (<code translate="no">site_access.py</code>)</td></tr>
 <tr><th scope="row"><code translate="no">approval(subject, steps)</code></th><td>the subject shown and the rule key, or nothing</td></tr>
 <tr><th scope="row"><code translate="no">authority(steps, code)</code>, <code translate="no">system_access(subject, steps)</code>, <code translate="no">runs_page_script(steps)</code></th><td>the permission class, the operating-system grant needed, whether page code runs</td></tr>
 <tr><th scope="row"><code translate="no">lock(subject, steps)</code></th><td>shared and exclusive lock keys</td></tr>

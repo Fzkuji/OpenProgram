@@ -67,6 +67,7 @@ test("chunk progress counts both tracks and what still waits", () => {
 
 test("a refused microphone names the System Settings pane", () => {
   assert.match(captureErrorMessage("NotAllowedError", en), /Privacy & Security → Microphone/);
+  assert.match(captureErrorMessage("NotAllowedError", en, true), /Privacy & security → Microphone.*desktop apps/);
   assert.match(captureErrorMessage("NotFoundError", zh), /麦克风/);
   assert.equal(stateLabel("summarizing", en), "Summarizing");
 });
@@ -78,7 +79,7 @@ test("the recording note says whether the server records the computer's sound, a
   assert.match(recordingNote(refused, en), /^Recording your microphone only/);
   assert.match(recordingNote(refused, en), /Privacy & Security → Screen & System Audio Recording, then reopen the App/);
   assert.match(recordingNote(refused, zh), /录屏与系统录音/);
-  assert.match(recordingNote(systemAudioOf({ system_audio: "unavailable", system_audio_reason: "unsupported" }), en), /macOS only/);
+  assert.match(recordingNote(systemAudioOf({ system_audio: "unavailable", system_audio_reason: "unsupported" }), en), /macOS and on Windows 10 version 2004 or later/);
   assert.match(recordingNote(systemAudioOf({ system_audio: "unavailable", system_audio_reason: "error", system_audio_message: "stream broke" }), en), /\(stream broke\)$/);
   assert.deepEqual(systemAudioOf({}), { state: "", reason: "", message: "" });
 });

@@ -149,7 +149,7 @@
 <tbody>
 <tr><th scope="row">历史</th><td>HTTP 和 HTTPS 访问，不超过支持的上限，合并</td></tr>
 <tr><th scope="row">书签</th><td>书签栏、其他、移动设备和嵌套文件夹；过滤无效 URL 和重复项</td></tr>
-<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。macOS 上默认不勾选：macOS 可能会要求输入<a href="../capabilities/permissions.zh.html#password-prompts">登录这台 Mac 的密码</a>。部分网站仍需重新登录。</td></tr>
+<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。macOS 上默认不勾选：macOS 可能会要求输入<a href="../capabilities/permissions.zh.html#password-prompts">登录这台 Mac 的密码</a>。Windows 上的 Google Chrome 不允许读取它的 Cookie，所以不会导入它的登录状态：在这里重新登录，或让智能体使用<a href="../capabilities/computer-use.zh.html#your-own-browser">你自己的浏览器</a>。部分网站仍需重新登录。</td></tr>
 </tbody>
 </table>
 <p class="note">绝不导入：密码、支付或地址自动填充、下载、缓存、localStorage、Service Worker、扩展及其存储。不修改源资料。</p>
@@ -190,6 +190,20 @@
 <li>同一观察上连续三次操作失败或断言不满足时，停止并给出原因。被拒绝时停止，不重复。报告阻塞绝不算完成。操作计数统计 Page 变更。</li>
 </ul>
 </details>
+<h2 id="project-preview">预览网页项目</h2>
+<p>会话的项目是网页项目时，输入框上方的文件夹旁会出现<strong>预览</strong>。点它并选一条命令：OpenProgram 启动服务器，在对话旁显示页面。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">找到的命令</th><td>先是 <code translate="no">.claude/launch.json</code>（Claude Code 也读这个文件）里的配置，然后是项目、它的子文件夹以及 <code translate="no">apps</code>、<code translate="no">packages</code> 下各 <code translate="no">package.json</code> 的 <code translate="no">dev</code>、<code translate="no">develop</code>、<code translate="no">start</code> 或 <code translate="no">serve</code> 脚本，再是 Django、Flask、FastAPI、Streamlit、Gradio、Rails、Laravel、Hugo、Jekyll 和普通的 <code translate="no">index.html</code> 页面</td></tr>
+<tr><th scope="row">地址</th><td>从服务器的输出读取，没有输出就用该命令的端口。端口被占用时，用 <code translate="no">PORT</code> 传入一个空闲端口。</td></tr>
+<tr><th scope="row">运行期间</th><td>可以再次显示页面或停止服务器。它也列在运行中的程序里，带输出。</td></tr>
+<tr><th scope="row">自行退出时</th><td>显示它输出的最后一行；依赖没有安装时，一并给出安装命令</td></tr>
+<tr><th scope="row">何时停止</th><td>你停止它时、会话被删除或归档时、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
+<tr><th scope="row">Agent</th><td>你要求时，用 <code translate="no">project_preview</code> 启动同一个预览，按 <code translate="no">bash</code> 的权限规则执行。预览运行期间会提示它检查：重新加载页面，读取截图、控制台错误和失败的请求。</td></tr>
+</tbody>
+</table>
+<p class="note">在浏览器而不是 App 里使用时，页面在新的浏览器标签页打开，并且只能在运行 OpenProgram 的电脑上打开。项目在另一台机器上时没有预览。Claude Code、Codex 等第三方 Agent 没有 <code translate="no">project_preview</code>；在它们的会话里可以用这个按钮。</p>
 <h2 id="app-windows">其他应用的窗口</h2>
 <p>标签页里可以放另一个应用的窗口，比如备忘录、Excel 或终端。在新标签页里选 <strong>应用窗口</strong>，再选那个窗口。</p>
 <figure>
@@ -251,6 +265,17 @@
 </table>
 <p class="note">macOS 第一次会要屏幕录制权限。Linux 的 Wayland 下系统会先问共享哪个屏幕，单击窗口取的是整个屏幕，因为 Wayland 不告诉应用其他窗口在哪里。</p>
 <p class="next">设计：<a href="../reference/design/ui/desktop/screenshots.zh.html">截图</a></p>
+<h2 id="quick-entry">快捷悬浮输入</h2>
+<p>在任何程序中按 <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>（Mac 上是 <kbd>Option</kbd>）打开一个小输入框，或选择 <strong>File → Quick Entry</strong>。为新对话选项目，或选一个最近对话，输入后按 <kbd>Enter</kbd>。按键在<strong>设置 → 快捷键</strong>中修改。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">一起发送</th><th scope="col">方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">你所在的程序</th><td>程序名和窗口标题，macOS 和 Windows 都有。标签上的 <strong>×</strong> 可去掉。</td></tr>
+<tr><th scope="row">选中的文字</th><td>在 Windows 上，程序向辅助技术报告选区时可用。不发送按键，也不使用剪贴板；密码框不报告内容。最多 20,000 个字符；<strong>×</strong> 可去掉。</td></tr>
+<tr><th scope="row">窗口的图片</th><td>在 Windows 上，按下图片按钮后附上。发送时截取，被其他窗口遮住的部分也包含。</td></tr>
+</tbody>
+</table>
+<p>在任何程序的光标处听写，或改写选中的文字，见<a href="voice-input.zh.html#any-program">语音输入</a>。</p>
 <h2>会话资源</h2>
 <p>右侧栏的 <strong>资源</strong> 列出所选会话拥有的内容。分屏中点聊天，Files、Activity 和资源都切到它；点网页则保留上次的聊天。</p>
 <table class="stack fixed">
@@ -264,6 +289,9 @@
 <tr><th scope="row">折叠</th><td>资源继续运行</td></tr>
 </tbody>
 </table>
+<h3 id="terminal-tabs">Terminal 标签页</h3>
+<p>点 Terminal 标签页顶部的 shell 名称，可以用另一个 shell 打开新标签页，或为新终端选择<strong>默认 shell</strong>。Windows 上列出已安装的 PowerShell 7、Windows PowerShell、命令提示符、Git Bash 和每个 WSL 发行版；macOS 和 Linux 上列出已安装的 shell。</p>
+<p>App 重启后，输入过内容的终端会显示之前的文本和一行说明原程序已结束的提示，然后启动新的 shell。Windows 上向上滚动即可看到。关闭标签页、<strong>清屏</strong>和<strong>重启进程</strong>会删除这些文本。</p>
 <h3>共享 Terminal</h3>
 <p>选 Terminal 资源附加其视图。Agent 和用户共享 shell、目录、环境和输出；隐藏视图不终止 shell。</p>
 <table class="stack fixed">
@@ -342,6 +370,30 @@
 </tbody>
 </table>
 </details>
+<h2 id="code-editor">代码编辑器</h2>
+<p>应用会查找这台电脑上安装的代码编辑器，并用你使用的那个打开文件和项目文件夹。脚本和源代码文件作为文本打开，从不运行。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">可识别</th><td>VS Code、Cursor、Windsurf、Antigravity、Kiro、Trae、VSCodium、Zed、JetBrains IDE、Android Studio、Visual Studio、Sublime Text、Notepad++、Kate、gedit；没有其他编辑器时，文件用记事本或 TextEdit</td></tr>
+<tr><th scope="row">文件</th><td>回复中的路径、文件卡片、改动的文件和文件树的右键菜单中的<strong>在 … 中打开</strong>；文件查看器和审阅中的按钮</td></tr>
+<tr><th scope="row">行</th><td>回复写出的行（<code translate="no">app.py:12</code>）、审阅中的第一处改动，或文件查看器中光标或选区所在的行。除 GNOME 文本编辑器、记事本和 TextEdit 外，各编辑器都会定位到该行</td></tr>
+<tr><th scope="row">文件夹</th><td>侧边栏中项目的菜单、文件树中文件夹的菜单，以及右键输入框上方的项目或工作目录</td></tr>
+<tr><th scope="row">选择</th><td><strong>用其他编辑器打开</strong>，或<strong>设置 → 通用 → 代码编辑器</strong>。此后使用最后选择的编辑器</td></tr>
+<tr><th scope="row">不提供</th><td>浏览器中，以及其他机器上的项目</td></tr>
+</tbody>
+</table>
+<h2 id="windows-desktop">在 Windows 中</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">任务栏按钮</th><td>这台电脑上有会话运行时显示滚动的进度条，并显示需要你处理的对话数，与侧边栏铃铛上的数字相同。应当发出通知而没有窗口在前台时，按钮会闪烁；关闭通知后不再闪烁。</td></tr>
+<tr><th scope="row"><strong>用 OpenProgram 打开</strong></th><td>位于资源管理器中文件夹、文件夹空白处、驱动器和文件的右键菜单，每次一项。Windows 11 把它放在<strong>显示更多选项</strong>里。打开文件夹会在该项目中新建对话。打开文件会新建对话，在旁边打开该文件，并把文件写进输入框；对话的项目是包含该文件的项目，没有则用文件所在的文件夹。</td></tr>
+<tr><th scope="row">标签栏右端的图钉按钮</th><td>让该窗口保持在其他程序上方，直到再次点击或关闭窗口。拖到独立窗口的对话有自己的图钉按钮。</td></tr>
+<tr><th scope="row"><strong>设置 → 通用 → 启动</strong></th><td>登录 Windows 时打开 App。默认关闭。任务管理器的<strong>启动应用</strong>里禁用了 App 时，这个开关也显示为关闭。</td></tr>
+</tbody>
+</table>
+<p class="note">安装程序只为你的 Windows 用户添加资源管理器菜单项，卸载时与登录启动项一起移除。托盘菜单在所有系统上都使用 <strong>设置 → 通用 → 语言</strong> 中选择的语言。</p>
 <h2>通知与防休眠</h2>
 <p>在 <strong>设置 → 通用 → 通知</strong> 按电脑设置。浏览器界面两者都没有。</p>
 <table class="stack fixed">

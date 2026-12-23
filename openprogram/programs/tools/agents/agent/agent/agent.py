@@ -444,6 +444,9 @@ def _create_standalone_session(
         parent_cfg = dict(parent_row)
 
     session_fields: dict = {}
+    if parent_row.get("private"):
+        # It is private as the conversation it comes from, and ends with it.
+        session_fields.update(private=True, private_of=parent_sid, _user_titled=True)
 
     if working_dir:
         base_cwd: str | None = None
@@ -589,7 +592,8 @@ def _create_standalone_session(
 
     try:
         from openprogram.runtime import interface_link
-        interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
+        if not parent_row.get("private"):
+            interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
     except Exception:  # noqa: BLE001 - UI refresh only
         _log.debug("standalone session broadcast failed for %s", new_sid, exc_info=True)
     return new_sid, None

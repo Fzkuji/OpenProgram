@@ -1,0 +1,116 @@
+"use strict";
+// "Open with OpenProgram", the pin, the start at sign-in and the App's language.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { createOpenPaths, describeOpenPath, parseOpenPathArg } = require("../../main/windows/open-path");
+const { LOGIN_ITEM_NAME, registerWindowShellIpc } = require("../../main/windows/window-shell");
+const { createAppLanguage } = require("../../main/app-language");
+
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "op-app-shell-"));
+process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
+
+assert.equal(parseOpenPathArg(["OpenProgram.exe", "--open-path=C:\\My work\\a b"], "win32"), "C:\\My work\\a b");
+assert.equal(parseOpenPathArg(["OpenProgram.exe", '--open-path=C:"'], "win32"), "C:\\", "the root of a drive");
+assert.equal(parseOpenPathArg(["app", '--open-path=/tmp/a"'], "linux"), '/tmp/a"');
+assert.equal(parseOpenPathArg(["app", "C:\\work"], "win32"), null);
+assert.equal(parseOpenPathArg(["app", "--open-path="]), null);
+assert.equal(parseOpenPathArg(undefined), null);
+
+async function describesAndDelivers() {
+  const file = path.join(scratch, "notes.txt");
+  fs.writeFileSync(file, "x");
+  assert.deepEqual(await describeOpenPath(scratch), { kind: "folder", path: scratch });
+  assert.deepEqual(await describeOpenPath(file), { kind: "file", path: file });
+  assert.equal(await describeOpenPath(path.join(scratch, "missing")), null);
+  assert.equal(await describeOpenPath("notes.txt"), null, "a relative path names nothing");
+
+  const delivered = [];
+  const paths = createOpenPaths({
+    argv: ["app", `--open-path=${scratch}`], deliver: async (target) => { delivered.push(target); },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(delivered, [], "nothing is opened before a page can take it");
+  await paths.start();
+  assert.deepEqual(delivered.map((target) => target.kind), ["folder"]);
+  assert.equal(paths.add(["app", "--flag"]), false);
+  assert.equal(paths.add(["app", `--open-path=${file}`]), true, "a second instance");
+  for (let turn = 0; turn < 50 && delivered.length < 2; turn += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(delivered[1], { kind: "file", path: file });
+}
+
+function shell(options = {}) {
+  const handlers = {};
+  const calls = [];
+  let atLogin = false;
+  let onTop = false;
+  const win = { setAlwaysOnTop(value) { onTop = value; }, isAlwaysOnTop: () => onTop };
+  registerWindowShellIpc({
+    ipcMain: { handle(channel, fn) { handlers[channel] = fn; } },
+    app: {
+      isPackaged: true,
+      setLoginItemSettings(settings) { calls.push(settings); atLogin = settings.openAtLogin; },
+      getLoginItemSettings: () => ({ openAtLogin: false, executableWillLaunchAtLogin: atLogin }),
+      ...options.app,
+    },
+    appDocumentWindow: (event) => (event.own ? win : null),
+    platform: "win32",
+    ...options.shell,
+  });
+  return { calls, invoke: (channel, value, own = true) => handlers[channel]({ own }, value) };
+}
+
+function pinsAndStartsAtLogin() {
+  const own = shell();
+  assert.equal(own.invoke("window:pin"), false);
+  assert.equal(own.invoke("window:pin", true), true);
+  assert.equal(own.invoke("window:pin"), true);
+  assert.equal(own.invoke("window:pin", false, false), false, "an embedded website changes nothing");
+  assert.equal(own.invoke("window:pin"), true);
+  assert.equal(own.invoke("window:pin", false), false);
+
+  assert.equal(own.invoke("app:start-at-login"), false);
+  assert.equal(own.invoke("app:start-at-login", true), true);
+  assert.deepEqual(own.calls, [{ openAtLogin: true, enabled: true, name: LOGIN_ITEM_NAME }]);
+  assert.equal(own.invoke("app:start-at-login", false, false), null);
+  assert.equal(own.invoke("app:start-at-login"), true);
+  assert.equal(own.invoke("app:start-at-login", false), false);
+
+  for (const other of [
+    shell({ app: { isPackaged: false } }), shell({ shell: { development: true } }), shell({ shell: { platform: "darwin" } }),
+  ]) {
+    assert.equal(other.invoke("app:start-at-login", true), null);
+    assert.deepEqual(other.calls, []);
+  }
+  assert.equal(shell({ shell: { platform: "linux" } }).invoke("window:pin", true), false);
+}
+
+function keepsTheLanguage() {
+  const filePath = path.join(scratch, "language", "app-language.json");
+  const first = createAppLanguage({ filePath, systemLocale: "en-US" });
+  const heard = [];
+  first.onChange((language) => heard.push(language));
+  assert.equal(first.get(), "en");
+  assert.equal(first.set("zh"), true);
+  assert.equal(first.set("zh"), false);
+  assert.equal(first.set("fr"), false);
+  assert.deepEqual(heard, ["zh"]);
+  assert.equal(createAppLanguage({ filePath, systemLocale: "en-US" }).chinese(), true, "the next start knows it");
+  assert.equal(createAppLanguage({ filePath: path.join(scratch, "none.json"), systemLocale: "zh-CN" }).get(), "zh");
+}
+
+function mainWiresThem() {
+  const main = fs.readFileSync(path.join(__dirname, "..", "..", "main.js"), "utf8");
+  assert.match(main, /registerAttentionIpc\(\);\n\s+registerAppShell\(\);/);
+  assert.match(main, /initDeferredDesktopServices\(\);\n\s+void openPaths\.start\(\)/);
+  assert.match(main, /openPaths\.add\(argv\);/);
+  assert.match(main, /appLanguage\.onChange\(\(\) => \{ workerTray\?\.render\?\.\(\); \}\);/);
+  const installer = fs.readFileSync(path.join(__dirname, "..", "..", "build", "installer.nsh"), "utf8");
+  assert.ok(installer.includes(`CurrentVersion\\Run" "${LOGIN_ITEM_NAME}"`), "the uninstaller knows the value's name");
+}
+
+pinsAndStartsAtLogin();
+keepsTheLanguage();
+mainWiresThem();
+describesAndDelivers().then(() => console.log("app shell checks passed"), (error) => { console.error(error); process.exit(1); });

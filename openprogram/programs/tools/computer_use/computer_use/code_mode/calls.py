@@ -30,8 +30,10 @@ import time
 from typing import Any, Callable
 
 from openprogram.runtime.agent.tool_execution import ToolReturn
+from openprogram.runtime.permissions import site_rules
+from openprogram.runtime.permissions.site_rules import Gate
 
-from .. import errors, trace
+from .. import errors, site_access, trace
 from ..actions import vocabulary
 from ..contract import Approval, Call, Provider, refused
 from ..routing.dispatch import run_steps
@@ -261,7 +263,7 @@ class _StepTracker:
 
 def _adapter(provider: Provider, surface: vocabulary.Surface, method: str, subject: dict, session: str,
              operator: str, active_trace: trace.Trace | None = None,
-             tracker: _StepTracker | None = None) -> Callable:
+             tracker: _StepTracker | None = None, sites: Gate | None = None) -> Callable:
     """One method of ``cu``: the action call of the same name, as one step with its own locks."""
     def run(arguments: dict, observation, context) -> ToolReturn:
         active = active_trace if active_trace is not None else trace.current()
@@ -280,7 +282,7 @@ def _adapter(provider: Provider, surface: vocabulary.Surface, method: str, subje
                 step.setdefault("full", True)
                 step.setdefault("include", "tree")
             call = Call(conversation=session, agent=operator, deadline=context.deadline, check_cancelled=context.check,
-                        images=False)
+                        images=False, sites=sites)
             before = active.step_count if active is not None else 0
             entry = tracker.record(action, "running") if tracker is not None else None
             try:
@@ -458,14 +460,15 @@ def _others(provider: Provider, session: str) -> dict[str, list[str]]:
 
 def _binding(broker, provider: Provider, subject: dict, session: str, operator: str, *, no_scripts: bool,
              judge: Judge | None, opener: Callable | None, active_trace: trace.Trace | None = None,
-             tracker: _StepTracker | None = None, rule_judge: Judge | None = None) -> list:
+             tracker: _StepTracker | None = None, rule_judge: Judge | None = None,
+             sites: Gate | None = None) -> list:
     """Register ``provider`` with the broker for one call; what the interpreter builds a ``cu`` from."""
     from ..type_guides import _family_text
     surface = provider.surface()
     granted = provider.approval(subject, provider.opening(subject))
     names = [*surface.actions(), *vocabulary.carried(provider.family)]
     methods = {name: _adapter(provider, surface, name, subject, session, operator, active_trace=active_trace,
-                              tracker=tracker)
+                              tracker=tracker, sites=sites)
                for name in names}
     reads = _reads(surface, subject)
     if opener is not None:
@@ -576,6 +579,14 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
     no_scripts = _no_scripts()
     unrestricted = _unrestricted(tool_args or {**provider.addressed(), "args": subject, "code": code})
     judge = _as_action_calls(provider) if unrestricted else None
+    # The owner's rules per website, read on this thread like the rest: each step checks the page it finds.
+    build_gate = site_rules.gates("computer_use", session)
+
+    def gate(target: Provider, within: dict) -> Gate | None:
+        if target.family != "browser":
+            return None
+        return build_gate(site_access.planned(target, within, [], True, session, operator))
+
     held = ExitStack()
     tracker = _StepTracker()
 
@@ -602,7 +613,8 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
             other_action_judge = _as_action_calls(other)
             binding = _binding(broker, other, other_subject, session, operator, no_scripts=no_scripts,
                                judge=other_action_judge if unrestricted else None, opener=None,
-                               active_trace=active_trace, tracker=tracker, rule_judge=other_action_judge)
+                               active_trace=active_trace, tracker=tracker, rule_judge=other_action_judge,
+                               sites=gate(other, other_subject))
         except errors.CallError as exc:
             if active_trace is not None:
                 active_trace.fail_error(exc)
@@ -624,7 +636,8 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
     try:
         rule_judge = _as_action_calls(provider) if judge is None else None
         binding = _binding(broker, provider, subject, session, operator, no_scripts=no_scripts, judge=judge,
-                           opener=opener, active_trace=active_trace, tracker=tracker, rule_judge=rule_judge)
+                           opener=opener, active_trace=active_trace, tracker=tracker, rule_judge=rule_judge,
+                           sites=gate(provider, subject))
         handles.append(binding[0])
         prelude = _exec(_PRELUDE.replace("{binding}", repr(json.loads(json.dumps(binding)))), 10)
         if prelude.error:

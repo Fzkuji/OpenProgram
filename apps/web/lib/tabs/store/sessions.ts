@@ -1,3 +1,4 @@
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import { sessionTabId } from "@/lib/tabs/center-tab-ids";
 import { draftTab, replaceGroupTabId } from "@/lib/tabs/center-tabs-persistence";
 import type { StoreApi } from "zustand";
@@ -27,7 +28,9 @@ export function sessionsActions(set: StoreApi<CenterTabsState>["setState"], get:
             tabs: s.tabs.map(tab => tab.id === existing.id ? showConversation(tab) : tab),
           });
         }
-        if (active?.kind === "session" && !(options?.newTab && active.sessionId !== sessionId)) {
+        // A private chat keeps its tab: it ends when no tab holds it.
+        const beside = options?.newTab || isPrivateChat(active?.sessionId);
+        if (active?.kind === "session" && !(beside && active.sessionId !== sessionId)) {
           if (active.sessionId === sessionId) {
             if (active.navigationRoute) {
               return commitCenterTabsState(s, {

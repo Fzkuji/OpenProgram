@@ -148,6 +148,34 @@ async def handle_remove_permission_rule(ws, cmd: dict):
     await _reply_permission_rules(ws, cmd, add=False)
 
 
+async def handle_set_site_rule(ws, cmd: dict):
+    """Allow, ask about or block one website in the global rules; no ``behavior`` takes the website out.
+
+    One website has one rule for each tool that opens pages (``site_rules.TOOLS``)."""
+    from openprogram.runtime.permissions import site_rules
+
+    response = {
+        "scope": "global", "project_id": _GLOBAL_SCOPE_ID, "request_id": cmd.get("request_id"),
+        "action": cmd.get("action"), "status": "ok",
+    }
+    try:
+        rules = _global_rules()
+        typed = str(cmd.get("host") or "").strip()
+        listed = {rule for entries in rules.values() for rule in entries}
+        # A host the rules already name is taken as written there (``*.example.com``).
+        known = any(site_rules.rule_for(tool, typed) in listed for tool in site_rules.TOOLS)
+        changed = site_rules.with_site(rules, typed if known else site_rules.rule_host(typed),
+                                       str(cmd.get("behavior") or "") or None)
+        if changed != rules:
+            if _save_global_rules(changed) != changed:
+                raise OSError("Permission rules could not be saved")
+            _broadcast_permission_rules(_GLOBAL_SCOPE_ID, is_global=True)
+        response.update(changed)
+    except (ValueError, OSError, TypeError) as exc:
+        response.update(status="error", error=str(exc))
+    await ws.send_text(json.dumps({"type": "permission_rules", "data": response}))
+
+
 async def handle_list_permission_presets(ws, cmd: dict):
     from openprogram.runtime.permissions.presets import list_presets
 

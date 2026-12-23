@@ -12,6 +12,7 @@
  * (messages/cards/branched-from-banner.tsx).
  */
 
+import { isPrivateChat, setPrivateChat } from "@/lib/chat/private-chats";
 import { useSessionStore } from "@/lib/session-store";
 import { showToast } from "@/lib/format-utils/toast";
 import { openSession } from "@/lib/tabs/navigation/open-session";
@@ -33,6 +34,9 @@ export async function copyConversation(sessionId: string, text: Text, msgId?: st
     if (!response.ok || !data.ok || !data.new_session_id) {
       throw new Error(data.error || response.statusText || "no conversation was created");
     }
+    // The copy of a private chat is one too (branch_session.py).
+    const copyIsPrivate = isPrivateChat(sessionId);
+    if (copyIsPrivate) setPrivateChat(data.new_session_id, true);
     const store = useSessionStore.getState();
     // The sessions_list broadcast may land after this reply: seed the
     // row so the tab and sidebar have a title at once.
@@ -41,6 +45,7 @@ export async function copyConversation(sessionId: string, text: Text, msgId?: st
         id: data.new_session_id,
         title: data.title || "",
         updated_at: Date.now() / 1000,
+        private: copyIsPrivate || undefined,
       });
     }
     openSession(data.new_session_id, { newTab: !!store.runningTasks[sessionId] });

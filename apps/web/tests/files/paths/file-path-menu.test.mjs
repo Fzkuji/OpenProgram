@@ -25,13 +25,24 @@ globalThis.DOMRect ??= class { constructor(x = 0, y = 0, width = 0, height = 0) 
 
 const { createElement } = await import("react");
 const { FilePathContextMenu, fileMention } = await import("../../../components/files/file-path-menu.tsx");
+const { refreshCodeEditors } = await import("../../../lib/files/code-editors.ts");
 
-async function openMenu(local) {
+const NO_EDITORS = { editors: [], current: null };
+
+async function openMenu(local, { editors = NO_EDITORS, line } = {}) {
   globalThis.__local = local;
-  window.openprogramDesktop = local ? { openFileInDefaultApp: async (path) => { (globalThis.__defaultOpened ??= []).push(path); return true; } } : undefined;
+  window.openprogramDesktop = local ? {
+    openFileInDefaultApp: async (path) => { (globalThis.__defaultOpened ??= []).push(path); return true; },
+    editors: {
+      list: async () => editors,
+      choose: async () => editors,
+      open: async (...args) => { (globalThis.__edited ??= []).push(args); return true; },
+    },
+  } : undefined;
+  await refreshCodeEditors();
   const opened = [];
   const view = await render(createElement(FilePathContextMenu, {
-    path: "/work/repo/exports/plan.pptx", sessionId: "s1", project: { id: "p1", path: "/work/repo" }, onOpen: () => opened.push(1),
+    path: "/work/repo/exports/plan.pptx", line, sessionId: "s1", project: { id: "p1", path: "/work/repo" }, onOpen: () => opened.push(1),
   }, createElement("figure", { id: "card" }, "plan.pptx")));
   await view.act(async () => {
     const event = new window.Event("contextmenu", { bubbles: true, cancelable: true });
@@ -45,6 +56,23 @@ async function openMenu(local) {
 test("on this machine the menu offers preview, copy, reveal, default app and attach", async () => {
   const { view, labels } = await openMenu(true);
   assert.deepEqual(labels(), ["Open preview", "Copy", "Reveal in Finder", "Open in default app", "Attach as context"]);
+  await view.unmount();
+});
+
+test("with an editor installed the file opens in it, at the line the chat names", async () => {
+  const editors = { editors: [{ id: "vscode", name: "VS Code", folders: true }], current: "vscode" };
+  const { view, labels } = await openMenu(true, { editors, line: 12 });
+  assert.deepEqual(labels(), ["Open preview", "Copy", "Reveal in Finder", "Open in VS Code", "Open in default app", "Attach as context"]);
+  const item = [...document.querySelectorAll('[data-slot="context-menu-item"]')].find(row => row.textContent === "Open in VS Code");
+  await view.act(async () => { item.click(); });
+  assert.deepEqual(globalThis.__edited.at(-1), ["/work/repo/exports/plan.pptx", { line: 12 }]);
+  await view.unmount();
+});
+
+test("another installed editor is a submenu away", async () => {
+  const editors = { editors: [{ id: "vscode", name: "VS Code", folders: true }, { id: "zed", name: "Zed", folders: true }], current: "zed" };
+  const { view, labels } = await openMenu(true, { editors });
+  assert.deepEqual(labels().slice(3, 5), ["Open in Zed", "Open in another editor"]);
   await view.unmount();
 });
 

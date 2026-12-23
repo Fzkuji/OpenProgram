@@ -7,8 +7,11 @@ the turn passes its surface context and whether its browser tools are on
 from __future__ import annotations
 
 import json
+import logging
 
 from openprogram.runtime.conversation.surface_context import browser_pages_available
+
+_log = logging.getLogger(__name__)
 
 
 def render_for_model(
@@ -70,7 +73,16 @@ def pages_section(_agent) -> str:
     """The section for the current call, from its turn inputs."""
     from openprogram.runtime.context.prompt_assembly.components import turn_inputs
 
+    from openprogram.host.web_preview import note_for_model
+    from openprogram.state.facts.execution import current_session_id
+
     turn = turn_inputs()
-    return render_for_model(
+    pages = render_for_model(
         turn.get("surface_context"), browser_enabled=turn.get("browser_enabled"),
     )
+    try:
+        preview = note_for_model(current_session_id())
+    except Exception:  # noqa: BLE001 - the turn runs without the line
+        _log.debug("web previews of the conversation not read", exc_info=True)
+        preview = ""
+    return "\n".join(filter(None, (pages, preview)))

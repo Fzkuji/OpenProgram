@@ -2,6 +2,7 @@
 
 import type { AgentConfigDTO } from "@/components/agents/agent-types";
 import { jsonFetch } from "@/lib/net/fetch-client";
+import { AUTO_DEFAULT_LEVEL, AUTO_LEVELS, isAuto } from "@/lib/models/auto-model";
 import { useSessionStore } from "@/lib/session-store";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 
@@ -19,6 +20,7 @@ export interface AgentConversationIntent {
 
 async function modelDetails(model: { provider: string; id: string }) {
   if (!model.provider || !model.id) return { thinkingLevels: [] as string[], defaultThinking: "" };
+  if (isAuto(model.provider)) return { thinkingLevels: [...AUTO_LEVELS], defaultThinking: AUTO_DEFAULT_LEVEL };
   const data = await jsonFetch<{ models: Array<{ id: string; thinking_levels?: string[]; default_thinking_level?: string }> }>(
     `/api/providers/${encodeURIComponent(model.provider)}/models`,
   );

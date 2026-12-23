@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import json
+import threading
 
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -15,6 +16,9 @@ _log = logging.getLogger(__name__)
 def _close_browser_tabs(session_id: str) -> None:
     from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
     close_conversation_tabs_soon(session_id)
+    # The servers of its web previews end with it, like the pages that show them.
+    from openprogram.host.web_preview import stop_conversation
+    stop_conversation(session_id)
 
 
 def _remove_conversation_instances(*session_ids: str) -> None:
@@ -72,7 +76,14 @@ async def delete_session_now(session_id: str) -> None:
     either way.
     """
     from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.server_runtime import private_chats
     from openprogram.runtime.context.session_database import default_db
+
+    def private_traces() -> tuple[list[str], list[tuple[str, str]]] | None:
+        """What a private conversation leaves beside its own folder; None for any other."""
+        if not private_chats.is_private(session_id):
+            return None
+        return private_chats.started_from(session_id), private_chats.engine_sessions(session_id)
 
     with _s._deleting_sessions(session_id):
         # A running turn, its approval prompts and its queued messages go with
@@ -88,6 +99,8 @@ async def delete_session_now(session_id: str) -> None:
             if conv.get("runtime") and hasattr(conv["runtime"], "close"):
                 conv["runtime"].close()
             _s._cleanup_session_resources(session_id, conv)
+        # Read once its turn has ended: until then the turn can add to them.
+        private = await run_for_conversation(session_id, private_traces)
         await run_for_conversation(session_id, default_db().delete_session, session_id)
     # The store has committed. Independent cleanup and notifications cannot
     # turn a successful delete into a failure, even if the requester left.
@@ -105,6 +118,12 @@ async def delete_session_now(session_id: str) -> None:
         _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
     except Exception:
         _log.warning("delete broadcast failed for session %s", session_id, exc_info=True)
+    if private is not None:
+        started, sessions = private
+        threading.Thread(target=private_chats.forget_traces, args=(session_id, sessions),
+                         name="private-chat-traces", daemon=True).start()
+        for child in started:
+            await delete_session_now(child)
 
 
 _rename_tasks: set[asyncio.Task] = set()
@@ -156,6 +175,10 @@ async def handle_rename_session(ws, cmd: dict):
         await reply("failed")
         return
     title = (title or "").strip()
+    if before.get("private"):
+        # Its title says that it is private and nothing else.
+        await reply("failed")
+        return
     async def finish():
         nonlocal title
         generated = not title
@@ -246,13 +269,57 @@ async def handle_predict_next_prompt(ws, cmd: dict):
         try:
             await ws.send_text(json.dumps({
                 "type": "next_prompt_prediction",
-                "data": {"session_id": session_id, "request_id": cmd.get("request_id"), "text": text},
+                "data": {"action": "predict_next_prompt", "session_id": session_id,
+                         "request_id": cmd.get("request_id"), "text": text},
             }))
         except Exception:
             # The requesting socket closed; the prediction is only a
             # suggestion.
             _log.debug(
                 "next prompt prediction not delivered for session %s", session_id, exc_info=True)
+
+    task = asyncio.create_task(run())
+    _rename_tasks.add(task)
+    task.add_done_callback(_rename_tasks.discard)
+    return task
+
+
+async def handle_side_question(ws, cmd: dict):
+    """Answer one question about a conversation beside whatever it runs.
+
+    The answer goes to the asking page as ``side_question_answer`` with
+    ``text``, or ``error_code``: nothing is written to the conversation and
+    its turn is not interrupted. ``earlier`` holds the page's own earlier
+    side questions, ``[{"question", "answer"}]``, for a follow-up. Runs in
+    the background so the socket stays free.
+    """
+    from openprogram.interfaces.server import server as _s
+    from openprogram.runtime.conversation.turn_runtime import side_question
+
+    session_id = cmd.get("session_id")
+
+    async def run():
+        reply: dict = {}
+        try:
+            reply["text"] = await asyncio.wait_for(
+                asyncio.to_thread(side_question.answer, session_id, cmd.get("question"), cmd.get("earlier")),
+                side_question.ANSWER_SECONDS)
+        except side_question.SideQuestionError as exc:
+            reply["error_code"] = exc.code
+        except TimeoutError:
+            reply["error_code"] = "timeout"
+        except Exception as exc:
+            _s._log(f"[side_question] {session_id}: {type(exc).__name__}")
+            reply["error_code"] = "failed"
+        try:
+            await ws.send_text(json.dumps({
+                "type": "side_question_answer",
+                "data": {"action": "side_question", "session_id": session_id,
+                         "request_id": cmd.get("request_id"), **reply},
+            }))
+        except Exception:
+            # The asking page closed; the answer belongs to it alone.
+            _log.debug("side question answer not delivered for session %s", session_id, exc_info=True)
 
     task = asyncio.create_task(run())
     _rename_tasks.add(task)

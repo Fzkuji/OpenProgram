@@ -1333,6 +1333,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
             from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_external_changes
             from openprogram.runtime.conversation.process_notices import run_exit_notices
+            from openprogram.interfaces.server.server_runtime import private_chats
             from openprogram.runtime.harnesses import archive_sync
             from openprogram.runtime.jobs.notices import run_job_notices
             from openprogram.state.memory.checkpoints import run_checkpoints
@@ -1365,6 +1366,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 lambda: follow("app-conversations", follow_app_conversations(
                     checkpoint_stop, broadcast_external_changes, publish_app_activity,
                     on_projects_changed=projects_changed), "answer"),
+                lambda: follow("private-chats", private_chats.run(checkpoint_stop)),
                 lambda: follow("auto-archive", run_auto_archive_loop(checkpoint_stop)),
                 lambda: follow("index-refresh", index_refresh.run(checkpoint_stop)),
                 lambda: follow("conversation-records", conversations.run(checkpoint_stop, broadcast_external_changes)),
@@ -1658,6 +1660,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _routes_speculative.register(app)
     from openprogram.interfaces.server.routes.execution import sandbox_preview as _routes_sandbox_preview
     _routes_sandbox_preview.register(app)
+    from openprogram.interfaces.server.routes.execution import web_preview as _routes_web_preview
+    _routes_web_preview.register(app)
     from openprogram.interfaces.server.routes.execution import sandboxes as _routes_sandboxes
     _routes_sandboxes.register(app)
     from openprogram.interfaces.server.routes.execution import visual_sessions as _routes_visual_sessions
@@ -1737,6 +1741,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.routes.settings import voice as _routes_voice
     _routes_voice.register(app)
 
+    # Settings > Backup, and the diagnostic file of a problem report.
+    from openprogram.interfaces.server.routes.settings import backups as _routes_backups
+    _routes_backups.register(app)
+
+    # Settings > Import: the setup of other agents on this computer.
+    from openprogram.interfaces.server.routes.settings import app_import as _routes_app_import
+    _routes_app_import.register(app)
+
     # Keyboard shortcuts: the keybindings.json the terminal UI reads too.
     from openprogram.interfaces.server.routes.settings import keybindings as _routes_keybindings
     _routes_keybindings.register(app)
@@ -1752,6 +1764,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # The App's screenshot tool: windows to snap to, and text read off a selection.
     from openprogram.interfaces.server.routes import screenshot as _routes_screenshot
     _routes_screenshot.register(app)
+
+    # Dictation in any program: where the cursor is, the text written there, the selection rewritten.
+    from openprogram.interfaces.server.routes import dictation as _routes_dictation
+    _routes_dictation.register(app)
 
     # Streamable HTTP MCP server transport (POST/GET/DELETE /v1/mcp, /api/mcp/http),
     # OAuth 2.1 PRM/AS/DCR/PKCE endpoints, and A2A v0.3/v1.0 agent federation routes.

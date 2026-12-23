@@ -18,6 +18,7 @@ command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
 ``own_browser`` (the switches that keep a browser OpenProgram starts from asking
 for a password),
 ``screen_capture_audio`` (audio-only ScreenCaptureKit streams on macOS),
+``process_loopback_audio`` (what programs on Windows play),
 ``system_sound`` (the computer's sound cut into chunks for an application's recording),
 ``architecture`` (the CPU architecture the interpreter runs as, which
 picks packages), ``front`` (giving the front back to the application the user is in),
@@ -55,6 +56,7 @@ and ``asyncio``.
 - **`power.py`** — Optional idle-system-sleep assertion for active agent execution
 - **`process_exits.py`** — Learning that a process ended the moment it ends
 - **`process_launcher.py`** — Start an external command at a cost that does not depend on this process's memory
+- **`process_loopback_audio.py`** — What programs on Windows play, captured through WASAPI process loopback
 - **`process_ownership.py`** — Platform process ownership
 - **`processes.py`** — Platform processes
 - **`runtime_layout.py`** — Where everything lives under ``<state>/runtime``, and whether we run from it

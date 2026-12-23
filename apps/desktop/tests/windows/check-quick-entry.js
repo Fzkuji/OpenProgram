@@ -6,6 +6,57 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { createQuickEntry } = require("../../main/windows/quick-entry");
 
+/** Quick Entry as Windows runs it: the Worker answers for the front window, the shell takes its picture. */
+async function windowsContext() {
+  const handlers = new Map();
+  const listeners = new Map();
+  const asked = [];
+  let front = { id: 4242, pid: 7, app: "Notepad", title: "notes.txt - Notepad", selection: "one\ntwo" };
+  let sources = [
+    { id: "window:1:0", thumbnail: { isEmpty: () => false, toPNG: () => "other" } },
+    { id: "window:4242:0", thumbnail: { isEmpty: () => false, toPNG: () => "png" } },
+  ];
+  const sent = [];
+  class Win {
+    constructor() { this.webContents = { send: (channel, payload) => sent.push([channel, payload]) }; }
+    loadURL() { return Promise.resolve(); }
+    once(event, fn) { if (event === "ready-to-show") fn(); }
+    on() {} show() {} hide() {} focus() {}
+    isDestroyed() { return false; }
+  }
+  let overlay = null;
+  const app = new Win();
+  const entry = createQuickEntry({
+    BrowserWindow: class extends Win { constructor() { super(); overlay = this; } },
+    ipcMain: { handle: (channel, fn) => handlers.set(channel, fn), on: (channel, fn) => listeners.set(channel, fn) },
+    path,
+    uiOrigin: () => "http://127.0.0.1:18200",
+    targetWindow: () => app,
+    fetchJson: async (route) => { asked.push(route); return { window: front }; },
+    desktopCapturer: { getSources: async () => sources },
+    execFile: () => assert.fail("no AppleScript on Windows"),
+    platform: "win32",
+  });
+  listeners.get("quick-entry:listening")({ sender: app.webContents });
+  listeners.get("quick-entry:listening")({ sender: app.webContents });
+  assert.deepEqual(asked, [`/api/screenshot/front-window?exclude_pid=${process.pid}`], "asked once ahead of the first use");
+  await entry.open();
+  const context = { appName: "Notepad", windowTitle: "notes.txt - Notepad", windowId: 4242, selection: "one\ntwo" };
+  assert.deepEqual(sent.pop(), ["quick-entry:show", context]);
+  const submit = (extra) => handlers.get("quick-entry:submit")({ sender: overlay.webContents }, { text: "What is this?", ...extra });
+  assert.equal(await submit({ includePicture: true }), true);
+  assert.deepEqual(sent.pop()[1].picture, { png: "png", name: "Notepad.png" });
+  assert.equal(await submit({}), true);
+  assert.equal("picture" in sent.pop()[1], false);
+  assert.equal(await submit({ includePicture: true, includeContext: false }), true);
+  assert.equal("picture" in sent.pop()[1], false, "a removed window sends no picture");
+  sources = [];
+  assert.equal(await submit({ includePicture: true }), true);
+  assert.equal(sent.pop()[1].picture, null, "a window that closed is reported");
+  front = null;
+  assert.equal(await entry.captureFrontAppContext(), null);
+}
+
 async function main() {
   const registered = new Map();
   const unregistered = [];
@@ -215,7 +266,10 @@ async function main() {
   assert.equal(await waitingMessage, true);
   assert.deepEqual(freshWin.sent.map(([ch]) => ch), ["live-control:toggle-inline"]);
 
-  // 10. will-quit cleans up accelerator
+  // 10. On Windows the Worker names the window in front; its picture goes along when asked for
+  await windowsContext();
+
+  // 11. will-quit cleans up accelerator
   for (const fn of appListeners["will-quit"] || []) fn();
   assert.equal(registered.size, 0);
 

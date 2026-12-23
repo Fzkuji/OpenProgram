@@ -83,6 +83,8 @@ def _norm_harness(value: str) -> str:
 
 
 def _broadcast_session(session_id: str, row: dict | None = None) -> None:
+    if (row or {}).get("private"):
+        return      # no list shows it
     try:
         from openprogram.runtime import interface_link
         interface_link.broadcast({
@@ -506,6 +508,10 @@ def _action_create(
     if not (agent_id or "").strip():
         if _validate_agent_id(chosen_agent) is not None:
             chosen_agent = "main"
+
+    if parent_row.get("private"):
+        # It is private as the conversation it comes from, and ends with it.
+        extra.update(private=True, private_of=cur, _user_titled=True)
 
     new_sid = f"local_{uuid.uuid4()}"
     db.create_session(

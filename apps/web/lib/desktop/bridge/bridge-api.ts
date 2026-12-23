@@ -33,9 +33,21 @@ export interface DesktopBridge {
   getPathForFile?(file: File): string;
   /** shell.openExternal — http/https only. */
   openExternal(url: string): void;
-  /** Open a local file in the app the system opens it with; false for a
-   *  folder, a missing file or one the system would run. */
+  /** Open a local file in the app the system opens it with, or in the code
+   *  editor when it is a script the system would run; false for a folder, a
+   *  missing file or a program. */
   openFileInDefaultApp?(path: string): Promise<boolean>;
+  /** The code editors installed on this computer. */
+  editors?: DesktopEditorsApi;
+  /** The language in force, for the App's tray menu. Absent in older shells. */
+  setLanguage?(language: string): void;
+  /** Folders and files the system asks the App to open. Absent in older shells. */
+  onOpenPath?(cb: (target: OpenPathPayload) => void): () => void;
+  /** Keep this window above the others; without a value, whether it is. Windows only. */
+  pinWindow?(pinned?: boolean): Promise<boolean>;
+  /** Open the App at sign-in; without a value, whether it does. Windows only;
+   *  null where this App cannot be started so (a source checkout). */
+  startAtLogin?(enabled?: boolean): Promise<boolean | null>;
   /** Close this window (last tab closed → close window). */
   closeWindow?(): void;
   /** Move this window by a pixel delta (single-tab drag = move window). */
@@ -112,6 +124,8 @@ export interface DesktopBridge {
   screenshot?: DesktopScreenshotApi;
   /** Floating Spotlight-style Quick Entry overlay. Absent in older shells. */
   quickEntry?: DesktopQuickEntryApi;
+  /** The dictation box over other programs. Absent in older shells. */
+  dictation?: DesktopDictationApi;
   /** Floating Live Control HUD. Absent in older shells. */
   liveControl?: DesktopLiveControlApi;
 }
@@ -169,6 +183,16 @@ export interface DesktopLiveControlApi {
 export interface QuickEntryAppContext {
   appName: string;
   windowTitle?: string;
+  /** The window, when a picture of it can be sent along (Windows). */
+  windowId?: number;
+  /** The text selected in that window (Windows). */
+  selection?: string;
+}
+
+export interface OpenPathPayload {
+  kind: "folder" | "file";
+  /** Absolute path. */
+  path: string;
 }
 
 export interface QuickEntryDeliverPayload {
@@ -178,6 +202,8 @@ export interface QuickEntryDeliverPayload {
   sessionId?: string | null;
   appContext?: QuickEntryAppContext | null;
   autoSend?: boolean;
+  /** The picture of the window the user asked for; null when it could not be taken. */
+  picture?: { png: Uint8Array; name: string } | null;
 }
 
 export interface DesktopQuickEntryApi {
@@ -190,12 +216,61 @@ export interface DesktopQuickEntryApi {
     sessionId?: string | null;
     appContext?: QuickEntryAppContext | null;
     includeContext?: boolean;
+    includePicture?: boolean;
     autoSend?: boolean;
   }): Promise<boolean>;
   resize?(height: number): void;
   close(): void;
   onShow(cb: (ctx: QuickEntryAppContext | null) => void): () => void;
   onDeliver(cb: (payload: QuickEntryDeliverPayload) => void): () => void;
+}
+
+/** One use of the dictation box (apps/desktop/main/windows/dictation.js). */
+export interface DictationRun {
+  id: number;
+  mode: "dictate" | "rewrite";
+  /** The program the text goes to; "" when it is not known. */
+  app: string;
+  /** The text to rewrite; "" while dictating. */
+  selection: string;
+  /** `selection` is the copied text, and the result is copied too. */
+  copied: boolean;
+  /** Why the box cannot start; "" when it can. */
+  refused: "" | "password" | "elevated" | "no-selection" | "too-long";
+}
+
+export interface DesktopDictationApi {
+  current(): Promise<DictationRun | null>;
+  /** Write the text at the cursor; null when done, else why it is on the clipboard instead. */
+  insert(payload: { id: number; text: string }): Promise<string | null>;
+  /** The box shows an error and closes by itself a little later. */
+  failed(id: number): void;
+  close(): void;
+  /** A new run, or null when the box closed. */
+  onRun(cb: (run: DictationRun | null) => void): () => void;
+  /** The shortcut was pressed again: the recording is done. */
+  onFinish(cb: () => void): () => void;
+}
+
+/** One code editor found on this computer. */
+export interface CodeEditor {
+  id: string;
+  name: string;
+  /** Whether it opens a folder as a project. */
+  folders: boolean;
+}
+
+export interface CodeEditorList {
+  editors: CodeEditor[];
+  /** The id of the editor in use: the one chosen last, else the first found. */
+  current: string | null;
+}
+
+export interface DesktopEditorsApi {
+  list(): Promise<CodeEditorList>;
+  choose(id: string): Promise<CodeEditorList>;
+  /** Open an absolute path, a file or a folder; false when nothing started. */
+  open(path: string, options?: { editor?: string; line?: number; column?: number }): Promise<boolean>;
 }
 
 export type DesktopZoomAction = "in" | "out" | "reset";

@@ -1,0 +1,176 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { SolarIcon } from "@/components/solar-icons";
+import { buttonVariants } from "@/components/ui/button";
+import { GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
+import {
+  openWebPreview, reachesPreviews, readWebPreviews, startWebPreview, type FoundPreview, type WebPreview,
+} from "@/lib/execution/web-preview";
+import { useTranslation } from "@/lib/i18n";
+import { stopProcess } from "@/lib/net/execution/process-client";
+import { useChanged } from "@/lib/net/ws/changes";
+import { cn } from "@/lib/utils";
+import { useBoundChat } from "../../../top-bar/bound-chat";
+
+/** How often a starting server is asked for its address. */
+const STARTING_MS = 1000;
+const RUNNING = new Set(["starting", "ready"]);
+
+/** Serves the conversation's web project and shows its page beside the chat.
+ *  The menu lists the commands found in the project (`.claude/launch.json`,
+ *  package scripts and the servers of other frameworks); a click starts one,
+ *  another shows or stops it. Previews the Agent started are the same ones.
+ *  Drawn only for a project that has such a command. */
+export function PreviewChip() {
+  const { text } = useTranslation();
+  const { sessionId } = useBoundChat();
+  const [found, setFound] = useState<FoundPreview[]>([]);
+  const [previews, setPreviews] = useState<WebPreview[]>([]);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  /** The preview this window started and shows once its server answers. */
+  const awaited = useRef<string | null>(null);
+  const shown = useRef(sessionId);
+  shown.current = sessionId;
+
+  const refresh = useCallback(async (find: boolean) => {
+    if (!sessionId) return;
+    const read = await readWebPreviews(sessionId, find);
+    if (shown.current !== sessionId) return;
+    if (read.found) setFound(read.found);
+    setPreviews(read.previews);
+    const ready = read.previews.find((item) => item.id === awaited.current && item.status !== "starting");
+    if (!ready) return;
+    awaited.current = null;
+    // A browser blocks a window opened without a click; there the menu opens it.
+    if (ready.status === "ready" && desktopBridge()) {
+      setOpen(false);
+      openWebPreview(sessionId, ready);
+    } else setOpen(true);
+  }, [sessionId]);
+
+  useEffect(() => {
+    setFound([]);
+    setPreviews([]);
+    setError(null);
+    awaited.current = null;
+    const read = () => void refresh(true).catch(() => undefined);
+    read();
+    window.addEventListener("project-changed", read);
+    return () => window.removeEventListener("project-changed", read);
+  }, [refresh]);
+  useChanged("web_preview", () => refresh(false), sessionId ? [sessionId] : []);
+
+  const starting = previews.some((item) => item.status === "starting");
+  const running = previews.filter((item) => RUNNING.has(item.status));
+  // The server's end is written by its supervisor: a change of the process records.
+  useChanged("processes", () => (running.length ? refresh(false) : undefined));
+  useEffect(() => {
+    if (!starting) return;
+    const timer = setInterval(() => void refresh(false).catch(() => undefined), STARTING_MS);
+    return () => clearInterval(timer);
+  }, [starting, refresh]);
+
+  useEffect(() => {
+    const close = () => setOpen(false);
+    window.addEventListener("topbar-close-menus", close);
+    return () => window.removeEventListener("topbar-close-menus", close);
+  }, []);
+
+  if (!sessionId || (!found.length && !running.length)) return null;
+
+  const act = async (key: string, work: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(key);
+    setError(null);
+    try { await work(); await refresh(false); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); setOpen(true); }
+    finally { setBusy(null); }
+  };
+  const start = (item: FoundPreview) => act(item.name, async () => {
+    const { preview } = await startWebPreview(sessionId, item.name);
+    awaited.current = preview.id;
+    setPreviews((rows) => [preview, ...rows.filter((row) => row.id !== preview.id)]);
+  });
+  const stop = (item: WebPreview) => act(item.id, () => stopProcess(item.id, sessionId));
+
+  const onOpenChange = (next: boolean) => {
+    if (next) {
+      window.dispatchEvent(new Event("topbar-close-menus"));
+      void refresh(true).catch(() => undefined);
+    }
+    setOpen(next);
+  };
+
+  const active = running[0];
+  const label = starting ? text("Starting…", "启动中…") : active ? text("Previewing", "预览中") : text("Preview", "预览");
+  const failed = previews.filter((item) => item.status === "failed");
+  const startable = found.filter((item) => !running.some((row) => row.name === item.name && row.folder === item.folder));
+  const row = (disabled: boolean) => cn(itemCls(false), disabled && "pointer-events-none opacity-50");
+
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <HoverTip label={<TipBody
+        title={active ? text(`Preview: ${active.name}`, `预览：${active.name}`) : text("Preview this web project", "预览这个网页项目")}
+        detail={active?.url || text("Start its server and show the page beside the chat", "启动它的服务器，在对话旁显示页面")}
+      />}>
+        <PopoverTrigger asChild>
+          <button type="button" className={cn(buttonVariants({ variant: "elevated", size: "sm" }), "status-badge")}
+            aria-label={text("Preview this web project", "预览这个网页项目")} data-preview-chip={active?.status ?? "idle"}>
+            <SolarIcon name={active ? "window-frame" : "play"} size={16} fit="fill" aria-hidden="true" />
+            <span className="badge-short">{label}</span>
+          </button>
+        </PopoverTrigger>
+      </HoverTip>
+      <PopoverContent side="top" align="start" sideOffset={10} className="w-auto border-0 bg-transparent p-0 shadow-none">
+        <div className={`${MENU_PANEL} w-[320px]`}>
+          {running.map((item) => (
+            <div key={item.id}>
+              <div className={GROUP_LABEL}>{item.name}</div>
+              {item.status === "ready" ? (
+                reachesPreviews() ? (
+                  <button type="button" className={cn(row(false), "w-full text-left")} onClick={() => { setOpen(false); openWebPreview(sessionId, item); }}>
+                    <SolarIcon name="window-frame" size={16} fit="fill" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">{text(`Show ${item.url}`, `显示 ${item.url}`)}</span>
+                  </button>
+                ) : <div className={cn(MENU_NOTE, "whitespace-normal")}>{text(
+                  `${item.url} opens on the computer OpenProgram runs on.`, `${item.url} 只能在运行 OpenProgram 的电脑上打开。`)}</div>
+              ) : <div className={cn(MENU_NOTE, "whitespace-normal")}>{item.last_line || text("Waiting for the server to answer…", "正在等待服务器响应…")}</div>}
+              <button type="button" className={cn(row(Boolean(busy)), "w-full text-left")} onClick={() => void stop(item)}>
+                <SolarIcon name="stop" size={16} fit="fill" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">{text("Stop the server", "停止服务器")}</span>
+              </button>
+            </div>
+          ))}
+          {running.length && startable.length ? <div className={MENU_SEPARATOR} /> : null}
+          {startable.length ? <div className={GROUP_LABEL}>{text("Start a preview", "启动预览")}</div> : null}
+          {startable.map((item) => (
+            <button key={item.name} type="button" className={cn(row(Boolean(busy)), "w-full text-left")}
+              data-tip={`${item.command}\n${item.folder}`} onClick={() => void start(item)}>
+              <SolarIcon name="play" size={16} fit="fill" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{item.name}</span>
+              <span className="min-w-0 max-w-[55%] truncate text-text-muted">{item.command}</span>
+            </button>
+          ))}
+          {failed.map((item) => {
+            const install = found.find((one) => one.name === item.name && one.folder === item.folder)?.install;
+            return (
+              <div key={item.id} className={cn(MENU_NOTE, MENU_NOTE_ERROR, "whitespace-normal")} role="alert">
+                {text(`${item.name} ended (exit code ${item.exit_code ?? "?"})`, `${item.name} 已退出（退出码 ${item.exit_code ?? "?"}）`)}
+                {item.last_line ? `: ${item.last_line}` : ""}
+                {install ? text(` Its dependencies are not installed; run ${install} first.`, ` 依赖尚未安装，请先运行 ${install}。`) : ""}
+              </div>
+            );
+          })}
+          {error ? <div className={cn(MENU_NOTE, MENU_NOTE_ERROR, "whitespace-normal")} role="alert">{error}</div> : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}

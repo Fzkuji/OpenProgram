@@ -1,0 +1,47 @@
+<title>私密对话</title>
+<meta name="description" content="关闭后删除的对话，怎样不进入保存对话的每一处。">
+<meta name="covers" content="openprogram/interfaces/server/server_runtime/private_chats.py apps/web/lib/chat/private-chats.ts apps/web/lib/chat/private-chat-end.ts">
+<h1>私密对话</h1>
+<p>私密对话是带 session 字段 <code translate="no">private</code> 的普通对话，字段随第一条消息写入。它的运行与其他对话相同，关闭后删除。用法见 <a href="../../../../interfaces/web.zh.html#private-chat">Web UI</a>。</p>
+
+<h2 id="places">保存对话的每一处</h2>
+<table class="stack">
+<thead><tr><th scope="col">位置</th><th scope="col">私密对话</th><th scope="col">所在</th></tr></thead>
+<tbody>
+<tr><th scope="row">对话记录文件夹：消息、附件、统计</th><td>照常写入；结束时删除</td><td><code translate="no">state/store/record/</code></td></tr>
+<tr><th scope="row">对话目录</th><td>行的 <code translate="no">listed = 0</code>，没有预览，任何列表都不包含它；<code translate="no">Catalog.private()</code> 读取这些行；结束时删除</td><td><code translate="no">state/store/catalog/catalog.py</code></td></tr>
+<tr><th scope="row">搜索索引</th><td>只有读取位置，没有词</td><td><code translate="no">state/store/catalog/search.py</code></td></tr>
+<tr><th scope="row">记忆</th><td>策略为 <code translate="no">off</code>：不读不写，工具和后台监视也一样</td><td><code translate="no">runtime/conversation/memory_execution.py</code></td></tr>
+<tr><th scope="row">标题</th><td>创建时固定；不由模型命名；拒绝重命名</td><td><code translate="no">server_runtime/private_chats.py</code></td></tr>
+<tr><th scope="row">HTTP 与 CLI 导出</th><td>拒绝</td><td><code translate="no">routes/files/export.py</code></td></tr>
+<tr><th scope="row">备份归档</th><td>不包含该文件夹</td><td><code translate="no">operations/backup.py</code></td></tr>
+<tr><th scope="row">同步到其他电脑</th><td>不包含</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
+<tr><th scope="row">执行记录、文件历史、容器</th><td>由普通删除流程移除</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
+<tr><th scope="row">命令及其输出</th><td>结束时停止并删除</td><td><code translate="no">processes.db</code></td></tr>
+<tr><th scope="row">固定的资源、浏览器页面</th><td>结束时删除</td><td><code translate="no">session-resources.db</code></td></tr>
+<tr><th scope="row">智能体启动的对话、副本和分叉</th><td>也是私密对话。智能体启动的随它结束</td><td><code translate="no">private_of</code></td></tr>
+<tr><th scope="row">Claude Code、Codex、Antigravity CLI 的会话</th><td>对话打开期间保留，用于继续；之后彻底删除，工具仍打开文件时稍后重试。等待删除的编号在 <code translate="no">private-chats.json</code></td><td><code translate="no">models/usage/harnesses/manage.py</code></td></tr>
+<tr><th scope="row">Claude Code 自己的记忆</th><td>它的轮次中关闭</td><td><code translate="no">CLAUDE_CODE_DISABLE_AUTO_MEMORY</code></td></tr>
+<tr><th scope="row">浏览器存储：草稿、排队消息、附件、长粘贴、界面状态</th><td>不写入；只保存编号</td><td><code translate="no">lib/chat/private-chats.ts</code></td></tr>
+<tr><th scope="row">用量账本、运行统计</th><td>保留：编号、模型、token 数、费用，没有文字</td><td>–</td></tr>
+</tbody>
+</table>
+
+<h2 id="end">结束</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">标签页关闭</th><td>持有它的窗口等 5 秒，确认其他窗口没有这个标签页，再发送 <code translate="no">delete_session</code></td></tr>
+<tr><th scope="row">窗口没有连接</th><td>连接恢复后发送</td></tr>
+<tr><th scope="row">Worker 启动</th><td>删除上一个 Worker 留下的全部私密对话</td></tr>
+<tr><th scope="row">24 小时没有轮次</th><td>删除，有轮次在运行时除外</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+<ul>
+<li>Cursor、Hermes、DeepSeek Harness、Gemini CLI 和 Antigravity 应用保存的会话不会删除。</li>
+<li>Codex 自己的记忆设置保持用户的选择。</li>
+<li>对话打开期间，外部智能体会话的索引可能含有它的第一条消息。</li>
+<li>终端界面还不能新建私密对话。</li>
+</ul>

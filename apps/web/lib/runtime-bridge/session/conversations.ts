@@ -17,6 +17,7 @@ export { loadOlderSessionHistory } from "./session-history-loader";
  */
 
 import { conversationSummary } from "@/lib/session-store/conversation-summary";
+import { setPrivateChat } from "@/lib/chat/private-chats";
 import { conversationDetails, setConversationDetails, type ConversationDetails } from "@/lib/chat/conversation-details";
 import {
   type ChannelRollbackSnapshot,
@@ -427,6 +428,7 @@ export function newSession(draftId?: string): void {
 
 export function loadSessionData(data: LegacyConv): void {
   const id = data.id as string;
+  if ((data.summary as { private?: boolean } | null | undefined)?.private) setPrivateChat(id, true);
   if (Array.isArray(data.running_branches)) {
     const running = data.running_branches;
     const runSeq = data.run_seq;

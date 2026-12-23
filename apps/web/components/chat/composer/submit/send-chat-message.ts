@@ -40,6 +40,7 @@ import {
 } from "@/lib/chat/send/pending-user-text";
 import { requestIdFor, type SendRequest } from "@/lib/chat/send/returned-sends";
 import { applicationNote } from "@/lib/chat/send/application-notes";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 
 /**
  * Chat send path — owned by the React composer.
@@ -317,6 +318,8 @@ export function sendChatMessage({
   if (typeof sandbox === "boolean") {
     payload.sandbox_enabled = sandbox;
   }
+  // Read by the server with the message that makes the conversation.
+  if (isPrivateChat(sessionId)) payload.private = true;
   const surface = surfaceOriginForChat(sessionId);
   if (surface) payload.surface = surface;
   if (serviceTier) {

@@ -143,6 +143,9 @@ DEFAULT_TOOLS: list[str] = [
     # "Do this every Monday": turns the work just done into a Skill and,
     # optionally, a waking reminder. Deferred below; asked for rarely.
     "save_routine",
+    # Runs the project's web server and looks at its page. Deferred below;
+    # the prompt names it while a preview runs.
+    "project_preview",
     # The loader of the deferred tools above: a set that names them without
     # it would list tools nothing can load.
     "tool_search",
@@ -168,6 +171,7 @@ DEFERRED_DEFAULT_TOOLS: set = {
     "skill",
     # Saving a routine is rare; its catalog line says when to load it.
     "save_routine",
+    "project_preview",
     # A step moves on with a real call's ``task_progress`` (todo/progress.py);
     # resident, the model sent it alone in half the measured replies.
     # ``task_start`` stays resident: deferred, the model loaded it and still

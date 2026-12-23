@@ -333,6 +333,7 @@ Changed devices, as they are now:
 <tr><th scope="row"><code translate="no">list(kind, args, call)</code></th><td>应用、窗口、标签页、显示器</td></tr>
 <tr><th scope="row"><code translate="no">get_state(subject, options, call)</code></th><td>状态文本和可选的截图</td></tr>
 <tr><th scope="row"><code translate="no">act(subject, steps, call)</code></th><td>按顺序执行步骤，第一次失败就停，已发出的步骤不重发</td></tr>
+<tr><th scope="row"><code translate="no">page_address(tab, conversation, agent)</code></th><td>浏览器的页面最近一次看到时的地址，供 owner 的<a href="../../runtime/security/permission-decision.zh.html#the-decision-path">网站规则</a>使用；步骤运行时再核对它找到的页面（<code translate="no">site_access.py</code>）</td></tr>
 <tr><th scope="row"><code translate="no">approval(subject, steps)</code></th><td>给用户看的对象和规则键，或者不需要</td></tr>
 <tr><th scope="row"><code translate="no">authority(steps, code)</code>, <code translate="no">system_access(subject, steps)</code>, <code translate="no">runs_page_script(steps)</code></th><td>权限类别、需要的操作系统授权、是否运行页面代码</td></tr>
 <tr><th scope="row"><code translate="no">lock(subject, steps)</code></th><td>共享锁和独占锁的键</td></tr>

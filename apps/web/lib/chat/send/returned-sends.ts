@@ -13,6 +13,7 @@
  */
 import { REPEAT_SEND, workerSupports } from "../../net/ws/worker-capabilities.ts";
 import { readLocal, removeLocal, writeLocal } from "../../storage/local-storage.ts";
+import { isPrivateChat } from "../private-chats.ts";
 
 export interface SendRequest {
   requestId: string;
@@ -147,7 +148,7 @@ function store(keys: Iterable<string>): void {
   const stored = readStored();
   for (const key of keys) {
     const record = records().get(key);
-    if (record?.draft && record.outcome === "unanswered") stored.set(key, record);
+    if (record?.draft && record.outcome === "unanswered" && !isPrivateChat(record.sessionId)) stored.set(key, record);
     else stored.delete(key);
   }
   const kept = [...stored].slice(-MAX_RECORDS);

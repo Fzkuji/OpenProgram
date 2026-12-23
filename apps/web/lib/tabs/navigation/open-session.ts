@@ -11,6 +11,8 @@ import { forgetQueuedSends, parkQueuedSends } from "@/lib/chat/send/send-queue";
 import { releaseSubAgentTranscripts } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
+import { isPrivateChat, setPrivateChat } from "@/lib/chat/private-chats";
+import { privateChatTitle } from "@/lib/session-store/conversation-summary";
 import {
   clearChannelRollback, draftChannelChoiceHost, dropDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
@@ -37,7 +39,7 @@ export function openSession(sessionId: string, options?: { newTab?: boolean }): 
 export function isReusableDraft(tab: CenterTab | undefined): boolean {
   if (tab?.kind !== "session" || !tab.draft || !tab.sessionId || tab.navigationRoute) return false;
   const id = tab.sessionId;
-  return !sessionWasSent(id) && !hasPendingFirstAck(id)
+  return !isPrivateChat(id) && !sessionWasSent(id) && !hasPendingFirstAck(id)
     && !(useSessionStore.getState().messageOrder[id]?.length);
 }
 
@@ -72,6 +74,14 @@ export function openNewChat(options?: { fresh?: boolean; draft?: string | null }
     draftId = s.openDraftSessionTab();
   }
   newSession(draftId);
+  return draftId;
+}
+
+/** A new private chat, in a tab of its own (lib/chat/private-chats.ts). */
+export function openNewPrivateChat(): string {
+  const draftId = openNewChat({ fresh: true });
+  setPrivateChat(draftId, true);
+  useCenterTabs.getState().renameSessionTab(draftId, privateChatTitle());
   return draftId;
 }
 

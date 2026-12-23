@@ -6,6 +6,10 @@ const { execFile } = require("node:child_process");
 const { prepareShellIntegration } = require("./terminal-shell-integration");
 const { createTerminalResourceManager } = require("./terminal-resource-manager");
 const { resolveTerminalCommand, waitForTerminalPid, killWindowsProcessTree } = require("./terminal-command");
+const { createTerminalShells } = require("./terminal-shells");
+const { createTerminalHistory } = require("./terminal-history");
+
+const TAB_NAME = /^[a-z0-9-]{1,64}$/;
 
 /** Redeem a single-use worker intention at the fixed local owner-auth endpoint.
  * Renderer input never supplies an executable, environment, principal or URL.
@@ -78,6 +82,7 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
   env = process.env, fileSystem = fs, kill = process.kill.bind(process),
   listProcesses = listProcessTable,
   windowsKill = killWindowsProcessTree, waitForPid = waitForTerminalPid,
+  shells = createTerminalShells({ platform, env, fileSystem }), history = createTerminalHistory(),
   timers = { setTimeout, clearTimeout, setInterval, clearInterval } } = {}) {
   const registered = new WeakSet();
   const descendants = new WeakMap();
@@ -139,7 +144,9 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     resolveLaunch(request) {
       const cwd = fileSystem.realpathSync(request.cwd || app.getPath("home"));
       if (!fileSystem.statSync(cwd).isDirectory()) throw Error("invalid_cwd");
-      return prepareShellIntegration({ ...resolveTerminalCommand(request.preset, { platform, env, existsSync: fileSystem.existsSync }),
+      const command = request.preset === "shell" ? shells.launch(request.shell)
+        : resolveTerminalCommand(request.preset, { platform, env, existsSync: fileSystem.existsSync });
+      return prepareShellIntegration({ ...command,
         cwd, env: { ...env, TERM: "xterm-256color", COLORTERM: "truecolor" } }, { preset: request.preset, platform });
     },
     emit(sender, kind, value) {
@@ -154,19 +161,36 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     try { if (new URL(event.senderFrame.url).origin !== origin) return null; } catch { return null; }
     if (!registered.has(event.sender)) {
       registered.add(event.sender);
-      event.sender.once("destroyed", () => manager.releaseHost(event.sender));
+      event.sender.once("destroyed", () => {
+        keepTexts(event.sender); manager.releaseHost(event.sender); history.settle(`terminal:${ctx.id}:`);
+      });
     }
     return ctx;
+  }
+  /** The user's own terminals of a window: one per preset, and one for each
+   *  further shell tab. An Agent's terminal has another kind of id. */
+  function ownTerminal(ctx, id, preset) {
+    if (typeof id !== "string") return false;
+    const base = `terminal:${ctx.id}:`;
+    if (preset !== "claude" && (id === `${base}shell`
+      || (id.startsWith(`${base}shell:`) && TAB_NAME.test(id.slice(base.length + 6))))) return true;
+    return preset !== "shell" && id === `${base}claude`;
+  }
+  function keepTexts(host) {
+    for (const text of manager.textsToKeep(host)) {
+      if (!text.id.startsWith("terminal-resource:")) history.save(text);
+    }
   }
   ipcMain.handle("terminal:start", async (event, request) => {
     const ctx = owner(event);
     if (!ctx) return { ok: false, error: "unauthorized_sender" };
     const preset = request?.preset;
     if (!["shell", "claude"].includes(preset)) return { ok: false, error: "invalid_preset" };
-    if (request.id !== `terminal:${ctx.id}:${preset}`) return { ok: false, error: "invalid_terminal" };
+    if (!ownTerminal(ctx, request.id, preset)) return { ok: false, error: "invalid_terminal" };
     const cols = Number.isInteger(request.cols) ? Math.min(500, Math.max(20, request.cols)) : 80;
     const rows = Number.isInteger(request.rows) ? Math.min(200, Math.max(5, request.rows)) : 24;
-    const result = await manager.open({ id: request.id, preset, cwd: request.cwd, shared: true, cols, rows }, event.sender);
+    const shell = typeof request.shell === "string" ? request.shell : undefined;
+    const result = await manager.open({ id: request.id, preset, shell, cwd: request.cwd, shared: true, cols, rows }, event.sender);
     if (result.ok && result.reused) {
       manager.human("resize", { terminal_id: request.id, generation: result.generation, cols, rows }, event.sender);
       // Reattaching a view does not launch or change the shell's cwd.
@@ -185,10 +209,24 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
   for (const [channel, action] of [["terminal:write", "input"], ["terminal:resize", "resize"], ["terminal:stop", "close"]]) {
     ipcMain.on(channel, (event, id, a, b) => {
       const ctx = owner(event); if (!ctx) return;
-      if (id !== `terminal:${ctx.id}:shell` && id !== `terminal:${ctx.id}:claude`) return;
+      if (!ownTerminal(ctx, id)) return;
       manager.human(action, { terminal_id: id, data: a, cols: a, rows: b }, event.sender);
     });
   }
+  ipcMain.on("terminal:forget", (event, id) => {
+    const ctx = owner(event); if (!ctx || !ownTerminal(ctx, id)) return;
+    manager.dropText(id, event.sender); history.forget(id);
+  });
+  ipcMain.handle("terminal:history", (event, id) => {
+    const ctx = owner(event);
+    return ctx && ownTerminal(ctx, id) ? { ok: true, platform, runs: history.read(id) } : { ok: false, runs: [] };
+  });
+  ipcMain.handle("terminal:shells", async (event) =>
+    owner(event) ? { ok: true, ...await shells.list() } : { ok: false, shells: [], default_shell: null });
+  ipcMain.handle("terminal:set-default-shell", (event, id) => {
+    if (!owner(event)) return { ok: false };
+    try { return { ok: shells.setDefault(id) }; } catch { return { ok: false }; }
+  });
   ipcMain.handle("terminal:resource", (event, action, request = {}) => {
     if (!owner(event)) return { ok: false, error: "unauthorized_sender" };
     if (!["list", "read", "input", "resize", "close", "share"].includes(action)) return { ok: false, error: "unsupported_action" };
@@ -213,8 +251,9 @@ function registerTerminalResourceIpc({ ipcMain, app, contextForSender, origin, g
     } catch { return { ok: false, error: "terminal_result_unconfirmed", result_unconfirmed: true }; }
 
   });
-  const timer = timers.setInterval(() => manager.sweep(), 30_000); timer?.unref?.();
-  app.on("before-quit", () => { timers.clearInterval(timer); manager.dispose(); });
+  // Also kept while running, for a crash or a power cut.
+  const timer = timers.setInterval(() => { manager.sweep(); keepTexts(); }, 30_000); timer?.unref?.();
+  app.on("before-quit", () => { timers.clearInterval(timer); keepTexts(); manager.dispose(); });
   return manager;
 }
 

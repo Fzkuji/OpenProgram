@@ -33,9 +33,9 @@
 <thead class="sr"><tr><th scope="col">Settings group</th><th scope="col">Holds</th></tr></thead>
 <tbody>
 <tr><th scope="row">Personal</th><td>General (language, suggestions, user, notifications, web server), Appearance</td></tr>
-<tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage, <a href="../models/third-party-harnesses.html">Third-Party Harnesses</a>, Memory, Web Search, Voice</td></tr>
+<tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage (<strong>Export CSV</strong> saves the calls of the shown period, one row each, 50,000 at most), <a href="../models/third-party-harnesses.html">Third-Party Harnesses</a>, Memory, Web Search, Voice</td></tr>
 <tr><th scope="row">Computers and connections</th><td>Machines (with this computer's system access), Browser, Channels</td></tr>
-<tr><th scope="row">Data</th><td>Import, Versions and Updates (app version and updates, kept versions)</td></tr>
+<tr><th scope="row">Data</th><td>Import (<a href="../reference/session-import.html#setup">setup</a> and conversations of other apps), <a href="../server/backup.html#app">Backup</a>, Versions and Updates (app version and updates, kept versions, Report a problem)</td></tr>
 </tbody>
 </table>
 <details>
@@ -83,6 +83,7 @@
 <thead class="sr"><tr><th scope="col">Key (Ctrl for Cmd on Windows, Linux)</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row">Cmd+N</th><td>New chat</td></tr>
+<tr><th scope="row">Cmd+Shift+N</th><td>New <a href="#private-chat">private chat</a></td></tr>
 <tr><th scope="row">Cmd+T, Cmd+W</th><td>New tab, close tab</td></tr>
 <tr><th scope="row">Cmd+Shift+T</th><td>Reopen the last closed tab</td></tr>
 <tr><th scope="row">Cmd+Shift+] Cmd+Shift+[</th><td>Next, previous tab</td></tr>
@@ -153,6 +154,7 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Slash commands</th><td>Run as commands during a turn or waiting request. <code translate="no">/compact</code>, <code translate="no">/rewind</code> ask you to wait or stop first; <code translate="no">/task</code>, <code translate="no">/merge</code>, <code translate="no">/skill</code> queue for the next turn.</td></tr>
+<tr><th scope="row" id="side-question">Side question</th><td>The button left of Stop, Ctrl+; (⌘; on macOS) or <code translate="no">/btw question</code>. The conversation's model answers at once in a card above the box, from the text of the conversation, with no tools. The running task goes on; neither question nor answer enters the conversation. The card keeps them, for follow-ups, until the window is closed or loaded again.</td></tr>
 <tr><th scope="row">Commands that cannot run</th><td>A warning says why and the text stays in the box: <code translate="no">/skill</code> without a name, <code translate="no">/task</code> without a prompt, a conversation command in a new chat. Return on a bare <code translate="no">/</code> runs nothing.</td></tr>
 <tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; longer stays queued</td></tr>
 <tr><th scope="row">Steer attachments</th><td>Saved like a sent message's, read by path, shown to models that take images</td></tr>
@@ -334,9 +336,36 @@
 <tr><th scope="row"><strong>Commit &amp; open PR with the agent</strong></th><td>With uncommitted changes; fills the composer, unsent</td></tr>
 <tr><th scope="row"><strong>View pull request</strong></th><td>Shows failed, running and passed CI counts, read on open</td></tr>
 <tr><th scope="row"><strong>Fix failing checks with the agent</strong></th><td>Fills the composer, unsent</td></tr>
+<tr><th scope="row"><strong>All pull requests</strong></th><td>Opens the window below. Needs <code translate="no">gh</code> and an <code translate="no">origin</code> remote.</td></tr>
 </tbody>
 </table>
 </details>
+<h3>Pull requests</h3>
+<p>The window lists the repository's open pull requests with their checks and reviews. One of them shows:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">What you can do</th></tr></thead>
+<tbody>
+<tr><th scope="row">Checks</th><td>See each one and open its page; hand the failed ones to the agent</td></tr>
+<tr><th scope="row"><strong>Repair failed checks automatically</strong></th><td>Off until you switch it on. When checks of a new commit fail, the agent in this conversation corrects the cause and pushes: one turn for a commit, up to 3. It works while OpenProgram runs, and not for pull requests from a fork.</td></tr>
+<tr><th scope="row">Review comments</th><td>Reply, resolve, reopen; hand the unresolved ones to the agent</td></tr>
+<tr><th scope="row">Conversation</th><td>Read and write comments</td></tr>
+<tr><th scope="row">Merge</th><td>Squash, merge or rebase, as the repository allows, and only the commit you see. <strong>Merge when ready</strong> leaves it to GitHub until reviews and required checks are there.</td></tr>
+</tbody>
+</table>
+
+<h2 id="private-chat">Private chat</h2>
+<p>For a conversation that should leave nothing behind. Closing it deletes the conversation and its files. It cannot be reopened.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Start one</th><td>The ghost button above the composer of a new chat, <code translate="no">/private</code>, Cmd+Shift+N, or <strong>New private chat</strong> in the command palette. A chat with messages cannot be turned into one.</td></tr>
+<tr><th scope="row">Mark</th><td><strong>Private chat</strong> above the composer, and as the name of its tab</td></tr>
+<tr><th scope="row">Left out of</th><td>The chat list, search, Memory, automatic titles, exports, backups and the sync between computers. Memory is not read either.</td></tr>
+<tr><th scope="row">End it</th><td>Close its tab or click the mark. It also ends when the Worker restarts, and after 24 hours without a message.</td></tr>
+<tr><th scope="row">Deleted with it</th><td>Messages, attachments, the record of its commands and their output, its file history, chats its agent started, and the sessions Claude Code, Codex and Antigravity CLI kept for it. Those sessions go a minute or more after the end.</td></tr>
+<tr><th scope="row">Stays</th><td>Files the agent wrote in your project, messages it sent to other chats or channels, token counts and cost, and what the model provider keeps. Sessions kept by Cursor, Hermes, DeepSeek Harness, Gemini CLI and the Antigravity app stay in those tools.</td></tr>
+</tbody>
+</table>
 
 <h2>Branches and the DAG</h2>
 <figure>
@@ -368,6 +397,7 @@
 <tbody>
 <tr><th scope="row">During a turn</th><td>Regenerate, Save &amp; resend and Rewind on the running branch wait until it ends; other branches act freely, and switching branches is never refused. A rewind that changes files is refused while another branch runs, with a button to stop that branch first.</td></tr>
 <tr><th scope="row"><strong>Copy</strong></th><td>On every message. Copies its text; its attached files and the images it shows come along: paste the text into a composer here and they are attached again. Kept for the last copied message, for a day.</td></tr>
+<tr><th scope="row"><strong>Read aloud</strong></th><td>Speaks the reply without code blocks and addresses; the button then stops it. <a href="voice-input.html#read-aloud">Voices</a></td></tr>
 <tr><th scope="row"><strong>Regenerate</strong></th><td>Reruns the user turn as a sibling</td></tr>
 <tr><th scope="row"><strong>Save &amp; resend</strong>, after Edit message</th><td>Forks the turn. Files stay as they are.</td></tr>
 <tr><th scope="row">Files a command changed</th><td>Listed in the dialog and left as they are unless selected. A deleted file comes back with its folder. Selecting the new path of a moved file deletes it there and puts the file back at its old path.</td></tr>
@@ -512,6 +542,7 @@
 <tr><th scope="row">Add from the OS</th><td>Drag onto the tree, up to 1 GiB each; existing files are left and counted</td></tr>
 <tr><th scope="row">Delete</th><td>Recoverable: <code translate="no">openprogram trash list</code>, <code translate="no">openprogram trash restore &lt;entry_id&gt;</code>, with <code translate="no">--machine &lt;id&gt;</code> for a folder on an SSH machine (<a href="../capabilities/permissions.html#deleted-files">deleted files</a>). Restore never overwrites. Deleting or renaming a symlink acts on the link, not its target.</td></tr>
 <tr><th scope="row">Unsaved file</th><td>Delete asks to save, export or discard. Export keeps the draft; reopen after restoring.</td></tr>
+<tr><th scope="row">Open in your editor</th><td>In the desktop app, right-click a file or folder: <a href="desktop.html#code-editor">code editor</a></td></tr>
 <tr><th scope="row">Copy, Cut</th><td>Keep the source project; paste only there</td></tr>
 <tr><th scope="row">Navigation</th><td>Coming back to the window re-reads open folders. Back and Forward walk locations, restoring tree and scroll. The path's copy button gives the full path; hover a size for bytes.</td></tr>
 </tbody>

@@ -1,4 +1,5 @@
 import type { QueuedMessage } from "./send-queue";
+import { withoutPrivateChats } from "../private-chats.ts";
 import { readPastedElements } from "./paste-elements.ts";
 import { readSendRequest } from "./returned-sends.ts";
 import { queuedAttachmentIds, queuedHasAttachments } from "./queued-attachments.ts";
@@ -97,7 +98,7 @@ export function saveQueues(queues: Queues): void {
   if (!lockHeld) { unsaved = queues; return; }
   try {
     const saved = readSaved();
-    const own = storableQueues(queues);
+    const own = storableQueues(withoutPrivateChats(queues));
     if (Object.keys(own).length) saved[windowId] = own;
     else delete saved[windowId];
     writeSaved(saved);

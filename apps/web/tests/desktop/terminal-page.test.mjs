@@ -19,7 +19,8 @@ export class Terminal {
   onData(cb) { this.dataHandler = cb; return { dispose() {} }; }
   onSelectionChange() { return { dispose() {} }; }
   attachCustomKeyEventHandler(handler) { this.keyHandler = handler; }
-  write(data) { this.written.push(data); }
+  write(data, done) { this.written.push(data); done?.(); }
+  resize(cols, rows) { this.cols = cols; this.rows = rows; }
   writeln(line) { this.written.push(line + "\\n"); }
   clear() { this.cleared += 1; }
   focus() {}
@@ -39,14 +40,18 @@ export const ContextMenuSeparator = () => h("hr");
 `;
 
 installLoader({
-  replace: { "/components/ui/context-menu.tsx": CONTEXT_MENU },
+  replace: {
+    "/components/ui/context-menu.tsx": CONTEXT_MENU,
+    "/components/center-tabs/pages/terminal-shell-menu.tsx":
+      "export const TerminalShellMenu = ({ current }) => `shell:${current}`;",
+  },
   stubs: {
     "@/lib/i18n": STUBS.i18n,
     "@xterm/xterm": XTERM,
     "@xterm/addon-fit": "export class FitAddon { fit() {} }",
     "@/lib/desktop/desktop-bridge": [
       "export const desktopBridge = () => globalThis.__bridge ?? null;",
-      "export const desktopTerminalId = (bridge, preset) => `terminal:${bridge.windowId}:${preset}`;",
+      "export const desktopTerminalId = (bridge, preset, tab) => `terminal:${bridge.windowId}:${preset}${tab ? `:${tab}` : ''}`;",
     ].join("\n"),
     "@/lib/files/files-shared": "export const useCurrentProject = () => globalThis.__project;",
     "@/components/solar-icons": "export const SolarIcon = () => null;",
@@ -81,7 +86,7 @@ Object.defineProperty(globalThis.navigator, "clipboard", {
   },
 });
 
-function fakeApi({ startResult = { ok: true, pid: 4321 } } = {}) {
+function fakeApi({ startResult = { ok: true, pid: 4321 }, extra = {} } = {}) {
   const calls = { start: [], write: [], resize: [], stop: [] };
   let emit = () => {};
   return {
@@ -92,16 +97,17 @@ function fakeApi({ startResult = { ok: true, pid: 4321 } } = {}) {
       write: (id, data) => calls.write.push([id, data]),
       resize: (id, cols, rows) => calls.resize.push([id, cols, rows]),
       stop: (id) => calls.stop.push(id),
+      ...extra,
       onData: (cb) => { emit = cb; return () => { emit = () => {}; }; },
     },
   };
 }
 
-async function mount({ preset = "shell", project = { path: "/work/repo" }, ...options } = {}) {
+async function mount({ preset = "shell", project = { path: "/work/repo" }, props = {}, ...options } = {}) {
   const terminal = fakeApi(options);
   globalThis.__bridge = { windowId: "w1", terminal: terminal.api };
   globalThis.__project = project;
-  const view = await render(createElement(TerminalPage, { preset }));
+  const view = await render(createElement(TerminalPage, { preset, ...props }));
   await view.act(async () => { await flush(); await flush(); });
   return { view, terminal, xterm: globalThis.__terminals.at(-1) };
 }
@@ -262,6 +268,43 @@ describe("process lifetime", () => {
     await view.unmount();
     assert.equal(xterm.disposed, true);
     assert.deepEqual(terminal.calls.stop, []);
+  });
+});
+
+describe("text from before a restart", () => {
+  const history = async () => ({ ok: true, platform: "linux", runs: [{ text: "$ ls\r\n", cols: 100, rows: 30, ended_at: 1 }] });
+
+  test("it is written before the new program starts, with a line that the old one has ended", async () => {
+    const { view, terminal, xterm } = await mount({ extra: { history } });
+    assert.equal(xterm.written[0], "$ ls\r\n");
+    assert.match(xterm.written[1], /The program above has ended/);
+    assert.equal(terminal.calls.start.length, 1);
+    assert.equal(statusText(view.container), "Running");
+    await view.unmount();
+  });
+
+  test("Clear and Restart drop it", async () => {
+    const forgotten = [];
+    const { view } = await mount({ extra: { history, forget: (id) => forgotten.push(id) } });
+    await view.act(() => button(view.container, "Clear terminal").click());
+    await view.act(async () => { button(view.container, "Restart process").click(); await flush(); await flush(); });
+    assert.deepEqual(forgotten, ["terminal:w1:shell", "terminal:w1:shell"]);
+    await view.unmount();
+  });
+});
+
+describe("the shell of a tab", () => {
+  test("a further tab starts its own shell and shows the one that runs", async () => {
+    const { view, terminal } = await mount({
+      props: { tab: "a1", shell: "git-bash" },
+      startResult: { ok: true, pid: 5, shell: { id: "git-bash", label: "Git Bash" } },
+      extra: { shells: async () => ({ ok: true, shells: [], default_shell: null }) },
+    });
+    assert.deepEqual(terminal.calls.start, [
+      { id: "terminal:w1:shell:a1", cwd: "/work/repo", preset: "shell", shell: "git-bash", cols: 80, rows: 24 },
+    ]);
+    assert.match(view.container.textContent, /shell:Git Bash/);
+    await view.unmount();
   });
 });
 

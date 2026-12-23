@@ -20,7 +20,9 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import { useCurrentProject } from "@/lib/files/files-shared";
 import styles from "./pages.module.css";
+import { replayTerminalHistory } from "@/lib/desktop/terminal-replay";
 import { TerminalContextMenu } from "./terminal-context-menu";
+import { TerminalShellMenu } from "./terminal-shell-menu";
 
 const PROJECT_RESOLVE_GRACE_MS = 500;
 
@@ -81,7 +83,12 @@ function clearTerminalView(terminal: XTermTerminal): void {
   terminal.write("\x1b[2J\x1b[3J\x1b[H");
 }
 
-export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
+export function TerminalPage({ preset, tab, shell }: {
+  preset: "shell" | "claude";
+  /** A further shell tab: its name, and the shell it runs. */
+  tab?: string;
+  shell?: string;
+}) {
   const { text } = useTranslation();
   const project = useCurrentProject();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -89,9 +96,12 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
   const bridge = desktopBridge();
   const api = bridge?.terminal;
   const id = useMemo(
-    () => bridge ? desktopTerminalId(bridge, preset) : `terminal:web:${preset}`,
-    [bridge, preset],
+    () => bridge ? desktopTerminalId(bridge, preset, tab) : `terminal:web:${preset}`,
+    [bridge, preset, tab],
   );
+  const [shellName, setShellName] = useState("");
+  const textRef = useRef(text);
+  textRef.current = text;
   const [error, setError] = useState("");
   const [status, setStatus] = useState<TerminalStatus>("waiting");
   const [exitCode, setExitCode] = useState<number | undefined>();
@@ -119,6 +129,8 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
     let resizeObserver: ResizeObserver | undefined;
     let themeObserver: MutationObserver | undefined;
     let terminal: XTermTerminal | undefined;
+    // Live output waits until the text of earlier runs is written.
+    let replayed = false;
     let input: import("@xterm/xterm").IDisposable | undefined;
     let selection: import("@xterm/xterm").IDisposable | undefined;
     setStatus("starting");
@@ -127,7 +139,7 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
     setHasSelection(false);
 
     const unsubscribe = api.onData((payload) => {
-      if (payload.id !== id || !terminal) return;
+      if (payload.id !== id || !terminal || !replayed) return;
       if (payload.data) terminal.write(payload.data);
       if (payload.done) {
         terminal.writeln("");
@@ -162,6 +174,18 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
       terminal.loadAddon(fit);
       terminal.open(host);
       fit.fit();
+      // Before input is connected: a program's question to the terminal that
+      // is part of the old text must not be answered into the new program.
+      const history = await api.history?.(id).catch(() => null);
+      if (disposed) return;
+      if (history?.runs.length) {
+        await replayTerminalHistory(terminal, history, () => fit.fit(), textRef.current(
+          "The program above has ended. This is its text from before the restart.",
+          "以上程序已结束，这是重启之前的文本。",
+        ));
+        if (disposed) return;
+      }
+      replayed = true;
       input = terminal.onData((data) => api.write(id, data));
       selection = terminal.onSelectionChange(() => setHasSelection(terminal?.hasSelection() ?? false));
       terminal.attachCustomKeyEventHandler((event) => {
@@ -190,6 +214,7 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
         }
         if (key === "k" && event.metaKey) {
           clearTerminalView(terminal);
+          api.forget?.(id);
           return false;
         }
         return true;
@@ -199,6 +224,7 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
         id,
         cwd: startCwd ?? undefined,
         preset,
+        ...(shell ? { shell } : {}),
         cols: terminal.cols,
         rows: terminal.rows,
       });
@@ -215,6 +241,7 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
         terminal.writeln(`Terminal unavailable: ${code}`);
         return;
       }
+      setShellName(result.shell?.label ?? "");
       if (typeof result.pid === "number") host.dataset.processId = String(result.pid);
       setStatus("running");
 
@@ -253,13 +280,14 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
       if (terminalRef.current === terminal) terminalRef.current = null;
       delete host.dataset.processId;
     };
-  }, [api, id, preset, restartNonce, startCwd]);
+  }, [api, id, preset, restartNonce, shell, startCwd]);
 
   const focusTerminal = () => terminalRef.current?.focus();
   const clearTerminal = () => {
     const terminal = terminalRef.current;
     if (!terminal) return;
     clearTerminalView(terminal);
+    api?.forget?.(id);
     terminal.focus();
   };
   const copyTerminal = () => {
@@ -280,6 +308,7 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
   const restartTerminal = () => {
     if (!api || startCwd === undefined) return;
     api.stop(id);
+    api.forget?.(id);
     setStatus("starting");
     setError("");
     setExitCode(undefined);
@@ -330,7 +359,9 @@ export function TerminalPage({ preset }: { preset: "shell" | "claude" }) {
     <div className={styles.terminalPane}>
       <div className={styles.terminalHeader}>
         <TerminalSquare size={16} aria-hidden="true" />
-        <strong>{preset === "claude" ? "Claude Code" : text("Terminal", "终端")}</strong>
+        {preset === "shell" && api.shells
+          ? <TerminalShellMenu api={api} current={shellName} />
+          : <strong>{preset === "claude" ? "Claude Code" : text("Terminal", "终端")}</strong>}
         <span className={`${styles.terminalStatus} ${styles[`terminalStatus_${status}`]}`} role="status">
           <i aria-hidden="true" />
           <span className={styles.terminalStatusText}>{statusText}</span>

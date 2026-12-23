@@ -443,7 +443,11 @@ def branch_session(
     fields["branched_from"] = {"session_id": session_id, "msg_id": msg_id,
                                **({"forked": True} if forked else {})}
     new_title = _branch_title(source.get("title") or "", title)
-    if title and title.strip():
+    if _source_field("private"):
+        # The copy of a private conversation is one of its own.
+        fields.update(private=True, _user_titled=True)
+        new_title = source.get("title") or ""
+    elif title and title.strip():
         fields["_user_titled"] = True
     elif new_title:
         # The copied history already has a title: keep the turn-1 backfill

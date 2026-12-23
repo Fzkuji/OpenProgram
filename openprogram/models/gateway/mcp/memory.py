@@ -720,6 +720,35 @@ def save(c: Caller, args: dict[str, Any]) -> str:
     return "Remembered: " + _line(named, path, body, c) + _project_files_note(c, path, kind)
 
 
+#: At most this many records go into one change of the workspace.
+RECORDS_AT_ONCE = 40
+#: A link of another app's notes: to a file beside them, or ``[[name]]``.
+_OTHER_LINK = re.compile(r"\[\[([^\]]+)\]\]|\[([^\]]+)\]\((?!https?://)[^)]*\)")
+
+
+def save_records(c: Caller, texts: list[str], kind: str) -> None:
+    """Keeps records another app has already written, at most ``RECORDS_AT_ONCE``,
+    as one change: in the memory of ``c``'s project, else the personal one."""
+    _enabled()
+    lines = []
+    for text in texts:
+        text = _OTHER_LINK.sub(lambda link: link.group(1) or link.group(2), text)
+        line = _clean(text).lstrip("# ")
+        if line:
+            lines.append(line)
+    if not lines:
+        return
+    from openprogram.state.memory import store
+    root = c.project.root if c.project is not None else store.ensure()
+    source = _said(c, "\n\n".join(lines))
+    destination = {"topic_path": "topics/" + KIND_TOPICS[kind], "headings": [], "position": "end"}
+    with _workspace(root, c.project is not None) as space:
+        space.update(
+            memory_changes=[{"op": "create_record", "content": line, "time": None, "destination": destination,
+                             "sources": [{"source": source, "label": "import"}]} for line in lines],
+            commit_message=f"memory: {len(lines)} records of {c.agent} imported", current_ref=source)
+
+
 def _already(root: Path, text: str) -> str:
     """The line of a record already saying ``text``, ``""`` when none does."""
     from openprogram.state.memory.retrieval import inspect

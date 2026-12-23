@@ -33,6 +33,7 @@ import { useSessionStore } from "@/lib/session-store";
 import { skillHref, useSkills } from "@/lib/abilities/skills-store";
 import { onStartupReady } from "@/lib/net/startup-ready";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { openNewPrivateChat } from "@/lib/tabs/navigation/open-session";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -403,6 +404,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
       newConversation: () => {
         newSession(useCenterTabs.getState().openDraftSessionTab());
       },
+      newPrivateConversation: () => { openNewPrivateChat(); },
       setInput: (value, focus) => {
         filledRef.current = true;
         setComposerInput(value);

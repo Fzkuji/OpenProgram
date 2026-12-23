@@ -64,7 +64,7 @@ def test_a_bare_windows_refuses_each_missing_feature_by_name(host):
     assert "macOS only" in rows["sandbox_network_domains"]["reason"]
     assert "macOS" in rows["computer_use_code"]["reason"]
     assert rows["workflow_recording"]["reason"] == "Recording is available on macOS only."
-    assert rows["application_system_audio"]["reason"] == "The computer's sound is recorded on macOS only."
+    assert "computer's sound" in rows["application_system_audio"]["reason"]
     assert "UI Automation is not available" in rows["computer_use_app"]["reason"]
     assert rows["computer_use_screen"]["reason"] == rows["computer_use_app"]["reason"]
     assert "powershell.exe" in rows["system_notifications"]["reason"]

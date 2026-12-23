@@ -6,6 +6,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import {
+  ArchiveRestore,
+  Bug,
   Blocks,
   Bot,
   Brain,
@@ -40,9 +42,11 @@ import { MENU_TAG } from "@/components/ui/menu/menu-styles";
 import { activityTs, displayTitle } from "@/components/sidebar/sessions/helpers";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { ProjectIcon } from "@/components/projects/project-icon";
+import { SolarIcon } from "@/components/solar-icons";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { agentName } from "@/lib/models/harnesses";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
+import { openReportProblem } from "@/lib/support/report-problem";
 import { useTranslation } from "@/lib/i18n";
 import { navigate } from "@/lib/nav/navigate";
 import { useSessionStore, type AgenticFunction } from "@/lib/session-store";
@@ -53,7 +57,7 @@ import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function"
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
-import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
+import { openNewChat, openNewPrivateChat, openSession } from "@/lib/tabs/navigation/open-session";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { parseSessionLink } from "@/lib/session-link";
@@ -169,6 +173,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const { t, text, locale } = useTranslation();
   const { resolved } = useKeybindings();
   const newChatKeys = useShortcutCaps("app.newChat");
+  const newPrivateChatKeys = useShortcutCaps("app.newPrivateChat");
   const modEnterCap = resolved.platform === "mac" ? "⌘↵" : "Ctrl+↵";
 
   const [activeTab, setActiveTab] = useState<PaletteTab>("all");
@@ -342,7 +347,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     [functions, search],
   );
 
-  const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: string[] }> = useMemo(
+  const pages: Array<{ id: string; label: string; path: string; icon: Icon; keywords?: string[]; open?: () => void }> = useMemo(
     () => [
       { id: "agents", label: t("nav.agents"), path: "/agents", icon: Bot },
       { id: "programs", label: text("Programs", "程序"), path: "/programs", icon: Code2, keywords: ["programs", "程序"] },
@@ -355,7 +360,9 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       { id: "memory", label: t("nav.memory"), path: "/memory", icon: Brain },
       { id: "tasks", label: t("nav.tasks"), path: "/tasks", icon: CalendarDays },
       { id: "permissions", label: `${t("settings.title")} · ${t("settings.tab.permissions")}`, path: "/settings/permissions", icon: ShieldCheck, keywords: ["permissions", "access", "accessibility", "screen recording", "权限", "屏幕录制", "辅助功能"] },
+      { id: "backup", label: `${t("settings.title")} · ${t("settings.tab.backup")}`, path: "/settings/backup", icon: ArchiveRestore, keywords: ["backup", "restore", "备份", "恢复"] },
       { id: "settings", label: t("settings.title"), path: "/settings/general", icon: Settings },
+      { id: "report-problem", label: text("Report a problem", "报告问题"), path: "", icon: Bug, keywords: ["bug", "feedback", "diagnostics", "反馈", "诊断"], open: openReportProblem },
     ],
     [t, text],
   );
@@ -364,6 +371,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     `${t("nav.new_chat")} new chat session 新会话`,
     search,
   );
+  const allMatchedNewPrivateChat = matchesPaletteTokens("new private chat session incognito 新建私密对话 会话", search);
 
   const allMatchedPages = useMemo(
     () =>
@@ -395,6 +403,10 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     (activeTab === "all" || activeTab === "pages" || activeTab === "sessions") &&
     allMatchedNewSession;
 
+  const showNewPrivateChat =
+    (activeTab === "all" || activeTab === "pages" || activeTab === "sessions") &&
+    allMatchedNewPrivateChat;
+
   const filteredPages = useMemo(() => {
     if (activeTab !== "pages" && !(activeTab === "all" && trimmedSearch)) return [];
     return allMatchedPages;
@@ -404,7 +416,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     sessions: allMatchedSessions.length + allExtraServerHits.length,
     projects: allMatchedProjects.length,
     programs: allMatchedPrograms.length,
-    pages: (allMatchedNewSession ? 1 : 0) + allMatchedPages.length,
+    pages: (allMatchedNewSession ? 1 : 0) + (allMatchedNewPrivateChat ? 1 : 0) + allMatchedPages.length,
     all: 0,
   };
   tabCounts.all = tabCounts.sessions + tabCounts.projects + tabCounts.programs + tabCounts.pages;
@@ -485,6 +497,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     filteredProjects.length +
     filteredPrograms.length +
     (showNewSession ? 1 : 0) +
+    (showNewPrivateChat ? 1 : 0) +
     filteredPages.length;
   const totalCount = tabCounts[activeTab];
 
@@ -776,7 +789,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             </CommandGroup>
           )}
 
-          {(showNewSession || filteredPages.length > 0) && (
+          {(showNewSession || showNewPrivateChat || filteredPages.length > 0) && (
             <CommandGroup
               heading={activeTab === "pages" ? text("Pages", "页面") : text("Actions", "操作")}
             >
@@ -792,11 +805,23 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                   ) : null}
                 </CommandItem>
               ) : null}
+              {showNewPrivateChat ? (
+                <CommandItem
+                  value="action:new-private-chat"
+                  onSelect={() => run(() => { openNewPrivateChat(); })}
+                >
+                  <SolarIcon name="ghost" size={16} aria-hidden="true" />
+                  <span>{text("New private chat", "新建私密对话")}</span>
+                  {newPrivateChatKeys ? (
+                    <CommandShortcut>{newPrivateChatKeys}</CommandShortcut>
+                  ) : null}
+                </CommandItem>
+              ) : null}
               {filteredPages.map((page) => (
                 <CommandItem
                   key={page.id}
                   value={`page:${page.id}`}
-                  onSelect={() => run(() => navigate(page.path))}
+                  onSelect={() => run(page.open ?? (() => navigate(page.path)))}
                 >
                   <page.icon aria-hidden="true" />
                   <span className="truncate">

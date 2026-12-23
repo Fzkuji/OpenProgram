@@ -16,6 +16,13 @@ from openprogram.state.memory import policy as memory_policy
 from openprogram.state.memory.policy import MemoryPolicyError
 
 
+def _is_private(session_id) -> bool:
+    """A private conversation neither reads memory nor is remembered."""
+    from openprogram.runtime.context.session_database import default_db
+
+    return bool(session_id and (default_db().get_session(session_id) or {}).get("private"))
+
+
 @contextmanager
 def execution(req, on_event=None, *, resume_rows=()):
     from openprogram.runtime.agent_registry import manager
@@ -32,6 +39,8 @@ def execution(req, on_event=None, *, resume_rows=()):
         if trial_override:
             requested = getattr(req, 'memory_policy_override', None) or trial_override
             req.memory_policy_override = {'mode': 'off' if requested.get('mode') == 'off' or trial_override.get('mode') == 'off' else 'read_only'}
+    if _is_private(req.session_id):
+        req.memory_policy_override = {'mode': 'off'}
     spec = getattr(req, 'profile_snapshot', None) or manager.get(req.agent_id)
     policy = memory_policy.resolve(req.agent_id, spec, getattr(req, 'memory_policy_override', None))
     previous = getattr(req, 'memory_policy_snapshot', None)

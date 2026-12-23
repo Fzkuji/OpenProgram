@@ -41,10 +41,26 @@
 <tr><th scope="row">存放在</th><td><code translate="no">~/.openprogram/config.json</code>（用 <code translate="no">--profile</code> 时为 <code translate="no">~/.openprogram-&lt;name&gt;/</code>）的 <code translate="no">providers.&lt;id&gt;</code>：<code translate="no">enabled</code> 标志和 <code translate="no">models</code> 行（上下文窗口、价格等）。手动添加的模型带 <code translate="no">source: "manual"</code>。</td></tr>
 <tr><th scope="row">读取方</th><td><code translate="no">openprogram/models/providers/catalog/enabled_models.py</code>，启动时读取；配置变更在重新加载时生效</td></tr>
 <tr><th scope="row">空选择</th><td>允许，包括关掉最后一个模型；重新加载和重启后仍为空</td></tr>
-<tr><th scope="row">新聊天</th><td>没有默认模型。从顶层 <code translate="no">last_used_model</code> 开始，即上次选择或发消息用的模型。全新安装时会询问。关掉该模型会清除记录。</td></tr>
+<tr><th scope="row">新聊天</th><td>没有默认模型。从顶层 <code translate="no">last_used_model</code> 开始，即上次选择或发消息用的模型。全新安装时会询问。关掉该模型会清除记录。上次选的是<a href="#auto">自动</a>时，从自动开始。</td></tr>
 <tr><th scope="row">其他用途</th><td>标题、记忆写入、MCP sampling 和 Auto 权限审查在没有自己的对话时使用该模型</td></tr>
 <tr><th scope="row">Provider 设置</th><td>打开时用已保存的模型和缓存目录，不等远端接口</td></tr>
 <tr><th scope="row">品牌图标</th><td>随产品打包；自定义或未识别的 Provider 显示首字母</td></tr>
 </tbody>
 </table>
+<h2 id="auto">自动</h2>
+<p>模型菜单最上面的<strong>自动</strong>为每条消息从已启用的模型里选一个。Agent 也可以设为自动。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">事项</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">由哪个模型回答</th><td>写在每条回复下方的时间旁，悬停显示 Provider</td></tr>
+<tr><th scope="row">怎么选</th><td>只在已登录、额度未用完的 Provider 的已启用聊天模型里选。普通消息用中等价位的模型，较难的（长、含代码、要分析）用更强的模型；以前的结果也计入。没有价格时按模型名判断（<code translate="no">mini</code>、<code translate="no">opus</code>）。</td></tr>
+<tr><th scope="row">不参与</th><td>消息带图片时，不能读图片的模型；上下文窗口放不下当前对话的模型</td></tr>
+<tr><th scope="row">何时选</th><td>每条消息选一次：工具调用和回复用同一个模型。五分钟内的下一条消息在得分接近时继续用它，以便用上提示词缓存。</td></tr>
+<tr><th scope="row">思考强度</th><td>低、中、高；选中的模型取它自己最接近的一档</td></tr>
+<tr><th scope="row">标题、记忆写入</th><td>用上次按名字选的模型；没有时用自动第一次选中的模型</td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram --print --model auto/auto "…"</code></td></tr>
+<tr><th scope="row">不适用</th><td>由<a href="third-party-harnesses.html">第三方 Harness</a> 运行的对话：交给 Harness 的是一个固定模型</td></tr>
+</tbody>
+</table>
+<p class="note">自动选中哪个模型，就按哪个模型计费。只启用您愿意使用的模型。</p>
 <p class="next"><a href="local-models.html">本地模型</a> · <a href="providers.html">Provider</a> · <a href="auth.html">认证</a> · <a href="several-keys.html">使用多个密钥</a> · <a href="fast-tier.html">Fast 模式</a> · <a href="thinking-effort.html">思考强度</a> · <a href="token-tracking.html">Token 统计</a> · <a href="third-party-harnesses.html">第三方 Harness</a></p>

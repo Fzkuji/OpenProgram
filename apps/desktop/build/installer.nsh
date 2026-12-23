@@ -39,6 +39,55 @@
   ${EndIf}
 !macroend
 
+; "Open with OpenProgram" in the user's Explorer menu, for a file, a folder, a
+; folder's background and a drive. The App reads the path from --open-path=
+; (main/windows/open-path.js). Explorer runs a command once per selected item,
+; so the entry is offered for one item only. Windows 11 lists it under "Show
+; more options": its short menu takes entries from signed packages alone.
+!macro openProgramMenuEntry KEY PATH
+  ${if} $LANGUAGE == 2052
+  ${orif} $LANGUAGE == 1028
+    ; "Open with OpenProgram" in Chinese. As code points: makensis may read a
+    ; file without a byte order mark in the build computer's code page.
+    WriteRegStr HKCU "${KEY}" "" "${U+7528} OpenProgram ${U+6253}${U+5F00}"
+  ${else}
+    WriteRegStr HKCU "${KEY}" "" "Open with OpenProgram"
+  ${endif}
+  WriteRegStr HKCU "${KEY}" "Icon" "$INSTDIR\OpenProgram.exe"
+  WriteRegStr HKCU "${KEY}" "MultiSelectModel" "Single"
+  WriteRegStr HKCU "${KEY}\command" "" '"$INSTDIR\OpenProgram.exe" "--open-path=${PATH}"'
+!macroend
+
+; Leave in $1 the start of a command of the user's registry, as long as this
+; folder's path, without the quote it may begin with.
+!macro openProgramCommandFolder KEY VALUE
+  ReadRegStr $0 HKCU "${KEY}" "${VALUE}"
+  StrCpy $1 $0 1
+  StrCmp $1 '"' 0 +2
+  StrCpy $0 $0 "" 1
+  StrLen $1 "$INSTDIR\"
+  StrCpy $1 $0 $1
+!macroend
+
+; Take the menu entry away when it starts the App of this folder; another
+; install may have replaced it.
+!macro openProgramForgetMenuEntry KEY
+  !insertmacro openProgramCommandFolder "${KEY}\command" ""
+  ${if} $1 == "$INSTDIR\"
+    DeleteRegKey HKCU "${KEY}"
+  ${endif}
+!macroend
+
+; The same for the value that starts the App at sign-in, written by its
+; setting (main/windows/window-shell.js), with the state Task Manager keeps.
+!macro openProgramForgetSignIn
+  !insertmacro openProgramCommandFolder "Software\Microsoft\Windows\CurrentVersion\Run" "OpenProgram"
+  ${if} $1 == "$INSTDIR\"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "OpenProgram"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "OpenProgram"
+  ${endif}
+!macroend
+
 ; List this App among the version store's users (runtime-users.ps1), so the
 ; last uninstaller knows whether the store is still needed. Only a store that
 ; already holds a version is touched: a first launch seeds into an empty
@@ -48,6 +97,10 @@
   !insertmacro openProgramHook runtime-users.ps1 "-Action add"
   Pop $0
   Pop $1
+  !insertmacro openProgramMenuEntry "Software\Classes\*\shell\OpenProgram" "%1"
+  !insertmacro openProgramMenuEntry "Software\Classes\Directory\shell\OpenProgram" "%V"
+  !insertmacro openProgramMenuEntry "Software\Classes\Directory\Background\shell\OpenProgram" "%V"
+  !insertmacro openProgramMenuEntry "Software\Classes\Drive\shell\OpenProgram" "%V"
 !macroend
 
 ; A real uninstall, not the old copy that an upgrade or a reinstall removes
@@ -56,8 +109,8 @@
 ; outlive the App. Stop them here. The state directory is left as it is:
 ; conversations, settings and the version store are the user's to keep or
 ; delete. A worker that will not stop does not block the uninstall.
-; The openprogram:// registration goes with the App; the App's own data goes
-; only when the user says so.
+; The openprogram:// registration, the Explorer menu entries and the start at
+; sign-in go with the App; the App's own data goes only when the user says so.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     DetailPrint "Stopping the OpenProgram background worker..."
@@ -93,6 +146,11 @@
     ${if} $1 == "$INSTDIR\"
       DeleteRegKey HKCU "Software\Classes\openprogram"
     ${endif}
+    !insertmacro openProgramForgetMenuEntry "Software\Classes\*\shell\OpenProgram"
+    !insertmacro openProgramForgetMenuEntry "Software\Classes\Directory\shell\OpenProgram"
+    !insertmacro openProgramForgetMenuEntry "Software\Classes\Directory\Background\shell\OpenProgram"
+    !insertmacro openProgramForgetMenuEntry "Software\Classes\Drive\shell\OpenProgram"
+    !insertmacro openProgramForgetSignIn
     ; Electron keeps the App's data in the user's %APPDATA% under the package
     ; name, for an install for all users too, so two installs of one user share
     ; it. The page's IndexedDB and localStorage there hold the only copy of file

@@ -30,6 +30,7 @@ import {
   placeholderToken,
   referencedPasteIds,
 } from "./paste-store";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 
 export interface PasteTokensOptions {
   input: string;
@@ -149,7 +150,7 @@ export function usePasteTokens({
       // Replace the textarea selection with our placeholder token and
       // stash the real content in the paste store.
       e.preventDefault();
-      const entry = pasteStore.add(text);
+      const entry = pasteStore.add(text, isPrivateChat(activeChatKey));
       const token = placeholderToken(entry);
       const ta = e.currentTarget;
       const start = ta.selectionStart ?? input.length;

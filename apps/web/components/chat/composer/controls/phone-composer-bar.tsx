@@ -33,6 +33,7 @@ import {
 import { useChatModel } from "@/components/chat/top-bar";
 import { ModelMark } from "@/components/chat/top-bar/chips/model-mark";
 import { useModelPicker } from "@/components/chat/top-bar/menus/agent-selector";
+import { AUTO, autoLabel, isAuto } from "@/lib/models/auto-model";
 import { useChatAgent } from "@/components/chat/top-bar/menus/agent-config-menu";
 import { harnessNote, useHarness, useHarnessAgents, useHarnessPick } from "@/components/chat/top-bar/menus/harness-menu";
 import { PhonePortal } from "@/components/phone/phone-portal";
@@ -294,6 +295,11 @@ function useModelChoices(model: ReturnType<typeof useChatModel>) {
         return { value: key, label: m.label };
       }),
     });
+  }
+  if (!harness && picker.byProvider.length) {
+    const key = JSON.stringify(["m", AUTO.provider, AUTO.model]);
+    if (isAuto(model.provider)) value = key;
+    groups.push({ options: [{ value: key, label: autoLabel(text) }] });
   }
   if (picker.gateway) {
     for (const group of picker.byProvider) {

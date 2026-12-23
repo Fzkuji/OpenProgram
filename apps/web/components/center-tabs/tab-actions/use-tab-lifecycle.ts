@@ -39,7 +39,7 @@ import { navigate } from "@/lib/nav/navigate";
 import { mapTabPages } from "@/lib/tabs/navigation/page-history";
 import { sessionHistory } from "@/lib/tabs/navigation/session-history";
 import { cancelTabRouteNavigation, navigateTabRoute } from "@/lib/tabs/navigation/route";
-import { openNewChat } from "@/lib/tabs/navigation/open-session";
+import { openNewChat, openNewPrivateChat } from "@/lib/tabs/navigation/open-session";
 import { TAB_SHORTCUT_ACTIONS, tabForShortcut, type TabShortcut } from "@/lib/tabs/navigation/tab-shortcuts";
 import { useTranslation } from "@/lib/i18n";
 import { selectTabsReadyForHumanClose } from "@/lib/browser/control/browser-control";
@@ -534,6 +534,10 @@ export function useTabLifecycle({
     const runShortcut = (shortcut: TabShortcut) => {
       if (shortcut.action === "new-chat") {
         openNewChat();
+        return;
+      }
+      if (shortcut.action === "new-private-chat") {
+        openNewPrivateChat();
         return;
       }
       if (shortcut.action === "reopen-tab") {

@@ -468,11 +468,14 @@ def register(app):
 
     @app.post("/api/application-instances/{key}/audio")
     async def audio_start(key: str, body: dict):
-        async def apply():
-            return await asyncio.to_thread(audio.start, key, body.get("key"),
-                                           tracks=body.get("tracks") or audio.TRACKS,
-                                           max_seconds=body.get("max_seconds") or audio.MAX_SECONDS)
-        return await guarded(apply)
+        """Start recording. ``microphone_format`` is the form the page uploads the microphone in: ``wav`` where
+        this computer has no ffmpeg to convert the browser's own format, else ``webm``."""
+        def begin():
+            from openprogram.runtime import speech_link
+            started = audio.start(key, body.get("key"), tracks=body.get("tracks") or audio.TRACKS,
+                                  max_seconds=body.get("max_seconds") or audio.MAX_SECONDS)
+            return {**started, "microphone_format": "webm" if speech_link.readiness()["ffmpeg"] else "wav"}
+        return await guarded(lambda: asyncio.to_thread(begin))
 
     @app.post("/api/application-instances/{key}/audio/{recording_id}/chunks")
     async def audio_chunk(key: str, recording_id: str, request: Request):

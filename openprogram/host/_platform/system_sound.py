@@ -7,7 +7,11 @@ everything the computer plays and records no picture. macOS asks for
 Screen & System Audio Recording the first time; the worker runs inside
 the App's runtime bundle, so the request names the App.
 
-:class:`SystemAudio` is independent of ScreenCaptureKit: a *source*
+On Windows (10 version 2004 and later) it comes from WASAPI process
+loopback, which hears every program on every output device
+(``process_loopback_audio``) and delivers silence while nothing plays. Windows asks for nothing.
+
+:class:`SystemAudio` is independent of both: a *source*
 pushes 16 kHz mono float32 sample buffers into it, and it cuts them into
 chunks of ``CHUNK_MS`` (the App's microphone cadence), each a WAV with its
 sequence number and its start offset from the recording's start. A thread
@@ -16,8 +20,9 @@ chunk intake, ``programs._host.ui.audio``). ``stop`` flushes the last
 partial chunk; ``cancel`` drops it.
 
 When the source cannot start, the capture reports ``unavailable`` with a
-reason: ``unsupported`` (not macOS, or PyObjC's ScreenCaptureKit is
-missing), ``permission`` (macOS refused the capture), or ``error``.
+reason: ``unsupported`` (another system, an older Windows, or PyObjC's
+ScreenCaptureKit is missing), ``permission`` (macOS refused the capture),
+or ``error``.
 """
 from __future__ import annotations
 
@@ -78,7 +83,23 @@ def classify(exc: BaseException, allowed: Callable[[], bool | None] = _screen_ca
     return "permission" if allowed() is False else "error"
 
 
-_MACOS_ONLY = "The computer's sound is recorded on macOS only."
+_UNSUPPORTED = "The computer's sound is recorded on macOS and on Windows 10 version 2004 or later."
+#: The first Windows build with process loopback (version 2004).
+WINDOWS_BUILD = 19041
+
+
+def _windows_build() -> int:
+    """The build number of this Windows, 0 elsewhere."""
+    version = getattr(sys, "getwindowsversion", None)
+    return int(version().build) if version is not None else 0
+
+
+def _installed(module: str) -> bool:
+    import importlib.util
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def support(platform: str | None = None) -> dict:
@@ -86,14 +107,14 @@ def support(platform: str | None = None) -> dict:
 
     A recording still takes the microphone where this is unavailable.
     """
-    import importlib.util
-    if (sys.platform if platform is None else platform) != "darwin":
-        return {"available": False, "reason": _MACOS_ONLY}
-    try:
-        found = importlib.util.find_spec("ScreenCaptureKit") is not None
-    except (ImportError, ValueError):
-        found = False
-    if not found:
+    platform = sys.platform if platform is None else platform
+    if platform == "win32" and _windows_build() >= WINDOWS_BUILD:
+        if not _installed("comtypes"):
+            return {"available": False, "reason": "The computer's sound needs comtypes, which is not installed."}
+        return {"available": True, "reason": ""}
+    if platform != "darwin":
+        return {"available": False, "reason": _UNSUPPORTED}
+    if not _installed("ScreenCaptureKit"):
         return {"available": False, "reason": "ScreenCaptureKit for Python (PyObjC) is not installed."}
     return {"available": True, "reason": ""}
 
@@ -106,7 +127,7 @@ class ScreenCaptureSource:
 
     def start(self, sink: Sink) -> None:
         if sys.platform != "darwin":
-            raise Unavailable("unsupported", _MACOS_ONLY)
+            raise Unavailable("unsupported", _UNSUPPORTED)
         try:
             sc, _cm, _appkit = _sck.frameworks()
         except ImportError as exc:
@@ -129,9 +150,29 @@ class ScreenCaptureSource:
             stream.stop()
 
 
+class ProcessLoopbackSource:
+    """Everything the computer plays on Windows."""
+
+    def __init__(self):
+        self._stream = None
+
+    def start(self, sink: Sink) -> None:
+        if _windows_build() < WINDOWS_BUILD:
+            raise Unavailable("unsupported", _UNSUPPORTED)
+        from openprogram.host._platform.process_loopback_audio import ProcessLoopback
+        stream = ProcessLoopback(None, sink)
+        stream.start()
+        self._stream = stream
+
+    def stop(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.stop()
+
+
 def default_source() -> Source:
     """The source the computer's sound is recorded from."""
-    return ScreenCaptureSource()
+    return ProcessLoopbackSource() if sys.platform == "win32" else ScreenCaptureSource()
 
 
 class SystemAudio:
@@ -255,5 +296,5 @@ class SystemAudio:
                 _log.exception("system sound chunk %s was not taken", seq)
 
 
-__all__ = ["CHUNK_MS", "RATE", "ScreenCaptureSource", "Source", "SystemAudio", "Unavailable", "classify",
+__all__ = ["CHUNK_MS", "ProcessLoopbackSource", "RATE", "ScreenCaptureSource", "Source", "SystemAudio", "Unavailable", "classify",
            "default_source"]

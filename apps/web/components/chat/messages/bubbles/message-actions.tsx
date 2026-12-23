@@ -11,7 +11,7 @@ import { useActionIconAnimation } from "./use-action-icon-animation";
  * then per role: a user message has Edit (a new version of the message,
  * files untouched), Rewind to here (lib/chat/rewind/rewind-actions.ts) and
  * Fork from here; a reply has
- * Regenerate and Pin as chapter (which pins the turn above it: the pin is
+ * Read aloud (lib/voice/read-aloud.ts), Regenerate and Pin as chapter (which pins the turn above it: the pin is
  * stored on that turn's user message, lib/chat/transcript/chapter-pin.ts);
  * last the `< N/M >` sibling-version navigator. Quoting is the
  * text selection's (editing/quote-to-chat.tsx); copying the conversation
@@ -47,7 +47,8 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { formatMessageTimestampParts } from "@/lib/chat/transcript/message-time";
 import { turnUserMessageId } from "@/lib/chat/transcript/chapter";
 import { setTurnChapter } from "@/lib/chat/transcript/chapter-pin";
-import { GitFork } from "lucide-react";
+import { GitFork, Square, Volume2 } from "lucide-react";
+import { toggleReading, useReadAloud } from "@/lib/voice/read-aloud";
 import {
   BookmarkIcon,
   CheckIcon,
@@ -58,6 +59,10 @@ import {
 } from "@/components/animated-icons";
 import { useRowSessionId } from "../list/transcript-view-scope";
 import { errorDetailText } from "@/lib/net/error-text";
+import { useQuery } from "@tanstack/react-query";
+import { answeredBy } from "@/lib/models/auto-model";
+import { PICKER_QUERY_KEY } from "@/lib/models/provider-state";
+import { api } from "@/lib/net/api";
 
 /** Commands go out as they are; a `load_session` goes through the managed
  *  session read, since the transcript applies only the reply to a read it
@@ -77,6 +82,8 @@ export const SVG = {
   undo: <UndoIcon />,
   fork: <GitFork aria-hidden />,
   pin: <BookmarkIcon />,
+  speak: <Volume2 aria-hidden />,
+  stopSpeaking: <Square aria-hidden />,
   chevL: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <polyline points="15 18 9 12 15 6" />
@@ -99,6 +106,8 @@ const SYMBOLS = new Map<unknown, string>([
   [SVG.undo, "arrow.uturn.backward"],
   [SVG.fork, "arrow.triangle.branch"],
   [SVG.pin, "bookmark"],
+  [SVG.speak, "speaker.wave.2"],
+  [SVG.stopSpeaking, "stop"],
 ]);
 
 function postJson(url: string, body: unknown): Promise<unknown> {
@@ -219,6 +228,24 @@ export function MessageTimestamp({ timestamp }: { timestamp?: number }) {
   );
 }
 
+/** The model that wrote a reply, beside its time: the one Auto chose, or the
+ *  one picked by name. */
+export function MessageModel({ modelRef }: { modelRef?: string }) {
+  return modelRef ? <ModelName modelRef={modelRef} /> : null;
+}
+
+function ModelName({ modelRef }: { modelRef: string }) {
+  const { text: tr } = useTranslation();
+  const { data } = useQuery({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels });
+  const by = answeredBy(modelRef, data?.models);
+  if (!by) return null;
+  return (
+    <HoverTip label={<TipBody title={tr(`Answered by ${by.name}`, `由 ${by.name} 回答`)} detail={modelRef} />}>
+      <span className="message-model" data-message-model={modelRef} tabIndex={0}>{by.name}</span>
+    </HoverTip>
+  );
+}
+
 /** Rewind to here. It alone reads whether the conversation is running, so
  *  a run starting or ending redraws this button and not every action bar. */
 function RewindButton({ sessionId, msg }: { sessionId: string; msg: ChatMsg }) {
@@ -234,6 +261,21 @@ function RewindButton({ sessionId, msg }: { sessionId: string; msg: ChatMsg }) {
       )}
       disabledReason={cause ? disabledReason(cause, tr) : undefined}
       onClick={() => void requestRewind(sessionId, msg.id, msg.content ?? "")}
+    />
+  );
+}
+
+/** Read aloud, and Stop while this reply is read. It alone reads which reply
+ *  that is, so starting one redraws two buttons and not every action bar. */
+function ReadAloudButton({ msg }: { msg: ChatMsg }) {
+  const { text: tr } = useTranslation();
+  const reading = useReadAloud((s) => s.id === msg.id);
+  return (
+    <ActionButton
+      icon={reading ? SVG.stopSpeaking : SVG.speak}
+      title={reading ? tr("Stop reading", "停止朗读") : tr("Read aloud", "朗读")}
+      pressed={reading}
+      onClick={() => void toggleReading(msg.id, msg.content ?? "")}
     />
   );
 }
@@ -368,12 +410,14 @@ export function MessageActions({
       aria-hidden={ariaHidden || undefined}
     >
       {hideTimestamp ? null : <MessageTimestamp timestamp={msg.timestamp} />}
+      {hideTimestamp || msg.role !== "assistant" ? null : <MessageModel modelRef={msg.modelRef} />}
       <ActionButton
         icon={copied ? SVG.check : SVG.copy}
         title={tr("Copy", "复制")}
         extraClass={copied ? "is-copied" : undefined}
         onClick={copy}
       />
+      {msg.role === "assistant" && msg.content?.trim() ? <ReadAloudButton msg={msg} /> : null}
       {msg.role === "assistant" ? (
         <ActionButton
           icon={SVG.retry}

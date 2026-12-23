@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { codeSpanPath, linkHrefPath, localPathHref, isAppRoute, relativeTo, fileName } = await import("../../../lib/files/prose-file-paths.ts");
+const { codeSpanPath, linkHrefPath, localPathHref, isAppRoute, relativeTo, fileName, locationLine } = await import("../../../lib/files/prose-file-paths.ts");
 
 test("a code span that names a file becomes a path to ask about", () => {
   assert.equal(codeSpanPath("exports/plan.pptx"), "exports/plan.pptx");
@@ -64,4 +64,12 @@ test("relative path and name of an absolute path", () => {
   assert.equal(relativeTo("/work/other/a.md", "/work/repo"), null);
   assert.equal(relativeTo("/work/repo/a.md", null), null);
   assert.equal(fileName("/work/repo/docs/a.md"), "a.md");
+});
+
+test("an editor location names its line", () => {
+  assert.equal(locationLine("src/app.py:12"), 12);
+  assert.equal(locationLine("src/app.py:12:4"), 12);
+  assert.equal(locationLine("/work/app.py#L10-L20"), 10);
+  assert.equal(locationLine("C:\\work\\app.py"), undefined);
+  assert.equal(locationLine("src/app.py"), undefined);
 });

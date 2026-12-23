@@ -183,6 +183,7 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    memory          inspect / manage persistent memory\n"
             "    trash           list / restore / clean recoverable deletions\n"
             "    backup          snapshot / restore your profile state\n"
+            "    import          bring over the setup of Claude Code, Codex, Cursor, ...\n"
             "\n"
             "  maintenance\n"
             "    doctor          health checks\n"
@@ -790,6 +791,30 @@ def _add_trash_and_backup_commands(sub):
         "--keep", type=int, default=5,
         help="Number of newest backups to keep (default: 5)")
     return p_trash, p_backup
+
+
+def _add_import_command(sub):
+    """Add ``import``: the setup of other agents on this computer."""
+    p_import = sub.add_parser(
+        "import",
+        help="Bring over MCP servers, skills, instructions, memories and settings "
+             "from Claude Code, Codex, Cursor, Antigravity and Hermes",
+        description="Lists what the other apps on this computer have, asks, and copies what is not "
+                    "here yet. Their files are not changed. Conversations: `openprogram sessions import`.")
+    p_import.add_argument("items", nargs="*", metavar="ID",
+        help="Only these items, by the ids --list shows (default: every one marked with *)")
+    p_import.add_argument("--from", dest="import_from", default="all",
+        choices=["all", "claude-code", "codex", "cursor", "antigravity", "hermes"],
+        help="Whose setup to bring over (default: all)")
+    p_import.add_argument("--only", action="append", metavar="KIND",
+        choices=["mcp", "skill", "command", "instructions", "memory", "setting"],
+        help="Only this kind; may be repeated: mcp, skill, command, instructions, memory, setting")
+    p_import.add_argument("--with-secrets", action="store_true",
+        help="Copy the keys and tokens in the chosen items too; without it they are named and left out")
+    p_import.add_argument("--list", action="store_true", dest="list_only",
+        help="Show what there is and what is here already, and import nothing")
+    p_import.add_argument("-y", "--yes", action="store_true", help="Import without asking")
+    p_import.add_argument("--json", action="store_true", help="Print JSON")
 
 
 def _add_sessions_command(sub):
@@ -1867,6 +1892,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_skills, p_plugins = _add_skills_and_plugins_commands(sub)
     _add_diagnostic_commands(sub)
     p_trash, p_backup = _add_trash_and_backup_commands(sub)
+    _add_import_command(sub)
     _add_features_command(sub)
     p_sessions, p_ss_branches = _add_sessions_command(sub)
     p_execution, p_jobs = _add_execution_and_jobs_commands(sub)

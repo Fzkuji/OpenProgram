@@ -119,6 +119,13 @@ def resolve_model(profile: dict, override: Optional[str] = None):
         else:
             requested = model_id
 
+    from openprogram.models.auto_ref import is_auto_ref
+    if is_auto_ref(requested):
+        # A turn has its model already (``session_model.settle_auto_model``);
+        # what is left is work with no message of its own: a title, a check.
+        from openprogram.models.listing.auto_model import choose
+        return choose(record=False)
+
     if get_model and requested:
         model_id_only: Optional[str] = None
         if "/" in requested:

@@ -8,6 +8,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { AgentButton } from "./agent-controls";
 import { lastKept } from "@/lib/abilities/kept-read";
 import { MODELS_KEY, watchAgentModels, type CatalogModel, type ModelList } from "@/lib/agents/agent-models";
+import { AUTO, AUTO_DEFAULT_LEVEL, AUTO_LEVELS, autoDetail, autoLabel, isAuto } from "@/lib/models/auto-model";
+import { useTranslation } from "@/lib/i18n";
 import type { Agent, Text } from "./agent-types";
 import styles from "./agents-page.module.css";
 import { SimpleSelect } from "@/components/ui/select";
@@ -18,15 +20,21 @@ export type { CatalogModel };
 /** The model catalog: the kept one at once, read again behind it; a failed
  *  read keeps what is shown and is tried again quietly. The list holds the
  *  providers that answered; one that did not is asked again quietly.
- *  `loading` is true only until the first list arrives. */
+ *  `loading` is true only until the first list arrives. Auto, a model
+ *  chosen for each message, comes first once there is a model to choose. */
 export function useAgentModels() {
+  const { text } = useTranslation();
   const [list, setList] = useState<ModelList | null>(() => lastKept<ModelList>(MODELS_KEY) ?? null);
   useEffect(() => {
     const controller = new AbortController();
     watchAgentModels(setList, controller.signal);
     return () => controller.abort();
   }, []);
-  return { models: list?.models ?? [], inherited: list?.inherited ?? null, loading: list === null };
+  const models = useMemo<CatalogModel[]>(() => list?.models.length ? [{
+    provider: AUTO.provider, id: AUTO.model, name: autoLabel(text),
+    thinking_levels: [...AUTO_LEVELS], default_thinking_level: AUTO_DEFAULT_LEVEL,
+  }, ...list.models] : [], [list, text]);
+  return { models, inherited: list?.inherited ?? null, loading: list === null };
 }
 export type ModelCatalog = ReturnType<typeof useAgentModels>;
 export type ModelSelection = Pick<Agent, "model" | "thinking_effort">;
@@ -49,7 +57,7 @@ export function ModelPicker({ draft, update, catalog, text, idPrefix = "agent", 
     `${model.name} ${model.provider} ${model.id}`.toLowerCase().includes(search.trim().toLowerCase())), [catalog.models, search]);
   function select(model: Agent["model"]) { update({ model }); setOpen(false); setSearch(""); }
   const modelName = inherited ? text("Last used model", "上次使用的模型") : current?.name || draft.model.id || draft.model.provider;
-  const modelDetail = inherited ? catalog.inherited ? `${catalog.inherited.provider} / ${catalog.inherited.id}` : text("No model used yet", "还没有使用过模型") : `${draft.model.provider}${!current && !catalog.loading ? text(" · Unavailable", " · 不可用") : ""}`;
+  const modelDetail = inherited ? catalog.inherited ? `${catalog.inherited.provider} / ${catalog.inherited.id}` : text("No model used yet", "还没有使用过模型") : isAuto(draft.model.provider) ? autoDetail(text) : `${draft.model.provider}${!current && !catalog.loading ? text(" · Unavailable", " · 不可用") : ""}`;
   const activeProvider = inherited ? catalog.inherited?.provider : draft.model.provider;
   const effort = <SimpleSelect label={text("Thinking effort", "思考强度")} id={`${idPrefix}-effort`} className={layout === "rows" ? "w-auto min-w-48 max-w-72" : "w-full max-w-none"} value={draft.thinking_effort} onValueChange={(value) => update({ thinking_effort: value })} aria-describedby={!effortSupported ? `${idPrefix}-effort-warning` : undefined} options={[
     { value: "", label: `${text("Inherit model default", "继承模型默认值")}${current?.default_thinking_level ? ` (${current.default_thinking_level})` : ""}` },
@@ -86,7 +94,7 @@ export function ModelPicker({ draft, update, catalog, text, idPrefix = "agent", 
           {catalog.loading ? null : filtered.length === 0 ? <p>{text("No matching enabled models", "没有匹配的已启用模型")}</p> : filtered.map((model) => (
             <AgentButton type="button" variant="ghost" key={`${model.provider}:${model.id}`} className={styles.modelOption} onClick={() => select({ provider: model.provider, id: model.id })}>
               <ModelMark provider={model.provider} size={16} />
-              <span data-model-text=""><strong>{model.name || model.id}</strong><small>{model.provider} / {model.id}</small></span>
+              <span data-model-text=""><strong>{model.name || model.id}</strong><small>{isAuto(model.provider) ? autoDetail(text) : `${model.provider} / ${model.id}`}</small></span>
               {draft.model.provider === model.provider && draft.model.id === model.id ? <CheckIcon size={16} aria-hidden /> : null}
             </AgentButton>
           ))}

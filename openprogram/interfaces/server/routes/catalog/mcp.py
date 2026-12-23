@@ -38,12 +38,14 @@ from fastapi.responses import JSONResponse
 
 from openprogram.models.auth.credentials import is_redacted_value as _is_redacted
 from openprogram.extensions.mcp.config import (
+    AUTH_OAUTH,
     MCPServerConfig,
     load_configs,
     load_configs_with_revision,
     parse_entry,
     save_configs_revision,
 )
+from openprogram.extensions.mcp.connectors import CONNECTORS
 from openprogram.extensions.mcp.disclosure import is_masked_address, shown_address, stored_command
 from openprogram.state.files.private import PrivateAtomicWriteError
 
@@ -188,6 +190,10 @@ async def _restart_then_publish(
     rollback_failed = False
     try:
         status = await restart_server(name, new_cfg=updated)
+    except KeyError:
+        # Removed while it connected, as Cancel does during a sign-in: it is not started again.
+        raise HTTPException(status_code=409,
+                            detail=f"server '{name}' was removed while it connected") from None
     except Exception:  # noqa: BLE001
         restart_failed = True
         try:
@@ -546,7 +552,11 @@ def _register_server_routes(app: FastAPI) -> None:
 
         await _loaded_registry()  # nothing may come between the file and the start
         await asyncio.to_thread(_change_config, with_it)
-        status = await add_server(cfg)
+        try:
+            status = await add_server(cfg)
+        except KeyError:
+            raise HTTPException(status_code=409,
+                                detail=f"server '{cfg.name}' was removed while it connected") from None
         return JSONResponse(content=status, status_code=201)
 
     @app.patch("/api/mcp/servers/{name}")
@@ -583,16 +593,22 @@ def _register_server_routes(app: FastAPI) -> None:
 
     @app.delete("/api/mcp/servers/{name}")
     async def delete_one(name: str):
+        signed_in = False
+
         def without_it(configs: list[MCPServerConfig]) -> list[MCPServerConfig]:
+            nonlocal signed_in
             kept = [c for c in configs if c.name != name]
             if len(kept) == len(configs):
                 raise HTTPException(status_code=404,
                                     detail=f"server '{name}' not in config")
+            signed_in = any(c.name == name and c.auth_kind == AUTH_OAUTH for c in configs)
             return kept
 
         await _loaded_registry()  # nothing may come between the file and the stop
         await asyncio.to_thread(_change_config, without_it)
         await remove_server(name)
+        if signed_in:
+            await asyncio.to_thread(_clear_tokens, name)
         return JSONResponse(content={"removed": name})
 
     @app.post("/api/mcp/servers/{name}/restart")
@@ -870,6 +886,8 @@ def _register_catalog_browse_routes(app: FastAPI) -> None:
         existing ``GET /api/mcp/catalog?url=...`` handler — this list
         just provides starting points."""
         return JSONResponse(content={
+            # Services connected with one button (their makers' own servers).
+            "connectors": list(CONNECTORS),
             "suggested": [
                 {
                     "label": "Official MCP Registry",

@@ -303,6 +303,7 @@ enum Wire {
         var client: ClientIdentity?
         var agentId: String?
         var projectId: String?
+        var `private`: Bool?
         var branchId: String?
         var expectedBranchId: String?
         var attachments: [Attachment]?
@@ -343,6 +344,7 @@ enum Wire {
             if let client { json["client"] = client.json }
             if let agentId { json["agent_id"] = agentId }
             if let projectId { json["project_id"] = projectId }
+            if let `private` { json["private"] = `private` }
             if let branchId { json["branch_id"] = branchId }
             if let expectedBranchId { json["expected_branch_id"] = expectedBranchId }
             if let attachments { json["attachments"] = attachments.map(\.json) }

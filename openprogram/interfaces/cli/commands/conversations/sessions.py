@@ -158,8 +158,12 @@ def _cmd_sessions_export(session_id, export_format="md", output=None):
     from openprogram.state.store.session.reading.export import export_session
 
     store = default_db()
-    if store.get_session(session_id) is None:
+    row = store.get_session(session_id)
+    if row is None:
         print(f"[error] no session {session_id!r} found.", file=sys.stderr)
+        sys.exit(1)
+    if row.get("private"):
+        print("[error] a private chat is not exported.", file=sys.stderr)
         sys.exit(1)
 
     document = export_session(session_id, export_format, store=store)

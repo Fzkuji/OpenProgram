@@ -39,7 +39,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">Terminal Tab</th><td>项目目录下的登录 shell（macOS 为 zsh 或 bash，Windows 为 PowerShell）。切 Tab 只卸载视图；关闭 Tab、销毁渲染层或停止才释放 PTY。</td></tr>
+<tr><th scope="row">Terminal Tab</th><td>项目目录下的登录 shell（macOS 为 zsh 或 bash，Windows 为 PowerShell），或用户选定的默认 shell。切 Tab 只卸载视图；关闭 Tab、销毁渲染层或停止才释放 PTY。</td></tr>
+<tr><th scope="row">Shell 菜单</th><td>点工具栏里的 shell 名称打开。可用另一个已安装的 shell 打开新 Tab，或设置默认 shell，对新终端和 Agent 打开的终端生效。Windows：PowerShell 7、Windows PowerShell、命令提示符、Git Bash、每个 WSL 发行版。macOS 和 Linux：<code translate="no">SHELL</code>、<code translate="no">/etc/shells</code>，以及 <code translate="no">PATH</code> 中的 fish、nu 和 pwsh。已卸载的 shell 退回默认 shell。</td></tr>
+<tr><th scope="row">App 重启之后</th><td>输入过内容的终端恢复之前的文本，后面一行说明原程序已结束，然后启动新的 shell。Windows 上这些文本在回滚缓冲区里，因为伪控制台启动时会清空可见行。关闭 Tab、清屏和重启进程会删除这些文本。</td></tr>
 <tr><th scope="row">Claude Code Tab</th><td>在同一目录直接运行 <code translate="no">claude</code>。</td></tr>
 <tr><th scope="row">项目未解析</th><td>短暂等待后在主目录启动，不留空白页。迟到的响应不重启。</td></tr>
 <tr><th scope="row">不可用</th><td>桥接、PTY 模块或 CLI 缺失：Tab 显示明确错误。Web 模式没有交互控件。</td></tr>
@@ -62,7 +64,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">边界</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">可执行文件</th><td>渲染层只能选预设 <code translate="no">shell</code> 或 <code translate="no">claude</code>，不能传任意 argv。</td></tr>
+<tr><th scope="row">可执行文件</th><td>渲染层只能选预设 <code translate="no">shell</code> 或 <code translate="no">claude</code>，不能传任意 argv。shell 只传 id，由 <code translate="no">terminal-shells.js</code> 在已安装的 shell 中解析。</td></tr>
+<tr><th scope="row">保存的文本</th><td>位于 App 数据目录的 <code translate="no">terminal-history</code>，在 macOS 和 Linux 上只有用户本人可读。每个终端最多 200,000 字符、五次运行，共 64 个终端；每 30 秒、窗口关闭时和退出时写入。不含全屏程序的内容。Agent 打开的终端不保存。</td></tr>
 <tr><th scope="row"><code translate="no">cwd</code></th><td>realpath 后必须是目录。PTY 绑定渲染层 sender 和终端 id。</td></tr>
 <tr><th scope="row">限制</th><td>Agent 输入 16 KiB，人工 64 KiB；工具的 cols 20–500、rows 5–200。被替换的进程不能写入新进程。</td></tr>
 <tr><th scope="row">权限</th><td>本地 App 用户的权限。没有远程沙箱。</td></tr>
@@ -121,6 +124,7 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">PTY 终端、启动入口、主题、工具栏、按键</th><td>macOS 和 Windows 已实现。</td></tr>
+<tr><th scope="row">选择 shell、重启后的文本</th><td>已在 <code translate="no">terminal-shells.js</code>、<code translate="no">terminal-history.js</code> 和 <code translate="no">terminal-replay.ts</code> 实现；安装版 App 验收待完成。</td></tr>
 <tr><th scope="row"><code translate="no">terminal_use</code></th><td>已实现；在 <code translate="no">terminal-resource-ipc.js</code> 兑换。</td></tr>
 <tr><th scope="row">Shell 观察</th><td>源码已实现，已安装 App 验收待做。任意全局配置和动态替换钩子未验证。</td></tr>
 </tbody>

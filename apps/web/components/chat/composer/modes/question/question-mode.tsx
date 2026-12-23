@@ -484,7 +484,8 @@ function StepBody({
     );
   }
 
-  if (step.kind === "approval" && step.tool === "computer_use" && !step.escalation && step.args) {
+  // A website the user's rules ask about comes with its reason, which the general card shows.
+  if (step.kind === "approval" && step.tool === "computer_use" && !step.escalation && !step.reason && step.args) {
     const call = callTarget(step.args);
     const one = callStep(step.args);
     if (asksAboutComputerUse(call, one)) {

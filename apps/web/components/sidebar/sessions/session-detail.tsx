@@ -19,6 +19,7 @@ import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/mod
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
+import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
 import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
 import { readLocal, writeLocal } from "@/lib/storage/local-storage";
@@ -165,7 +166,7 @@ export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { d
   // Subscribe to the visible conversation only. A click can point to its
   // row before the route catches up. A new chat falls back to the last one.
   const id = useSessionStore((s) => [pointed, s.currentSessionId, s.lastSessionId].find((each) => each && s.conversations[each])
-    ?? newest(Object.values(s.conversations)));
+    ?? newest(conversationRows(s.conversations)));
   const low = useSyncExternalStore(watchLow, isLow, () => false);
   const folded = useSyncExternalStore(watchFolded, readFolded, () => false) || low;
   useEffect(() => { void ensureMachines(); }, []);

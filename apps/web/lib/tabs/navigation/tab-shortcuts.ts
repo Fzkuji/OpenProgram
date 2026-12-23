@@ -15,6 +15,7 @@ type Strip = Pick<CenterTabsState, "tabs" | "groups" | "activeId">;
 
 export type TabShortcut =
   | { action: "new-chat" }
+  | { action: "new-private-chat" }
   | { action: "reopen-tab" }
   | { action: "open-settings" }
   | { action: "toggle-activity" }
@@ -57,6 +58,7 @@ export function tabForShortcut(s: Strip, shortcut: TabShortcut): string | null {
 /** The shared table's action for each tab shortcut. */
 export const TAB_SHORTCUT_ACTIONS: Readonly<Record<string, TabShortcut>> = {
   "app.newChat": { action: "new-chat" },
+  "app.newPrivateChat": { action: "new-private-chat" },
   "tabs.reopen": { action: "reopen-tab" },
   "app.openSettings": { action: "open-settings" },
   "app.toggleActivity": { action: "toggle-activity" },

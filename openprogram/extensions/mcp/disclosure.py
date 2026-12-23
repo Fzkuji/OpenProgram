@@ -111,6 +111,8 @@ def status_detail(config: "MCPServerConfig", exc: BaseException) -> str:
 
 def sign_in_detail(exc: BaseException) -> str | None:
     """The status code of a refused sign-in. The SDK puts it before the body."""
+    if reason := getattr(exc, "shown_reason", None):
+        return reason
     code = re.search(r"\((\d{3})\)", str(exc)[:200])
     return http_status(int(code.group(1))) if code else None
 

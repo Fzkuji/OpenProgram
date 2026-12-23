@@ -71,6 +71,10 @@ class ToolProfile:
     #: The other values the same thing is known under (an application's other
     #: names). Deny and ask rules hold for each; an allow rule for none.
     rule_aliases: Callable[[Arguments | None], tuple[str, ...]] | None = None
+    #: The web addresses a call opens, reads or acts on (objects with ``url``
+    #: and ``form``, as ``site_rules.Site``). A tool that answers it operates
+    #: pages: ``domain:`` rules for it are matched against these addresses.
+    sites: Callable[[Arguments | None], tuple[Any, ...]] | None = None
     #: The card an allowed call shows the user instead of running unseen.
     interaction_manifest: Callable[[dict], dict | None] | None = None
     #: The files a call writes, whose state an approval pins.

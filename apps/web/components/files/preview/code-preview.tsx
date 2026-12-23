@@ -86,7 +86,7 @@ function LineBlock({ lines, html, first, matches, held, lineRefs }: {
   if (!whole && !near && !held) {
     return (
       <div ref={ref}>
-        <div className={styles.codeLines}>
+        <div className={styles.codeLines} data-line={first + 1}>
           <span className={styles.lineNo}>{shown.map((_, at) => first + at + 1).join("\n")}</span>
           <span className={styles.lineText}>{shown.map((line) => line || " ").join("\n")}</span>
         </div>
@@ -100,6 +100,7 @@ function LineBlock({ lines, html, first, matches, held, lineRefs }: {
         return (
           <div
             key={index}
+            data-line={index + 1}
             ref={(node) => { lineRefs.current[index] = node; }}
             className={`${styles.codeLine} ${matches.has(index) ? styles.codeLineMatch : ""}`}
           >

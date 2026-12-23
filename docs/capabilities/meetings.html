@@ -36,8 +36,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">You need</th><th scope="col">Why</th></tr></thead>
 <tbody>
-<tr><th scope="row">OpenProgram on macOS 13 or later</th><td>Records the computer's sound through ScreenCaptureKit. Other systems record only the microphone.</td></tr>
-<tr><th scope="row"><code translate="no">ffmpeg</code></th><td>Converts audio for recognition. <code translate="no">brew install ffmpeg</code> on macOS, <code translate="no">winget install Gyan.FFmpeg</code> on Windows, or your package manager, then restart. The window says so while it is missing.</td></tr>
+<tr><th scope="row">macOS 13 or later, or Windows 10 version 2004 or later</th><td>Records the computer's sound, through ScreenCaptureKit or WASAPI. Other systems record only the microphone.</td></tr>
+<tr><th scope="row">Optional: <code translate="no">ffmpeg</code></th><td>Converts the microphone's WebM pieces for recognition. Without it the App uploads the microphone as WAV, about 1 MB per piece.</td></tr>
 <tr><th scope="row">A speech engine</th><td>Chosen in <strong>Settings → Voice</strong>, shared with <a href="../interfaces/voice-input.html">voice input</a>: OpenAI or Groq with a key, or local whisper.cpp</td></tr>
 <tr><th scope="row">A chat model</th><td>The default Agent writes the summary, with the model a new chat starts on</td></tr>
 <tr><th scope="row">Optional: <code translate="no">meetings</code> extra</th><td>Tells other speakers apart; see <a href="#who-said-what">Who said what</a></td></tr>
@@ -47,7 +47,7 @@
 <ol>
 <li>Open <strong>Meetings</strong> from its new tab tile, or <strong>Open</strong> on the <strong>Applications</strong> page.</li>
 <li>Optional: name the meeting and pick the spoken language (<strong>Detect automatically</strong> by default, last choice remembered). Press <strong>Start recording</strong>.</li>
-<li>First time: approve <strong>Microphone</strong>, asked by the window, and <strong>Screen &amp; System Audio Recording</strong>, asked by macOS for the OpenProgram App. Nothing on the screen is recorded.</li>
+<li>First time: approve <strong>Microphone</strong>, asked by the window, and <strong>Screen &amp; System Audio Recording</strong>, asked by macOS for the OpenProgram App. Windows asks for nothing. Nothing on the screen is recorded.</li>
 <li>The window shows elapsed time and pieces uploaded and transcribed. Other tabs and windows are fine.</li>
 <li>Press <strong>Stop recording</strong>. The last pieces are transcribed, the summary is written, and it appears under <strong>Past meetings</strong>.</li>
 </ol>
@@ -55,7 +55,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">If</th><th scope="col">Do this</th></tr></thead>
 <tbody>
-<tr><th scope="row">Microphone declined</th><td><strong>Privacy &amp; Security → Microphone</strong>: allow OpenProgram, start again</td></tr>
+<tr><th scope="row">Microphone declined</th><td><strong>Privacy &amp; Security → Microphone</strong>: allow OpenProgram, start again. On Windows: <strong>Settings → Privacy &amp; security → Microphone → Let desktop apps access your microphone</strong>.</td></tr>
 <tr><th scope="row">Computer's sound unavailable</th><td>The meeting records the microphone only and says so. For a missing permission, allow OpenProgram in <strong>Privacy &amp; Security → Screen &amp; System Audio Recording</strong> and reopen the App. A past meeting without it says so under its transcript.</td></tr>
 </tbody>
 </table>
@@ -96,7 +96,7 @@
 </table>
 <h2 id="where-meetings-are-stored">Storage</h2>
 <pre translate="no" tabindex="0"><code>~/.openprogram/programs/.runtime/files/&lt;instance&gt;/recordings/&lt;id&gt;/
-  mic/…              microphone, 30-second WebM pieces, each with its timed lines
+  mic/…              microphone, 30-second WebM or WAV pieces, each with its timed lines
   system/…           computer's sound, 30-second WAV pieces, each with its timed lines
   transcript.json    merged transcript
   summary.md         summary, full transcript at the end</code></pre>

@@ -16,6 +16,10 @@ registerHooks({
       return { url: stub(`export const useSessionStore = ${store(
         `{ runningTasks: {}, conversations: { s1: { title: "Fix the login bug" }, remote1: { title: "Remote build", machine_id: "gpu-box" } } }`)};`), shortCircuit: true };
     }
+    if (specifier === "@/lib/session-store/conversation-views") {
+      return { url: stub(`export const conversationTotals = (table) => ({
+        attention: new Set(Object.keys(table).filter((id) => table[id].status === "needs_input")) });`), shortCircuit: true };
+    }
     if (specifier === "@/lib/chat/run/app-activity") {
       return { url: stub(`export const useAppActivity = ${store("{ bySession: {} }")};`), shortCircuit: true };
     }
@@ -45,12 +49,14 @@ registerHooks({
 
 const notified = [];
 const busy = [];
+const waiting = [];
 let openListener = null;
 globalThis.window = {
   openprogramDesktop: {
     attention: {
       notify: (request) => notified.push(request),
       reportBusy: (value) => busy.push(value),
+      reportWaiting: (count) => waiting.push(count),
       onOpenSession: (cb) => { openListener = cb; return () => { openListener = null; }; },
     },
   },
@@ -135,6 +141,18 @@ test("outside the desktop shell nothing is reported", () => {
   stop();
   assert.equal(notified.length, before);
   globalThis.window.openprogramDesktop = saved;
+});
+
+test("the number of chats that wait for the user is reported when it changes", () => {
+  const before = useSessionStore.getState().conversations;
+  waiting.length = 0;
+  const stop = attention.startAttentionBridge(() => {});
+  useSessionStore.setState({ conversations: { ...before, w1: { status: "needs_input" }, w2: { status: "needs_input" } } });
+  useSessionStore.setState({ runningTasks: {} });
+  useSessionStore.setState({ conversations: { ...before, w1: { status: "needs_input" } } });
+  stop();
+  assert.deepEqual(waiting, [2, 1, 0]);
+  useSessionStore.setState({ conversations: before });
 });
 
 test("an always-on report notifies with the Agent's name and the report title", () => {

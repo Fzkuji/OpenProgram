@@ -33,10 +33,10 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 import httpx
-from mcp.client.auth import OAuthClientProvider, TokenStorage
+from mcp.client.auth import OAuthClientProvider, OAuthTokenError, TokenStorage
 from mcp.shared.auth import (
     OAuthClientInformationFull,
     OAuthMetadata,
@@ -50,6 +50,19 @@ _log = logging.getLogger(__name__)
 
 
 PROACTIVE_REFRESH_MARGIN_S = 300.0
+
+
+class SignInEnded(OAuthTokenError):
+    """The sign-in in the browser gave no authorization; the user has to start it again."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        if isinstance(cause, TimeoutError):
+            self.shown_reason = "the sign-in was not finished in time"
+        elif isinstance(cause, OSError):
+            self.shown_reason = "the local port for the sign-in's answer is in use"
+        else:
+            self.shown_reason = "the sign-in was refused"
 
 
 class _NonClosingTransport(httpx.BaseTransport):
@@ -250,6 +263,10 @@ def _sanitize(name: str) -> str:
     return "".join(c if c.isalnum() or c in "_-." else "_" for c in name)
 
 
+def _origin(request: httpx.Request) -> tuple[str, str, Optional[int]]:
+    return request.url.scheme, request.url.host, request.url.port
+
+
 class PersistentOAuthProvider(OAuthClientProvider):
     """``OAuthClientProvider`` whose auth state survives process restarts.
 
@@ -276,13 +293,24 @@ class PersistentOAuthProvider(OAuthClientProvider):
     the provider reloads its state when the stored tokens are no longer
     the ones it holds, so it never refreshes with a spent refresh token.
 
+    ``send_elsewhere`` sends the flow's requests to another origin than the
+    MCP server's (an authorization server on its own host), which the
+    transport that carries this provider does not reach.
+
     Requires the storage to be :class:`FileTokenStorage` (it always is
     — this provider is constructed in one place).
     """
 
-    def __init__(self, *args, storage: FileTokenStorage, **kwargs) -> None:
+    def __init__(
+        self,
+        *args,
+        storage: FileTokenStorage,
+        send_elsewhere: Callable[[httpx.Request], Awaitable[httpx.Response]] | None = None,
+        **kwargs,
+    ) -> None:
         super().__init__(*args, storage=storage, **kwargs)
         self._file_storage = storage
+        self._send_elsewhere = send_elsewhere
 
     def _stored_changed(self) -> bool:
         """Whether the token file holds other tokens than this provider."""
@@ -304,7 +332,11 @@ class PersistentOAuthProvider(OAuthClientProvider):
         try:
             outgoing = await flow.__anext__()
             while True:
-                outgoing = await flow.asend((yield outgoing))
+                if self._send_elsewhere is not None and _origin(outgoing) != _origin(request):
+                    answer = await self._send_elsewhere(outgoing)
+                else:
+                    answer = yield outgoing
+                outgoing = await flow.asend(answer)
         except StopAsyncIteration:
             return
         finally:

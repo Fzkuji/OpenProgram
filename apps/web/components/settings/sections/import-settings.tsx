@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * Import settings — bring Claude Code and Codex conversations in as
- * sessions. Lists what /api/sessions/import/candidates finds on this
+ * Import settings — the setup of other agents first (`ImportSetupSection`),
+ * then Claude Code and Codex conversations as sessions. Lists what
+ * /api/sessions/import/candidates finds on this
  * machine, one section per agent, and imports through
  * /api/sessions/import (store/session/external_import on the server).
  * Re-importing is safe server-side, so "Import new" just sends every
@@ -21,6 +22,7 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { SettingsPage, SettingsSection } from "../settings-ui";
+import { ImportSetupSection } from "./import-setup-section";
 
 type Agent = "claude-code" | "codex";
 type State = "new" | "updated" | "imported" | "empty";
@@ -113,10 +115,16 @@ export function ImportSettings() {
     <SettingsPage
       title={t("settings.tab.import")}
       description={text(
-        "Bring conversations from Claude Code and Codex into OpenProgram. Importing again adds only new turns.",
-        "把 Claude Code 和 Codex 的对话导入 OpenProgram。再次导入只会补充新增的回合。",
+        "Bring your setup and conversations from other apps into OpenProgram. Importing again adds only what is new.",
+        "把其他应用的配置和对话导入 OpenProgram。再次导入只补充新内容。",
       )}
     >
+      <ImportSetupSection
+        conversations={AGENTS.map(({ id, label }) => ({
+          app: id, label, paths: (rows ?? []).filter((c) => c.agent === id && pending(c)).map((c) => c.path),
+        }))}
+        importConversations={runImport}
+      />
       {!rows ? <DelayedLoading delayMs={180} rows={4} /> : (
         AGENTS.map(({ id, label }) => {
           const list = rows.filter((c) => c.agent === id);
@@ -127,7 +135,7 @@ export function ImportSettings() {
           return (
             <SettingsSection
               key={id}
-              title={label}
+              title={text(`${label} conversations`, `${label} 对话`)}
               description={describe(list)}
               action={todo.length ? (
                 <Button variant="elevated" disabled={importingAll} onClick={() => void runImport(todo)}>

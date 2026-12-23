@@ -243,6 +243,12 @@ export function presentTool(
       if (chars === "\u0003") return { icon: "programming", tone: "shell", title: text("Interrupted", "中断命令") };
       return { icon: "programming", tone: "shell", title: text("Typed", "输入"), target: firstLine(chars) };
     }
+    case "project_preview":
+      return { icon: "window-frame", tone: "shell",
+        title: args.action === "start" ? text("Started preview", "启动预览")
+          : args.action === "check" ? text("Checked preview", "检查预览")
+          : args.action === "stop" ? text("Stopped preview", "停止预览") : text("Preview", "预览"),
+        target: pick(args, "name", "command", "path") };
     case "terminal_use":
       return { icon: "programming", tone: "shell",
         title: args.action === "input" ? text("Typed in terminal", "在终端输入") : text("Terminal", "终端"),
@@ -293,7 +299,8 @@ export function presentTool(
         target: [action ?? pick(args, "command"), url].filter(Boolean).join(" ") || undefined };
     }
     case "image_generate":
-      return { icon: "gallery-add", tone: "media", title: text("Generated image", "生成图片"),
+      return { icon: "gallery-add", tone: "media", title: Array.isArray(args.image_paths) && args.image_paths.length
+        ? text("Edited image", "编辑图片") : text("Generated image", "生成图片"),
         target: firstLine(pick(args, "prompt")) };
     case "image_analyze":
       return { icon: "gallery", tone: "media", title: text("Analyzed image", "分析图片"),

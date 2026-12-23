@@ -2,6 +2,8 @@
 
 Endpoints:
   GET  /api/screenshot/windows?exclude=1,2   the windows on screen, front first, for snapping a selection
+  GET  /api/screenshot/front-window?exclude_pid=1   {"window": {id, pid, app, title, selection} | null}: the window the
+                                             user is in, asked by Quick Entry before it opens; Windows only
   POST /api/screenshot/ocr                   a PNG in the body → {"lines": [{text, box: [x, y, w, h]}]}
 
 The tool captures and draws in the App; the Worker answers what only the
@@ -61,6 +63,14 @@ def read_text(png: bytes) -> list[dict]:
     return [{"text": box.text, "box": [box.x, box.y, box.width, box.height]} for box in boxes]
 
 
+def _front_window(exclude_pid: int) -> dict | None:
+    """On a worker thread: the first import of the Windows desktop module takes seconds."""
+    from openprogram.host import runtime_facts
+    runtime_facts.load_programs()
+    from openprogram.programs.tools.computer_use.computer_use.desktop.windows.front_window import front_window
+    return front_window(exclude_pid)
+
+
 def register(app):
     @app.get("/api/screenshot/windows")
     async def api_screenshot_windows(request: Request, exclude: str = ""):
@@ -68,6 +78,14 @@ def register(app):
             return refused
         from openprogram.host._platform.screen_windows import visible_windows
         return JSONResponse(await asyncio.to_thread(visible_windows, excluded_ids(exclude)))
+
+    @app.get("/api/screenshot/front-window")
+    async def api_screenshot_front_window(request: Request, exclude_pid: int = 0):
+        if (refused := _local_owner(request)) is not None:
+            return refused
+        if platform.system() != "Windows":
+            return JSONResponse({"window": None})
+        return JSONResponse({"window": await asyncio.to_thread(_front_window, exclude_pid)})
 
     @app.post("/api/screenshot/ocr")
     async def api_screenshot_ocr(request: Request):

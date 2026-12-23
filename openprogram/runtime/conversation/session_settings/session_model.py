@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Optional
+from typing import Mapping, Optional
+
+from openprogram.models.auto_ref import AUTO_REF, is_auto_provider, is_auto_ref
 
 _log = logging.getLogger(__name__)
 
@@ -41,8 +43,8 @@ def new_session_chat_model(agent_id: Optional[str] = None) -> tuple[Optional[str
     except Exception as exc:
         _log.warning("agent chat model unavailable: %s", exc)
     try:
-        from openprogram.models.providers.catalog.last_used import read_last_used_model
-        pair = read_last_used_model()
+        from openprogram.models.providers.catalog.last_used import read_last_pick
+        pair = read_last_pick()
         if pair:
             return pair
     except Exception as exc:
@@ -90,20 +92,80 @@ def ensure_session_chat_model(
     is now, else the model the person ran last (``global``). Never written
     onto the branch: a branch without its own model keeps following its
     Agent (branches B1). Inside a turn the answer is kept on the request,
-    so the turn and its nested calls agree on it.
+    so the turn and its nested calls agree on it. Auto is answered with the
+    model chosen: for the running turn's message, or for no message.
     """
     provider, model = read_session_chat_model(session_id)
+    if is_auto_provider(provider):
+        return _auto_model(session_id)
     if provider and model:
         return provider, model
     from openprogram.runtime.harness_link import is_harness_provider
     if provider and is_harness_provider(provider):
         return provider, model
     provider, model = new_session_chat_model(agent_id)
+    if is_auto_provider(provider):
+        return _auto_model(session_id)
     from openprogram.runtime.agent.turns.request import get_turn_request
     request = get_turn_request()
     if request is not None and getattr(request, "session_id", None) == session_id:
         request.model_override = override_string(provider, model)
     return provider, model
+
+
+def _auto_model(session_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    request = get_turn_request()
+    if request is not None and getattr(request, "session_id", None) == session_id:
+        return split_ref(settle_auto_model(request, AUTO_REF))
+    from openprogram.models.listing.auto_model import choose
+    picked = choose(session_id=session_id, record=False)
+    return picked.provider, picked.id
+
+
+def split_ref(ref: str) -> tuple[Optional[str], Optional[str]]:
+    from openprogram.models.providers.catalog.models import split_model_ref
+    return split_model_ref(ref)
+
+
+def settle_auto_model(req, override: Optional[str], *, saved_model=None) -> Optional[str]:
+    """``override`` with Auto replaced by the model this turn runs on.
+
+    The choice is made once, from the turn's message, and kept on the
+    request: the reply, its tool rounds and nested calls, the usage record
+    and the stored row all name the same model. A turn resumed from a
+    checkpoint takes the model of its saved contract (``saved_model``).
+    """
+    if not is_auto_ref(override):
+        return override
+    if isinstance(saved_model, Mapping) and saved_model.get("provider") and saved_model.get("id"):
+        req.model_override = f"{saved_model['provider']}/{saved_model['id']}"
+        return req.model_override
+    from openprogram.models.listing.auto_model import choose
+    attachments = [a for a in (getattr(req, "attachments", None) or []) if isinstance(a, dict)]
+    session_id = getattr(req, "session_id", None)
+    picked = choose(
+        getattr(req, "user_text", None) or "", session_id=session_id, attachments=len(attachments),
+        images=any(a.get("type") == "image" and a.get("data") for a in attachments),
+        context_tokens=_last_prompt_tokens(session_id, getattr(req, "branch_id", None)),
+    )
+    req.model_override = f"{picked.provider}/{picked.id}"
+    return req.model_override
+
+
+def _last_prompt_tokens(session_id: Optional[str], branch_id: Optional[str]) -> int:
+    """The size of the last request of the branch a turn continues, so Auto
+    leaves out models whose window it does not fit."""
+    if not session_id:
+        return 0
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        row = default_db().get_session(session_id) or {}
+        ref = (row.get("branch_refs") or {}).get(branch_id) or {}
+        return int(ref.get("last_prompt_tokens") or row.get("last_prompt_tokens") or 0)
+    except Exception:
+        _log.debug("last request size unread for %s", session_id, exc_info=True)
+        return 0
 
 
 def write_session_chat_model(

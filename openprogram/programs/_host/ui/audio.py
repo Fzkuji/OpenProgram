@@ -13,8 +13,8 @@ Two tracks share one clock that starts with the recording:
     posted here in self-contained chunks of about 30 seconds.
 ``system``
     The computer's sound, recorded here in the worker
-    (``host._platform.system_sound``, ScreenCaptureKit on macOS) in the
-    same cadence. Where it cannot be recorded the recording goes on with
+    (``host._platform.system_sound``, ScreenCaptureKit on macOS, WASAPI process
+    loopback on Windows) in the same cadence. Where it cannot be recorded the recording goes on with
     the microphone and its status says why.
 
 Every chunk is written under the instance's files

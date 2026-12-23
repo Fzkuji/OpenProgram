@@ -30,6 +30,7 @@ repositories. See ``docs/design/runtime/agent-worktree.md`` Part 1 D4.
 - **`merge_train.py`** — Multi-worktree merge train: overlap matrix, isolated integration worktree, and 3-way conflict extraction
 - **`path_resolve.py`** — Path resolution helper for worktree-aware tools
 - **`pull_request_reference.py`** — Resolve a PR reference (``123`` / ``#123`` / a GitHub PR URL) into a
+- **`pull_requests.py`** — The pull requests of a folder's GitHub repository, read and changed with ``gh``
 - **`store.py`** — Worktree persistence
 - **`types.py`** — Worktree entity + state machine
 

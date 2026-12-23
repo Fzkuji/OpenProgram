@@ -1,3 +1,4 @@
+import { withoutPrivateChats } from "@/lib/chat/private-chats";
 import type { PendingChannelChoice } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import type { ComposerSettings } from "@/lib/session-store/types";
 import { pendingTransfers } from "@/lib/tabs/transfer/pending-transfer-projection";
@@ -112,7 +113,7 @@ export function serializeSessionDraftState(
   }
   return JSON.stringify({
     version: 1,
-    composerDrafts: state.composerDrafts,
+    composerDrafts: withoutPrivateChats(state.composerDrafts),
     composerSettingsBySession: controls,
     pendingProjectsByChat: state.pendingProjectsByChat,
     draftChannelChoices: state.draftChannelChoices,

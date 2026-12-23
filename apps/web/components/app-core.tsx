@@ -19,6 +19,7 @@ import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
 import { sessionForShellReturn } from "@/lib/tabs/navigation/shell-session";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useSessionStore } from "@/lib/session-store";
+import { watchPrivateChats } from "@/lib/chat/private-chat-end";
 import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
 import { isLocalConversation } from "@/lib/chat/run/local-running";
 import {
@@ -31,6 +32,7 @@ import { markSessionReadLocally, windowVisibilityChanged } from "@/lib/net/ws/se
 import { completeTabRouteNavigation } from "@/lib/tabs/navigation/route";
 import { setNavigate } from "@/lib/nav/navigate";
 import { startAttentionBridge } from "@/lib/desktop/attention";
+import { useAppLanguage } from "@/lib/desktop/use-app-language";
 import { openSession, reopenActiveSessionRoute } from "@/lib/tabs/navigation/open-session";
 import { renderHistoryGraph } from "@/lib/runtime-bridge/dag";
 import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
@@ -66,6 +68,7 @@ const WARM_ROUTES = [
   "/settings/features",
   "/settings/versions",
   "/settings/import",
+  "/settings/backup",
   "/mcp",
   "/plugins",
 ];
@@ -101,6 +104,7 @@ export function useAppCore(): string {
 
   // Desktop notifications open their session; keep-awake follows running sessions.
   useEffect(() => startAttentionBridge(openSession), []);
+  useAppLanguage();
   useEffect(() => { installNativeWindowBridge(); }, []);
 
   // CLI / deep-link session launch (`/chat?open_session=<id>`): strip the query
@@ -211,6 +215,9 @@ export function useAppCore(): string {
     noteOpened(sid);
     useSessionStore.getState().setCurrentConv(sid);
   }), []);
+
+  // A private chat is deleted when its tab is closed.
+  useEffect(() => watchPrivateChats(), []);
 
   const lastMarkedRef = useRef<{ sock: WebSocket | null; sid: string | null | undefined }>({
     sock: null,

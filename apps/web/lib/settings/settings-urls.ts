@@ -15,6 +15,8 @@ export const MEMORY_STATUS_URL = "/api/memory/status?settings=true";
 export const VOICE_STATUS_URL = "/api/voice/status";
 export const FEATURES_URL = "/api/features";
 export const IMPORT_CANDIDATES_URL = "/api/sessions/import/candidates";
+export const APP_IMPORT_URL = "/api/app-import";
+export const BACKUPS_URL = "/api/backups";
 export const SYSTEM_VERSION_URL = "/api/system/version";
 export const PROVIDER_STATUS_URL = "/api/providers/status";
 export const PROVIDERS_DETECTED_URL = "/api/providers/detected";
@@ -53,15 +55,15 @@ export function harnessSessionUrl(agent: string, id: string): string {
 /** Every page's reads, started as Settings opens: one task per address, ordered
  *  lightweight-first so bounded prefetching warms quick tabs first without
  *  clogging the Worker or browser connection pool. Import is left out: it
- *  scans the disk for other agents' conversations, so it reads on its own
- *  page only. */
+ *  scans the disk for other agents' conversations and setup, so it reads on
+ *  its own page only. */
 export function settingsPrefetchReads(now = Date.now()): Array<() => Promise<void>> {
   const usage = usageUrls(now);
   return [
     SETTINGS_URL, SYSTEM_VERSION_URL, FEATURES_URL,
     PROVIDER_STATUS_URL, PROVIDERS_CATALOGUE_URL, PROVIDERS_DETECTED_URL,
     CHANNEL_ACCOUNTS_URL, CHANNEL_BINDINGS_URL, CHANNEL_ACCESS_URL,
-    SEARCH_PROVIDERS_URL, MEMORY_STATUS_URL, VOICE_STATUS_URL,
+    SEARCH_PROVIDERS_URL, MEMORY_STATUS_URL, VOICE_STATUS_URL, BACKUPS_URL,
     usage.summary, usage.call_kind,
   ].map((url) => () => prefetchSettings(url));
 }

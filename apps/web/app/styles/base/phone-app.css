@@ -309,6 +309,12 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   height: var(--composer-line-h);
   padding: 0 calc(var(--composer-action-size) + var(--composer-action-inset) + 8px) 0 var(--composer-action-inset);
 }
+/* The voice conversation button stands before the mic, drawn as it is. */
+[data-phone-layout][data-conversation-shown] .phone-composer-bar {
+  padding-right: calc(2 * var(--composer-action-size) + var(--composer-action-gap) + var(--composer-action-inset) + 8px);
+}
+[data-phone-layout] [data-composer-conversation] svg { width: 24px; height: 24px; }
+.phone-conversation [data-phone-layout] [data-composer-conversation] { border-radius: 50% !important; color: var(--f7-theme-color) !important; }
 /* Framework7's link and button draw these; only their size and place here. */
 .phone-composer-plus { width: var(--composer-action-size); height: var(--composer-action-size); flex: none; }
 /* One button: the model and its effort, then the permission's shield.
@@ -855,6 +861,7 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 .phone-route-body a.ui-list-item[href="/settings/browser"] { --phone-settings-tone: #0a84ff; }
 .phone-route-body a.ui-list-item[href="/settings/channels"] { --phone-settings-tone: #30b0c7; }
 .phone-route-body a.ui-list-item[href="/settings/import"] { --phone-settings-tone: #00c7be; }
+.phone-route-body a.ui-list-item[href="/settings/backup"] { --phone-settings-tone: #5e5ce6; }
 .phone-route-body a.ui-list-item[href="/settings/versions"] { --phone-settings-tone: #8e8e93; }
 /* Telegram's grouped ground and cards (DarkPresentationTheme list). */
 .dark .phone-app .phone-route-body,

@@ -164,6 +164,9 @@ export interface ChatMsg {
   /** Credential switches this reply made before it started: live from the
    *  stream, then stored with the reply (``credential_notices``). */
   credentialNotices?: CredentialNotice[];
+  /** The model that wrote this reply, ``provider/model``: what Auto chose
+   *  for the message, or the model picked by name. */
+  modelRef?: string;
   /** Tool calls made during this assistant turn, in emit order. */
   tools?: ChatToolCall[];
   status?: MessageStatus;

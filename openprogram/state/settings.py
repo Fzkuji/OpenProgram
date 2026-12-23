@@ -518,6 +518,33 @@ SETTINGS: list[SettingSpec] = [
              "whisper-large-v3-turbo (Groq), large-v3-turbo-q5_0 (local). Applies only when an engine is chosen.",
     ),
     SettingSpec(
+        key="tts.provider", path=("tts", "provider"),
+        group="Voice", label="Text-to-speech engine", label_zh="文字转语音服务", widget="enum",
+        apply=APPLY_LIVE, default="none",
+        choices=lambda: ["none", "openai", "elevenlabs", "edge-tts"],
+        help="Reads answers aloud. `none` uses the voices of the operating system in the App and the browser; "
+             "any other engine also speaks each reply of the terminal's plain chat. `openai` and `elevenlabs` "
+             "need a key and receive the text, `edge-tts` sends it to Microsoft.",
+        help_zh="朗读回答。`none` 在 App 和浏览器里使用操作系统的语音；选择其他服务后，终端的纯文本聊天也会读出每条回复。"
+                "`openai` 和 `elevenlabs` 需要 API key 并会收到文字，`edge-tts` 把文字发给 Microsoft。",
+    ),
+    SettingSpec(
+        key="tts.voice", path=("tts", "voice"),
+        group="Voice", label="Text-to-speech voice", label_zh="朗读语音", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="The engine's voice name or id. Empty uses the engine's default: alloy (OpenAI), Rachel (ElevenLabs), "
+             "en-US-AriaNeural, or zh-CN-XiaoxiaoNeural for Chinese text (edge-tts).",
+        help_zh="该服务的语音名称或 ID。留空使用默认语音：alloy（OpenAI）、Rachel（ElevenLabs）、en-US-AriaNeural，中文用 zh-CN-XiaoxiaoNeural（edge-tts）。",
+    ),
+    SettingSpec(
+        key="backup.automatic", path=("backup", "automatic"),
+        group="Backup", label="Automatic backup", label_zh="自动备份", widget="enum",
+        apply=APPLY_LIVE, default="off",
+        choices=lambda: ["off", "daily", "weekly"],
+        help="Makes a backup without keys or sign-ins while OpenProgram runs, and keeps the newest five automatic ones.",
+        help_zh="OpenProgram 运行时自动创建一份不含密钥和登录信息的备份，只保留最新的五份自动备份。",
+    ),
+    SettingSpec(
         key="live_control.voice_model", path=("live_control", "voice_model"),
         group="Voice", label="Live Control voice model", widget="enum",
         label_zh="实时控制语音模型",
@@ -588,6 +615,19 @@ SETTINGS: list[SettingSpec] = [
         help="When on, computer_use operates local desktop applications without asking per application. "
              "Password fields, system authentication windows, OpenProgram's own windows, browsers, "
              "and apps in refused_apps remain protected or still ask. Off by default.",
+    ),
+    SettingSpec(
+        key="computer_use.ask_on_sensitive_pages", path=("computer_use", "ask_on_sensitive_pages"),
+        group="Computer use", label="Ask on sign-in and payment pages", widget="toggle",
+        label_zh="登录页和付款页先询问",
+        apply=APPLY_LIVE, default=False,
+        help="When on, computer_use asks before it opens, reads or acts on a sign-in or payment page in the "
+             "built-in browser or your own browser, in every permission mode. A page counts by its address "
+             "(/login, /checkout, accounts.google.com, paypal.com) and, in the built-in browser, by a visible "
+             "password or card field. A website set to Allow is not asked about. Off by default.",
+        help_zh="打开后，computer_use 在内置浏览器或你自己的浏览器里打开、读取或操作登录页、付款页之前先询问，"
+                "在每种权限模式下都是如此。按地址判断（/login、/checkout、accounts.google.com、paypal.com），"
+                "内置浏览器里还看页面上可见的密码框或银行卡输入框。设为“允许”的网站不询问。默认关闭。",
     ),
     SettingSpec(
         key="computer_use.chrome_extension_token", path=("computer_use", "chrome_extension_token"),

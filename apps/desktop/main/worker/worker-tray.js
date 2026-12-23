@@ -9,7 +9,7 @@
 // Screenshot (main/windows/screenshot.js) and Stop background. Its icon is a single-colour version of the App icon
 // (main/worker/tray/trayTemplate.png, packaged with the main process);
 // without that file no tray is created, so nothing appears before the icon
-// is approved. macOS inverts it for a dark menu bar itself; on Windows the
+// is approved. Its texts follow the App's language (main/app-language.js). macOS inverts it for a dark menu bar itself; on Windows the
 // white trayLight.png takes its place while the taskbar is dark. There a left
 // click opens the App, and the menu is on the right button.
 
@@ -18,24 +18,46 @@ const fs = require("fs");
 
 const REFRESH_MS = 10_000;
 
+const TEXTS = {
+  en: {
+    running: "Background: running",
+    notRunning: "Background: not running",
+    open: "Open OpenProgram",
+    screenshot: "Take Screenshot",
+    liveControl: "Live Control",
+    stop: "Stop background",
+    stopHint: "Stops the background worker and quits OpenProgram",
+  },
+  zh: {
+    running: "后台：运行中",
+    notRunning: "后台：未运行",
+    open: "打开 OpenProgram",
+    screenshot: "截图",
+    liveControl: "实时控制",
+    stop: "停止后台",
+    stopHint: "停止后台 worker 并退出 OpenProgram",
+  },
+};
+
 /** The status line for a worker that answers its health probe, or not. */
-function statusLabel(state) {
-  if (!state || !state.running) return "Background: not running";
-  return "Background: running";
+function statusLabel(state, language = "en") {
+  const texts = TEXTS[language] || TEXTS.en;
+  return state && state.running ? texts.running : texts.notRunning;
 }
 
 /** The native menu's template for one worker state. */
-function trayMenuTemplate(state, actions, platform = process.platform) {
+function trayMenuTemplate(state, actions, platform = process.platform, language = "en") {
+  const texts = TEXTS[language] || TEXTS.en;
   return [
-    { label: statusLabel(state), enabled: false },
+    { label: statusLabel(state, language), enabled: false },
     { type: "separator" },
-    { label: "Open OpenProgram", click: actions.open },
-    ...(actions.screenshot ? [{ label: "Take Screenshot", accelerator: actions.screenshotAccelerator?.(), click: actions.screenshot }] : []),
-    ...(platform === "darwin" && actions.liveControl ? [{ label: "Live Control", click: actions.liveControl }] : []),
+    { label: texts.open, click: actions.open },
+    ...(actions.screenshot ? [{ label: texts.screenshot, accelerator: actions.screenshotAccelerator?.(), click: actions.screenshot }] : []),
+    ...(platform === "darwin" && actions.liveControl ? [{ label: texts.liveControl, click: actions.liveControl }] : []),
     {
-      label: "Stop background",
+      label: texts.stop,
       enabled: Boolean(state && state.running),
-      toolTip: "Stops the background worker and quits OpenProgram",
+      toolTip: texts.stopHint,
       click: actions.stop,
     },
   ];
@@ -48,10 +70,10 @@ function trayIconPath(iconRoot, darkTaskbar = false) {
 /**
  * Create the tray when its icon exists. `probe()` resolves to
  * `{running}`; `open()` shows the main window; `screenshot()` starts the
- * screenshot tool; `stop()` stops the worker.
+ * screenshot tool; `stop()` stops the worker; `language()` is "en" or "zh".
  * Returns `{refresh, destroy}`, or null without an icon.
  */
-function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot, screenshotAccelerator, liveControl, nativeTheme,
+function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot, screenshotAccelerator, liveControl, nativeTheme, language = () => "en",
   platform = process.platform, setInterval: every = setInterval, clearInterval: cancel = clearInterval, exists = fs.existsSync }) {
   const icon = trayIconPath(iconRoot);
   if (!exists(icon)) return null;
@@ -79,7 +101,7 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
       await stop();
       await refresh();
     },
-  }, platform)));
+  }, platform, language())));
   async function refresh() {
     try {
       state = await probe();
@@ -95,7 +117,7 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
   const timer = every(() => { void refresh(); }, REFRESH_MS);
   return {
     refresh,
-    // The screenshot key changed (Settings → Keyboard shortcuts).
+    // The screenshot key (Settings → Keyboard shortcuts) or the language changed.
     render,
     destroy() {
       cancel(timer);

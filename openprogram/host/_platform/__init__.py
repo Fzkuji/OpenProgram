@@ -14,6 +14,7 @@ command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
 ``own_browser`` (the switches that keep a browser OpenProgram starts from asking
 for a password),
 ``screen_capture_audio`` (audio-only ScreenCaptureKit streams on macOS),
+``process_loopback_audio`` (what programs on Windows play),
 ``system_sound`` (the computer's sound cut into chunks for an application's recording),
 ``architecture`` (the CPU architecture the interpreter runs as, which
 picks packages), ``front`` (giving the front back to the application the user is in),

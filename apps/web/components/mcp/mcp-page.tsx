@@ -217,7 +217,7 @@ export function McpPage({
   async function doDelete(name: string) {
     if (!(await confirmAction({
       title: text(`Remove MCP server "${name}"?`, `移除 MCP 服务器“${name}”？`),
-      description: text("Config will be deleted.", "配置会被删除。"),
+      description: text("Its configuration and sign-in will be deleted.", "它的配置和登录信息会被删除。"),
       confirmLabel: text("Remove", "移除"),
       destructive: true,
     }))) return;
@@ -346,6 +346,9 @@ export function McpPage({
           <div className={shared.body}>
             <CatalogPanel
               existingNames={new Set(servers.map((server) => server.name))}
+              servers={servers}
+              onChanged={() => reload(lifetime.current?.signal)}
+              onOpen={setSelected}
               query={filterValue}
               onInstalled={async (name) => {
                 await reload(lifetime.current?.signal);
@@ -375,7 +378,7 @@ export function McpPage({
                     compact
                     icon={<PlugZapIcon size={20} />}
                     title={text("No external MCP servers yet", "还没有外部 MCP 服务器")}
-                    description={text("Add a server, or install one from Discover, to make its tools available.", "添加服务器，或在“发现”中安装，即可使用其工具。")}
+                    description={text("Connect a service or install a server in Discover, or add one yourself, to make its tools available.", "在“发现”中连接服务或安装服务器，或者自行添加，即可使用其工具。")}
                   />
             ) : (
               shownServers.map((s) => {

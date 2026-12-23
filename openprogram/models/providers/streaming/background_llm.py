@@ -23,14 +23,18 @@ def background_model() -> tuple[str, str] | None:
         return None
 
 
-def build_background_llm(call_kind: str = "memory", max_tokens: int = 2000) -> Callable[[str, str], str] | None:
+def build_background_llm(call_kind: str = "memory", max_tokens: int = 2000, *,
+                         pair: tuple[str, str] | None = None,
+                         session_id: str | None = None) -> Callable[[str, str], str] | None:
     """Return a synchronous ``(system_prompt, user_text) -> str`` callable.
 
+    ``pair`` names the ``(provider, model_id)`` to run on instead of the last
+    used model, and ``session_id`` the conversation its usage counts for.
     Returns ``None`` if no model has been used yet or it cannot be
     resolved. The callable runs the provider's stream
     interface synchronously and concatenates ``text_delta`` events.
     """
-    pair = background_model()
+    pair = pair or background_model()
     if pair is None:
         return None
     provider_name, model_id = pair
@@ -68,7 +72,7 @@ def build_background_llm(call_kind: str = "memory", max_tokens: int = 2000) -> C
 
         async def _drive() -> str:
             chunks: list[str] = []
-            with usage_scope(call_kind=call_kind):
+            with usage_scope(call_kind=call_kind, session_id=session_id):
                 async for ev in _stream_simple(model, ctx, opts):
                     t = getattr(ev, "type", None)
                     if t == "text_delta":

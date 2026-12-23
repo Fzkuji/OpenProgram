@@ -994,6 +994,25 @@ def _bound_exit(grace: float | None = None, *, item_grace: float | None = None,
     return thread
 
 
+def _restore_if_requested() -> None:
+    """Restore the backup the App asked for, before this worker opens anything it replaces."""
+    from openprogram.state.paths import get_state_dir
+
+    state = get_state_dir()
+    if not any((state / name).exists() for name in (".restore-request.json", ".restore-journal.json")):
+        return
+    from openprogram.operations.backup_requests import apply_requested_restore
+
+    try:
+        result = apply_requested_restore()
+    except Exception as exc:  # noqa: BLE001 - the worker starts with the state that is there
+        worker_print(f"backup restore failed: {type(exc).__name__}: {exc}")
+        return
+    if result is not None:
+        worker_print(f"backup {result.get('archive')}: "
+                     + ("restored" if result["ok"] else f"not restored ({result.get('error')})"))
+
+
 def _before_bind():
     """What runs between taking the profile and binding the port; the execution store, or None.
 
@@ -1128,6 +1147,8 @@ def run_foreground() -> int:
         from openprogram.operations.worker.services.launchd import started_by_launchd
         return 0 if started_by_launchd() else 1
 
+    if not trial:
+        _restore_if_requested()
     web_port = _settle_web_port()
     if web_port is None:
         lock.release()
@@ -1219,6 +1240,13 @@ def run_foreground() -> int:
             start_daily(any_left)
         except Exception as exc:  # noqa: BLE001
             worker_print(f"tool output collection failed to start: {type(exc).__name__}")
+
+    if not trial:
+        try:
+            from openprogram.operations.backup_requests import start_automatic
+            start_automatic()
+        except Exception as exc:  # noqa: BLE001
+            worker_print(f"automatic backups failed to start: {type(exc).__name__}")
 
     threading.Thread(
         target=_settle_managed_version, args=(port,), daemon=True, name="version-settle",
@@ -1573,8 +1601,15 @@ def run_foreground() -> int:
             except Exception as exc:  # noqa: BLE001
                 worker_print(f"agents not put back on quit: {exc}")
 
+        def _stop_web_previews() -> None:
+            if trial:
+                return
+            from openprogram.host.web_preview import stop_all
+            stop_all()
+
         _run_parallel_shutdown_steps(
             [
+                ("web-previews", _stop_web_previews),
                 ("config-reloader", lambda: get_config_reloader().stop_watcher(timeout_s=1.0)),
                 ("control-plane", lambda: stop_control_plane_daemons(timeout_s=1.5)),
                 ("idle-reaper", lambda: stop_idle_reaper(timeout_s=1.0)),

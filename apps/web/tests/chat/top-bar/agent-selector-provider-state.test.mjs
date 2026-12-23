@@ -120,6 +120,19 @@ test("a half-used window shows its ring with the reset in its hint; the current 
   assert.doesNotMatch(deepseek.split("data-sub-content")[0], /data-quota-ring/);
 });
 
+test("Auto is the first row, checked while it is the pick, and named on the chip", () => {
+  const plain = menu({ models: MODELS, providers: PROVIDERS, status: STATUS });
+  assert.ok(plain.indexOf("data-picker-auto") >= 0 && plain.indexOf("data-picker-auto") < plain.indexOf('data-mark="openai-codex"'));
+  const autoRow = (html) => html.slice(html.indexOf("data-picker-auto"), html.indexOf('data-mark="openai-codex"'));
+  assert.match(autoRow(plain), /data-mark="auto"[^]*Auto/);
+  const picked = menu({ models: MODELS, providers: PROVIDERS, status: STATUS, current: { provider: "auto", model: "auto" } });
+  assert.notEqual(autoRow(picked), autoRow(plain));
+  // Nothing enabled: nothing to choose from.
+  assert.doesNotMatch(menu({ models: [], providers: {}, status: { ...STATUS, providers: [] } }), /data-picker-auto/);
+  const chip = renderToStaticMarkup(h(AgentBadge, { id: "chip", locked: false, provider: "auto", model: "auto" }));
+  assert.match(chip, /class="badge-details">Auto</);
+});
+
 test("the submenu header carries the quota rows, worst first, and the balance", () => {
   const html = menu({ models: MODELS, providers: PROVIDERS, status: STATUS });
   const codexSub = html.slice(html.indexOf('data-mark="openai-codex"'), html.indexOf('data-mark="deepseek"'));

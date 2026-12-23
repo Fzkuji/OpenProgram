@@ -110,6 +110,23 @@ export class PhraseSegmenter {
     return this.inPhrase ? this.take() : null;
   }
 
+  /** Forget what was heard except for the last `keepMs`. */
+  restart(keepMs: number): void {
+    const keep = (keepMs / 1000) * this.rate;
+    const kept = this.inPhrase ? this.chunks : this.preChunks;
+    let length = this.inPhrase ? this.length : this.preLength;
+    while (kept.length && length > keep) length -= kept.shift()!.length;
+    if (!this.inPhrase) {
+      this.preLength = length;
+      return;
+    }
+    this.length = length;
+    this.speech = Math.min(this.speech, length);
+    if (length) return;
+    this.quiet = 0;
+    this.inPhrase = false;
+  }
+
   private append(frame: Float32Array) {
     this.chunks.push(frame);
     this.length += frame.length;

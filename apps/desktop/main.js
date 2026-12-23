@@ -168,6 +168,15 @@ if (typeof app.on === "function") {
   });
 }
 
+// Folders and files opened from the Explorer menu; each waits until a page takes it.
+const openPaths = require("./main/windows/open-path").createOpenPaths({
+  argv: process.argv,
+  deliver: async (target) => {
+    const win = focusedContext()?.win || appWindows()[0] || (await ensureMainWindow())?.win;
+    await quickEntry?.deliver(win, "open-path:deliver", target);
+  },
+});
+
 function applyPendingOpenSession(ctx, startUrl) {
   if (ctx.id !== "main" || !pendingOpenSessionId || isErrorPageUrl(startUrl)) return startUrl;
   try {
@@ -225,6 +234,7 @@ const UPDATE_CHECK_INTERVAL_MS = 3600_000;
 
 let desktopUpdates = null;
 let desktopAttention = null;
+let taskbar = null;
 
 let menuReadyVersion = null;
 let menuRequiresRestart = true;
@@ -768,7 +778,15 @@ function registerAttentionIpc() {
     notificationsSupported: () => Notification.isSupported(),
     powerSaveBlocker,
     isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
-    onBusyChange: (busy) => { desktopUpdates?.notifyBusyChanged(busy); },
+    onBusyChange: (busy) => {
+      desktopUpdates?.notifyBusyChanged(busy);
+      taskbar?.setBusy(busy);
+    },
+    onWaitingChange: (count) => { taskbar?.setWaiting(count); },
+    onAttention: (senderId) => {
+      const open = appWindows();
+      taskbar?.flash(open.find((win) => win.webContents.id === senderId) || open[0]);
+    },
     openSession: (senderId, sessionId) => {
       const win = BrowserWindow.getAllWindows().find((candidate) =>
         !candidate.isDestroyed() && candidate.webContents.id === senderId,
@@ -815,6 +833,11 @@ function registerAttentionIpc() {
   ipcMain.on("attention:notify", (event, request) => {
     if (!appDocumentWindow(event)) return;
     attention.notify(event.sender.id, request);
+  });
+  ipcMain.on("attention:waiting", (event, count) => {
+    if (!appDocumentWindow(event)) return;
+    track(event.sender);
+    attention.reportWaiting(event.sender.id, count);
   });
   ipcMain.on("attention:busy", (event, busy) => {
     if (!appDocumentWindow(event)) return;
@@ -1680,6 +1703,7 @@ const tabTransfers = makeTransferCoordinator();
 let embeddedWindows = null;
 let screenshots = null;
 let quickEntry = null;
+let dictation = null;
 let liveControlBar = null;
 let appQuitting = false;
 
@@ -2459,6 +2483,8 @@ function registerWebTabIpc() {
   // One native terminal resource, shared by manual views and Agent bindings.
   // The existing guarded IPC dispatcher continues to enforce UI verification.
   const terminalResourceIpc = require("./main/terminal/terminal-resource-ipc");
+  const { createTerminalShells } = require("./main/terminal/terminal-shells");
+  const { createTerminalHistory, DIRECTORY_NAME: TERMINAL_HISTORY } = require("./main/terminal/terminal-history");
   terminalResourceIpc.registerTerminalResourceIpc({
     ipcMain, app, contextForSender, origin: UI_ORIGIN,
     getOwnerToken: async () => ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl()),
@@ -2467,6 +2493,8 @@ function registerWebTabIpc() {
     kill: (pid, signal) => process.kill(pid, signal),
     listProcesses: () => terminalResourceIpc.listProcessTable(execFile),
     windowsKill: killWindowsProcessTree, waitForPid: waitForTerminalPid,
+    shells: createTerminalShells({ directory: app.getPath("userData") }),
+    history: createTerminalHistory({ directory: path.join(app.getPath("userData"), TERMINAL_HISTORY) }),
     timers: { setTimeout, clearTimeout, setInterval, clearInterval },
   });
 
@@ -3270,6 +3298,40 @@ function initDeferredDesktopServices() {
       });
     } catch (_error) { /* best effort */ }
   };
+  const workerJson = async (route) => {
+    const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+    return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
+  };
+  /** POST to the Worker; its JSON answer, or null when it does not answer with one. */
+  const postWorkerJson = async (route, payload) => {
+    const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+    const target = new URL(route, START_URL);
+    const mod = target.protocol === "https:" ? https : http;
+    const body = JSON.stringify(payload);
+    return new Promise((resolve) => {
+      const req = mod.request(target, {
+        method: "POST",
+        timeout: 20_000,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          Origin: START_URL,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      }, (res) => {
+        let answer = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { answer += chunk; });
+        res.on("error", () => resolve(null));
+        res.on("end", () => {
+          try { resolve(res.statusCode === 200 ? JSON.parse(answer) : null); } catch (_error) { resolve(null); }
+        });
+      });
+      req.on("timeout", () => req.destroy(new Error("timeout")));
+      req.on("error", () => resolve(null));
+      req.end(body);
+    });
+  };
   screenshots = require("./main/windows/screenshot").createScreenshot({
     app, BrowserWindow, Menu, ipcMain, clipboard, dialog, path, fs,
     globalShortcut: require("electron").globalShortcut,
@@ -3280,10 +3342,7 @@ function initDeferredDesktopServices() {
     requestScreenPermission,
     uiOrigin: overlayUiOrigin,
     ownsPage,
-    fetchJson: async (route) => {
-      const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
-      return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
-    },
+    fetchJson: workerJson,
     // The App window the user was last in gets a screenshot sent to its conversation.
     targetWindow: () => focusedContext()?.win
       || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
@@ -3295,6 +3354,8 @@ function initDeferredDesktopServices() {
     ipcMain,
     globalShortcut: require("electron").globalShortcut,
     screen: require("electron").screen,
+    desktopCapturer: require("electron").desktopCapturer,
+    fetchJson: workerJson,
     path,
     uiOrigin: overlayUiOrigin,
     ownsPage,
@@ -3303,11 +3364,25 @@ function initDeferredDesktopServices() {
     ensureMainWindow: () => ensureMainWindow(),
   });
   quickEntry.registerShortcut(keybindings.accelerator("app.quickEntry"));
+  dictation = require("./main/windows/dictation").createDictation({
+    app, BrowserWindow, ipcMain, clipboard, path,
+    globalShortcut: require("electron").globalShortcut,
+    screen: require("electron").screen,
+    uiOrigin: overlayUiOrigin,
+    fetchJson: workerJson,
+    postJson: postWorkerJson,
+  });
+  const registerDictation = () => dictation?.registerShortcuts({
+    dictate: keybindings.accelerator("app.dictate"),
+    rewrite: keybindings.accelerator("app.rewriteSelection"),
+  });
+  registerDictation();
   // A changed shortcut rebuilds the menu and moves the system-wide key.
   keybindings.onChange(() => {
     buildMenu();
     screenshots?.registerShortcut(keybindings.accelerator("app.screenshot"));
     quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry"));
+    registerDictation();
     workerTray?.render?.();
   });
   embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
@@ -3340,6 +3415,7 @@ const registerMainWindow = () => registerSingleMainWindow({
   ensureMainWindow,
   afterFirstWindow: async () => {
     initDeferredDesktopServices();
+    void openPaths.start().catch(() => {});
     await reopenSessionWindows();
   },
   recoverErroredWindows,
@@ -3347,6 +3423,7 @@ const registerMainWindow = () => registerSingleMainWindow({
   onSecondInstance: (argv) => {
     const sid = parseOpenSessionArg(argv);
     if (sid) openSessionInMainWindow(sid);
+    openPaths.add(argv);
   },
   singleInstance: !trialSandbox.inTrial(),
   async onReady() {
@@ -3363,11 +3440,18 @@ const registerMainWindow = () => registerSingleMainWindow({
     registerWebTabIpc();
     registerTabTransferIpc();
     registerOwnerAuthIpc();
+    const editorFiles = require("./main/files/open-in-editor");
+    const editors = editorFiles.createEditorService({
+      fs, path, platform: process.platform, env: process.env, home: app.getPath("home"), spawn,
+      prefsPath: path.join(app.getPath("userData"), editorFiles.PREFS_FILE),
+    });
+    editorFiles.registerEditorIpc({ ipcMain, contextForSender, service: editors });
     require("./main/files/open-default").registerOpenFileIpc({
-      ipcMain, shell, fs, path, platform: process.platform, contextForSender,
+      ipcMain, shell, fs, path, platform: process.platform, contextForSender, openText: editors.openText,
     });
     registerUpdateIpc();
     registerAttentionIpc();
+    registerAppShell();
     registerNativeTitleBarIpc({ ipcMain, BrowserWindow, platform: process.platform, getChrome: () => currentChrome });
     registerWindowZoomIpc({
       ipcMain,
@@ -3424,6 +3508,28 @@ const registerMainWindow = () => registerSingleMainWindow({
 // "Stop background" stops the worker the way switching versions does, then
 // quits, because the App's windows would otherwise start it again.
 let workerTray = null;
+let appLanguage = null;
+
+/** The App's language, its taskbar button, and the pin and sign-in switches. */
+function registerAppShell() {
+  const language = require("./main/app-language");
+  appLanguage = language.createAppLanguage({
+    filePath: path.join(app.getPath("userData"), language.FILE_NAME),
+    systemLocale: app.getLocale?.() || "",
+  });
+  appLanguage.onChange(() => { workerTray?.render?.(); });
+  ipcMain.on("app:language", (event, next) => {
+    if (appDocumentWindow(event)) appLanguage.set(next);
+  });
+  taskbar = require("./main/windows/taskbar").createTaskbar({
+    nativeImage: require("electron").nativeImage, appWindows, chinese: () => appLanguage.chinese(),
+  });
+  if (taskbar) app.on("browser-window-created", (_event, win) => taskbar.adopt(win));
+  require("./main/windows/window-shell").registerWindowShellIpc({
+    ipcMain, app, appDocumentWindow, development: INSTANCE.development,
+  });
+}
+
 function showMainWindow() {
   const ctx = windows.get("main");
   // One still loading shows itself with its first frame.
@@ -3439,6 +3545,7 @@ function createBackgroundTray() {
     Menu,
     nativeImage: electron.nativeImage,
     nativeTheme: electron.nativeTheme,
+    language: () => appLanguage?.get() || "en",
     iconRoot: path.join(__dirname, "main", "worker", "tray"),
     probe: async () => ({ running: await probe(HEALTH_URL, 1000) }),
     open: showMainWindow,

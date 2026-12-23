@@ -506,7 +506,8 @@ def create_backup(
         ):
             return
         if PurePath(arcname).parts[:-1] == ("conversations",) and (source / _RECORD_NAME).exists():
-            _add_conversation(tar, source, arcname)
+            if not _is_private_conversation(source):
+                _add_conversation(tar, source, arcname)
             return
         try:
             info = tar.gettarinfo(str(source), arcname=arcname)
@@ -1687,6 +1688,18 @@ def _nonempty_secret_value(value: object) -> bool:
     if isinstance(value, (list, tuple)):
         return any(_nonempty_secret_value(item) for item in value)
     return value not in (None, "", False)
+
+
+def _is_private_conversation(folder: Path) -> bool:
+    """Whether the record in ``folder`` is of a private conversation, which no archive has."""
+    from openprogram.state.store.record import StoreError
+    from openprogram.state.store.record import reading
+    from openprogram.state.store.record.record import record_at, visit
+
+    try:
+        return bool(visit(record_at(folder), lambda db: reading.item(db, "field", "private")))
+    except (StoreError, OSError):
+        return False        # a damaged record is archived as it is
 
 
 def _sha256_of(path: Path) -> str:

@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * Voice — which speech-to-text engine the composer microphone uses.
+ * Voice — which speech-to-text engine the composer microphone uses, and
+ * what reads answers aloud (`tts.*`, lib/voice/read-aloud.ts).
  *
  * Engine, language and model are the `voice.*` settings (state.settings);
  * the status card shows what `auto` resolves to and which engines work
@@ -13,10 +14,13 @@ import { errorDetailText } from "@/lib/net/error-text";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { refreshSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import { VOICE_STATUS_URL } from "@/lib/settings/settings-urls";
+import Link from "next/link";
 import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { renderInlineCode } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { SPOKEN_LANGUAGES, type SpokenLanguage } from "@/lib/voice/spoken-languages";
@@ -32,7 +36,17 @@ interface EngineRow {
   detail: string;
 }
 
+type Reader = "none" | "openai" | "elevenlabs" | "edge-tts";
+
+/** The engine that reads aloud; absent from an older Worker. */
+interface SpeechStatus {
+  provider: Reader;
+  voice: string;
+  engines: { id: Exclude<Reader, "none">; available: boolean }[];
+}
+
 interface VoiceStatus {
+  speech?: SpeechStatus;
   engine: Engine;
   language: Language;
   model: string;
@@ -45,6 +59,8 @@ interface VoiceStatus {
 export function VoiceSettings() {
   const { text } = useTranslation();
   const holdKey = useShortcutLabel("input.voice");
+  const dictateKey = useShortcutLabel("app.dictate");
+  const rewriteKey = useShortcutLabel("app.rewriteSelection");
   // Kept across visits and read as Settings opens: the page shows at once.
   const status = useSettingsData<VoiceStatus>(VOICE_STATUS_URL);
   // The model field follows the kept value until it is edited.
@@ -52,6 +68,8 @@ export function VoiceSettings() {
   const model = modelDraft ?? status?.model ?? "";
   const setModel = setModelDraft;
   const [message, setMessage] = useState("");
+  const [voiceDraft, setVoiceDraft] = useState<string | null>(null);
+  const speech = status?.speech;
 
   async function save(key: string, value: string) {
     setMessage("");
@@ -63,11 +81,42 @@ export function VoiceSettings() {
       if (result.error) throw new Error(errorDetailText(result.error, key));
       await refreshSettings(VOICE_STATUS_URL);
       if (key === "voice.model") setModelDraft(null);
+      if (key === "tts.voice") setVoiceDraft(null);
     } catch (error) {
       const reason = (error as Error).message;
       setMessage(text(`Save failed: ${reason}`, `保存失败：${reason}`));
     }
   }
+
+  // A voice belongs to its engine: another engine starts with its own default.
+  async function chooseReader(value: Reader) {
+    if (speech?.voice) await save("tts.voice", "");
+    await save("tts.provider", value);
+  }
+
+  const readerName = (id: Reader) => ({
+    none: text("System voice", "系统语音"),
+    openai: "OpenAI",
+    elevenlabs: "ElevenLabs",
+    "edge-tts": "Microsoft Edge",
+  })[id] ?? id;
+  const readerHint = (current: SpeechStatus) => {
+    if (current.provider === "none") {
+      return text("The voices of this computer. The text stays here.", "使用这台电脑自带的语音，文字不会离开本机。");
+    }
+    const usable = current.engines.find((row) => row.id === current.provider)?.available;
+    if (!usable) {
+      return current.provider === "edge-tts"
+        ? text("This installation does not include it.", "当前安装不包含此服务。")
+        : text("No API key. Run `openprogram setup tts` to add one.", "没有 API key，运行 `openprogram setup tts` 添加。");
+    }
+    return text(
+      `The text is sent to ${readerName(current.provider)}. The terminal's plain chat reads each reply with it too.`,
+      `文字会发给 ${readerName(current.provider)}。终端的纯文本聊天也会用它读出每条回复。`,
+    );
+  };
+  const readerOptions: DropdownOption<Reader>[] = (["none", "openai", "elevenlabs", "edge-tts"] as Reader[])
+    .map((id) => ({ value: id, label: readerName(id) }));
 
   const engineName = (id: Engine) => ({
     auto: text("Auto", "自动"),
@@ -165,6 +214,66 @@ export function VoiceSettings() {
             </SettingsRow>
           ))}
       </SettingsSection>
+
+      {desktopBridge()?.dictation ? (
+        <SettingsSection
+          title={text("In any program", "在任何程序中")}
+          description={text(
+            "Off until you set a shortcut. Press it to start and again to finish.",
+            "设置快捷键后才会启用。按一次开始，再按一次结束。",
+          )}
+        >
+          {([
+            [text("Dictate at the cursor", "在光标处听写"), text("What you say is written where the cursor is.", "说的话写到光标所在的位置。"), dictateKey],
+            [text("Rewrite the selected text", "改写选中的文字"), text("Say or type what to change. The text goes to the model you used last.", "说出或输入要怎样修改，文字会发给最近使用的模型。"), rewriteKey],
+          ] as const).map(([label, description, key]) => (
+            <SettingsRow key={label} label={label} description={description}>
+              <Button asChild variant="elevated" size="sm">
+                <Link href="/settings/keyboard" aria-label={text(`${label}: shortcut`, `${label}：快捷键`)}>
+                  {key ?? text("Set shortcut", "设置快捷键")}
+                </Link>
+              </Button>
+            </SettingsRow>
+          ))}
+        </SettingsSection>
+      ) : null}
+
+      {speech ? (
+        <SettingsSection
+          title={text("Read aloud", "朗读")}
+          description={text(
+            "The speaker button under an answer reads it to you. The wave button in an empty input box starts a voice conversation, which uses the engine above and this voice.",
+            "点回答下方的喇叭按钮，即可朗读这条回答。空输入框里的声波按钮开始语音对话，使用上面的识别服务和这里的语音。",
+          )}
+        >
+          <SettingsRow label={text("Voice service", "朗读服务")} description={renderInlineCode(readerHint(speech))}>
+            <SettingsDropdown
+              label={text("Voice service", "朗读服务")}
+              value={speech.provider}
+              options={readerOptions}
+              onChange={(value) => void chooseReader(value)}
+            />
+          </SettingsRow>
+          {speech.provider !== "none" ? (
+            <SettingsRow
+              label={text("Voice", "语音")}
+              description={text("Its name or id. Empty uses the default.", "语音的名称或 ID，留空使用默认语音。")}
+            >
+              <Input
+                className="font-mono"
+                spellCheck={false}
+                aria-label={text("Voice", "语音")}
+                value={voiceDraft ?? speech.voice}
+                onChange={(event) => setVoiceDraft(event.target.value)}
+                onBlur={() => {
+                  const chosen = (voiceDraft ?? speech.voice).trim();
+                  if (chosen !== speech.voice) void save("tts.voice", chosen);
+                }}
+              />
+            </SettingsRow>
+          ) : null}
+        </SettingsSection>
+      ) : null}
       </> : null}
 
       {message ? <p className="text-fs-xs text-danger-soft">{message}</p> : null}

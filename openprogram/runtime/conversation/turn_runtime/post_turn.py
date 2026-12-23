@@ -103,6 +103,10 @@ def _memory_write(session_id: str) -> None:
         return
     if not side_work.allowed():
         return
+    from openprogram.runtime.context.session_database import default_db
+
+    if (default_db().get_session(session_id) or {}).get("private"):
+        return
     from openprogram.state.memory import (
         MemoryWriteFailureCode,
         classify_memory_write_failure,

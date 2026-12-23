@@ -144,6 +144,13 @@
   padding-right: calc(var(--composer-action-inset) + var(--composer-action-size) + 2 * var(--composer-action-gap) + 98px);
 }
 
+/* While a turn runs, the side question button sits before Stop; in an empty
+   box, the voice conversation button before Send. */
+:global([data-side-question-shown]) .inputTopRow,
+:global([data-conversation-shown]) .inputTopRow {
+  padding-right: calc(var(--composer-action-inset) + 2 * var(--composer-action-size) + var(--composer-action-gap) + 5px);
+}
+
 /* A suggested next message sits where the placeholder does: same muted
    line, with the key that takes it. */
 .chatSuggestion {

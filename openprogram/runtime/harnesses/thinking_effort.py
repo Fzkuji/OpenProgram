@@ -95,6 +95,12 @@ def get_thinking_config_for_model(provider: str, model_id: str | None) -> dict:
     if is_harness_provider(provider):
         return _harness_thinking_config(provider, model_id, _build)
 
+    from openprogram.models.auto_ref import is_auto_provider
+    if is_auto_provider(provider):
+        # The levels most models have; the chosen model takes the nearest of
+        # its own (``thinking_spec.normalize_reasoning_level``).
+        return _build(["low", "medium", "high"], None, None)
+
     if model_id:
         # Enabled models: read thinking levels straight off the stored config
         # spec row — no live browse / network. Only fall through to the live

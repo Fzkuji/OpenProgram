@@ -96,6 +96,7 @@ export type RunningSendMode = "queue" | "steer";
  *  is, and the draft, attachments and recording there stay as they are. */
 export interface SubmitPayload {
   text: string;
+  images?: Attachments["pendingImages"];
 }
 
 // Preparation belongs to the draft owner across focused and bound composers.
@@ -309,7 +310,7 @@ export function useChatSubmit({
   const submit = useCallback(async (runningMode: RunningSendMode = "steer", own?: SubmitPayload): Promise<boolean> => {
     const submitOwnerKey = activeChatKey ?? currentSessionId;
     const input = own ? own.text : draftInput;
-    const pendingImages = own ? [] : draftImages;
+    const pendingImages = own ? own.images ?? [] : draftImages;
     const pendingDocs = own ? [] : draftDocs;
     // `own` can follow another send within one render.
     const running = isRunning || Boolean(own && submitOwnerKey && useSessionStore.getState().runningTasks[submitOwnerKey]);

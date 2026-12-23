@@ -376,7 +376,11 @@ def _branch_at_head(conv, head_id) -> dict | None:
 def _branch_model_ref(conv, branch: dict) -> tuple[str | None, str]:
     """``_conv_model_ref`` for a branch that is not selected: its own model
     (``branch_config``), else its Agent's as it is now. The selected
-    branch's pin, turn and runtime say nothing about it."""
+    branch's pin, turn and runtime say nothing about it. Auto names no
+    model, so its window is unknown until a turn runs there."""
+    from openprogram.models.auto_ref import is_auto_provider, is_auto_ref
+    if is_auto_provider(branch.get("provider_override")):
+        return None, ""
     provider = (branch.get("provider_override")
                 or state.runtime_management._default_provider) or ""
     if branch.get("model_override"):
@@ -387,7 +391,7 @@ def _branch_model_ref(conv, branch: dict) -> tuple[str | None, str]:
         )
         agent_ref = override_string(*new_session_chat_model(
             branch.get("agent_id") or (conv or {}).get("agent_id")))
-        if agent_ref:
+        if agent_ref and not is_auto_ref(agent_ref):
             return agent_ref, provider
     except Exception:
         state._log("context window: agent model unavailable")
@@ -414,16 +418,24 @@ def _conv_model_ref(conv, head_id=None) -> tuple[str | None, str]:
     5. for a chat that follows its Agent, the Agent's model as it is now;
     6. the model the session's last turn ran (row ``model``,
        ``provider/model``).
+
+    On Auto the pin and the Agent name no model: the running turn's and the
+    last turn's answer.
     """
+    from openprogram.models.auto_ref import is_auto_provider, is_auto_ref
     conv = conv or {}
     other = _branch_at_head(conv, head_id)
     if other is not None:
         return _branch_model_ref(conv, other)
     provider = _conv_provider(conv)
-    for model in (conv.get("model_override"), conv.get("_turn_model_ref"),
-                  getattr(conv.get("runtime"), "model", None)):
-        if model:
-            return str(model), provider
+    if is_auto_provider(provider):
+        if conv.get("_turn_model_ref"):
+            return str(conv["_turn_model_ref"]), ""
+    else:
+        for model in (conv.get("model_override"), conv.get("_turn_model_ref"),
+                      getattr(conv.get("runtime"), "model", None)):
+            if model:
+                return str(model), provider
     row: dict = {}
     if conv.get("id"):
         try:
@@ -431,6 +443,8 @@ def _conv_model_ref(conv, head_id=None) -> tuple[str | None, str]:
             row = default_db().get_session(conv["id"]) or {}
         except Exception:
             row = {}
+    if is_auto_provider(row.get("provider_override") or conv.get("provider_override")):
+        return (str(row["model"]) if row.get("model") else None), ""
     if row.get("model_override"):
         return str(row["model_override"]), (row.get("provider_override") or provider)
     try:
@@ -439,7 +453,7 @@ def _conv_model_ref(conv, head_id=None) -> tuple[str | None, str]:
         )
         agent_id = conv.get("agent_id") or row.get("agent_id")
         agent_ref = override_string(*new_session_chat_model(agent_id))
-        if agent_ref:
+        if agent_ref and not is_auto_ref(agent_ref):
             return agent_ref, provider
     except Exception:
         state._log("context window: agent model unavailable")

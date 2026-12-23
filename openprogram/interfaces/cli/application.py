@@ -482,7 +482,7 @@ def _prepare_environment(args) -> None:
 
 
 def _dispatch_maintenance_command(args) -> None:
-    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, features, trash, backup and terminal-setup."""
+    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, features, trash, backup, import and terminal-setup."""
     if args.command == "terminal-setup":
         from openprogram.interfaces.cli.commands.maintenance.terminal_setup import cmd_terminal_setup
         sys.exit(cmd_terminal_setup(args))
@@ -563,6 +563,10 @@ def _dispatch_maintenance_command(args) -> None:
         if verb == "clean":
             sys.exit(_cmd_trash_clean())
         _need_subcommand(args._cmd_parser)
+
+    if args.command == "import":
+        from openprogram.interfaces.cli.commands.maintenance.app_import import cmd_import
+        sys.exit(cmd_import(args))
 
     if args.command == "backup":
         from openprogram.interfaces.cli.commands.maintenance.backup import (
@@ -1625,6 +1629,7 @@ _COMMAND_DISPATCH = {
     "trash": _dispatch_maintenance_command,
     "features": _dispatch_maintenance_command,
     "backup": _dispatch_maintenance_command,
+    "import": _dispatch_maintenance_command,
     "programs": _dispatch_catalog_command,
     "skills": _dispatch_catalog_command,
     "permissions": _dispatch_catalog_command,

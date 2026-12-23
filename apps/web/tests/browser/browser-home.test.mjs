@@ -200,7 +200,9 @@ describe("browser data import", () => {
       assert.equal(/Google Chrome is started in the background and reads its own key from the macOS keychain/.test(view.container.textContent), told);
       assert.equal(/password you log in to this Mac with/.test(view.container.textContent), told);
       await view.act(() => byText(view.container, "Import").click());
-      assert.deepEqual(calls.run[0].items, told ? ["history", "bookmarks"] : ["history", "bookmarks", "cookies"]);
+      // Chrome on Windows does not let its cookies be read either, and the dialog says that instead.
+      assert.equal(/Google Chrome on Windows does not let other programs read its cookies/.test(view.container.textContent), !told);
+      assert.deepEqual(calls.run[0].items, ["history", "bookmarks"]);
       await view.act(async () => { finish({ ok: false }); await flush(); });
       if (told) {
         await view.act(() => view.container.querySelectorAll('[role="checkbox"]')[2].click());
@@ -210,6 +212,20 @@ describe("browser data import", () => {
       }
       await view.unmount();
     }
+  });
+
+  test("on Windows cookies are ticked for a browser that lets them be read", async () => {
+    const edge = [{ id: "edge", name: "Microsoft Edge", profiles: [{ id: "p1", name: "Person 1", available: { history: true, bookmarks: true, cookies: true } }] }];
+    const { api, calls, finish } = importApi();
+    globalThis.__bridge = { platform: "win32", browserImport: { ...api, listSources: async () => edge } };
+    const view = await mount();
+    assert.doesNotMatch(view.container.textContent, /signed-in cookies/);
+    await view.act(() => byText(view.container, "Import").click());
+    assert.doesNotMatch(view.container.textContent, /does not let other programs read/);
+    await view.act(() => byText(view.container, "Import").click());
+    assert.deepEqual(calls.run[0].items, ["history", "bookmarks", "cookies"]);
+    await view.act(async () => { finish({ ok: false }); await flush(); });
+    await view.unmount();
   });
 
   test("a manual import request shows the prompt again once", async () => {

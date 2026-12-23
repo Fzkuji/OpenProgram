@@ -119,6 +119,30 @@
 <li>在 Windows 上，Auto 对 PowerShell 和命令提示符命令的判定与 POSIX 命令相同：<code translate="no">Remove-Item -Recurse</code>、<code translate="no">rd /s</code>、<code translate="no">Format-Volume</code>、<code translate="no">irm … | iex</code>，写在 <code translate="no">cmd /c</code>、<code translate="no">powershell -Command</code> 和 <code translate="no">-EncodedCommand</code> 里也一样。</li>
 </ul>
 </details>
+<h2 id="websites">网站</h2>
+<p><strong>设置 → 浏览器 → 网站</strong>设定智能体在某个网站上可以做什么。一开始没有列出任何网站，不询问也不阻止。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">规则</th><th scope="col">在该网站上</th></tr></thead>
+<tbody>
+<tr><th scope="row">允许</th><td>打开、读取和操作都不询问，权限模式本来会询问时也一样</td></tr>
+<tr><th scope="row">询问</th><td>在每种权限模式下都先问你。<strong>允许此对话</strong>后，本对话不再询问该网站</td></tr>
+<tr><th scope="row">阻止</th><td>智能体不打开、不读取、不操作它。点击或重定向最后到了那里，智能体也看不到页面内容</td></tr>
+</tbody>
+</table>
+<ul>
+<li>一个网站包括它的子域名：<code translate="no">example.com</code> 也适用于 <code translate="no">www.example.com</code>。阻止优先于询问，询问优先于允许。</li>
+<li>规则适用于内置浏览器、通过 <code translate="no">computer_use</code> 使用的你自己的浏览器，以及 <code translate="no">web_fetch</code> 读成文字的网页。不限制你自己打开网页。</li>
+<li><strong>登录页和付款页先询问</strong>适用于所有没有设为“允许”的网站。按地址判断（<code translate="no">/login</code>、<code translate="no">/checkout</code>、<code translate="no">accounts.google.com</code>），内置浏览器里还看页面上可见的密码框或银行卡输入框。默认关闭。</li>
+<li>在设为“允许”的网站上，上传文件和运行代码仍按各自的规则询问。</li>
+<li>通过网关使用 OpenProgram 浏览器的其他智能体遵守同样的规则。它们无法向你提问，所以设为“询问”的网站会拒绝它们，直到你改为允许。</li>
+</ul>
+<details>
+<summary>对应的权限规则</summary>
+<p>每一行是两条全局规则，<strong>权限规则</strong>里也会列出，项目可以另外添加自己的：</p>
+<pre translate="no" tabindex="0"><code>computer_use(domain:example.com)   the browsers
+web_fetch(domain:example.com)      pages read as text</code></pre>
+<p>规则看的是标签页显示的页面。把浏览器当作应用窗口或通过整个屏幕操作时，由该应用或屏幕的规则决定；页面里的框架算作该页面的一部分。</p>
+</details>
 <h2 id="understand-a-refusal">拒绝信息</h2>
 <pre translate="no" tabindex="0"><code>[blocked by &lt;layer&gt;] &lt;what&gt; did not run: &lt;why&gt;. To change this: &lt;change&gt;.</code></pre>
 <table class="stack fixed">

@@ -69,6 +69,10 @@ test("a coloured logo is the brand's own picture", async () => {
   assert.match(html, /<img[^>]+src="\/images\/providers\/claude-color\.svg"/);
 });
 
+test("Auto, a model chosen for each message, shows stars", async () => {
+  assert.match(await mark("auto"), /data-solar="stars"/);
+});
+
 test("providers without a logo show the cpu glyph", async () => {
   assert.equal(MODEL_FALLBACK_ICON, "cpu");
   for (const provider of [undefined, "openai-completions", "openai-responses", "vllm", "my-custom"]) {

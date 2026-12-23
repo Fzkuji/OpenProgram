@@ -1,7 +1,8 @@
 import { filePreviewLayout, filePreviewId, type FilePreviewTarget, type PagePreviewTarget } from "../panes/file-preview-layout";
 import { findCenterTabGroup, normalizeCenterTabLayout } from "@/lib/tabs/center-tab-groups";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import { documentControllers } from "@/lib/files/document/document-controller-registry";
-import { builtinTabId, fileTabId, nextBrowserHomeId, nextNtpId } from "@/lib/tabs/center-tab-ids";
+import { builtinTabId, fileTabId, nextBrowserHomeId, nextNtpId, nextShellTabName } from "@/lib/tabs/center-tab-ids";
 import { replaceGroupTabId } from "@/lib/tabs/center-tabs-persistence";
 import { openReviewTabLayout } from "@/lib/tabs/panes/review-tab-layout";
 import type { StoreApi } from "zustand";
@@ -13,7 +14,7 @@ import { requestFileSection } from "../panes/file-section-requests";
 import type { CenterTab, CenterTabsState } from "./types";
 import { closedTabSessionIds, rememberClosedTab } from "./closed-tabs";
 
-export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: StoreApi<CenterTabsState>["getState"], closedSessionAckTombstones: Set<string>): Pick<CenterTabsState, "openFilePreview" | "openPagePreview" | "openFileTab" | "openBuiltinTab" | "openTerminalResourceTab" | "openApplicationTab" | "openReviewTab" | "setTabDirty" | "setTabDagView" | "retargetFileTab" | "openNewTabPage" | "closeTab" | "reopenClosedTab"> {
+export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: StoreApi<CenterTabsState>["getState"], closedSessionAckTombstones: Set<string>): Pick<CenterTabsState, "openFilePreview" | "openPagePreview" | "openFileTab" | "openBuiltinTab" | "openTerminalResourceTab" | "openShellTab" | "openApplicationTab" | "openReviewTab" | "setTabDirty" | "setTabDagView" | "retargetFileTab" | "openNewTabPage" | "closeTab" | "reopenClosedTab"> {
   // Shared by file and page previews: both open beside their chat.
   const openPreview = (sessionId: string, target: FilePreviewTarget | PagePreviewTarget, automatic: boolean, section?: string) => {
     let opened = false;
@@ -103,6 +104,14 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
       () => ({ id: `b:terminal:${terminalId}`, kind: "builtin", page: "terminal", title, terminalId, terminalSessionId: sessionId || undefined }), [],
     )),
 
+    openShellTab: (shell) => set((s) => {
+      const terminalTab = nextShellTabName();
+      const id = `${builtinTabId("terminal")}:${terminalTab}`;
+      return focusOrCreate(s, id, () => ({
+        id, kind: "builtin", page: "terminal", title: shell.label, terminalTab, terminalShell: shell.id,
+      }), []);
+    }),
+
     openApplicationTab: (appId, instanceId, title, sessionId) => set((s) => focusOrCreate(
       s, `app:${instanceId}`,
       () => ({ id: `app:${instanceId}`, kind: "application", title, applicationId: appId, applicationInstanceId: instanceId, applicationSessionId: sessionId || undefined }), [],
@@ -183,7 +192,8 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
           for (const entry of sessionHistory(page).entries)
             if (entry.sessionId) closedSessionAckTombstones.add(entry.sessionId);
         }
-        const retain = options?.retainSessionResources && webTabSessionIds(closingTab).length > 0;
+        const retain = options?.retainSessionResources && !isPrivateChat(closingTab.sessionId)
+          && webTabSessionIds(closingTab).length > 0;
         const tabs = retain
           ? s.tabs.map(tab => tab.id === id ? { ...tab, webPinned: false } : tab)
           : s.tabs.filter(tab => tab.id !== id);

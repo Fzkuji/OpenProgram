@@ -48,6 +48,7 @@ import { escHtml } from "@/lib/runtime-bridge/dom/esc-html";
 import { loadAgentSettings } from "@/lib/runtime-bridge/providers";
 import { responseSessionId, responseTargetsActiveChat } from "@/lib/runtime-bridge/session/chat-response-routing";
 import { conversationSummary } from "@/lib/session-store/conversation-summary";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import { fetchBranches } from "@/lib/runtime-bridge/session/conversations";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { applyFirstRead } from "@/lib/runtime-bridge/session/transcript-updates";
@@ -224,6 +225,7 @@ export function wsHandleChatAck(data: ChatAckData): void {
         title: "New conversation",
         preview: pending.trim().replace(/\s+/g, " ").slice(0, 80) || null,
         created_at: Date.now() / 1000,
+        private: isPrivateChat(sid),
       }));
     }
     // Keep the ACK boundary here as well as in the message reducer so a

@@ -329,6 +329,21 @@ class BrowserResourceStore:
                               "WHERE conversation_session_id=?", (conversation,)).fetchall()
         return {(row["window_id"], row["tab_id"]): float(row["opened_at"]) for row in rows}
 
+    def forget_conversation(self, conversation: str) -> None:
+        """Remove what is kept of the pages a conversation used, with their titles and
+        addresses, unless another conversation lists the page too."""
+        own = "session_id=? OR conversation_session_id=?"
+        with self.connect(quiet=True) as db:
+            ids = [row[0] for row in db.execute(
+                f"SELECT DISTINCT resource_id FROM browser_resource_associations WHERE {own}", (conversation, conversation))]
+            db.execute(f"DELETE FROM browser_resource_associations WHERE {own}", (conversation, conversation))
+            for resource_id in ids:
+                if db.execute("SELECT 1 FROM browser_resource_associations WHERE resource_id=? LIMIT 1",
+                              (resource_id,)).fetchone():
+                    continue
+                for table in ("browser_resource_control", "browser_resource_presentation", "browser_resources"):
+                    db.execute(f"DELETE FROM {table} WHERE resource_id=?", (resource_id,))
+
     def tabs_opened_by(self, conversation: str) -> set[tuple[str, str]]:
         with self.connect() as db:
             rows = db.execute("SELECT window_id, tab_id FROM browser_tabs_opened WHERE conversation_session_id=?",

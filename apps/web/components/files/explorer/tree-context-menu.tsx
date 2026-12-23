@@ -12,6 +12,7 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { EditorContextItems, type EditorTarget } from "../open-in-editor";
 
 /** Cut/copy source, module-level so it survives menu close and spans
  *  tree instances. Cleared after a cut-paste lands. */
@@ -24,6 +25,8 @@ export interface TreeContextMenuProps {
   /** Rows the copy, cut and delete items act on; rename needs exactly one. */
   count?: number;
   revealLabel: string;
+  /** The row's file or folder, for the code editor. */
+  editorTarget: EditorTarget;
   onInfo: () => void;
   onReveal: () => void;
   onNewFile: () => void;
@@ -46,6 +49,7 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
     <ContextMenuContent className="min-w-[200px]" onCloseAutoFocus={(e) => e.preventDefault()}>
       <ContextMenuItem onSelect={props.onInfo}><MenuRow glyph="info-circle" label={text("Get Info", "查看详细信息")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onReveal}><MenuRow glyph="folder-path-connect" label={props.revealLabel} /></ContextMenuItem>
+      <EditorContextItems {...props.editorTarget} />
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={props.onNewFile}><MenuRow glyph="document-add" label={text("New File", "新建文件")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onNewFolder}><MenuRow glyph="add-folder" label={text("New Folder", "新建文件夹")} /></ContextMenuItem>

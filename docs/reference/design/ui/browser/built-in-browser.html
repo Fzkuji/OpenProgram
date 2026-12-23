@@ -164,7 +164,7 @@
 <p>Each type is imported on its own: one that fails is named in the result with its reason, and the others are kept. On Windows, cookies have two limits:</p>
 <ul>
 <li>A running browser holds its Cookies file. The import then asks to close the browser completely and to import again.</li>
-<li>Chrome ties its cookie key to its own data folder, so the temporary browser cannot decrypt the copy. When a profile holds lasting cookies and none can be read, the import says that this browser does not let its cookies be read. It does not work around the encryption.</li>
+<li>Chrome ties its cookie key to its own data folder, so the temporary browser cannot decrypt the copy. When a profile holds lasting cookies and none can be read, the import says that this browser does not let its cookies be read. The dialog says so before the import starts and leaves Cookies unticked for Chrome. It does not work around the encryption.</li>
 </ul>
 <p class="note">Cookie import can reduce repeated logins; device binding, expiry, secondary verification or server revocation can still require one.</p>
 

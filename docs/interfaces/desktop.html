@@ -149,7 +149,7 @@
 <tbody>
 <tr><th scope="row">History</th><td>HTTP and HTTPS visits up to the supported limit, merged</td></tr>
 <tr><th scope="row">Bookmarks</th><td>Bar, other, mobile and nested folders; invalid URLs and duplicates filtered</td></tr>
-<tr><th scope="row">Cookies</th><td>Decrypted by a temporary source-browser process, validated, written through Electron's API. On macOS, off until you tick it: macOS may ask for <a href="../capabilities/permissions.html#password-prompts">the password you log in to this Mac with</a>. Some sites still need a login.</td></tr>
+<tr><th scope="row">Cookies</th><td>Decrypted by a temporary source-browser process, validated, written through Electron's API. On macOS, off until you tick it: macOS may ask for <a href="../capabilities/permissions.html#password-prompts">the password you log in to this Mac with</a>. Google Chrome on Windows does not let its cookies be read, so its sign-ins are not imported: sign in again here, or let the Agent use <a href="../capabilities/computer-use.html#your-own-browser">your own browser</a>. Some sites still need a login.</td></tr>
 </tbody>
 </table>
 <p class="note">Never imported: passwords, payment or address autofill, downloads, cache, localStorage, Service Workers, extensions and their storage. The source profile is unchanged.</p>
@@ -190,6 +190,20 @@
 <li>Three consecutive failed actions or unmet assertions on one observation stop with the reason. A rejection stops without repeating. A blocker never counts as completion. Action counts measure Page mutations.</li>
 </ul>
 </details>
+<h2 id="project-preview">Preview your web project</h2>
+<p>In a conversation whose project is a web project, a <strong>Preview</strong> chip stands beside the folder above the message box. Click it and choose a command: OpenProgram starts the server and shows its page beside the chat.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Commands found</th><td>The configurations of <code translate="no">.claude/launch.json</code> (the file Claude Code reads), then the <code translate="no">dev</code>, <code translate="no">develop</code>, <code translate="no">start</code> or <code translate="no">serve</code> script of <code translate="no">package.json</code> in the project, its folders and those below <code translate="no">apps</code> and <code translate="no">packages</code>, then Django, Flask, FastAPI, Streamlit, Gradio, Rails, Laravel, Hugo, Jekyll and plain <code translate="no">index.html</code> pages</td></tr>
+<tr><th scope="row">Address</th><td>Read from what the server prints, else the port the command uses. If that port is taken, a free one is passed in <code translate="no">PORT</code>.</td></tr>
+<tr><th scope="row">While it runs</th><td>The chip shows the page again or stops the server. The server is also listed with the running programs, with its output.</td></tr>
+<tr><th scope="row">If it ends</th><td>The chip shows the last line it printed, and the install command when the dependencies are missing</td></tr>
+<tr><th scope="row">Stops</th><td>When you stop it, when the conversation is deleted or archived, a minute after the App it was started in is closed, and when OpenProgram's background service stops</td></tr>
+<tr><th scope="row">The Agent</th><td>Starts the same preview with <code translate="no">project_preview</code> when you ask, under the permission rules of <code translate="no">bash</code>. While one runs it is told to check: the page reloads, and it reads the screenshot, the console errors and the failed requests.</td></tr>
+</tbody>
+</table>
+<p class="note">In a browser instead of the App, the page opens in a new browser tab, and only on the computer OpenProgram runs on. A project on another machine has no preview. Claude Code, Codex and other third-party Agents do not have <code translate="no">project_preview</code>; the chip works in their conversations.</p>
 <h2 id="app-windows">Other applications' windows</h2>
 <p>A tab can hold a window of another application, such as Notes, Excel or a terminal. On the New tab page choose <strong>App window</strong>, then the window.</p>
 <figure>
@@ -251,6 +265,17 @@
 </table>
 <p class="note">macOS asks for Screen Recording access the first time. On Linux with Wayland the system asks which screen to share, and clicking a window takes the whole screen, since Wayland does not tell applications where other windows are.</p>
 <p class="next">Design: <a href="../reference/design/ui/desktop/screenshots.html">Screenshots</a></p>
+<h2 id="quick-entry">Quick Entry</h2>
+<p>Press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> (<kbd>Option</kbd> on a Mac) in any program for a small message box, or choose <strong>File → Quick Entry</strong>. Pick a project for a new chat or a recent conversation, type, and press <kbd>Enter</kbd>. Change the keys under <strong>Settings → Keyboard shortcuts</strong>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Sent along</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">The program you came from</th><td>Its name and window title, on macOS and Windows. <strong>×</strong> on the label leaves it out.</td></tr>
+<tr><th scope="row">The selected text</th><td>On Windows, when the program reports its selection to assistive technology. No key is pressed and the clipboard is not used; a password field reports nothing. At most 20,000 characters; <strong>×</strong> leaves it out.</td></tr>
+<tr><th scope="row">A picture of the window</th><td>On Windows, when you press the picture button. It is taken when you send, also of the parts other windows cover.</td></tr>
+</tbody>
+</table>
+<p>To dictate at the cursor of any program, or have selected text rewritten, see <a href="voice-input.html#any-program">Voice input</a>.</p>
 <h2>Session resources</h2>
 <p><strong>Resources</strong> in the right sidebar lists what the selected session owns. Clicking a chat in a split selects it for Files, Activity and Resources; clicking a webpage keeps the last chat.</p>
 <table class="stack fixed">
@@ -264,6 +289,9 @@
 <tr><th scope="row">Collapsing</th><td>Leaves resources running</td></tr>
 </tbody>
 </table>
+<h3 id="terminal-tabs">Terminal tabs</h3>
+<p>Click the shell's name at the top of a Terminal tab to open another tab with a different shell, or to choose the <strong>Default shell</strong> for new terminals. On Windows the list holds PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and each WSL distribution, as far as they are installed; on macOS and Linux the installed shells.</p>
+<p>After the App restarts, a terminal you typed into shows its earlier text and a line that its program has ended, then starts a new shell. On Windows, scroll up to see it. Closing the tab, <strong>Clear terminal</strong> and <strong>Restart process</strong> delete that text.</p>
 <h3>Shared terminals</h3>
 <p>Select a Terminal resource to attach its view. Agent and user share shell, directory, environment and output; hiding the view leaves the shell running.</p>
 <table class="stack fixed">
@@ -342,6 +370,30 @@
 </tbody>
 </table>
 </details>
+<h2 id="code-editor">Code editor</h2>
+<p>The app finds the code editors installed on this computer and opens files and project folders in the one you use. Scripts and source files open as text and are never run.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Found</th><td>VS Code, Cursor, Windsurf, Antigravity, Kiro, Trae, VSCodium, Zed, JetBrains IDEs, Android Studio, Visual Studio, Sublime Text, Notepad++, Kate, gedit; Notepad and TextEdit for files where there is nothing else</td></tr>
+<tr><th scope="row">File</th><td><strong>Open in …</strong> in the right-click menu of a path in a reply, a file card, a changed file and the file tree; a button in the file viewer and in Review</td></tr>
+<tr><th scope="row">Line</th><td>The one the reply names (<code translate="no">app.py:12</code>), the first change in Review, or the cursor or selection in the file viewer. Kept by every editor except GNOME Text Editor, Notepad and TextEdit</td></tr>
+<tr><th scope="row">Folder</th><td>In the menu of a project in the sidebar, of a folder in the file tree, and on right-click of the project or working folder above the message box</td></tr>
+<tr><th scope="row">Choose</th><td><strong>Open in another editor</strong>, or <strong>Settings → General → Code editor</strong>. The last one chosen is used from then on</td></tr>
+<tr><th scope="row">Not offered</th><td>In a browser, and for a project on another machine</td></tr>
+</tbody>
+</table>
+<h2 id="windows-desktop">In Windows</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Place</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Taskbar button</th><td>A moving bar while a session on this computer runs, and the number of chats that need you, the same as the sidebar's bell. It flashes when a notification is due and no window is in front; turning notifications off stops the flashing.</td></tr>
+<tr><th scope="row"><strong>Open with OpenProgram</strong></th><td>In the Explorer menu of a folder, a folder's background, a drive or a file, one item at a time. Windows 11 lists it under <strong>Show more options</strong>. A folder starts a new chat in that project. A file opens beside a new chat and is named in the message box; the chat's project is the one that holds the file, or else the file's folder.</td></tr>
+<tr><th scope="row">Pin at the right end of the tab bar</th><td>Keeps that window above other programs until you press it again or close the window. A chat moved to its own window has its own pin.</td></tr>
+<tr><th scope="row"><strong>Settings → General → Startup</strong></th><td>Opens the App when you sign in to Windows. Off by default. The switch also shows off when Task Manager has disabled the App under <strong>Startup apps</strong>.</td></tr>
+</tbody>
+</table>
+<p class="note">The installer adds the Explorer entries for your Windows user only, and uninstalling removes them together with the start at sign-in. The tray menu uses the language chosen under <strong>Settings → General → Language</strong>, on every system.</p>
 <h2>Notifications and keep-awake</h2>
 <p>Set in <strong>Settings → General → Notifications</strong>, per computer. The browser interface does neither.</p>
 <table class="stack fixed">

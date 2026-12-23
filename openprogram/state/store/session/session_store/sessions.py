@@ -486,6 +486,13 @@ class SessionsOperations:
         return row_of(found, running)
 
 
+    def private_sessions(self) -> list[dict[str, shared.Any]]:
+        """The rows of the private conversations (session field ``private``), which ``list_sessions`` leaves out."""
+        with self._index_lock:
+            running = set(self._running_here)
+        return [row_of(found, found.id in running) for found in self.catalog.private()]
+
+
     def set_archived(self, session_id: str, archived: bool) -> bool:
         """Flip a session's archive flag. Returns False if unknown.
 

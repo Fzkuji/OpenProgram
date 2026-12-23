@@ -39,7 +39,8 @@ def test_framework_cannot_change_its_own_approval_policy():
     framework.register(app)
     with TestClient(app) as client:
         names = {item['name'] for item in client.get('/api/framework/commands').json()['commands']}
-        for name in ('set_permission', 'add_permission_rule', 'remove_permission_rule', 'sandbox'):
+        for name in ('set_permission', 'add_permission_rule', 'remove_permission_rule', 'set_site_rule',
+                     'sandbox'):
             assert name not in names
             assert _refused(client.post('/api/framework/commands/' + name, json={'mode': 'bypass'})) == name
         assert _refused(client.post('/api/framework/commands/set_project_config', json={'key': 'permission_mode', 'value': 'bypass'})) == 'set_project_config'

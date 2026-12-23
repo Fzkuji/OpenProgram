@@ -1,6 +1,6 @@
-<title>Voice input</title>
-<meta name="description" content="Dictate into the chat composer and choose the speech-to-text engine.">
-<h1>Voice input</h1>
+<title>Voice input and reading aloud</title>
+<meta name="description" content="Dictate into the chat composer or any program, have answers read aloud, and choose the engines.">
+<h1>Voice input and reading aloud</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Action</th><th scope="col">Result</th></tr></thead>
 <tbody>
@@ -12,6 +12,26 @@
 </table>
 <p>Each phrase is transcribed when you pause and inserted at the cursor. Stopping with the microphone button or releasing ⌥Space leaves the text in the box to edit; pressing Enter while recording stops, finishes transcribing, and sends in one step.</p>
 <p>While recording, a strip before the send button shows a dot for quiet and a loudness bar for speech. The button returns once the last phrase is done. The browser or App asks for microphone access the first time.</p>
+<h2 id="any-program">In any program</h2>
+<p>The desktop App writes what you say at the cursor of the program you are in, and rewrites text you select there. Both are off until you give them a shortcut under <strong>Settings → Keyboard shortcuts</strong>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Shortcut</th><th scope="col">Press it</th><th scope="col">Press it again</th></tr></thead>
+<tbody>
+<tr><th scope="row">Dictate at the cursor</th><td>A small bar at the bottom of the screen records and shows the words. The cursor stays in your program.</td><td>The last phrase is transcribed and the text is typed at the cursor. <strong>×</strong> on the bar discards it.</td></tr>
+<tr><th scope="row">Rewrite the selected text</th><td>A box shows the selected text and records your request, such as “shorter” or “in English”. You can type it instead.</td><td>The model you used last rewrites the text, which replaces the selection. <kbd>Enter</kbd> does the same; <kbd>Esc</kbd> closes the box.</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">Password field, or a program running as administrator</th><td>The bar says so and does not record. Nothing is typed there.</td></tr>
+<tr><th scope="row">The cursor is in no text field, or the program does not say where it is</th><td>The text is copied and the bar says so; press <kbd>Ctrl</kbd>+<kbd>V</kbd> where you want it</td></tr>
+<tr><th scope="row">The program does not report its selection</th><td>The text you copied is rewritten and the result is copied</td></tr>
+<tr><th scope="row">The selection changed meanwhile</th><td>Nothing is replaced; the new text is copied</td></tr>
+<tr><th scope="row">macOS and Linux</th><td>Nothing is typed into other programs: dictated text is copied, and rewriting takes the text you copied</td></tr>
+</tbody>
+</table>
+<p class="note">Rewritten text is pasted, and the clipboard gets its earlier content back. At most 20,000 characters are rewritten; they are sent to the model's provider. A recording ends by itself after 10 minutes.</p>
 <h2>Engine</h2>
 <p><strong>Settings → Voice</strong> holds every option, or use <code translate="no">openprogram config set voice.engine local</code>.</p>
 <table class="stack">
@@ -31,6 +51,32 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">auto</code> order: local with its model already downloaded, OpenAI, Groq, then local with a first-use download. The page shows the engine in use and which ones work here. The same engine transcribes sound that <a href="../capabilities/computer-use.html#recording-sound"><code translate="no">computer_use</code></a> records.</p>
+<h2 id="read-aloud">Read aloud</h2>
+<p>The speaker button under a reply reads it; pressing it again stops. One reply is read at a time. Code blocks, images and web addresses are skipped. <strong>Settings → Voice → Read aloud</strong> chooses the service.</p>
+<table class="stack">
+<thead><tr><th scope="col">Service <code translate="no">tts.provider</code></th><th scope="col">Default voice</th><th scope="col">Needs</th><th scope="col">Text</th></tr></thead>
+<tbody>
+<tr><th scope="row">System voice <code translate="no">none</code></th><td>The operating system's, by the language of the text</td><td>Nothing; a browser without voices says so</td><td>Stays on this computer</td></tr>
+<tr><th scope="row"><code translate="no">openai</code></th><td><code translate="no">alloy</code></td><td>OpenAI key</td><td>Sent to OpenAI</td></tr>
+<tr><th scope="row"><code translate="no">elevenlabs</code></th><td>Rachel</td><td>ElevenLabs key: <code translate="no">openprogram setup tts</code></td><td>Sent to ElevenLabs</td></tr>
+<tr><th scope="row"><code translate="no">edge-tts</code></th><td><code translate="no">en-US-AriaNeural</code>, or <code translate="no">zh-CN-XiaoxiaoNeural</code> for Chinese text</td><td>The <code translate="no">edge-tts</code> package</td><td>Sent to Microsoft</td></tr>
+</tbody>
+</table>
+<p class="note"><code translate="no">tts.voice</code> names another voice of the service. With a service other than the system voice, the terminal's plain chat also speaks each reply.</p>
+<h2 id="voice-conversation">Voice conversation</h2>
+<p>Click the wave button before Send in an empty input box to talk with the assistant. The microphone stays open: what you say is sent when you pause, and the reply is read aloud while it is written.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sending</th><td>1.2 seconds without speech and the transcription done. During a turn your words are added to it, as with Enter.</td></tr>
+<tr><th scope="row">Interrupting</th><td>Speak over the voice: it stops at once and the rest of that text is not read. After a noise without words it goes on. <strong>Stop reading</strong> or Esc in the input box silences the rest of the reply.</td></tr>
+<tr><th scope="row">Services</th><td>The engine and the voice service of <strong>Settings → Voice</strong>. The card above the input box names both.</td></tr>
+<tr><th scope="row">Local engine</th><td>Its model must be downloaded first, in <strong>Settings → Features</strong>. A voice conversation downloads nothing.</td></tr>
+<tr><th scope="row">Requests</th><td>While a request waits for your decision nothing you say is sent. Decide it in its card.</td></tr>
+<tr><th scope="row">Ending</th><td><strong>End</strong> on the card, or switching to another chat</td></tr>
+</tbody>
+</table>
+<p class="note">With loudspeakers the microphone also hears the system voice. OpenProgram learns how loud it is, so you have to speak clearly louder to interrupt; headphones avoid this. On Linux many browsers have no system voice: choose a voice service.</p>
 <h2>Limits</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Limit</th><th scope="col">Value</th></tr></thead>

@@ -174,6 +174,8 @@ _STABLE_SECONDS = 60.0
 _RECONNECT_WAIT_SECONDS = 15.0
 #: The longest time between two pings of a connection.
 _PING_SECONDS = 30.0
+#: How long the user may take to finish a sign-in in the browser.
+_SIGN_IN_SECONDS = 240.0
 
 
 async def _every_page(list_page: Callable[..., Any], field: str) -> list:
@@ -476,6 +478,10 @@ class MCPClient:
         self._health_checks: set[asyncio.Task] = set()
         #: What the server says about using its tools (``initialize``).
         self.instructions: str = ""
+        #: The page the user signs in on, while a sign-in waits for them.
+        self.sign_in_url: Optional[str] = None
+        #: Set when the last sign-in asked for has ended; None before the first.
+        self._sign_in_over: Optional[asyncio.Event] = None
         self._ready = asyncio.Event()
         self._shutdown = asyncio.Event()
         self._warned_sandbox_fallback = False
@@ -572,8 +578,7 @@ class MCPClient:
         try:
             # Bound the wait so a hung subprocess / unresponsive server
             # doesn't pin worker startup.
-            await asyncio.wait_for(self._ready.wait(),
-                                    timeout=self.config.timeout_seconds)
+            await self._wait_ready()
         except asyncio.TimeoutError:
             self.error = (
                 f"server did not become ready within "
@@ -591,6 +596,33 @@ class MCPClient:
             self._announce()
             return
 
+    async def _wait_ready(self) -> None:
+        """Wait ``timeout_seconds`` at most until connected or failed.
+
+        The time a user takes to sign in in the browser is not counted; it has
+        its own limit. At worker startup nobody is asked to sign in, so there
+        the limit holds for all of it.
+        """
+        from .oauth_flow import unattended
+
+        ready = asyncio.create_task(self._ready.wait())
+        stopped = asyncio.create_task(self._shutdown.wait())
+        waited_for: Optional[asyncio.Event] = None
+        try:
+            while True:
+                await asyncio.wait({ready, stopped}, timeout=self.config.timeout_seconds,
+                                   return_when=asyncio.FIRST_COMPLETED)
+                if ready.done():
+                    return
+                sign_in = self._sign_in_over
+                if stopped.done() or sign_in is None or sign_in is waited_for or unattended.get():
+                    raise asyncio.TimeoutError
+                waited_for = sign_in
+                await sign_in.wait()
+        finally:
+            ready.cancel()
+            stopped.cancel()
+
     def _announce(self) -> None:
         """Tell the open MCP pages this server's status changed."""
         signal("mcp", self.config.name)
@@ -600,6 +632,8 @@ class MCPClient:
         self._shutdown.set()
         task = self._supervisor_task
         if task is not None:
+            if self.sign_in_url is not None:
+                task.cancel()  # it waits for the user, not for the shutdown
             try:
                 await asyncio.wait_for(task, timeout=5)
             except (asyncio.TimeoutError, asyncio.CancelledError):
@@ -1552,6 +1586,7 @@ class MCPClient:
     async def _run_session(self, read, write) -> None:
         from mcp.types import SamplingCapability
         from .elicitation import elicitation_callback
+        from .oauth_flow import unattended
         from .sampling import sampling_callback
 
         # Bind the server name into the logging callback so log lines
@@ -1637,6 +1672,7 @@ class MCPClient:
             self._connected_at = time.monotonic()
             self._session = session
             self._session_generation += 1
+            unattended.set(True)  # this task connects by itself from here on
             session_gen = self._session_generation
             self.tools = tools
             self.touch()
@@ -1762,6 +1798,7 @@ class MCPClient:
             from .token_storage import (
                 FileTokenStorage,
                 PersistentOAuthProvider,
+                SignInEnded,
             )
 
             oauth_cfg = self.config.oauth
@@ -1831,28 +1868,62 @@ class MCPClient:
                     )
                 )
 
+            sign_in_seconds = max(_SIGN_IN_SECONDS, self.config.timeout_seconds * 2 + 60)
+            open_page = _make_redirect_handler(port)
+
+            async def _redirect_handler(url: str) -> None:
+                await open_page(url)
+                self._sign_in_over = asyncio.Event()
+                self.sign_in_url = url.strip()
+                self._announce()
+
             async def _callback_handler() -> tuple[str, Optional[str]]:
-                cb = LocalhostCallback(
-                    port=port,
-                    timeout=self.config.timeout_seconds * 2 + 60,
-                )
-                await cb.start()
+                cb = LocalhostCallback(port=port, timeout=sign_in_seconds)
                 try:
+                    await cb.start()
                     return await cb.wait()
+                except (OSError, RuntimeError) as exc:
+                    # Refused, or not finished in time. Not a connection failure:
+                    # a retry would open the browser again by itself.
+                    raise SignInEnded(exc) from exc
                 finally:
+                    self.sign_in_url = None
+                    if self._sign_in_over is not None:
+                        self._sign_in_over.set()
                     await cb.close()
 
             provider = PersistentOAuthProvider(
                 server_url=self.config.url,
                 client_metadata=client_metadata,
                 storage=storage,
-                redirect_handler=_make_redirect_handler(port),
+                redirect_handler=_redirect_handler,
                 callback_handler=_callback_handler,
-                timeout=self.config.timeout_seconds * 2 + 60,
+                timeout=sign_in_seconds,
+                send_elsewhere=self._send_sign_in_request,
             )
             return headers, provider
 
         return headers, None
+
+    async def _send_sign_in_request(self, request: httpx.Request) -> httpx.Response:
+        """One request of the sign-in to an authorization server of another origin.
+
+        The transport reaches the MCP server's origin alone. Another host has
+        to be a public one with HTTPS: the server names it, not the owner.
+        """
+        from openprogram.host.security.safe_http import configured_safe_async_client, safe_async_client
+        from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
+
+        url, timeout = str(request.url), self.config.timeout_seconds
+        if request.url.host == httpx.URL(self.config.url).host:
+            transport = "sse" if self.config.type == "sse" else "http"
+            consumer = f"mcp.configured.{transport}"
+            exception = OwnerURLException(consumer=consumer, origin=normalize_origin(url))
+            client = configured_safe_async_client(consumer, url, owner_exception=exception, timeout=timeout)
+        else:
+            client = safe_async_client("mcp.oauth.sign_in", timeout=timeout)
+        async with client:
+            return await client.request(request.method, url, headers=request.headers, content=request.content)
 
     # -- diagnostics --------------------------------------------------
     def auth_status(self) -> dict[str, Any]:

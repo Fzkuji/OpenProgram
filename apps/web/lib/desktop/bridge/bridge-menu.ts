@@ -1,5 +1,6 @@
 // Desktop bridge menu responsibilities.
 import { subscribeScreenshots } from "./bridge-screenshot";
+import { subscribeOpenPath } from "./bridge-open-path";
 import { subscribeQuickEntry } from "./bridge-quick-entry";
 import { agentCanAccessWebTab } from "../../browser/web-tab/web-page-management";
 /**
@@ -93,6 +94,8 @@ export function installDesktopMenuHandlers(): void {
   subscribeWebTabPopups(bridge);
   subscribeAgentPageGlow(bridge);
   subscribeScreenshots(bridge);
+  // Before Quick Entry, whose subscription tells the App that this page listens.
+  subscribeOpenPath(bridge);
   subscribeQuickEntry(bridge);
   bridge.webTab.onState((state) => persistNativeWebTabState(state));
   window.addEventListener("op:browser-connection", (event: Event) => {

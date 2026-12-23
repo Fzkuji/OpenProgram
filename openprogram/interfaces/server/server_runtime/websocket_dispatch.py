@@ -47,7 +47,16 @@ CONCURRENT_ACTIONS = frozenset({
     "session_worktrees",
     "git_folder_status",
     "git_folder_pull_request",
+    # Each waits for GitHub.
+    "git_pull_requests",
+    "git_pull_request",
+    "git_pull_request_comment",
+    "git_pull_request_thread",
+    "git_pull_request_merge",
+    "git_pull_request_repair",
     "predict_next_prompt",
+    # Answered by a model while the conversation's own turn runs.
+    "side_question",
     "turn_history_state",
     "review_scope",
     "review_file_diff",

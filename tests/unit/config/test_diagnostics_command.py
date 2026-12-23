@@ -174,3 +174,21 @@ def test_parser_accepts_diagnostics_command():
 
     args = build_parser().parse_args(["diagnostics", "--output", "/tmp/x.zip"])
     assert (args.command, args.output) == ("diagnostics", "/tmp/x.zip")
+
+
+def test_the_home_directory_is_not_named(isolated_home, monkeypatch):
+    from openprogram.operations.diagnostics import bundle
+
+    home = str(isolated_home)
+    text = json.dumps({"state": home + "/.openprogram", "other": home + "-2/x"})
+    cleaned = json.loads(bundle._without_home(text))
+    assert cleaned == {"state": "~/.openprogram", "other": home + "-2/x"}
+    assert bundle._without_home(f"in {home.replace(chr(92), '/')}.") == "in ~."
+
+
+def test_the_report_names_no_path(isolated_home):
+    from openprogram.operations.diagnostics import bundle
+
+    facts = bundle.report_facts()
+    assert facts["issue_url"].endswith("/issues/new") and facts["version"]
+    assert str(isolated_home) not in "".join(facts.values())
