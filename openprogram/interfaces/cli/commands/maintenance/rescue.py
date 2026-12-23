@@ -131,7 +131,7 @@ def _probe_tui_bundle() -> Finding:
     return Finding(
         "WARN", "Terminal UI (Ink)", f"not built yet ({bundle})",
         fix="Built on the first `openprogram` launch. "
-            "Or build it now: npm install && npm run build --workspace apps/cli",
+            f"Or build it now in {root}:\nnpm install\nnpm run build --workspace apps/cli",
     )
 
 
@@ -141,14 +141,15 @@ def _probe_web_bundle() -> Finding:
     marker = out_dir() / "index.html"
     if marker.is_file():
         return Finding("OK", "Web UI", str(marker.parent))
-    if _source_root() is None:
+    root = _source_root()
+    if root is None:
         # Name the export the install ships, not the source-checkout path
         # out_dir() falls back to when it is missing.
         return Finding("FAIL", "Web UI", f"missing ({packaged_out_dir()})", fix=_REINSTALL)
     return Finding(
         "WARN", "Web UI", f"not built yet ({marker.parent})",
         fix="Built when the worker starts. "
-            "Or build it now: npm install && npm run build --workspace apps/web",
+            f"Or build it now in {root}:\nnpm install\nnpm run build --workspace apps/web",
     )
 
 

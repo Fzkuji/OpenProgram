@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any

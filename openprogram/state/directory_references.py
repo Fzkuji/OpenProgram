@@ -27,10 +27,15 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from openprogram.host._platform.filesystem import discard_folder, move_folder
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.host._platform.terminal import is_terminal
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.user import config as user_config
 
 CONFIG_KEY = "references"
@@ -130,7 +135,7 @@ def add_reference(name: str, target: str, *, writable: bool = False, description
         if branch and not _BRANCH.match(branch):
             raise ReferenceError(f"invalid branch name {branch!r}")
         destination = clone_path(target, branch)
-        if not (destination / ".git").exists():
+        if not _is_cloned(destination):
             _clone(target, branch, destination)
         entry: dict = {"repository": target, **({"branch": branch} if branch else {})}
     else:
@@ -162,7 +167,11 @@ def add_reference(name: str, target: str, *, writable: bool = False, description
 
 
 def remove_reference(name: str) -> Reference:
-    """Unregister ``name``; a clone no other reference uses is deleted too."""
+    """Unregister ``name``; a clone no other reference uses is deleted too.
+
+    Raises when a program still has a file of the clone open. The clone is
+    then complete, and adding the repository again uses it.
+    """
     found = get_reference(name)
     if found is None:
         raise ReferenceError(f"no reference named {name!r}")
@@ -177,7 +186,7 @@ def remove_reference(name: str) -> Reference:
         cache = references_cache_root()
         clone = Path(found.path)
         if clone.is_dir() and clone.resolve().is_relative_to(cache.resolve()):
-            shutil.rmtree(clone, ignore_errors=True)
+            _delete_clone(clone, f"@{name} is removed, but its clone")
     return found
 
 
@@ -189,7 +198,7 @@ def refresh_reference(name: str) -> Reference:
     if not found.repository:
         raise ReferenceError(f"{name} is a local folder; only a cloned repository is refreshed")
     destination = Path(found.path)
-    if not (destination / ".git").exists():
+    if not _is_cloned(destination):
         _clone(found.repository, found.branch, destination)
         return found
     _git(["fetch", "--depth", "1", "origin", found.branch or "HEAD"], cwd=destination)
@@ -230,31 +239,72 @@ def _remote_parts(repository: str) -> tuple[str, list[str]]:
     return host.lower(), segments
 
 
+def _is_cloned(destination: Path) -> bool:
+    return (destination / ".git" / "HEAD").is_file()
+
+
+def _delete_clone(clone: Path, what: str) -> None:
+    """Delete a clone whole, or leave it whole and raise."""
+    try:
+        discard_folder(clone, references_cache_root() / ".removed")
+    except OSError as exc:
+        raise ReferenceError(f"{what} {clone} could not be deleted: {exc.strerror or exc}") from exc
+
+
 def _clone(repository: str, branch: str, destination: Path) -> None:
+    """Clone ``repository`` into ``destination``.
+
+    git writes ``.git/HEAD`` before it fetches anything, so the clone is made
+    beside its place and moved there when it is complete. What an ended
+    process leaves is then never taken for a clone.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        shutil.rmtree(destination)
+    # No repository or branch gives a folder a name with "+" in it.
+    unfinished = destination.with_name(f"{destination.name}+unfinished")
+    for left in (unfinished, destination):
+        if left.exists():
+            _delete_clone(left, "the unfinished clone")
     command = ["clone", "--depth", "1", "--single-branch"]
     if branch:
         command += ["--branch", branch]
-    _git([*command, "--", repository, str(destination)], cwd=destination.parent)
+    try:
+        _git([*command, "--", repository, str(unfinished)], cwd=destination.parent)
+        move_folder(unfinished, destination)
+    except BaseException as exc:
+        # Git leaves the clone when only its checkout failed, and when it was ended.
+        if unfinished.exists():
+            _delete_clone(unfinished, "the unfinished clone")
+        if isinstance(exc, OSError):
+            raise ReferenceError(f"the clone could not be moved to {destination}: {exc.strerror or exc}") from exc
+        raise
+
+    def answer(*arguments: str) -> tuple[int, str]:
+        result = _run_git(list(arguments), cwd=destination)
+        return result.returncode, result.stdout
+
+    keep_long_paths(str(destination), answer)
 
 
 def _git(arguments: list[str], *, cwd: Path) -> None:
+    result = _run_git(arguments, cwd=cwd)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise ReferenceError(f"git {arguments[0]} failed: {detail[-1] if detail else result.returncode}")
+
+
+def _run_git(arguments: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
     git = shutil.which("git")
     if git is None:
         raise ReferenceError("git is not installed")
     environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     # A clone fetches over the network only: no local or ext transports.
-    command = [git, "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never", *arguments]
+    command = [git, *LONG_PATH_OPTIONS, "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never",
+               *arguments]
     try:
-        result = subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, encoding="utf-8",
-                                timeout=_GIT_TIMEOUT_SECONDS, check=False)
+        return run_with_deadline(command, cwd=cwd, env=environment, text=True, encoding="utf-8", errors="replace",
+                                 timeout=_GIT_TIMEOUT_SECONDS, terminal=is_terminal(sys.stdin))
     except subprocess.TimeoutExpired as exc:
         raise ReferenceError(f"git {arguments[0]} took longer than {_GIT_TIMEOUT_SECONDS} seconds") from exc
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        raise ReferenceError(f"git {arguments[0]} failed: {detail[-1] if detail else result.returncode}")
 
 
 # ── using ──────────────────────────────────────────────────────────────────

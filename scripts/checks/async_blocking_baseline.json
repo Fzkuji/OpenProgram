@@ -700,7 +700,6 @@
     "import openprogram.models.auth.provider_policy": 1
   },
   "openprogram/models/auth/methods/cli_import.py": {
-    ".read_text": 1,
     "import openprogram.models.auth.account.account_labels": 1
   },
   "openprogram/models/auth/methods/device_code.py": {

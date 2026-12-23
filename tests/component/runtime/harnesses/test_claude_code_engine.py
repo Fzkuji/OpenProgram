@@ -3,13 +3,14 @@ settings changed in the running process, permission prompts, Stop, resume and fo
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_claude_code.py")
 
@@ -22,9 +23,7 @@ def claude(tmp_path, monkeypatch):
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
-    binary = tmp_path / "claude"
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    binary = install(tmp_path / "claude", FAKE)
     log = tmp_path / "claude.log"
     scenario = tmp_path / "scenario.json"
     monkeypatch.setenv("OPENPROGRAM_CLAUDE_BINARY", str(binary))
@@ -319,6 +318,7 @@ def test_a_session_kept_in_another_config_folder_resumes_on_that_folder(claude, 
     (work / "projects" / "-repo" / "from-work.jsonl").write_text("{}\n")
     (home / ".claude" / "projects").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     handoff.write_record(claude.sessions, "s1", "claude-code-harness", "main",
                          {"thread_id": "from-work", "seen": "n1", "shared": True, "at": 1})
@@ -335,6 +335,7 @@ def test_a_session_in_the_main_config_folder_runs_on_claude_codes_own(claude, mo
     (home / ".claude" / "projects" / "-repo").mkdir(parents=True)
     (home / ".claude" / "projects" / "-repo" / "from-main.jsonl").write_text("{}\n")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     handoff.write_record(claude.sessions, "s1", "claude-code-harness", "main",
                          {"thread_id": "from-main", "seen": "n1", "shared": True, "at": 1})

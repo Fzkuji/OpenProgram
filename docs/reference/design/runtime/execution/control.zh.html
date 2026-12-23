@@ -618,7 +618,7 @@
 <tr><th scope="row">Job 运行器自己的停止</th><td>Job 运行器自己的停止（Activity 里取消 Job、Job 预算用尽）仍然自己沿 <code translate="no">parent_job_id</code> 找下级 Job，因为它要维护每个 Job 的队列、收件箱和资源记录；它还没有改用共用的查找函数。只有会话图记录的函数运行，按图里的调用关系停掉它调用的节点。</td></tr>
 <tr><th scope="row">信号延迟</th><td>两层轮询时，开发版上停止到已取消的中位数约 160 毫秒。直接唤醒还没在那里测过。</td></tr>
 <tr><th scope="row">停止说明的效果</th><td>说"继续"后模型是否从断点接着写，还没用真实请求测过；文字按同行定下。</td></tr>
-<tr><th scope="row">Windows 上的 <code translate="no">--print</code></th><td>Ctrl-Break 的测试为 Windows CI 写好，还没在那里跑过。</td></tr>
+<tr><th scope="row">Windows 上的 <code translate="no">--print</code></th><td>Ctrl-Break 的测试在 Windows 上向真实子进程发送该事件，是发布时 Windows 契约的一部分。</td></tr>
 </tbody>
 </table>
 

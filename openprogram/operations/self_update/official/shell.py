@@ -37,6 +37,7 @@ import subprocess
 import threading
 
 from openprogram.host._platform.filesystem import retry_sharing_violation, write_json_atomic
+from openprogram.host._platform.processes import console_text
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.operations.self_update.versions.removal import remove_tree
 
@@ -316,9 +317,10 @@ def hosts(meta: dict, shell_compat: object, base: str) -> bool:
 
 def _run(command: list[str], what: str, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
+        done = subprocess.run(command, capture_output=True, timeout=600, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReleaseError(f"{what}: {exc}") from exc
+    done.stdout, done.stderr = console_text(done.stdout), console_text(done.stderr)
     if done.returncode != 0:
         detail = (done.stderr or done.stdout).strip().splitlines()
         raise ReleaseError(f"{what}: {detail[-1] if detail else done.returncode}")
@@ -331,10 +333,12 @@ def authenticode(path: Path) -> tuple[str, str]:
               "[pscustomobject]@{status=[string]$s.Status; subject=[string]$s.SignerCertificate.Subject} "
               "| ConvertTo-Json -Compress")
     system = os.environ.get("SystemRoot", r"C:\Windows")
+    # PowerShell 7 names its own modules here, and Windows PowerShell cannot load them.
+    environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
     done = _run([str(Path(system) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"),
                  "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
                 "the Authenticode signature could not be read",
-                env={**os.environ, "OPENPROGRAM_AUTH_PATH": str(path)})
+                env={**environment, "OPENPROGRAM_AUTH_PATH": str(path)})
     try:
         value = json.loads(done.stdout)
         return str(value.get("status") or ""), str(value.get("subject") or "")

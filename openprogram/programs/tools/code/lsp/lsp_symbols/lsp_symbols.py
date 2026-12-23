@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.host.lsp.client import uri_to_path
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.lsp.shared import MAX_LOCATIONS, mesh_lsp_query, prepare, truncate
@@ -45,6 +46,7 @@ def _symbols_impl(file: str, query: str = "") -> str:
     mesh_res = mesh_lsp_query("symbols", file, query=query)
     if mesh_res is not None:
         return mesh_res
+    file = drive_path(file)
     server, uri, error = prepare(file)
     if error:
         return error

@@ -159,7 +159,8 @@ def base_id(repo: Path, commit: str) -> str:
     if missing:
         raise ReleaseError(f"{commit[:12]} has no {', '.join(missing)}")
     tailnet = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{commit}:{paths.TAILNET_SOURCE}"],
-                             cwd=str(repo), capture_output=True, text=True, timeout=60)
+                             cwd=str(repo), capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
     return paths.make_base_id(**parts, tailnet=tailnet.stdout.strip() if tailnet.returncode == 0 else "")  # type: ignore[arg-type]
 
 

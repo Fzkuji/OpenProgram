@@ -8,6 +8,7 @@ now rejects roots outside the allowed set.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 
 import pytest
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from openprogram.state import attachments
 from openprogram.state.messages import attachment_markers as lexicon
+from openprogram.state.store.record import close_all
 from openprogram.state.store.record.record import record_at
 from openprogram.state.store.session.session_store import SessionStore
 from tests.support.conversations import keep_conversation
@@ -130,6 +132,22 @@ def test_existing_legacy_path_falls_back_without_canonical(project, monkeypatch)
     assert attachments.resolve_session_attachment(
         legacy, "s1", [project], allow_missing=False,
     ) == legacy.resolve()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file names")
+def test_a_moved_attachment_is_found_by_its_own_name_only(tmp_path, monkeypatch):
+    repo = tmp_path / "chats" / "s1"
+    for folder in ("workdir/attachments", "media"):
+        (repo / folder).mkdir(parents=True)
+        (repo / folder / "a.txt").write_text("kept", encoding="utf-8")
+    monkeypatch.setattr(attachments, "_session_repo_candidates", lambda _sid: [repo])
+    old = tmp_path / "old"
+    for folder, kept in ((old / ".openprogram" / "sessions" / "s1" / "workdir" / "attachments", "workdir/attachments"),
+                         (old / "chats" / "s1" / "media", "media")):
+        for name, found in (("a.txt", (repo / kept / "a.txt").resolve()), ("a.txt.", None), ("a.txt ", None),
+                            ("a.txt::$DATA", None)):
+            path = f"{folder}\\{name}"
+            assert attachments.resolve_session_attachment(path, "s1", [tmp_path], allow_missing=True) == found, path
 
 
 def test_raw_refuses_a_symlink_pointing_out_of_the_root(client, project, tmp_path):
@@ -393,6 +411,7 @@ def test_a_conversation_is_found_only_where_conversations_are_kept(conversation,
     assert attachments._session_repo_candidates("local_s") == [conversation.resolve()]
     assert attachments._session_repo_candidates("../local_s") == []
     # A folder outside does not count, whatever leads to it.
+    close_all()     # Windows moves no folder with an open file
     shutil.move(conversation, tmp_path / "elsewhere")
     assert attachments._session_repo_candidates("local_s") == []
     conversation.symlink_to(tmp_path / "elsewhere")

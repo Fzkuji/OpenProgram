@@ -49,7 +49,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col"></th><th scope="col">Needs and behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">SSH sign-in</th><td>System <code translate="no">ssh</code> with <code translate="no">BatchMode=yes</code>: nothing may prompt. Use a key your SSH agent or <code translate="no">~/.ssh/config</code> provides. New host keys are accepted once, then checked. Connections are shared for five minutes.</td></tr>
+<tr><th scope="row">SSH sign-in</th><td>System <code translate="no">ssh</code> with <code translate="no">BatchMode=yes</code>: nothing may prompt. Use a key your SSH agent or <code translate="no">~/.ssh/config</code> provides. New host keys are accepted once, then checked. Connections are shared for five minutes; on Windows each call opens its own.</td></tr>
 <tr><th scope="row">SSH host</th><td>A POSIX shell, <code translate="no">find</code> and <code translate="no">grep</code>; <code translate="no">rg</code> when installed</td></tr>
 <tr><th scope="row">Docker</th><td><code translate="no">docker</code> on the PATH and the daemon running</td></tr>
 <tr><th scope="row">Docker container</th><td>One per conversation, <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>. The first command starts it, later ones reuse it, so installed packages persist. Started again by the next command after a Docker restart, <code translate="no">docker stop</code> or removal by hand. Recreated if the conversation's folders change. Removed with its files when the conversation is deleted, alone or by Clear all, and when its machine is removed or switched off. Another OpenProgram installation using the same Docker keeps its own containers.</td></tr>

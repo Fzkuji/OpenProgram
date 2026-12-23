@@ -848,7 +848,22 @@ def create_app(*, owner_auth=None, port: int = 18100):
             except Exception as e:  # noqa: BLE001
                 _log(f"[startup] restore_channel_aliases failed: {e}")
 
+        def _put_back_documents() -> None:
+            # A save that a crash interrupted leaves its document renamed.
+            try:
+                from openprogram.state.store.document_history import DocumentHistory
+                n = DocumentHistory().put_back_unfinished()
+                if n:
+                    _log(f"[startup] put back {n} document(s) an unfinished save left moved aside")
+            except Exception as e:  # noqa: BLE001
+                _log(f"[startup] put_back_unfinished failed: {e}")
+
         def _spawn() -> None:
+            threading.Thread(
+                target=_put_back_documents,
+                name="openprogram-document-recovery",
+                daemon=True,
+            ).start()
             threading.Thread(
                 target=_run_legacy_recovery,
                 name="openprogram-legacy-dag-recovery",
@@ -1533,12 +1548,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
     @app.get("/files/raw")
     async def _files_raw(project_id: str = "", path: str = ""):
         import mimetypes
+        from openprogram.host._platform.filesystem import filesystem_path
         from openprogram.interfaces.server.websocket_actions.files import _resolve
         # In a thread: a project whose folder is gone waits for a search of the disk.
         target, error = await asyncio.to_thread(_resolve, project_id, path)
         if target is None:
             status = 403 if error == "path escapes project root" else 404
             return _PlainResponse(error, status_code=status, media_type="text/plain")
+        target = filesystem_path(target)
         if not os.path.isfile(target):  # noqa: ASYNC240 - one stat of a local file
             return _PlainResponse("not found", status_code=404, media_type="text/plain")
         # Untrusted repo bytes: never let the browser sniff or execute them.

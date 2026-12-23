@@ -69,3 +69,7 @@ def test_a_source_checkout_keeps_the_build_hints(monkeypatch, tmp_path):
     assert "nodejs.org" in by_label["Node.js"].fix
     assert "npm run build --workspace apps/cli" in by_label["Terminal UI (Ink)"].fix
     assert "npm run build --workspace apps/web" in by_label["Web UI"].fix
+    # Windows PowerShell 5.1 has no &&, so each command is a line of its own.
+    for label in ("Terminal UI (Ink)", "Web UI"):
+        assert "npm install" in by_label[label].fix.splitlines()
+        assert str(root) in by_label[label].fix

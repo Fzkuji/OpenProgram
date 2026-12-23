@@ -44,7 +44,7 @@ def test_path_backend_detects_file_replacement_during_open(tmp_path, monkeypatch
     original_open = os.open
 
     def raced_open(path, *args, **kwargs):
-        if os.fspath(path) == str(target):
+        if filesystem.plain_path(path) == str(target):
             os.replace(replacement, target)
         return original_open(path, *args, **kwargs)
 

@@ -21,6 +21,8 @@ def home(tmp_path, monkeypatch):
     repo = root / "project"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     monkeypatch.setenv("HOME", str(root))
+    monkeypatch.setenv("USERPROFILE", str(root))
+    monkeypatch.setenv("APPDATA", str(root / "AppData" / "Roaming"))
     monkeypatch.setenv("OPENPROGRAM_HOME", str(root / ".openprogram"))
     return root.resolve()
 
@@ -48,6 +50,47 @@ def test_a_worktree_inside_the_state_folder_stays_writable_but_keeps_name_rules(
     assert protected_writes.denial(os.path.join(worktree, ".bashrc"), worktree, [worktree])
     sibling = str(home / ".openprogram" / "worktrees" / "other.txt")
     assert protected_writes.denial(sibling, worktree, [worktree])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows startup locations")
+@pytest.mark.parametrize("path", [
+    r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.cmd",
+    r"appdata\roaming\microsoft\windows\start menu\programs\STARTUP\x.cmd",
+    r"Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1",
+    r"Documents\PowerShell\Modules\Added\Added.psm1",
+    ".BASHRC",
+    ".bashrc::$DATA",
+    r"project\.VSCode\tasks.json",
+    r"project\.git\HOOKS\pre-commit",
+])
+def test_windows_startup_locations_are_refused_in_any_spelling(home, path):
+    cwd = str(home / "project")
+    assert protected_writes.denial(str(home / path), cwd, [str(home)])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows startup locations")
+def test_the_documents_folder_is_protected_where_windows_keeps_it(home, monkeypatch, tmp_path):
+    moved = tmp_path / "OneDrive" / "Documents"
+    folders = {protected_writes._CSIDL_DOCUMENTS: str(moved), protected_writes._CSIDL_STARTUP: ""}
+    monkeypatch.setattr(protected_writes, "_windows_folder", folders.__getitem__)
+    roots = [str(tmp_path)]
+    assert protected_writes.denial(str(moved / "PowerShell" / "profile.ps1"), str(home), roots)
+    assert protected_writes.denial(str(moved / "notes.txt"), str(home), roots) is None
+    assert protected_writes.denial(str(home / "AppData" / "Roaming" / "Tool" / "state.json"), str(home), roots) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows startup locations")
+def test_windows_names_its_documents_and_startup_folders():
+    for folder in (protected_writes._CSIDL_DOCUMENTS, protected_writes._CSIDL_STARTUP):
+        assert os.path.isabs(protected_writes._windows_folder(folder))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the WSL2 sandbox")
+def test_the_wsl_sandbox_mounts_the_startup_folder_read_only(home):
+    startup = home / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    startup.mkdir(parents=True)
+    trees, _names = protected_writes.concrete_paths(str(home), [str(home)])
+    assert str(startup) in trees
 
 
 def test_escalation_lifts_the_rules():

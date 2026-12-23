@@ -1215,8 +1215,8 @@ def run_foreground() -> int:
         # Old whole outputs of runs outside any conversation go once a day.
         try:
             from openprogram.state.store.session.files.tool_output_collection import start_daily
-            from openprogram.operations.convert_records import waiting
-            start_daily(waiting)
+            from openprogram.operations.convert_records import any_left
+            start_daily(any_left)
         except Exception as exc:  # noqa: BLE001
             worker_print(f"tool output collection failed to start: {type(exc).__name__}")
 

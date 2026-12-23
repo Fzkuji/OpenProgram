@@ -323,8 +323,9 @@ def _local_file_url(url: str) -> dict | None:
     Desktop tabs show local files like the address bar does; the agent opens
     one only where its sandbox lets it read the file directly.
     """
-    from urllib.parse import unquote, urlsplit
+    from urllib.parse import urlsplit
     from pathlib import Path
+    from openprogram.host._platform.filesystem import file_uri_path
 
     if not isinstance(url, str) or not url[:7].lower() == "file://":
         return None
@@ -332,7 +333,7 @@ def _local_file_url(url: str) -> dict | None:
     if parts.netloc not in {"", "localhost"}:
         return {"ok": False, "reason_code": "unsupported_url",
                 "error": "file:// URLs must name a local path (file:///...)."}
-    path = os.path.realpath(unquote(parts.path))
+    path = os.path.realpath(file_uri_path(url))
     from openprogram.host.sandbox import validate_read_path
     violation = validate_read_path(path)
     if violation:

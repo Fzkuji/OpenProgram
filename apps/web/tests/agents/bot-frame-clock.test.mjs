@@ -3,16 +3,18 @@
 // frame, so an idle chat with the composer in view lets the page rest.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseHTML } from "linkedom";
 
 
 const clockFile = new URL("../../components/avatar/bot/frame-clock.ts", import.meta.url);
 const packageDom = new URL("../../../../node_modules/open-bot-avatar/dist/dom/", import.meta.url);
+// As Node names the module: a worktree's node_modules can be a link to another checkout's.
+const packageClock = pathToFileURL(realpathSync(new URL("clock.js", packageDom))).href;
 
 /** A display of `hz`: timers and animation frames run in order of their time, nothing else passes. */
 const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, performance: globalThis.performance };
@@ -58,7 +60,7 @@ after(() => {
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const found = nextResolve(specifier, context);
-    return found.url === new URL("clock.js", packageDom).href ? nextResolve(clockFile.href, context) : found;
+    return found.url === packageClock ? nextResolve(clockFile.href, context) : found;
   },
 });
 const { window, document } = parseHTML("<html><body></body></html>");

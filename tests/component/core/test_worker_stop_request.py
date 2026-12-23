@@ -156,13 +156,13 @@ def test_a_running_process_reads_a_stop_asked_from_another(request_file) -> None
     child = subprocess.Popen(
         [sys.executable, "-c", textwrap.dedent(
             """
-            import sys
+            import os, sys
             from pathlib import Path
             from openprogram.host.worker import paths
             from openprogram.operations.worker import runner
             target = Path(sys.argv[1])
             paths.stop_request_path = lambda: target
-            print("ready", flush=True)
+            print(os.getpid(), flush=True)
             try:
                 runner._wait_for_stop()
             except KeyboardInterrupt:
@@ -172,11 +172,12 @@ def test_a_running_process_reads_a_stop_asked_from_another(request_file) -> None
         stdout=subprocess.PIPE, text=True,
     )
     try:
-        assert child.stdout.readline().strip() == "ready"
+        # Not child.pid: the python.exe of a Windows virtual environment is a launcher.
+        pid = int(child.stdout.readline())
         if sys.platform == "win32":
-            lifecycle.request_stop(child.pid)
+            lifecycle.request_stop(pid)
         else:
-            request_file.write_text(f"{child.pid}\n", encoding="utf-8")
+            request_file.write_text(f"{pid}\n", encoding="utf-8")
         output, _ = child.communicate(timeout=30)
     finally:
         if child.poll() is None:

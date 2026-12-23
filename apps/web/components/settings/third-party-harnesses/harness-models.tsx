@@ -15,7 +15,7 @@
 // (POST /api/harnesses/import) to confirm in the app. What the agent says
 // after a change (how to start agy on the gateway, a restart to pick it up)
 // sits under its rows until the next change, as magpie shows an agent's
-// notice after a pick.
+// notice after a pick; a start notice stays for as long as it is true.
 
 import { Fragment, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -89,6 +89,10 @@ type HarnessRow = {
   gateway?: boolean;
   /** What to know after a change: how to start it, a restart it needs. */
   notice?: string;
+  /** How to start it on its settings where typing its command doesn't: true now, not only after a change. */
+  startNotice?: string;
+  /** The account whose sign-in its connection replaces ("Anthropic"); "" or absent when its sign-in stays. */
+  signIn?: string;
   config: { path: string; applied: boolean; drift: string[]; error: string | null };
 };
 
@@ -120,7 +124,7 @@ export function HarnessModels() {
     return [...byProvider.values()];
   }, [picker, text]);
 
-  async function save(row: HarnessRow, patch: Partial<Pick<HarnessRow, "model" | "terminal" | "tiers" | "follow_cli_enabled">>) {
+  async function save(row: HarnessRow, patch: Partial<Pick<HarnessRow, "model" | "terminal" | "tiers" | "follow_cli_enabled">> & { restore_sign_in?: true }) {
     try {
       const next = await jsonFetch<HarnessRow>("/api/harnesses/models", {
         method: "PUT",
@@ -249,16 +253,27 @@ export function HarnessModels() {
           const followLabel = row.follow_cli_enabled && !sourceAvailable
             ? text(`${followSource} not found`, `找不到 ${followSource}`)
             : text(`Follow ${followSource}`, `跟随 ${followSource}`);
+          const restoreSignIn = Boolean(row.signIn) && row.config.applied;
+          // Its files are on OpenProgram, but no pick here says so: the connection isn't recorded.
+          const unrecorded = restoreSignIn && !row.model;
           // One quiet line under the name says where its model calls go, so the picker needs no prefix.
           const status = row.follow_cli_enabled ? (sourceAvailable ? text(`Following ${followSource}`, `跟随 ${followSource}`) : followLabel)
             : row.link ? (row.added ? text("Added", "已添加") : text("Not added yet", "尚未添加"))
             : row.switch ? (row.terminal ? text("Through OpenProgram", "通过 OpenProgram") : text("Uses its own account", "使用它自己的账号"))
+            : unrecorded ? text("Through OpenProgram", "通过 OpenProgram")
             : row.model ? (ownModels ? text("Uses its own models", "使用它自己的模型") : text("Through OpenProgram", "通过 OpenProgram"))
             : row.through ? row.through
             : ownModels ? text("Uses its own models", "使用它自己的模型")
             : text("Uses its own account", "使用它自己的账号");
           const statusLine = row.restart ? `${status} · ${text("restart it to apply", "重启后生效")}` : status;
-          const hasMenu = canFollow || hasDetails || row.restart;
+          const restoreLabel = text(`Restore ${row.signIn} Sign-In`, `恢复 ${row.signIn} 登录`);
+          const signInNote = !row.signIn ? "" : unrecorded
+            ? text(`${row.label}'s settings still point to OpenProgram, so it doesn't use your ${row.signIn} sign-in.`,
+              `${row.label} 的设置仍指向 OpenProgram，因此没有使用你的 ${row.signIn} 登录。`)
+            : row.config.applied ? "" : text(
+              `While connected, ${row.label} runs on OpenProgram instead of your ${row.signIn} sign-in; choose Client Default here to get the sign-in back.`,
+              `接入后，${row.label} 通过 OpenProgram 运行，不再使用你的 ${row.signIn} 登录；在这里选“客户端默认”即可恢复登录。`);
+          const hasMenu = canFollow || hasDetails || row.restart || restoreSignIn;
           return (
             <Fragment key={row.id}>
             <div className={local.modelAgent}>
@@ -350,6 +365,11 @@ export function HarnessModels() {
                             <MenuRow label={isExpanded ? text("Hide Advanced", "收起高级设置") : text("Advanced", "高级设置")} />
                           </DropdownMenuItem>
                         )}
+                        {restoreSignIn && (
+                          <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => void save(row, { restore_sign_in: true })}>
+                            <MenuRow label={restoreLabel} />
+                          </DropdownMenuItem>
+                        )}
                         {row.restart && (
                           <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => void restart(row)}>
                             <MenuRow label={text(`Restart ${row.label}`, `重启 ${row.label}`)} />
@@ -365,7 +385,14 @@ export function HarnessModels() {
                   {text("Follow failed", "跟随失败")}：{row.follow_cli_error}
                 </FieldDescription>
               )}
+              {signInNote && (
+                <div className="mt-0 mr-[14px] mb-3 ml-[44px] flex flex-wrap items-center gap-2 @max-[520px]:ml-[14px]">
+                  <FieldDescription>{signInNote}</FieldDescription>
+                  {unrecorded && <Button variant="elevated" size="xs" onClick={() => void save(row, { restore_sign_in: true })}>{restoreLabel}</Button>}
+                </div>
+              )}
               {notices[row.id] && <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]">{notices[row.id]}</FieldDescription>}
+              {row.startNotice && <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]">{row.startNotice}</FieldDescription>}
               {hasDetails && (
                 <MotionDrawer open={isExpanded} id={`harness-details-${row.id}`} slidePx={6} scaleFrom={0.99}>
                   <div className={`${local.modelDetails} pt-0 pr-[14px] pb-[14px] pl-[44px] @max-[520px]:pl-[14px]`}>

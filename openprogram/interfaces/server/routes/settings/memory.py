@@ -30,6 +30,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from openprogram.host._platform import json_codec
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.state.memory.markdown.parser import read_topic_text
 
 # How long a save waits for the background writer to finish its transaction
 # before giving up. Long enough to cover one write, short enough that a
@@ -332,9 +334,9 @@ def register(app):
             return JSONResponse(content={"error": "invalid history query"}, status_code=400)
 
         def git(*args):
-            return subprocess.run(
+            return run_with_deadline(
                 ["git", "--literal-pathspecs", *args], cwd=root, check=True,
-                capture_output=True, text=True, timeout=15,
+                encoding="utf-8", errors="replace", text=True, timeout=15,
             ).stdout
         try:
             if revision:
@@ -360,7 +362,7 @@ def register(app):
             with workspace_write_lock(root, timeout_s=WRITE_LOCK_TIMEOUT_S):
                 target = root / "topics" / relative
                 current = target if target.is_file() else fallback
-                current_text = current.read_text(encoding="utf-8") if current and current.is_file() else ""
+                current_text = read_topic_text(current) if current and current.is_file() else ""
                 from openprogram.state.memory.management.topic_normalization import (
                     holds_no_paragraph,
                     is_saved_form,
@@ -400,7 +402,7 @@ def register(app):
                     return JSONResponse(content={"error": message}, status_code=400)
                 # What a person saves stays, a Topic with headings only
                 # included: memory keeps a person's file as a file.
-                result = {"ok": True, "content": target.read_text(encoding="utf-8")}
+                result = {"ok": True, "content": read_topic_text(target)}
                 if message:
                     result["warning"] = message
                 return JSONResponse(content=result)
@@ -427,9 +429,9 @@ def register(app):
             return JSONResponse(content={"error": "base_content is required"}, status_code=400)
         relative = target.relative_to(root.resolve()).as_posix()
         try:
-            content = subprocess.run(
+            content = run_with_deadline(
                 ["git", "show", f"{revision}:{relative}"], cwd=root,
-                capture_output=True, text=True, check=True, timeout=15,
+                encoding="utf-8", errors="replace", text=True, check=True, timeout=15,
             ).stdout
         except (subprocess.SubprocessError, OSError):
             return JSONResponse(content={"error": "This version has no readable document"}, status_code=404)
@@ -470,7 +472,7 @@ def register(app):
             except OSError:
                 continue
             pages.append({
-                "path": str(relative),
+                "path": relative.as_posix(),
                 "title": title,
                 # The subject grouping is the directory: topics/people/…
                 "type": relative.parts[0] if len(relative.parts) > 1 else "",
@@ -489,7 +491,7 @@ def register(app):
             return JSONResponse(content={"error": "not found"}, status_code=404)
         content = {
             "path": path,
-            "content": target.read_text(encoding="utf-8", errors="replace"),
+            "content": read_topic_text(target, lossy=True),
             **topic_origins(store.topics_dir().parent, target),
         }
         return JSONResponse(content=content)
@@ -578,7 +580,7 @@ def register(app):
             return JSONResponse(content={"date": date, "content": ""})
         return JSONResponse(content={
             "date": date,
-            "content": target.read_text(encoding="utf-8"),
+            "content": read_topic_text(target, lossy=True),
         })
 
     # -- recent ------------------------------------------------------------
@@ -641,7 +643,7 @@ def register(app):
             master = _core_master()
             rendered = store.guide()
             master_text = (
-                master.read_text(encoding="utf-8") if master.is_file() else ""
+                read_topic_text(master, lossy=True) if master.is_file() else ""
             )
             # What every session reads: MEMORY.md's map, then its core.
             rendered_text = prompt_text(store.root())

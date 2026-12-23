@@ -205,18 +205,18 @@ def test_run_checks(tmp_path):
     out = must_call("run_checks", {"cwd": str(tmp_path), "commands": [
         {"cmd": "echo quiet-pass", "name": "pass"},
         {"cmd": "echo loud-failure; exit 2", "name": "fail"},
-        "sleep 2",
-        "sleep 2",
+        "sleep 4",
+        "sleep 4",
     ]})
     took = time.monotonic() - began
     for want in ["3 of 4 passed", "ok   pass", "FAIL fail: exit 2", "  loud-failure"]:
         assert want in out, out
     assert "quiet-pass" not in out, out
-    # two 2s sleeps one after the other take 4s; side by side, 2
-    assert took < 3.5, f"the checks ran one after another: {took}"
+    # two 4s sleeps one after the other take 8s; side by side, 4
+    assert took < 7.5, f"the checks ran one after another: {took}"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the tree is ended with taskkill on Windows")
+@pytest.mark.skipif(os.name == "nt", reason="the command is written for a POSIX shell")
 def test_run_checks_timeout_ends_the_group(tmp_path):
     """A check past its timeout is ended with everything it started, not
     only its shell: a child it left running would go on after the call."""

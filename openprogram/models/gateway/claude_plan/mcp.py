@@ -43,7 +43,7 @@ def run(callback: str, tools_path: str, listed: str = "") -> int:
 
     def respond(value: dict) -> None:
         with out_lock:
-            sys.stdout.write(json.dumps(value, ensure_ascii=False) + "\n")
+            sys.stdout.write(json.dumps(value) + "\n")
             sys.stdout.flush()
 
     def handle(request: dict) -> None:
@@ -83,7 +83,8 @@ def run(callback: str, tools_path: str, listed: str = "") -> int:
             response["result"] = result
         respond(response)
 
-    for line in sys.stdin:
+    # Requests are UTF-8 whatever the system's code page.
+    for line in sys.stdin.buffer:
         try:
             request = json.loads(line)
         except ValueError:

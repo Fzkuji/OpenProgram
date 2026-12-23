@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 def test_application_register_open_and_revoke(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from openprogram.interfaces.server.routes.catalog import applications
 
     source = tmp_path / "source"
@@ -38,6 +39,7 @@ def test_application_register_open_and_revoke(tmp_path, monkeypatch):
 
 def test_upgrade_rejects_schema_changes_and_storage_conflicts(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from openprogram.interfaces.server.routes.catalog import applications
     source = tmp_path / 'versioned'
     source.mkdir()

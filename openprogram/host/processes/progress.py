@@ -17,6 +17,7 @@ instead of one line per refresh.
 """
 from __future__ import annotations
 
+import codecs
 import re
 import time
 
@@ -177,7 +178,8 @@ def collapse(region: bytes, read: int | None = None) -> tuple[bytes, int | None]
     partial line that ends in ``\\r`` keeps it, so the next chunk replaces
     the frame instead of being glued to it. ``read`` is an offset into
     ``region`` already handed to the agent; the result maps it into the
-    collapsed bytes (a line it stopped inside is handed out again).
+    collapsed bytes. A line it stopped inside continues from there, unless
+    a carriage return redrew it: then the new frame is handed out whole.
     """
     out = bytearray()
     mapped = None if read is None else 0
@@ -189,16 +191,28 @@ def collapse(region: bytes, read: int | None = None) -> tuple[bytes, int | None]
             body = line[:-1] if ends_newline else line
             frames = [frame for frame in body.split(b"\r") if frame]
             new = (frames[-1] if frames else b"") + (b"\n" if ends_newline else b"\r" if body.endswith(b"\r") else b"")
+            text = body.rstrip(b"\r")
+            # Only the end of the line, as a program on Windows writes it.
+            redrawn = b"\r" in text
         else:
-            new = line
+            text = new = line
+            redrawn = False
         if read is not None:
             if end <= read:
                 mapped = len(out) + len(new)
             elif position < read:
-                mapped = len(out)
+                mapped = len(out) + (0 if redrawn else min(read - position, len(text)))
         out += new
         position = end
     return bytes(out), mapped
+
+
+def unfinished_character(output: bytes) -> int:
+    """How many bytes at the end of ``output`` begin a UTF-8 character whose
+    other bytes have not arrived."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    decoder.decode(output[-4:])
+    return len(decoder.getstate()[0])
 
 
 def last_line(output: bytes) -> str | None:

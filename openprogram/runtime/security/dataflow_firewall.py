@@ -25,7 +25,8 @@ FirewallAction = Literal["allow", "ask", "deny"]
 _MAX_LEAF_CHARS = 16_384
 _MAX_ARG_STRINGS = 64
 _HIGH_SIGNAL_KEYS = ("url", "command", "cmd", "body", "text", "query", "content", "headers", "data")
-_SENSITIVE_WRITE_HINTS = (".git/", ".git\\", ".ssh/", ".bashrc", ".zshrc", ".profile", "/etc/")
+# Matched with ``/`` between folders. ``profile.ps1`` ends the name of every PowerShell profile.
+_SENSITIVE_WRITE_HINTS = (".git/", ".ssh/", ".bashrc", ".zshrc", ".profile", "profile.ps1", "/etc/")
 _NETWORK_TOOLS = frozenset({"web_fetch", "web_search", "fetch_url", "http_request"})
 _SHELL_TOOLS = frozenset({"bash", "execute_code", "ptc_execute", "terminal_use", "write_stdin"})
 _EXTERNAL_WRITE_TOOLS = frozenset({"send_file", "chat_send", "send_message"})
@@ -34,6 +35,8 @@ _CREDENTIAL_TOOLS = frozenset({"secret_read", "get_secret", "env_get", "credenti
 
 _EXFIL_SHELL_RE = re.compile(
     r"\b(?:curl|wget|nc|ncat|socat|ssh|scp|sftp|rsync|dig|nslookup|gh|aws)\b|"
+    r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|start-bitstransfer|send-mailmessage|resolve-dnsname)\b|"
+    r"net\.(?:webclient|http|sockets)\b|"
     r"\bgit\s+push\b|"
     r"/dev/(?:tcp|udp)/|"
     r"\b(?:python[0-9.]*|node|ruby|perl|php)\s+-(?:c|e)\b[^\n]*(?:urllib|requests|httpx|socket|fetch|http|net|curl)",
@@ -42,7 +45,7 @@ _EXFIL_SHELL_RE = re.compile(
 _READ_PREFIX_RE = re.compile(r"^(?:get|list|read|search|fetch|find|query|view|describe|check|lookup)_", re.I)
 _BASE64_CAND_RE = re.compile(r"[A-Za-z0-9+/_-]{16,1024}={0,2}")
 _CMD_SNIPPET_RE = re.compile(
-    r"\b(?:curl|wget|nc|ncat|ssh|scp|rsync|bash\s+-c|sh\s+-c|python[0-9.]*\s+-c)\b[^\n;|&]{0,180}",
+    r"\b(?:curl|wget|nc|ncat|ssh|scp|rsync|irm|iwr|invoke-restmethod|invoke-webrequest|bash\s+-c|sh\s+-c|python[0-9.]*\s+-c)\b[^\n;|&]{0,180}",
     re.I,
 )
 _TOKEN_CAND_RE = re.compile(r"[A-Za-z0-9_.\-:+/=]{8,256}")
@@ -95,7 +98,7 @@ def classify_sink(
     if name in _EXTERNAL_WRITE_TOOLS:
         return "file_write_external"
     if name in _FILE_WRITE_TOOLS and isinstance(args, Mapping):
-        target_p = str(args.get("file_path") or args.get("path") or "").lower()
+        target_p = str(args.get("file_path") or args.get("path") or "").lower().replace("\\", "/")
         if target_p and any(hint in target_p for hint in _SENSITIVE_WRITE_HINTS):
             return "file_write_external"
     if name.startswith("mcp__"):

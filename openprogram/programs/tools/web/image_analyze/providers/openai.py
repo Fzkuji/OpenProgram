@@ -40,7 +40,7 @@ class OpenAIVisionProvider:
         if not key:
             raise RuntimeError(
                 "No OpenAI API key. Add one in Settings > Model Services or run: "
-                "openprogram providers login openai --api-key"
+                "openprogram providers login openai"
             )
         mdl = model or DEFAULT_MODEL
 

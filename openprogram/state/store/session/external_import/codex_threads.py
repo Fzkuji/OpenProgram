@@ -245,11 +245,8 @@ def locked_ids(home: Path) -> set[str]:
     """The threads of ``home`` a Codex holds open now, by lower-case id: those
     whose lock in ``thread-writer-locks`` is held, each tried under the home's
     coordination lock and let go at once; no lock file is made or taken away
-    (magpie ``codexLockedIDs``). None where locks can't be tried (Windows)."""
-    try:
-        import fcntl
-    except ImportError:
-        return set()
+    (magpie ``codexLockedIDs``)."""
+    from openprogram.host._platform import locking
     locks = home / "thread-writer-locks"
     try:
         ids = [name[:-5] for name in os.listdir(locks) if name.endswith(".lock") and _SAFE_ID.match(name[:-5])]
@@ -263,15 +260,15 @@ def locked_ids(home: Path) -> set[str]:
         return set()
     held = set()
     try:
-        fcntl.flock(coordination, fcntl.LOCK_EX)
+        locking.whole_file_flock(coordination, locking.LOCK_EX)
         for thread_id in ids:
             try:
                 fd = os.open(locks / f"{thread_id}.lock", os.O_RDWR)
             except OSError:
                 continue
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                locking.whole_file_flock(fd, locking.LOCK_EX | locking.LOCK_NB)
+                locking.whole_file_flock(fd, locking.LOCK_UN)
             except OSError:
                 held.add(thread_id.lower())
             finally:

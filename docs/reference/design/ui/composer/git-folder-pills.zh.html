@@ -52,6 +52,7 @@
 
 <h3>把槽位移到 worktree</h3>
 <p>创建在仓库旁的 <code translate="no">&lt;repo&gt;-worktrees/&lt;branch&gt;</code>，源文件夹的文件不动。没有单独的 worktree 列表。仓库里的子文件夹，到了 worktree 里打开的还是同一个子文件夹，worktree 是新建的还是原来就有的都一样；那个分支上没有这个文件夹时，打开 worktree 的最上层。</p>
+<p>在 Windows 上，git 命令带 <code translate="no">core.longpaths</code>；新 worktree 里有文件路径超过 260 个字符、而且这个选项还没有设置过时，会把它写进仓库的配置。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">槽位</th><th scope="col">结果</th></tr></thead>
 <tbody>

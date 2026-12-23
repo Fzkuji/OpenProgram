@@ -33,7 +33,9 @@ const DROP_NAMESPACES = new Set([
  *  script-ish scheme is stripped. */
 const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction"]);
 
-const SAFE_URL = /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpe?g|gif|webp|svg\+xml);|#|\/(?!\/)|[^:/?#\s\x00-\x1f]+(?:\/|\.[a-z0-9_-]{1,16}(?:[/?#]|$)))/i;
+/** `C:\`, which marked writes as `C:%5C`, and `C:/` start a Windows path; no
+ *  scheme has one letter. The link's own handler looks the file up. */
+const SAFE_URL = /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpe?g|gif|webp|svg\+xml);|#|\/(?!\/)|[a-z]:(?:[\\/]|%5c)|[^:/?#\s\x00-\x1f]+(?:\/|\.[a-z0-9_-]{1,16}(?:[/?#]|$)))/i;
 
 /** Classes emitted by our own markdown / memory extensions; raw HTML classes
  *  (including arbitrary Tailwind utilities like `sticky`, `fixed`, `z-40`,

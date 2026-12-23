@@ -29,6 +29,8 @@ def host(monkeypatch):
                 raise FileNotFoundError("Lxss")
             monkeypatch.setitem(sys.modules, "winreg", types.SimpleNamespace(
                 HKEY_CURRENT_USER=1, OpenKey=no_key, QueryValueEx=no_key))
+            # No comtypes, through which UI Automation is reached; a Windows that runs this has it.
+            monkeypatch.setitem(sys.modules, "comtypes", None)
         for variable in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
             monkeypatch.delenv(variable, raising=False)
         for variable, value in dict(environ).items():

@@ -1,13 +1,15 @@
-"""Stop the suite from changing the checkout it runs from or the person's own state.
+"""Stop the suite from changing the checkout it runs from or the person's own files.
 
 The suite runs inside a real repository (often the shared ``dev`` checkout) on
 a machine where ``~/.openprogram`` and ``~/.openprogram-dev`` hold the stable
-and development instances' data. A test that runs ``git worktree add`` from the
+and development instances' data, and the home folder and ``%LOCALAPPDATA%``
+hold the settings and sign-ins of other programs. A test that runs ``git worktree add`` from the
 process's working directory, or ``git init --bare`` on a path that resolves to
 the checkout's ``.git``, or that writes a log through a path captured before
 HOME was redirected, changes those for real: branches pile up under
 ``op/wt/``, ``core.bare`` flips and the checkout stops working, a test's
-events land in the stable instance's log.
+events land in the stable instance's log, or another program starts with
+settings a test wrote.
 
 ``install`` adds a process-wide audit hook (``sys.addaudithook``) that refuses
 four things while a test runs and records which test tried:
@@ -16,30 +18,38 @@ four things while a test runs and records which test tried:
   or its common ``.git`` directory — through the process's working directory,
   ``-C``, ``--git-dir`` or ``GIT_DIR``; read-only commands pass;
 * opening for writing, creating, renaming, removing or changing the mode of any
-  path inside the protected ``.git`` directory or the person's real state
-  directories (``~/.openprogram*``), and opening a SQLite database there;
-* starting a Python or ``openprogram`` child process whose environment drops
-  ``HOME`` or points it back at the person's real home, since that child would
-  ``HOME`` or points it back at the person's real home, since that child would
-  resolve the real state directory;
+  path inside the protected ``.git`` directory or the person's folders (the
+  home, ``%APPDATA%`` and ``%LOCALAPPDATA%``), and opening a SQLite database
+  there. ``tests/conftest.py`` names the folders below them that stay writable:
+  the temporary folder, the checkout and the caches of the package managers;
+* starting a process whose environment names one of the person's folders as its
+  home or settings folder, or an OpenProgram process whose environment names no
+  home, since that child would resolve the real one;
 * reaching the person's keychain: running macOS' ``security``, or starting a
   browser that would ask for the keychain. Under a temporary home there is none,
   so macOS asks the person at the screen to make one. A browser a test starts
   itself needs ``--use-mock-keychain``, which Playwright always passes.
- operation raises ``RealStateWrite`` (a ``PermissionError``), and
+A refused operation raises ``RealStateWrite`` (a ``PermissionError``), and
 the test that made it fails at teardown even if the code under test swallowed
-the error. ``snapshot`` / ``compare`` are the session-end backstop for child
-processes the hook cannot see.
+the error. A Python process a test starts refuses the same writes itself
+(``tests/support/python_start``) and notes them for the test that started it.
+A process that is not Python, or a Python that starts with ``-I``, ``-E`` or
+without ``PYTHONPATH``, is covered by the check of its environment alone.
+``snapshot`` / ``compare`` are the session-end backstop for the repository.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
+
+from tests.support.python_start import real_folders
+from tests.support.python_start.real_folders import Folders, RealStateWrite, variants as _variants
 
 # Git reads these before anything else; inherited from a hook or a shell that
 # set them, they would point every ``git`` a test runs at the real repository.
@@ -71,19 +81,21 @@ _LIST_FLAGS = frozenset({"--list", "-l", "--show-current", "-a", "-r", "--all", 
                          "-v", "-vv", "--verbose", "--contains", "--merged", "--no-merged",
                          "--points-at", "--format", "--sort"})
 
-
-class RealStateWrite(PermissionError):
-    """A test reached for the real repository or the person's real state."""
+# What a program reads to find the person's files and settings.
+FOLDER_VARIABLES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 
 
 class Guard:
-    def __init__(self, repo_tops: list[Path], git_common_dir: Optional[Path],
-                 host_home: Path, test_home: Path, guard_state: bool):
+    """``real_home`` is a run on the person's own home (``OPENPROGRAM_TEST_REAL_HOME``)."""
+
+    def __init__(self, repo_tops: list[Path], git_common_dir: Optional[Path], folders: Folders,
+                 real_home: bool = False):
         self.repo_top = tuple(v for top in repo_tops for v in _variants(top))
         self.git_dir = _variants(git_common_dir)
-        self.host_home = _variants(host_home)
-        self.state_prefixes = tuple(p + os.sep + ".openprogram" for p in self.host_home) if guard_state else ()
-        self.test_home = test_home
+        self.folders = folders
+        self.real_home = real_home
+        self.handed_down: Optional[Path] = None
         self.violations: list[str] = []
         self._lock = threading.Lock()
         self._busy = threading.local()
@@ -100,76 +112,50 @@ class Guard:
     def take(self) -> list[str]:
         with self._lock:
             taken, self.violations = self.violations, []
+        if self.handed_down is not None:
+            notes = Path(f"{self.handed_down}.writes")
+            if notes.exists():
+                taken += notes.read_text(encoding="utf-8").splitlines()
+                notes.unlink()
         return taken
+
+    def allow(self, path) -> None:
+        """Let the run write below ``path``, which the person named for it."""
+        self.folders.allow(path)
+        if self.handed_down is not None:
+            self.folders.save(self.handed_down)
+
+    def hand_down(self, file: Path) -> None:
+        """Have the Python processes this one starts refuse the same writes."""
+        self.folders.save(file)
+        self.handed_down = file
+        os.environ[real_folders.VARIABLE] = str(file)
+        start = os.path.dirname(real_folders.__file__)
+        others = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p != start]
+        os.environ["PYTHONPATH"] = os.pathsep.join([start, *others])
 
     # -- the hook ----------------------------------------------------------
 
     def __call__(self, event: str, args) -> None:
-        if event not in _EVENTS or getattr(self._busy, "on", False):
+        paths = _WRITTEN(event)
+        if (paths is None and event != "subprocess.Popen") or getattr(self._busy, "on", False):
             return
         self._busy.on = True
         try:
-            _EVENTS[event](self, args)
+            if paths is None:
+                self.on_popen(args)
+                return
+            for path in paths(args):
+                if hit := self.folders.hit(path):
+                    self.refuse(f"{event} would change {hit}")
         finally:
             self._busy.on = False
 
-    def _protected_path(self, path) -> Optional[str]:
-        if isinstance(path, int) or path is None:
-            return None
-        try:
-            text = os.fsdecode(os.fspath(path))
-        except TypeError:
-            return None
-        text = os.path.abspath(text)
-        for prefix in self.git_dir:
-            if text == prefix or text.startswith(prefix + os.sep):
-                return text
-        for prefix in self.state_prefixes:
-            # ``~/.openprogram`` and every ``~/.openprogram-<profile>``.
-            if text.startswith(prefix):
-                rest = text[len(prefix):]
-                if not rest or rest[0] in (os.sep, "-"):
-                    return text
-        return None
-
-    def on_open(self, args) -> None:
-        path, mode, flags = (tuple(args) + (None, None, None))[:3]
-        writing = False
-        if isinstance(mode, str):
-            writing = any(ch in mode for ch in "wax+")
-        if isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC):
-            writing = True
-        if writing and (hit := self._protected_path(path)):
-            self.refuse(f"opened {hit} for writing")
-
-    def _change(self, paths, dir_fds) -> None:
-        for path, dir_fd in zip(paths, dir_fds):
-            # A name relative to an open directory (``shutil.rmtree`` walks a
-            # temporary tree that way) is not relative to the working directory.
-            if dir_fd is not None and not os.path.isabs(os.fsdecode(path)):
-                continue
-            if hit := self._protected_path(path):
-                self.refuse(f"changed {hit}")
-
-    def on_one_path(self, args) -> None:
-        # (path, dir_fd) or (path, mode, dir_fd) or (path,)
-        args = tuple(args)
-        dir_fd = args[-1] if len(args) > 1 and (args[-1] is None or isinstance(args[-1], int)) else None
-        if isinstance(args[0], int):
-            return
-        self._change(args[:1], (dir_fd,))
-
-    def on_two_paths(self, args) -> None:
-        # (src, dst, src_dir_fd, dst_dir_fd)
-        args = tuple(args) + (None, None, None, None)
-        self._change(args[:2], args[2:4])
-
-    def on_sqlite(self, args) -> None:
-        if args and (hit := self._protected_path(args[0])):
-            self.refuse(f"opened the database {hit}")
-
     def on_popen(self, args) -> None:
         executable, argv, cwd, env = (tuple(args) + (None, None, None, None))[:4]
+        self._check_environment(env)
+        if isinstance(argv, str) and os.name == "nt":
+            argv = _windows_arguments(argv)  # Windows starts a process with one command line
         if isinstance(argv, (str, bytes, os.PathLike)):
             return  # a shell string; not parsed
         try:
@@ -188,12 +174,28 @@ class Guard:
         elif sys.platform == "darwin" and _asks_for_the_keychain(argv):
             self.refuse(f"started {os.path.basename(argv[0])} without --use-mock-keychain; "
                         "macOS would ask the person for a keychain")
-        elif self.state_prefixes and env is not None and _runs_openprogram(name, argv):
-            home = env.get("HOME") if hasattr(env, "get") else None
-            if home is None or os.path.abspath(os.fsdecode(home)) in self.host_home:
-                self.refuse(f"started {' '.join(argv[:3])} with HOME "
-                            f"{'unset' if home is None else 'set to the real home'}; "
-                            "it would read and write the real ~/.openprogram")
+        elif (not self.real_home and env is not None and _runs_openprogram(name, argv)
+              and not {"HOME", "USERPROFILE"} & env.keys()):
+            self.refuse(f"started {' '.join(argv[:3])} without a home; it would look up the real one")
+
+    def child_environment(self, env):
+        """``env`` with the guard still on a ``PYTHONPATH`` that a test set for the process it starts."""
+        start = os.path.dirname(real_folders.__file__)
+        if (self.handed_down is None or not isinstance(env, dict) or not env.get(real_folders.VARIABLE)
+                or not isinstance(path := env.get("PYTHONPATH"), str) or start in path.split(os.pathsep)):
+            return env
+        return {**env, "PYTHONPATH": os.pathsep.join([*filter(None, [path]), start])}
+
+    def _check_environment(self, env) -> None:
+        if self.real_home:
+            return
+        environ = os.environ if env is None else env
+        if os.name == "nt" and (at := environ.get("HOMEPATH")) and not environ.get("USERPROFILE"):
+            if hit := self.folders.hit((environ.get("HOMEDRIVE") or "") + at):  # what Windows looks at next
+                self.refuse(f"started a process with HOMEPATH set to {hit}")
+        for name in FOLDER_VARIABLES:
+            if (value := environ.get(name)) and (hit := self.folders.hit(value)):
+                self.refuse(f"started a process with {name} set to {hit}")
 
     def _check_git(self, rest: list[str], cwd, env) -> None:
         if not (self.repo_top or self.git_dir):
@@ -296,28 +298,35 @@ def _read_only(sub: str, args: list[str]) -> bool:
     return False
 
 
-_EVENTS = {
-    "open": Guard.on_open,
-    "os.rename": Guard.on_two_paths,
-    "os.link": Guard.on_two_paths,
-    "os.symlink": Guard.on_two_paths,
-    "os.remove": Guard.on_one_path,
-    "os.rmdir": Guard.on_one_path,
-    "os.mkdir": Guard.on_one_path,
-    "os.chmod": Guard.on_one_path,
-    "os.truncate": Guard.on_one_path,
-    "shutil.rmtree": Guard.on_one_path,
-    "sqlite3.connect": Guard.on_sqlite,
-    "subprocess.Popen": Guard.on_popen,
-}
+_WRITTEN = real_folders.WRITTEN.get
 
 
-def _variants(path: Optional[Path]) -> tuple[str, ...]:
-    if path is None:
-        return ()
-    raw = os.path.abspath(str(path))
-    real = os.path.realpath(raw)
-    return tuple(dict.fromkeys((raw, real)))
+def _windows_arguments(line: str) -> list[str]:
+    """The arguments a Windows program reads from its command line."""
+    import ctypes
+
+    split = ctypes.windll.shell32.CommandLineToArgvW
+    split.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    count = ctypes.c_int()
+    found = split(ctypes.c_wchar_p(line), ctypes.byref(count))
+    if not found:
+        return []
+    try:
+        return found[:count.value]
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(found, ctypes.c_void_p))
+
+
+def persons_folders(named: Iterable, allowed: Iterable) -> Folders:
+    """The folders ``named`` and the account's home, whatever ``HOME`` says.
+
+    A process started by a run (an xdist worker, a nested pytest) has that
+    run's variables, so it also takes over the folders that run protects.
+    """
+    from openprogram.state.paths import _account_home
+
+    inherited = real_folders.load(os.environ.get(real_folders.VARIABLE, ""))
+    return Folders([*named, _account_home(), *(inherited.refused() if inherited else ())], allowed)
 
 
 def repository_of(root: Path) -> tuple[list[Path], Optional[Path]]:
@@ -379,4 +388,15 @@ def compare(before: dict, after: dict) -> list[str]:
 
 
 def install(guard: Guard) -> None:
+    if (started_with := sys.modules.get("real_folders")) is not None:
+        started_with.taken_over = True
     sys.addaudithook(guard)
+    start = subprocess.Popen.__init__
+
+    @functools.wraps(start)
+    def started(self, *args, **kwargs):
+        if "env" in kwargs:
+            kwargs["env"] = guard.child_environment(kwargs["env"])
+        start(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = started

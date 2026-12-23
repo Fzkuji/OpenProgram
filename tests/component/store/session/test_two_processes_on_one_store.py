@@ -181,6 +181,21 @@ def test_the_change_of_another_process_is_told_once_and_a_row_of_a_run_is_not(ro
     assert told == ["shared"]
 
 
+def test_the_change_of_another_process_is_told_after_a_write_here_that_changed_nothing(root, ours, other, monkeypatch):
+    """Such a write leaves no stamp, and the clock may give the next one of another process the same or an earlier one."""
+    ours.append_message("shared", {"id": "m1", "role": "user", "content": "asked"})
+    told: list[str] = []
+    monkeypatch.setattr(change_notices, "_foreign_change_observer", told.append)
+    ours.get_messages("shared")
+    with monkeypatch.context() as ahead:
+        ahead.setattr("openprogram.state.store.record.record.now", lambda: time.time_ns() // 1_000_000 + 60_000)
+        write_run_rows(ours, "shared", [])
+    told.clear()
+    other.merge_node_metadata("shared", "m1", {"k": 1})
+    ours.get_messages("shared")
+    assert told == ["shared"]
+
+
 def test_two_processes_that_change_one_state_document_lose_neither_change(root, ours, other):
     folder = ours._session_dir("shared")
     failed = []

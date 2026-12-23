@@ -74,5 +74,5 @@ def agent() -> Agent:
         fields=[Field("model", "Model")],
         # muse-build/1.4.2 (non-interactive; macos-aarch64; …)
         ua=("muse-build", "muse-code"), path_keyed=True, root_paths=(MODELS_PATH,),
-        wire=_wire, notice=_notice,
+        wire=_wire, notice=_notice, sign_in="Meta",
     )

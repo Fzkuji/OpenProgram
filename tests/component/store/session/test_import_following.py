@@ -224,6 +224,7 @@ def _killed_again_and_again(kind: str, folder: Path, times: int, longest: float)
                 line = process.stdout.readline()
             time.sleep(chance.uniform(0.0, 0.01))       # anywhere in the step after that
             process.kill()
+            process.stdout.read()       # on Windows python.exe is a launcher, whose child ends a moment later
             assert line, process.stderr.read()[-3000:]
         store = SessionStore(folder / "sessions")
         source = {"Claude": Claude, "Codex": Rollout}[kind](folder)

@@ -46,9 +46,10 @@ async function checkLockedRecordsRejectOrdinaryIpc() {
     finalUpdate: true,
   }), false);
   let lockedShortcutPrevented = false;
+  const shortcut = testContext.process.platform === "darwin" ? { meta: true } : { control: true };
   testContext.assert.equal(testContext.hooks.handleWebTabShortcut(controlled.record, {
     preventDefault() { lockedShortcutPrevented = true; },
-  }, { type: "keyDown", meta: true, key: "f" }), false);
+  }, { type: "keyDown", ...shortcut, key: "f" }), false);
   testContext.assert.equal(lockedShortcutPrevented, false);
   testContext.assert.equal(destinationWin.sent.length, destinationMessagesBeforeFind);
 

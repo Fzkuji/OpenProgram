@@ -28,7 +28,10 @@ from typing import Any
 import uuid
 
 from .fake_model import MODEL_ID, PROVIDER_ID
-from openprogram.host._platform.filesystem import read_json_or_none, write_json_atomic
+from openprogram.host._platform.filesystem import (
+    PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, read_json_or_none, read_only_database_uri,
+    write_json_atomic,
+)
 from openprogram.state.store.record import reading
 from openprogram.state.store.record.database import StoreError
 from openprogram.state.store.record.record import RECORD, Record, id_of
@@ -109,9 +112,9 @@ def _is_sqlite_database(path: Path) -> bool:
 
 def _backup(source: Path, target: Path) -> None:
     """A consistent copy of a database the live worker is writing."""
-    reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    reader = sqlite3.connect(read_only_database_uri(source), uri=True, timeout=30)
     try:
-        writer = sqlite3.connect(target)
+        writer = sqlite3.connect(filesystem_path(target))
         try:
             reader.backup(writer)
         finally:
@@ -128,8 +131,8 @@ def _quote(name: str) -> str:
 def _copy_sampled(source: Path, target: Path) -> DatabaseCopy:
     """The schema and the first rows of each table of a database too large to copy."""
     report = DatabaseCopy(source.name, source.stat().st_size, sampled=True)
-    reader = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
-    writer = sqlite3.connect(target)
+    reader = sqlite3.connect(read_only_database_uri(source), uri=True, timeout=30)
+    writer = sqlite3.connect(filesystem_path(target))
     try:
         writer.execute("PRAGMA foreign_keys = OFF")
         writer.execute(f"PRAGMA user_version = {int(reader.execute('PRAGMA user_version').fetchone()[0])}")
@@ -242,6 +245,7 @@ def _copy_entry(source: Path, target: Path) -> None:
 
 def _copy_scrubbed_tree(source: Path, target: Path) -> None:
     """Copy a tree, taking credentials out of every JSON file in it."""
+    source, target = deep_directory(source), deep_directory(target)
     _copy_entry(source, target)
     if target.is_dir():
         files = [path for path in target.rglob("*.json") if path.is_file()]
@@ -303,14 +307,14 @@ def _copy_conversations(source: Path, target: Path) -> list[str]:
             raise DataCopyError(f"the conversation {folder.name} could not be copied: {exc}") from exc
         for entry in folder.iterdir():
             if not entry.name.startswith("record."):
-                _copy_entry(entry, place / entry.name)
+                _copy_entry(deep_directory(entry), deep_directory(place / entry.name))
     return copied
 
 
 def _copy_record(record: Record, target: Path) -> str:
     """Copy the record without leaving a file beside it; the id of the conversation."""
     def back_up(connection: sqlite3.Connection) -> str:
-        with closing(sqlite3.connect(target)) as copy:
+        with closing(sqlite3.connect(filesystem_path(target))) as copy:
             connection.backup(copy)
         return reading.item(connection, "field", "id") or id_of(target.parent.name)
     id = record.visit(back_up)
@@ -514,7 +518,7 @@ def copy_state(source: Path, target: Path, *, model_base_url: str,
     source, target = Path(source), Path(target)
     if not source.is_dir():
         raise DataCopyError(f"state directory not found: {source}")
-    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     report = CopyReport(target)
     report.databases = _copy_databases(source, target, limit=database_limit)
     _write_config(source, target, model_base_url)

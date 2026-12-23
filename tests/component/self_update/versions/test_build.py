@@ -927,37 +927,6 @@ def test_node_modules_mode_needs_a_real_toolchain(staging_repo, tmp_path):
     assert done.returncode == 1 and "no node_modules" in done.stderr
 
 
-def test_a_finished_directory_waits_for_windows_to_let_go_of_it(tmp_path, monkeypatch):
-    source, target = tmp_path / "staged", tmp_path / "final"
-    source.mkdir()
-    refusals, replace = [PermissionError(5, "Access is denied")] * 2, os.replace
-
-    def busy_at_first(old, new):
-        if refusals:
-            raise refusals.pop()
-        replace(old, new)
-
-    monkeypatch.setattr(builder.os, "replace", busy_at_first)
-    monkeypatch.setattr(builder.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(builder.os, "name", "nt")
-    builder._move_directory(source, target)
-    assert target.is_dir() and not source.exists() and not refusals
-
-
-def test_a_refused_rename_is_not_retried_off_windows(tmp_path, monkeypatch):
-    calls = []
-
-    def refuse(old, new):
-        calls.append(old)
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr(builder.os, "replace", refuse)
-    monkeypatch.setattr(builder.os, "name", "posix")
-    with pytest.raises(PermissionError):
-        builder._move_directory(tmp_path / "staged", tmp_path / "final")
-    assert len(calls) == 1
-
-
 def test_a_compiled_dependency_finds_the_rust_toolchain_under_the_real_home(layout, tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".rustup").mkdir(parents=True)

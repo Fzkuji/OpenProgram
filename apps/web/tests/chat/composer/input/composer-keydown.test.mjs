@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const { useComposerKeyDown } = await import("../../../../components/chat/composer/input/use-composer-keydown.ts");
+const { isMacPlatform } = await import("../../../../lib/shortcut-keys.ts");
 
 function keydown(init, options = {}) {
   const modes = [];
@@ -30,8 +31,9 @@ test("Enter adds a running message to the current turn", () => {
   assert.deepEqual(keydown({}).modes, ["steer"]);
 });
 
-test("Cmd+Enter and Ctrl+Enter queue it for the next turn", () => {
-  assert.deepEqual(keydown({ metaKey: true }).modes, ["queue"]);
+test("Cmd+Enter on macOS and Ctrl+Enter everywhere queue it for the next turn", () => {
+  // Elsewhere metaKey is the key of the system, such as the Windows key.
+  assert.deepEqual(keydown({ metaKey: true }).modes, isMacPlatform() ? ["queue"] : []);
   assert.deepEqual(keydown({ ctrlKey: true }).modes, ["queue"]);
 });
 

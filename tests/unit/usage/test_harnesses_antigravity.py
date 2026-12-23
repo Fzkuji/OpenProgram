@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import shlex
 import sqlite3
 import time
 from pathlib import Path
@@ -102,6 +103,7 @@ def _summaries(home: Path, rows: list[tuple]) -> None:
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.delenv("T3CODE_HOME", raising=False)
@@ -149,9 +151,9 @@ def test_agy_calls_name_the_model_their_database_names(home):
     assert a["calls"] == 2 and a["unpriced_calls"] == 1
     assert a["cost"] == pytest.approx((11519 * 2 + 781 * 10) / 1e6)
     s = next(s for s in r["sessions"] if s["agent"] == "agy")
-    assert s["id"] == CONV and s["title"] == "Listing the folder" and s["cwd"] == "/work/proj"
+    assert s["id"] == CONV and s["title"] == "Listing the folder" and s["cwd"] == str(Path("/work/proj"))
     assert s["first_prompt"] == "list the folder" and s["client"] == "agy"
-    assert s["resume"] == f"cd /work/proj && agy --conversation {CONV}"
+    assert s["resume"] == f"cd {shlex.quote(s['cwd'])} && agy --conversation {CONV}"
 
 
 def test_a_model_written_after_the_steps_reads_them_again(home):

@@ -5,13 +5,16 @@ import os
 import time
 from pathlib import Path
 
+from openprogram.host._platform.filesystem import filesystem_path
+
+from .paths import one_row_per_file, path_key
 from .prompt_checkpoints import PromptCheckpoints, writers_after
 from .store import text_lines
 
 STATS_BUDGET_SECONDS = 3.0
 STATS_MAX_BYTES = 1024 * 1024
 # Facts a target carries for planning; a restore does not act on them.
-_PLANNING_KEYS = {"captured_sequence", "changed_since_edit"}
+_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "root"}
 
 
 def written_by_another_session(path: str, session: str, origin: dict, since: int) -> bool:
@@ -51,10 +54,10 @@ def writes_by_other_prompts(
         for turn in row.get("turn_ids") or []:
             if turn in skipped:
                 continue
-            for record in journal.list_file_history(turn):
+            for record in one_row_per_file(journal.list_file_history(turn)):
                 path = record.get("path")
                 sequence = int(record.get("mutation_sequence") or 0)
-                if not path or sequence <= restored.get((turn, path), 0):
+                if not path or sequence <= restored.get((turn, path_key(path)), 0):
                     continue
                 if sequence > newest.get(path, 0):
                     newest[path] = sequence
@@ -89,6 +92,7 @@ def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | No
             return []
         if not source or str(source).startswith("mesh://"):
             return None
+        source = filesystem_path(source)
         if int(state.get("size") or os.path.getsize(source)) > STATS_MAX_BYTES:
             return None
         data = Path(source).read_bytes()
@@ -126,7 +130,8 @@ def build_restore_plan(
     Rows name what a rewind does to each file: ``restore``, ``delete`` or
     ``skip`` with a reason. A target's ``captured_sequence`` says when it was
     read, so writes by other sessions after that point are left alone; its
-    ``changed_since_edit`` flag marks a file that no longer matches the journal.
+    ``changed_since_edit`` flag marks a file that no longer matches the journal;
+    ``root`` is the folder below which folders that are gone are made again.
     Actions are the transaction's input, one for every
     non-skipped row. With ``capture_current`` the present content is saved so
     the transaction can roll back; without it this function writes nothing.
@@ -183,7 +188,7 @@ def build_restore_plan(
                     rollback["blob_path"] = str(checkpoints.blob_path(stored))
         else:
             try:
-                chain = journal._capture_parent_chain(path)
+                chain = journal._capture_parent_chain(path, make_below=target.get("root"))
             except FileNotFoundError:
                 skip(path, "parent_missing")
                 continue

@@ -166,7 +166,7 @@ def free_port() -> int:
 def start_worker(python: str, home: Path, port: int, log: Path, *, code: Path | None, wrap: list[str]):
     environment = seeding.worker_environment(home, PROFILE, base={
         name: value for name, value in os.environ.items()
-        if name in {"PATH", "LANG", "USER", "LOGNAME", "SHELL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR"}})
+        if name in {"PATH", "LANG", "USER", "LOGNAME", "SHELL", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR"}})
     scratch = home / "tmp"
     scratch.mkdir(exist_ok=True)
     environment.update({

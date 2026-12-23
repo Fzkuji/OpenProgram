@@ -441,6 +441,35 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
     # a test reads no real sessions (models/usage/harnesses).
     os.environ.pop("CLAUDE_CONFIG_DIR", None)
     os.environ.pop("CODEX_HOME", None)
+    # Other programs' settings, sign-ins and caches follow HOME where these
+    # are unset, as on most machines.
+    for _name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+        os.environ.pop(_name, None)
+
+    _PERSONS_FOLDERS = [_HOST_HOME]
+    if sys.platform == "win32":
+        # The settings and sign-ins of other programs live in the folders
+        # these name. uv, pip and npm keep their downloads there too: a test
+        # that installs offline or starts uv's Python reads those, so each
+        # keeps the folder it uses on this machine.
+        _roaming, _local = (Path(os.environ.get(_name) or _HOST_HOME / "AppData" / _kind)
+                            for _name, _kind in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")))
+        _PERSONS_FOLDERS += [_roaming, _local]
+        # Windows PowerShell reads its home from these two.
+        os.environ["HOMEDRIVE"], os.environ["HOMEPATH"] = os.path.splitdrive(_TEST_HOME)
+        for _name, _folder in (
+            ("UV_CACHE_DIR", _local / "uv" / "cache"),
+            ("UV_PYTHON_INSTALL_DIR", _roaming / "uv" / "python"),
+            ("PIP_CACHE_DIR", _local / "pip" / "cache"),
+            ("npm_config_cache", _local / "npm-cache"),
+            ("PLAYWRIGHT_BROWSERS_PATH", _local / "ms-playwright"),
+        ):
+            if _name not in os.environ and _folder.is_dir():
+                os.environ[_name] = str(_folder)
+        for _name, _kind in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            _folder = Path(_TEST_HOME, "AppData", _kind)
+            _folder.mkdir(parents=True)
+            os.environ[_name] = str(_folder)
 
     if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
         cache_root = None
@@ -452,16 +481,34 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
             os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(cache_root)
 else:
     _TEST_HOME = str(_HOST_HOME)
+    _PERSONS_FOLDERS = None
 
-# Every process of the run (each xdist worker imports this file) refuses
-# changes to the checkout and, unless the run opted into the real home, to
-# ~/.openprogram*. See tests/support/host_guard.py.
+# Every process of the run (each xdist worker imports this file) and every
+# Python process it starts refuses changes to the checkout's .git and, unless
+# the run opted into the real home, below the person's folders. These stay
+# writable there: the temporary folder, the checkout, and the caches a package
+# manager or a browser download shares with the machine.
+# See tests/support/host_guard.py.
 _REPO_TOPS, _GIT_COMMON_DIR = _host_guard.repository_of(ROOT)
-_HOST_GUARD = _host_guard.Guard(
-    _REPO_TOPS, _GIT_COMMON_DIR, _HOST_HOME, Path(_TEST_HOME),
-    guard_state=os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1",
-)
+if _PERSONS_FOLDERS is None:
+    _HOST_GUARD = _host_guard.Guard(
+        _REPO_TOPS, _GIT_COMMON_DIR, _host_guard.Folders([_GIT_COMMON_DIR]), real_home=True)
+else:
+    _HOST_GUARD = _host_guard.Guard(_REPO_TOPS, _GIT_COMMON_DIR, _host_guard.persons_folders(
+        [_GIT_COMMON_DIR, *_PERSONS_FOLDERS],
+        allowed=[tempfile.gettempdir(), _TEST_HOME, ROOT, *_REPO_TOPS, sys.pycache_prefix,
+                 *(os.environ.get(_name) for _name in (
+                     "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "PIP_CACHE_DIR", "npm_config_cache",
+                     "PLAYWRIGHT_BROWSERS_PATH"))]))
+    _HOST_GUARD.hand_down(Path(_TEST_HOME, ".real-folders"))
 _host_guard.install(_HOST_GUARD)
+
+
+def pytest_configure(config):
+    """The folders the person named for this run on its command line are its own."""
+    for _option in ("basetemp", "xmlpath"):
+        if _path := getattr(config.option, _option, None):
+            _HOST_GUARD.allow(_path)
 
 
 # ---------------------------------------------------------------------------

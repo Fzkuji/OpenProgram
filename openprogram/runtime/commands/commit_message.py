@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 import logging
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+
 _log = logging.getLogger(__name__)
 
 
@@ -53,13 +55,12 @@ def _working_directory(session_ctx: dict[str, Any]) -> Path:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = run_with_deadline(
         ["git", "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        encoding="utf-8", errors="replace",
         text=True,
         timeout=10,
-        check=False,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
     )
     if result.returncode:

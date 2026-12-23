@@ -18,6 +18,9 @@ import time
 
 import pytest
 
+if os.name == "nt":
+    pytest.skip("the gate holds its lock with fcntl and does not run on Windows", allow_module_level=True)
+
 ROOT = Path(__file__).resolve().parents[3]
 
 # Runs in every gate. It writes down the tested tree, and does what a file in

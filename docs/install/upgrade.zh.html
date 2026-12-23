@@ -9,7 +9,7 @@
 <tr><th scope="row">macOS App</th><td data-label="更新">小更新会自动安装。较大的更新下载并检查好后，左上角 OpenProgram 名字旁出现 <strong>New</strong>：点它，再点<strong>立即更新</strong>或<strong>重启以更新</strong>。想早点看：<strong>设置 → 版本与更新 → 应用信息 → 立即检查</strong>。</td><td data-label="回退">从 <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> 下载那个版本的 DMG，用同样方式替换 App。</td></tr>
 <tr><th scope="row">Windows 或 Linux App</th><td data-label="更新">相同。deb 安装在更换 App 本身时，系统会要你输入密码。</td><td data-label="回退"><strong>设置 → 版本与更新 → 回到此版本</strong>。<a href="#app-recovery">App 启动不了时</a>。</td></tr>
 <tr><th scope="row">终端或服务器，所有系统</th><td data-label="更新"><code translate="no">openprogram upgrade</code>，然后 <code translate="no">openprogram worker restart</code></td><td data-label="回退">用确切版本号<a href="install.zh.html#exact-version">安装旧版本</a>，然后 <code translate="no">openprogram worker restart</code></td></tr>
-<tr><th scope="row">源码 checkout</th><td data-label="更新"><a href="development-checkout.zh.html"><code translate="no">openprogram dev deploy</code></a> 更新开发版，或 <a href="../server/upgrading.zh.html"><code translate="no">openprogram upgrade</code></a>。自动重启。</td><td data-label="回退"><a href="conversational-self-update.zh.html#undoing-a-change">撤销修改</a></td></tr>
+<tr><th scope="row">源码 checkout</th><td data-label="更新"><a href="development-checkout.zh.html"><code translate="no">openprogram dev deploy</code></a> 在 macOS 或 Linux 上更新开发版，或 <a href="../server/upgrading.zh.html"><code translate="no">openprogram upgrade</code></a>。自动重启。</td><td data-label="回退"><a href="conversational-self-update.zh.html#undoing-a-change">撤销修改</a></td></tr>
 </tbody>
 </table>
 <p class="note">安装从不直接跟随 <code translate="no">origin/main</code>：只接收<a href="#which-updates">在 GitHub Releases 上发布的版本</a>。<code translate="no">~/.openprogram</code> 下的状态保持不变。终端命令本身坏了时，重装最新版本：</p>
@@ -58,7 +58,7 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <thead class="sr"><tr><th scope="col">办法</th><th scope="col">怎么做</th></tr></thead>
 <tbody>
 <tr><th scope="row">重新安装</th><td>从 <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> 下载最新的 DMG 或安装程序替换 App。对话、设置和文件都保留。</td></tr>
-<tr><th scope="row">终端</th><td>更新已经下载好时：<code translate="no">~/.openprogram/runtime/bin/openprogram versions list</code>，再用 <code translate="no">versions use</code> 加最新版本的名字</td></tr>
+<tr><th scope="row">终端</th><td>更新已经下载好时：<code translate="no">~/.openprogram/runtime/bin/openprogram versions list</code>（PowerShell：<code translate="no">&amp; "$HOME\.openprogram\runtime\bin\openprogram.cmd" versions list</code>），再用 <code translate="no">versions use</code> 加最新版本的名字</td></tr>
 </tbody>
 </table>
 </details>

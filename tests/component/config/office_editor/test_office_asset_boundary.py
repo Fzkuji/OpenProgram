@@ -3,12 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import base64
+import mimetypes
+import os
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
+from openprogram.host._platform.filesystem import register_web_media_types
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.programs.applications.office_editor.install import OFFICE_DOWNLOAD_BYTES
 
@@ -23,7 +26,7 @@ def _pack(root: Path) -> None:
         "themes.json": b"{}",
         "onlyoffice-runtime-assets.json": b"{\"version\":1}",
         "web-apps/apps/api/documents/api.js": b"window.DocsAPI = {};",
-        "wasm/x2t/x2t.wasm": b"wasm",
+        "wasm/x2t/x2t.wasm": b"\0asm\r\nfirst\r\n\x1arest" * 100,
         "fonts/example.woff2": b"font",
         "npm/public-api.js": b"export const editor = true;",
     }
@@ -101,6 +104,28 @@ def test_valid_office_host_assets_are_public_and_manifest_bound(boundary_app):
     assert "connect-src 'self'" in response.headers["content-security-policy"]
     assert "frame-ancestors 'self' http://127.0.0.1:18100" in response.headers["content-security-policy"]
     assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize("path", ("wasm/x2t/x2t.wasm", "web-apps/apps/api/documents/api.js"))
+def test_an_asset_arrives_byte_for_byte(boundary_app, path):
+    app, pack = boundary_app
+    with TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+        response = client.get(f"/{path}", headers={"host": "host-abc.office.localhost:18100"})
+    assert response.content == (pack.root / path).read_bytes()
+    assert int(response.headers["content-length"]) == len(response.content)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps media types in the registry")
+def test_a_script_keeps_its_type_whatever_the_registry_says(boundary_app):
+    app, _ = boundary_app
+    mimetypes.add_type("text/plain", ".js")  # What reading such a registry value leaves behind.
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 50000)) as client:
+            response = client.get("/sw.js", headers={"host": "host-abc.office.localhost:18100"})
+    finally:
+        mimetypes.init()
+        register_web_media_types()
+    assert response.headers["content-type"].startswith("text/javascript")
 
 
 def test_missing_office_pack_is_unavailable(boundary_app):

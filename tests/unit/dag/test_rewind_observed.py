@@ -10,7 +10,7 @@ import pytest
 
 from openprogram.runtime.conversation.rewinds.revert import revert_turn
 from openprogram.runtime.conversation.rewinds.rewind import plan_rewind, rewind_to
-from openprogram.state.store.snapshot.checkpoint import helpers
+from openprogram.state.store.snapshot.checkpoint import helpers, workspace_scan
 from openprogram.state.store.snapshot.checkpoint.paths import turn_manifest_path
 from tests.unit.dag.test_rewind_modes import Session, _append, store  # noqa: F401
 
@@ -320,3 +320,37 @@ def test_a_selected_file_keeps_its_bytes_mode_and_links(store, work):
     assert (script.read_bytes(), script.stat().st_mode & 0o777) == (content, 0o755)
     assert link.is_symlink() and target.read_text() == "v0\n"
     assert first.read_text() == "v1\n" and first.samefile(second)
+
+
+@pytest.mark.parametrize("attribute", [0x1000, 0x400000])
+def test_a_file_whose_content_is_online_only_is_not_read(work, monkeypatch, attribute):
+    """Reading it before a command would have OneDrive download it, and the command wait."""
+    path = work / "online.txt"
+    path.write_text("content")
+    here = workspace_scan.seen_now(str(path))
+    assert workspace_scan.read_seen(str(path), here) == b"content"
+    info = os.lstat(path)
+    names = ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+    online = SimpleNamespace(st_file_attributes=attribute, **{name: getattr(info, name) for name in names})
+    monkeypatch.setattr(workspace_scan.os, "lstat", lambda _path: online)
+    monkeypatch.setattr(workspace_scan.os, "open", lambda *_a, **_k: pytest.fail("opened"))
+    assert workspace_scan.read_seen(str(path), workspace_scan.seen_now(str(path))) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file attributes")
+def test_the_scan_keeps_no_content_of_an_offline_file(work):
+    import ctypes
+
+    for name in ("offline.txt", "here.txt"):
+        (work / name).write_text(name)
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(work / "offline.txt"), 0x1000)
+    space = workspace_scan.workspace(work)
+    scan = space.scan()
+    space.keep_contents(scan)
+    assert {os.path.basename(path): item.content for path, item in scan.files.items()} == {
+        "offline.txt": None, "here.txt": b"here.txt"}
+    # Once the file is downloaded, which changes neither its size nor its times, its content is kept.
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(work / "offline.txt"), 0x80)
+    scan = space.scan()
+    space.keep_contents(scan)
+    assert {item.content for item in scan.files.values()} == {b"offline.txt", b"here.txt"}

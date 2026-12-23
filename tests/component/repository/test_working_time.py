@@ -116,7 +116,20 @@ def test_the_clock_never_goes_back():
     assert first <= second <= machine.time.now()
 
 
-def test_the_record_of_linux_is_read_for_every_thread(tmp_path):
+@pytest.fixture
+def clock_ticks(monkeypatch):
+    """What Linux answers for ``SC_CLK_TCK``, on a system that has no ``os.sysconf``."""
+    if not hasattr(os, "sysconf"):
+        monkeypatch.setattr(os, "sysconf", lambda _name: 100, raising=False)
+
+
+def _in_this_thread(replaced, original):
+    """``replaced`` for the test's own thread. The clock of this process calls the same name, and goes on."""
+    test = threading.get_ident()
+    return lambda *arguments: (replaced if threading.get_ident() == test else original)(*arguments)
+
+
+def test_the_record_of_linux_is_read_for_every_thread(tmp_path, clock_ticks):
     (tmp_path / "self").mkdir()
     (tmp_path / "self" / "schedstat").write_text("0 0 0\n")
     for thread, record in {"7": "2000000000 500000000 9", "8": "1000000000 0 3"}.items():
@@ -134,7 +147,7 @@ def test_the_record_of_linux_is_read_for_every_thread(tmp_path):
     assert record.used(12345) == {}
 
 
-def test_a_test_that_replaces_or_refuses_file_access_does_not_reach_the_clock(tmp_path, monkeypatch):
+def test_a_test_that_replaces_or_refuses_file_access_does_not_reach_the_clock(tmp_path, monkeypatch, clock_ticks):
     folder = tmp_path / "7" / "task" / "7"
     folder.mkdir(parents=True)
     (tmp_path / "self").mkdir()
@@ -168,7 +181,7 @@ def test_a_failure_of_the_clock_does_not_end_the_limits(monkeypatch, capsys):
         if (stop := next(pauses)) is not None:
             raise stop
 
-    monkeypatch.setattr(working_time, "_sleep", pause)
+    monkeypatch.setattr(working_time, "_sleep", _in_this_thread(pause, working_time._sleep))
     monkeypatch.setattr(machine, "used", lambda pid: 1 / 0)
     machine.time.watch(lambda: checked.append(True))
     with pytest.raises(Stopped):
@@ -189,8 +202,8 @@ def test_without_a_record_a_late_thread_counts_unless_this_process_held_it_up(mo
         at[0] += step[0]
         used[0] += step[1]
 
-    monkeypatch.setattr(working_time, "_sleep", pause)
-    monkeypatch.setattr(working_time, "_process_time", lambda: used[0])
+    monkeypatch.setattr(working_time, "_sleep", _in_this_thread(pause, working_time._sleep))
+    monkeypatch.setattr(working_time, "_process_time", _in_this_thread(lambda: used[0], working_time._process_time))
     late = WorkingTime(None, wall=lambda: at[0])
     with pytest.raises(Stopped):
         late._tick()
@@ -530,6 +543,8 @@ _HANGS = {
 @pytest.mark.parametrize("workers", [0, 1])
 def test_a_test_that_hangs_is_ended_and_named(tmp_path, name, workers):
     imports, body, reason = _HANGS[name]
+    if not clock.recorded:  # nothing tells a blocked test from a busy one: it has its whole time
+        reason = "not finished in the "
     (tmp_path / "conftest.py").write_text(textwrap.dedent(f"""
         import sys
         sys.path.insert(0, {str(ROOT)!r})

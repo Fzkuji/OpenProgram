@@ -26,6 +26,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from openprogram.host._platform.filesystem import discard_folder
+
 _ENVIRONMENT = "PLAYWRIGHT_BROWSERS_PATH"
 # What a finished browser folder holds; a download that stopped half way has none.
 _COMPLETE = "INSTALLATION_COMPLETE"
@@ -339,5 +341,7 @@ def remove() -> None:
     global _found
     own = own_folder()
     if folder() == own and own.is_dir():
-        shutil.rmtree(own)
+        # Beside the packages installed on demand (``state/extra_packages``),
+        # whose ``delete_removed`` deletes what a running browser holds.
+        discard_folder(own, own.parent / ".removed")
     _found = None

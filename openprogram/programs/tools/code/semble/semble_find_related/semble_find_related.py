@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.semble.shared import (
     _format_results,
@@ -55,6 +56,7 @@ def semble_find_related(file_path: str,
     except Exception as e:  # noqa: BLE001
         return f"Error: failed to build index for {root}: {type(e).__name__}: {e}"
 
+    file_path = drive_path(file_path)
     abs_target = (
         file_path if os.path.isabs(file_path)
         else os.path.join(root, file_path)

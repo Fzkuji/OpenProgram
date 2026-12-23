@@ -6,6 +6,10 @@ import os
 import shutil
 import subprocess
 
+from openprogram.host._platform.filesystem import (
+    deep_directory, exceeds_max_path, filesystem_path, is_directory_link, past_max_path, plain_path,
+    resolved_path,
+)
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 
@@ -78,13 +82,14 @@ def _is_recursive_glob(pat_norm: str) -> bool:
 
 def _safe_mtime(path: str) -> float:
     try:
-        return os.path.getmtime(path)
+        return os.path.getmtime(filesystem_path(path))
     except OSError:
         return 0.0
 
 
 def _discover_with_rg(root: str, pattern: str, *, include_ignored: bool) -> list[str] | None:
-    if not shutil.which("rg"):
+    # Windows starts no program in a folder whose path needs the prefix.
+    if not shutil.which("rg") or exceeds_max_path(root):
         return None
     pat_norm = _normalize_glob_pattern(pattern)
     if not pat_norm:
@@ -132,21 +137,24 @@ def _discover_with_walk(root: str, pattern: str, *, include_ignored: bool) -> li
     unanchored = "/" not in pat_norm and "**" not in pat_norm
     max_depth = (pat_norm.count("/") + 1) if ("/" in pat_norm and "**" not in pat_norm) else None
     matches: list[str] = []
-    for cur_root, dirs, files in os.walk(root):
-        rel_dir = os.path.relpath(cur_root, root)
+    # The prefix a deep walk needs on Windows is not part of the answer.
+    walked = str(deep_directory(root)) if os.name == "nt" else root
+    for cur_root, dirs, files in os.walk(walked):
+        rel_dir = os.path.relpath(cur_root, walked)
         cur_depth = 0 if rel_dir == "." else (rel_dir.count(os.sep) + 1)
-        if not include_ignored:
-            dirs[:] = [
-                d for d in dirs
-                if d in pat_parts or d not in _SKIP_DIRS
-            ]
+        # rg follows no links; ``os.walk`` would enter a junction.
+        dirs[:] = [
+            d for d in dirs
+            if (include_ignored or d in pat_parts or d not in _SKIP_DIRS)
+            and not is_directory_link(os.path.join(cur_root, d))
+        ]
         if max_depth is not None and cur_depth + 1 >= max_depth:
             dirs[:] = []
         for fname in files:
             fp = os.path.join(cur_root, fname)
             rel = fname if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/{fname}"
             if regex.match(rel) or (unanchored and regex.match(fname)):
-                matches.append(os.path.normpath(fp))
+                matches.append(os.path.normpath(plain_path(fp)))
     return matches
 
 
@@ -181,7 +189,7 @@ def glob_tool(
     root, outside_warning = resolve_root(path)
     if not os.path.isabs(root):
         return f"Error: path must be absolute, got {root!r}"
-    if not os.path.isdir(root):
+    if not os.path.isdir(filesystem_path(root)):
         return f"Error: not a directory: {root}"
 
     # Hard guard: refuse recursive walks rooted at $HOME or "/". Note that
@@ -198,7 +206,7 @@ def glob_tool(
 
     from openprogram.host.sandbox import validate_read_path
     from ._read_denier import read_denier
-    violation = validate_read_path(root)
+    violation = validate_read_path(past_max_path(root))
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("glob", violation)
@@ -214,12 +222,12 @@ def glob_tool(
     matches = _discover_with_rg(root, pattern, include_ignored=include_ignored)
     if matches is None:
         matches = _discover_with_walk(root, pattern, include_ignored=include_ignored)
-    root_real = os.path.realpath(root)
+    root_real = resolved_path(root)
     inside = []
     for m in matches:
-        if not os.path.isfile(m):
+        if not os.path.isfile(filesystem_path(m)):
             continue
-        real = os.path.realpath(m)
+        real = resolved_path(m)
         try:
             if os.path.commonpath([root_real, real]) == root_real:
                 inside.append(m)
@@ -229,7 +237,7 @@ def glob_tool(
     # A filename list is itself the leak for `~/.ssh/**` and friends.
     denied = read_denier()
     if denied is not None:
-        matches = [m for m in matches if not denied(m)]
+        matches = [m for m in matches if not denied(past_max_path(m))]
     matches.sort(key=_safe_mtime, reverse=True)
 
     lead = f"{outside_warning}\n" if outside_warning else ""

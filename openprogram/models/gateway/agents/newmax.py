@@ -26,8 +26,8 @@ catalog's order, in that picker.
 
 NewMax reads the row when it starts and writes it whole from what it holds
 whenever a setting changes, so a change made while it runs is lost the next
-time it saves: connecting and disconnecting are refused then, where that can
-be told (not on Windows, where the notice says to quit it first). The row is edited in place, in one transaction
+time it saves: connecting and disconnecting are refused then. The row is
+edited in place, in one transaction
 (``edit.SqliteRowText``): the entry and its id in ``providerOrder`` go in and
 out, and the rest of the row stays byte for byte. The user's name for the
 entry, its on/off and the fields NewMax adds to it (capabilities it tested)
@@ -50,6 +50,7 @@ MAX_MODELS = 20
 APP = App("cc.newmax.desktop", ("NewMax.app",))
 #: NewMax's process: the .app's executable, the Linux build's ``newmax``.
 PROCESS = (r"^([^ ]*/)?(NewMax|newmax)( |$)", r"NewMax\.app/Contents/MacOS/NewMax( |$)")
+WIN_EXE = "NewMax.exe"
 #: The entry's keys NewMax's settings own once it is there.
 KEPT = ("id", "name", "enabled", "canDelete")
 
@@ -72,10 +73,10 @@ def config_path() -> Path:
 
 
 def _running() -> bool:
-    """NewMax is open where that can be told; on Windows, no, and the notice
-    asks to quit it first (magpie ``newMaxRunning``)."""
-    from .running import any_running
-    return sys.platform != "win32" and any_running(*PROCESS)
+    """NewMax is open (magpie ``newMaxRunning``). On Windows one that can't be
+    read isn't seen, and the notice asks to quit it first."""
+    from .running import any_running, win_pids
+    return bool(win_pids(WIN_EXE)) if sys.platform == "win32" else any_running(*PROCESS)
 
 
 #: A change refused while NewMax runs.
@@ -182,8 +183,8 @@ def _unwire(record: dict[str, Any]) -> None:
 
 
 def _notice() -> str:
-    """Said while NewMax may be running: Windows can't be asked what runs
-    (magpie ``Running``)."""
+    """Said while NewMax may be running; on Windows always, as :func:`_running`
+    can miss it (magpie ``Running``)."""
     from .running import any_running
     if sys.platform == "win32" or any_running(*PROCESS):
         return ("NewMax keeps its settings in memory while it runs and writes them all back when one "

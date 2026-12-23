@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from openprogram.host._platform.filesystem import remove_tree
 from openprogram.state.store.record import (
     INPUT, OUTPUT, PRINTED, SEEN_INPUT, SEEN_OUTPUT, NeedsNewer, NewPart, Record, folder_name, open_record, purge)
 from openprogram.state.store.record.files import LARGE
@@ -626,3 +627,18 @@ def test_the_sizes_of_calls_that_are_far_apart(record: Record) -> None:
     assert sizes == [0, 4, 8]
     assert [part.node.sizes[OUTPUT] for part in record.parts("b") if part.node is not None] == [
         i for i in range(12) if i % 4]
+
+
+def test_a_file_lies_past_the_260_characters_windows_allows(tmp_path: Path) -> None:
+    folder = Path(str(tmp_path / "d").ljust(200, "d"))
+    one, other = (Record(folder / name, create=True) for name in ("one", "two"))
+    kept = one.keep(b"content", name="a.txt")
+    with one.write() as w:
+        w.file(w.node("u1", "user"), kept)
+    assert len(str(one.files.path(kept.stored))) > 260 and one.files.read(kept.stored) == b"content"
+    other.files.share(kept.stored, one.files)
+    assert other.files.read(kept.stored) == b"content"
+    assert one.files.discard(str(one.files.path(kept.stored))) and other.files.read(kept.stored) == b"content"
+    for record in (one, other):
+        record.close()
+    remove_tree(folder)

@@ -10,7 +10,7 @@ irm https://openprogram.io/install.ps1 | iex          # Windows x64，PowerShell
 <tbody>
 <tr><th scope="row">已包含</th><td>Python、Node.js、Git 和 Web UI；不用另装别的</td></tr>
 <tr><th scope="row">App</th><td>macOS 是 DMG，Linux 是 deb 或 AppImage，Windows 是安装程序：<a href="../install/install.zh.html#choose">安装</a></td></tr>
-<tr><th scope="row">Windows 沙箱</th><td>执行是单独的</td></tr>
+<tr><th scope="row">Windows 沙箱</th><td>可选；需要装有 bubblewrap 的 WSL2：<a href="../capabilities/permissions.zh.html#sandbox">Sandbox</a></td></tr>
 </tbody>
 </table>
 <p class="note">平台、App 和开发 checkout：<a href="../install/install.zh.html">安装</a>。</p>
@@ -26,7 +26,8 @@ irm https://openprogram.io/install.ps1 | iex          # Windows x64，PowerShell
 </table>
 <details id="env-key">
 <summary>密钥已在环境变量里</summary>
-<pre translate="no"><code>printf %s "$OPENAI_API_KEY" | openprogram providers login openai --api-key-stdin</code></pre>
+<pre translate="no"><code>printf %s "$OPENAI_API_KEY" | openprogram providers login openai --api-key-stdin    # macOS、Linux
+$env:OPENAI_API_KEY | openprogram providers login openai --api-key-stdin           # PowerShell</code></pre>
 <p>首次使用配置时，在设置好服务商密钥变量的环境里启动 OpenProgram 即可导入。已有配置需要再添加一把密钥时，可以运行上面的命令。导入和手动添加的密钥都在<strong>设置 → 模型服务</strong>中管理。</p>
 </details>
 

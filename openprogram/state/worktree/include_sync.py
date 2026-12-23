@@ -55,7 +55,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 _GIT_TIMEOUT_SECS = 30.0
 
@@ -145,12 +146,10 @@ def sync_include_files(source_repo: str, worktree_path: str) -> IncludeSyncResul
         return result
 
     try:
-        proc = subprocess.run(
+        proc = run_with_deadline(
             ["git", "ls-files", "--others", "-z"],
             cwd=source_repo,
-            capture_output=True,
             timeout=_GIT_TIMEOUT_SECS,
-            creationflags=no_window_creation_flags(),
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         result.failed.append((".worktreeinclude", f"git ls-files failed: {e}"))
@@ -173,8 +172,8 @@ def sync_include_files(source_repo: str, worktree_path: str) -> IncludeSyncResul
     src_root = Path(source_repo)
     dst_root = Path(worktree_path)
     for rel in rel_paths:
-        src = src_root / rel
-        dst = dst_root / rel
+        src = Path(filesystem_path(src_root / rel))
+        dst = Path(filesystem_path(dst_root / rel))
         try:
             if dst.exists() or dst.is_symlink():
                 result.skipped_existing.append(rel)

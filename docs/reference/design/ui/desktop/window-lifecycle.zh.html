@@ -38,6 +38,7 @@
 <tr><th scope="row">已有存活主窗口</th><td>恢复、显示、聚焦</td></tr>
 <tr><th scope="row">主窗口已销毁</th><td>创建一个</td></tr>
 <tr><th scope="row">第二个系统进程</th><td>退出；第一个进程处理点击</td></tr>
+<tr><th scope="row">只剩隐藏的辅助窗口</th><td>视为没有窗口：创建主窗口。在 macOS 以外，最后一个 App 窗口关闭时销毁它们，App 随之退出</td></tr>
 <tr><th scope="row">拖出的窗口</th><td>不是主窗口：自己的 id，不保存位置大小</td></tr>
 </tbody>
 </table>
@@ -46,7 +47,8 @@
 <dl class="pairs">
 <dt><code translate="no">windows.get("main")</code></dt><dd>存活的主窗口</dd>
 <dt><code translate="no">createMainWindowGate({ windows, createWindow })</code></dt><dd>返回 <code translate="no">ensureMainWindow</code>，创建或复用它的唯一入口</dd>
-<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, onReady })</code></dt><dd>获取单实例锁（<code translate="no">singleInstance: false</code> 时不取，用于更新试运行的独立实例）并绑定事件。<code translate="no">onReady</code>（IPC、菜单、主题）只运行一次，在第一次 <code translate="no">ensureMainWindow()</code> 之前。</dd>
+<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, appWindows, onReady })</code></dt><dd>获取单实例锁（<code translate="no">singleInstance: false</code> 时不取，用于更新试运行的独立实例）并绑定事件。<code translate="no">onReady</code>（IPC、菜单、主题）只运行一次，在第一次 <code translate="no">ensureMainWindow()</code> 之前。<code translate="no">appWindows</code> 列出主窗口和拖出的窗口；<code translate="no">getAllWindows()</code> 还包含快捷悬浮输入和截图覆盖层，它们用完只隐藏，页面保持加载。</dd>
+<dt><code translate="no">closeHiddenWindows(BrowserWindow, appWindows)</code></dt><dd>在 Windows 和 Linux 上，没有 App 窗口打开时销毁这些隐藏窗口；钉住的截图是可见的，App 继续运行</dd>
 <dt><code translate="no">createWindow({ detached: true })</code></dt><dd>拖出路径</dd>
 </dl>
 <p class="note"><code translate="no">apps/desktop/main/windows/window-lifecycle.js</code>、<code translate="no">apps/desktop/main.js</code>。测试：<code translate="no">apps/desktop/tests/windows/check-window-lifecycle.js</code>。</p>

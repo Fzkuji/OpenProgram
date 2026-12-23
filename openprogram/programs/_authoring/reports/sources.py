@@ -10,6 +10,7 @@ from itertools import islice
 from pathlib import Path
 
 from openprogram.host.sandbox import validate_read_path
+from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE
 from openprogram.state.worktree.path_resolve import resolve_path
 
 
@@ -79,7 +80,6 @@ def conversation_candidates(week):
     These remain candidates: a dated request or plan is not completed work.
     Generated assistant text and runtime-delegated instructions are excluded.
     """
-    from zoneinfo import ZoneInfo
     from openprogram.runtime.context.session_database import default_db
     from openprogram.state.store.session.reading.transcript import session_read_violation
     from openprogram.state.memory.policy import allowed, consume_sources
@@ -101,7 +101,7 @@ def conversation_candidates(week):
             if not isinstance(text, str) or not text.strip() or text in seen:
                 continue
             try:
-                day = datetime.fromtimestamp(float(message['timestamp']), ZoneInfo('Asia/Shanghai')).date()
+                day = datetime.fromtimestamp(float(message['timestamp']), REPORT_TIMEZONE).date()
             except (KeyError, ValueError, TypeError, OverflowError, OSError):
                 continue
             if not monday <= day <= sunday:

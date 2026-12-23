@@ -3,15 +3,16 @@
 // tests/unit/webui/transcript/test_transcript_contracts.py.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const WEB = fileURLToPath(new URL("../../../", import.meta.url));
 
+/** The sources below a directory, as paths with "/" on every system. */
 function sources(directory) {
   return readdirSync(join(WEB, directory), { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
+    const path = `${directory}/${entry.name}`;
     if (entry.isDirectory()) return sources(path);
     return /\.tsx?$/.test(entry.name) ? [path] : [];
   });
@@ -31,7 +32,7 @@ const NOT_ROW_STATUS = new Set([
 test("no transcript row status list lives outside the status table", () => {
   const found = ["components/chat", "lib/chat", "lib/session-store", "lib/runtime-bridge/session"]
     .flatMap(sources)
-    .filter((path) => !NOT_ROW_STATUS.has(relative(".", path)))
+    .filter((path) => !NOT_ROW_STATUS.has(path))
     .flatMap((path) => {
       const source = readFileSync(join(WEB, path), "utf8");
       return [...source.matchAll(STATUS_LIST), ...source.matchAll(STATUS_CHAIN)].map((match) => `${path}: ${match[0]}`);
@@ -50,7 +51,7 @@ const TYPED_ROW_CODE = ["components/chat", "lib/chat", "lib/session-store", "lib
 /** Source text without comments, so a rule reads code only. */
 const code = (path) => readFileSync(join(WEB, path), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 const matches = (directories, pattern, skip = new Set()) => directories.flatMap(sources)
-  .filter((path) => !skip.has(relative(".", path)))
+  .filter((path) => !skip.has(path))
   .flatMap((path) => [...code(path).matchAll(pattern)].map((match) => `${path}: ${match[0]}`));
 
 test("only the store, fed by the reducer, writes rows", () => {
@@ -80,7 +81,7 @@ test("rows are folded only in the transcript package", () => {
   // Passing a server field on as itself (`attachCards: msg.attachCards`) folds nothing.
   const folds = /\b(attachCards|runtimeChildren|steeringReplyId|continuedBy|continues|coveredBy)\s*:(?!\s*\w+\??\.\1\b)/g;
   const transcript = (path) => path.startsWith("lib/chat/transcript/") || path === "lib/session-store/types.ts";
-  const found = ROW_CODE.flatMap(sources).filter((path) => !transcript(relative(".", path)))
+  const found = ROW_CODE.flatMap(sources).filter((path) => !transcript(path))
     .flatMap((path) => [...code(path).matchAll(folds)].map((match) => `${path}: ${match[0]}`));
   assert.deepEqual(found, []);
 });

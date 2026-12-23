@@ -187,7 +187,7 @@ def render() -> str:
 
 
 def main() -> None:
-    TARGET.write_text(render(), encoding="utf-8")
+    TARGET.write_text(render(), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

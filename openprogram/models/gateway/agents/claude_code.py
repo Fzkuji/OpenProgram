@@ -102,6 +102,8 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 from .base import Agent, Field, Wiring, Write, agent_dir, find_tool, taken
 
 TIER_VARS = {
@@ -318,7 +320,7 @@ def compact_plan(models: Iterable[Budget], base: int = 0,
 def _settings(path: Path) -> dict[str, Any]:
     import json
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_text(path))
     except (OSError, ValueError):
         return {}
     return doc if isinstance(doc, dict) else {}
@@ -558,6 +560,11 @@ def only_cindys(user_home: Optional[Path] = None) -> bool:
     if sys.platform == "darwin":
         jetbrains = [user_home / "Library" / "Application Support" / "JetBrains"]
         zed = user_home / "Library" / "Application Support" / "Zed"
+    elif sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA") or user_home / "AppData" / "Local")
+        jetbrains = [Path(os.environ.get("APPDATA") or user_home / "AppData" / "Roaming") / "JetBrains",
+                     local / "JetBrains"]
+        zed = local / "Zed"
     else:
         jetbrains = [user_home / ".config" / "JetBrains", user_home / ".local" / "share" / "JetBrains"]
         zed = user_home / ".local" / "share" / "zed"
@@ -1139,7 +1146,7 @@ def _global_doc(path: Path) -> Optional[dict[str, Any]]:
     """Claude Code's global config, ``{}`` for none, ``None`` when it can't be read."""
     import json
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
     except FileNotFoundError:
         return {}
     except OSError:
@@ -1452,6 +1459,18 @@ LOGIN_CHOICES = [
 ]
 
 
+#: Added to that choice where Claude Code's interactive mode can't be run.
+PRINT_ONLY = (". On this system each run on your plan is claude -p, which the plan counts at about twice Claude Code's "
+              "interactive mode")
+
+
+def _logins() -> list[tuple[str, str, str]]:
+    from ..claude_plan import pseudo_terminal
+    if pseudo_terminal():
+        return list(LOGIN_CHOICES)
+    return [(value, label, note + PRINT_ONLY if value == LOGIN_PLAN else note) for value, label, note in LOGIN_CHOICES]
+
+
 def plan_base(at: Wiring) -> str:
     """Claude Code's base URL beside its Claude plan sign-in: the gateway's
     Anthropic path under the row's own path key, which lets it in whatever
@@ -1463,7 +1482,8 @@ def plan_base(at: Wiring) -> str:
 
 
 #: The Claude plan runs' choice (magpie ``ClaudePrintMode``): unset, each runs
-#: in Claude Code's interactive mode (``claude_plan_tui.py``).
+#: in Claude Code's interactive mode (``claude_plan_tui.py``). Offered only
+#: where that mode can be run.
 RUNS_CHOICES = [
     ("print", "Always claude -p",
      "Runs the Claude plan's models as claude -p. Unset, they run in Claude Code's interactive mode, as you "
@@ -1477,14 +1497,16 @@ def _warmups() -> list[tuple[str, str]]:
 
 
 def _fields(choices: Optional[Choices] = None) -> list[Field]:
+    from ..claude_plan import pseudo_terminal
     return [Field("model", "Model"),
             *(Field(tier, tier.capitalize(), quiet=True, follows="model") for tier in TIERS),
             Field("subagent", "Subagents", quiet=True, follows="model"),
             *(choices.fields() if choices is not None else ()),
-            Field("login", "Sign-in", quiet=True, options=lambda: list(LOGIN_CHOICES)),
+            Field("login", "Sign-in", quiet=True, options=_logins),
             # beside the Claude plan: how its runs go, and its windows started
             # as they reset (magpie ClaudePrintMode, ClaudeWarmup)
-            Field("runs", "Plan runs", quiet=True, kept=True, options=lambda: list(RUNS_CHOICES)),
+            *([Field("runs", "Plan runs", quiet=True, kept=True, options=lambda: list(RUNS_CHOICES))]
+              if pseudo_terminal() else []),
             Field("warmup", "Plan warm-up", quiet=True, kept=True, options=_warmups)]
 
 
@@ -1501,7 +1523,7 @@ def agent() -> Agent:
         wire=_wire_at(config_path, main_row=True, global_at=_global), unwire=_unonboard,
         after=_after_at("claude_code", config_path, choices=choices),
         apply_kept=choices.apply, read_back=choices.read_back,
-        notice=_notice, held_at=_held, detect_only=True, loose=OWN_LOOSE,
+        notice=_notice, held_at=_held, detect_only=True, loose=OWN_LOOSE, sign_in="Claude",
     )
     made.detect = lambda: _installed(made)
     return made
@@ -1569,6 +1591,7 @@ def extra_agents(user_home: Optional[Path] = None) -> list[Agent]:
             fields=_fields(choices), wire=_wire_at(settings, global_at=lambda folder=folder: claude_global(folder)),
             unwire=_unonboard, after=_after_at(f"claude_code#{name}", settings, choices=choices),
             apply_kept=choices.apply, read_back=choices.read_back, notice=_notice, loose=OWN_LOOSE,
+            sign_in="Claude",
             # the claude_code row keeps the command, the names and the requests
             detect=(lambda folder=folder: dir_is_claude(folder)),
         ))
@@ -1659,7 +1682,7 @@ def launch_settings(model_ref: str, tiers: Optional[dict[str, str]], chat: str) 
 def _user_doc() -> Optional[dict]:
     import json
     try:
-        doc = json.loads(config_path().read_text(encoding="utf-8"))
+        doc = json.loads(read_text(config_path()))
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None

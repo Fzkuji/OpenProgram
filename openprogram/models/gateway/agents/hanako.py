@@ -49,6 +49,8 @@ import shutil
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.state.files.text_encoding import read_text
+
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from . import local_api
@@ -488,7 +490,7 @@ def own_models(folder: Path) -> list[tuple[str, str]]:
                 add(provider, entry.get("models"))
     for file in sorted((folder / "provider-plugins").glob("*/providers/*.json")):
         try:
-            p = json.loads(file.read_text(encoding="utf-8"))
+            p = json.loads(read_text(file))
         except (OSError, ValueError):
             continue
         if isinstance(p, dict):

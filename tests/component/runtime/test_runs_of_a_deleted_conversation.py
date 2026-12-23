@@ -106,5 +106,7 @@ def test_a_start_reads_the_running_conversation_and_not_the_deleted_one(profile)
     started = RunTables(RunRecords(state, of_profile=True))
 
     assert list(started.opened_by()) == [OTHER]
+    # The caller is told by its file's name, and is none of the store's own files.
+    assert not any(mark in said for said in started.opened_by().values() for mark in ("/", "\\", "run_tables.py"))
     assert started.handle.get("executions", "exec_kept")["status"] == "running"
     assert started.handle.rows("executions", session_id=SESSION) == []

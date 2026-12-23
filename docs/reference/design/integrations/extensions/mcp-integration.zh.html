@@ -39,7 +39,7 @@
 </ul>
 
 <h2 id="configuration">配置</h2>
-<p><code translate="no">&lt;state_dir&gt;/mcp_servers.json</code>，经 <code translate="no">paths.get_state_dir</code> 跟随 profile。文件缺失或解析失败时记录一条警告，worker 以零个服务启动。</p>
+<p><code translate="no">&lt;state_dir&gt;/mcp_servers.json</code>，经 <code translate="no">paths.get_state_dir</code> 跟随 profile。文件缺失时 worker 以零个服务启动。在 Windows 上，文件也可以是系统代码页编码。内容不是有效 JSON 时，原内容另存为 <code translate="no">mcp_servers.json.bad-&lt;time&gt;</code> 并写入日志；有上一份有效副本 <code translate="no">mcp_servers.json.bak</code> 时使用该副本。</p>
 <pre translate="no" tabindex="0"><code>{
   "servers": {
     "drawio": {

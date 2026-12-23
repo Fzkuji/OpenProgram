@@ -38,6 +38,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
+from openprogram.state.files.text_encoding import read_text
 
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
@@ -117,7 +118,7 @@ def dirs(kind: Kind) -> tuple[Path, Path]:
 def scoop_shim(bin_path: str) -> str:
     """The launcher a Scoop shim stands for (the ``path =`` line of the .shim beside it)."""
     try:
-        text = Path(os.path.splitext(bin_path)[0] + ".shim").read_text(encoding="utf-8")
+        text = read_text(Path(os.path.splitext(bin_path)[0] + ".shim"))
     except OSError:
         return ""
     for line in text.splitlines():

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import inspect
+import io
 import json
 import logging
 import os
@@ -19,6 +20,8 @@ import threading
 from pathlib import Path
 import sys
 import uuid
+
+from openprogram.host._platform.environment import private_stdin
 
 _log = logging.getLogger(__name__)
 
@@ -40,7 +43,9 @@ def _warm(value: str) -> tuple[str, str]:
 def main():
     from openprogram.host._platform import process_launcher
     process_launcher.install()  # before the application starts a command
-    channel = sys.stdout
+    channel = sys.stdout.buffer
+    # The programs a backend starts must not inherit the pipe the messages arrive on.
+    sys.stdin = io.TextIOWrapper(private_stdin(), encoding="utf-8")
     warmed = _warm(os.environ["OPENPROGRAM_APPLICATION_WARM"]) if os.environ.get("OPENPROGRAM_APPLICATION_WARM") else None
     line = sys.stdin.readline()
     if not line:
@@ -62,7 +67,11 @@ def main():
     watcher = threading.Thread(target=watch_parent, daemon=True)
     watcher.start()
     def send(event):
-        channel.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
+        # The service limits a message by its bytes, so text goes as UTF-8. A
+        # lone surrogate has no UTF-8 form; "backslashreplace" writes it as
+        # \udXXX, which is its JSON escape.
+        line = json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n"
+        channel.write(line.encode("utf-8", "backslashreplace"))
         channel.flush()
 
     class Context:

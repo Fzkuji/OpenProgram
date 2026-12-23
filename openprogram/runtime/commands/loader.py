@@ -12,13 +12,12 @@ pointing outside are dropped. Directory traversal in glob patterns
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 from pathlib import Path
 from typing import Iterable
 
-from .frontmatter import ParsedCommand, parse
+from openprogram.state.files.text_encoding import text_or_none
 
-_log = logging.getLogger(__name__)
+from .frontmatter import ParsedCommand, parse
 
 
 @dataclass
@@ -65,11 +64,8 @@ def _safe_iter(root: Path) -> Iterable[Path]:
 def _load_dir(root: Path, source: str, label: str) -> list[LoadedCommand]:
     out: list[LoadedCommand] = []
     for md in _safe_iter(root):
-        try:
-            text = md.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            # One file that is no text must not take the other commands away.
-            _log.warning("command file cannot be read: %s", md, exc_info=True)
+        text = text_or_none(md)
+        if text is None:
             continue
         spec = parse(text, default_name=md.stem)
         out.append(LoadedCommand(

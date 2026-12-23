@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import asyncio
-import time
 import uuid
 from dataclasses import dataclass
 from itertools import count
+# perf_counter, because monotonic moves in steps of 16 ms on Windows before
+# Python 3.13: a frame queued after a moment must not count as queued before it.
+from time import perf_counter
 from typing import Any, Callable, Iterable, Iterator, Literal
 
 from starlette.websockets import WebSocketDisconnect
@@ -513,7 +515,7 @@ class ReadParking:
             return False
         if session_id in self._overflowed:
             return True
-        frame = _Frame(raw_payload, size, kind, key, time.monotonic(), [])  # type: ignore[arg-type]
+        frame = _Frame(raw_payload, size, kind, key, perf_counter(), [])  # type: ignore[arg-type]
         parked = self._frames.setdefault(session_id, [])
         if self._held_bytes + size <= NORMAL_QUEUE_BYTES:
             merged = _merge_adjacent(parked[-1], frame) if parked and kind == "append" else None
@@ -698,7 +700,7 @@ class QueuedWebSocket:
         limit = self._limits(payload.kind)[1]
         paced = limit < payload.size <= MAX_LONE_FRAME_BYTES
         if paced:
-            await self._sent_before(time.monotonic())
+            await self._sent_before(perf_counter())
         waiter = self._loop.create_future()
         if not self._enqueue(payload, waiter, fragments=fragments, paced=paced) and not waiter.done():
             raise WebSocketDisconnect(1013)
@@ -749,7 +751,7 @@ class QueuedWebSocket:
         if self._inflight is not None:
             oldest.append(self._inflight.enqueued_at)
         oldest_age = (
-            max(0.0, time.monotonic() - min(oldest))
+            max(0.0, perf_counter() - min(oldest))
             if oldest
             else 0.0
         )
@@ -804,7 +806,7 @@ class QueuedWebSocket:
             size=prepared.size,
             kind=kind,
             key=key,
-            enqueued_at=time.monotonic(),
+            enqueued_at=perf_counter(),
             waiters=[waiter] if waiter is not None else [],
             fragments=fragments,
         )
@@ -1036,7 +1038,7 @@ class QueuedWebSocket:
                     self._inflight = frame
                     if lone:
                         self._lone = frame
-                    started = time.monotonic()
+                    started = perf_counter()
                     self.max_queue_wait_s = max(self.max_queue_wait_s, started - frame.enqueued_at)
                     try:
                         write = self._raw_websocket.send_text(frame.payload)
@@ -1047,7 +1049,7 @@ class QueuedWebSocket:
                             # Slow writes still yield and have individual deadlines.
                             async with asyncio.timeout(self._send_timeout_s):
                                 await write
-                        elapsed = time.monotonic() - started
+                        elapsed = perf_counter() - started
                         self.max_send_s = max(self.max_send_s, elapsed)
                         _record_terminal_send(frame, started, elapsed, "completed")
                         if frame.prioritized:
@@ -1063,11 +1065,11 @@ class QueuedWebSocket:
                                 continue
                         self._resolve(frame)
                     except asyncio.CancelledError:
-                        _record_terminal_send(frame, started, time.monotonic() - started, "cancelled")
+                        _record_terminal_send(frame, started, perf_counter() - started, "cancelled")
                         self._reject(frame, 1001)
                         raise
                     except Exception:
-                        _record_terminal_send(frame, started, time.monotonic() - started, "failed")
+                        _record_terminal_send(frame, started, perf_counter() - started, "failed")
                         self.send_failures += 1
                         self.disconnect_reason = "send_failure"
                         self.recovery_mode = "state_recovery_required"

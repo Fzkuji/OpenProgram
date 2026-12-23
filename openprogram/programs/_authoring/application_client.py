@@ -9,6 +9,10 @@ from urllib.parse import quote
 import uuid
 
 
+class RequestRefused(ValueError):
+    """The worker answered a request with an error; the message is its reason."""
+
+
 def request(path: str, *, method: str = "GET", body=None):
     from openprogram.host.security.backend_endpoint import resolve_backend_endpoint
     import httpx
@@ -18,7 +22,7 @@ def request(path: str, *, method: str = "GET", body=None):
                                   headers={"Authorization": endpoint.authorization_header, "Origin": endpoint.origin})
     value = response.json()
     if response.is_error:
-        raise ValueError(value.get("error", value.get("detail", "Application request failed")))
+        raise RequestRefused(value.get("error", value.get("detail", "Application request failed")))
     return value
 
 

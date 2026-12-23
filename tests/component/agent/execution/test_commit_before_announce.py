@@ -45,9 +45,10 @@ class _Ending:
         self.on_frame = None
 
     def step(self, name: str) -> None:
-        rows = _replies(self.h, self.session_id)
-        last = rows[-1] if rows else {}
-        self.rows.setdefault(name, (last.get("status"), last.get("content")))
+        if name not in self.rows:
+            rows = _replies(self.h, self.session_id)
+            last = rows[-1] if rows else {}
+            self.rows.setdefault(name, (last.get("status"), last.get("content")))
         self.steps.append(name)
 
     def frame(self, message, *_args, **_kwargs) -> None:
@@ -467,6 +468,7 @@ def test_a_failure_after_a_tool_is_continued_without_running_the_tool_again(real
     assert not reply.get("error")
 
 
+@pytest.mark.timeout(400)    # A turn takes a second or more on a busy Windows computer.
 def test_a_send_on_every_result_is_accepted(real_agent_chat, ending):
     """Each message goes out the moment the previous result arrives."""
     h = real_agent_chat
@@ -485,7 +487,7 @@ def test_a_send_on_every_result_is_accepted(real_agent_chat, ending):
 
     ending.on_frame = send_next
     _send(h, "message 0")
-    _wait(lambda: len(ending.frames) == turns + 1 or refused, timeout=100)
+    _wait(lambda: len(ending.frames) == turns + 1 or refused, timeout=300)
     for thread in threads:
         thread.join(30)
     _over(h)

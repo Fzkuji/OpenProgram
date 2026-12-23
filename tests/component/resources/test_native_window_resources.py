@@ -389,7 +389,8 @@ def window_reader(monkeypatch):
         backend = import_module(f"openprogram.programs.tools.computer_use.computer_use.desktop.{platform}.state")
         computer = (reader_type or backend.WindowReading)()
         computer._lock = RLock()
-        app = SimpleNamespace(pid=11, processIdentifier=lambda: 11, name="zoom.us", localizedName=lambda: "zoom.us")
+        app = SimpleNamespace(pid=11, processIdentifier=lambda: 11, name="zoom.us", localizedName=lambda: "zoom.us",
+                              state_key=(11,))
         computer.resolve_app = lambda query, launch: app
         computer.app_key = lambda app: app
         computer._capture = lambda *_a, **_kw: pytest.fail("no real capture")

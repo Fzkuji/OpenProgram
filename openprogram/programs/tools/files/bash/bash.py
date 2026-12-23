@@ -58,7 +58,7 @@ def bash(command: str,
             immediately. Defaults to 30000; effective range is 250-30000.
         tty: True runs the command in a pseudo-terminal so write_stdin can
             type into it (REPLs, prompts, programs that need a terminal).
-            False or omitted uses pipes with stdin closed. Local macOS/Linux only.
+            False or omitted uses pipes with stdin closed. Local backend only.
         sandbox_permissions: "require_escalated" asks the user, before the
             command runs, to run it outside the sandbox (network, writes
             outside the workspace). Omit to run inside the sandbox.
@@ -107,6 +107,8 @@ def bash(command: str,
             # No conversation to own a session (a script or test calling the
             # tool directly): run to completion as a plain subprocess.
             return _run_once(command, workdir, on_update=on_update, prepared=prepared)
+        if not getattr(backend, "spawns", True):
+            return _run_once(command, workdir, tty=tty, prepared=prepared)
         res = _run_session(command, workdir, yield_time_ms, tty, description, on_update=on_update, prepared=prepared)
         still_running = bool((getattr(res, "details", None) or {}).get("running"))
         return res
@@ -172,7 +174,7 @@ def session_result(reply):
     return AgentToolResult(content=[TextContent(text=text)], details=details, is_error=failed)
 
 
-def _run_once(command, workdir, *, on_update=None, prepared=None):
+def _run_once(command, workdir, *, tty=False, on_update=None, prepared=None):
     # A difference around the command is recorded as observed, never as an
     # exact mutation: only trusted file-mutating tools create those.
     timeout_sec = DEFAULT_MAX_TIMEOUT_MS / 1000.0
@@ -181,10 +183,13 @@ def _run_once(command, workdir, *, on_update=None, prepared=None):
     from openprogram.models.providers.types import TextContent
 
     backend = get_active_backend()
+    timeout_sec = min(timeout_sec, getattr(backend, "max_run_seconds", None) or timeout_sec)
     # A cwd override belongs to this call, never the worktree ContextVar or
     # the Python process. Consecutive and parallel calls remain independent.
     start_cwd = None
     try:
+        if tty:
+            raise ValueError("tty needs the local backend")
         run_command, run_cwd, start_cwd = (
             prepared
             if prepared is not None
@@ -214,6 +219,8 @@ def _run_once(command, workdir, *, on_update=None, prepared=None):
             f"--- stdout (partial) ---\n{result.stdout}\n"
             f"--- stderr (partial) ---\n{result.stderr}"
         )
+        if not getattr(backend, "spawns", True):
+            text += "\n(This machine keeps no command running after the call that started it.)"
         return AgentToolResult(
             content=[TextContent(text=text)],
             details={
@@ -229,6 +236,9 @@ def _run_once(command, workdir, *, on_update=None, prepared=None):
     if backend.backend_id != "local":
         parts[0] += f" (backend={backend.backend_id})"
     parts.append(location)
+    if backend.backend_id == "local":
+        from openprogram.host.sandbox import unconfined_note
+        parts.extend(filter(None, (unconfined_note(),)))
     if result.stdout:
         parts.append(f"--- stdout ---\n{result.stdout.rstrip()}")
     if result.stderr:

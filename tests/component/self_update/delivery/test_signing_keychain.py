@@ -12,7 +12,8 @@ import pytest
 from tests.support.signing_stand_ins import Mac
 from tests.support.waiting import wait_until
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="file locks and signals of macOS")
+if os.name != "posix":  # Before the parameters below, which name signals that Windows lacks.
+    pytest.skip("file locks and signals of macOS", allow_module_level=True)
 ROOT = Path(__file__).resolve().parents[4]
 SIGNER = ROOT / "scripts/release/local-macos-signing.py"
 MODULE = ROOT / "openprogram/operations/self_update/delivery/signing_keychain.py"

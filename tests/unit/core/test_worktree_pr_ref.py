@@ -58,7 +58,7 @@ def test_fetch_pr_info_errors_when_gh_unauthenticated(monkeypatch):
     def fake_run(*args, **kwargs):
         return SimpleNamespace(returncode=1, stdout="", stderr="run `gh auth login` to authenticate")
 
-    monkeypatch.setattr("openprogram.state.worktree.pull_request_reference.subprocess.run", fake_run)
+    monkeypatch.setattr("openprogram.state.worktree.pull_request_reference.run_with_deadline", fake_run)
     with pytest.raises(PrRefError, match="gh_not_authenticated"):
         fetch_pr_info(1, cwd="/tmp")
 
@@ -81,7 +81,7 @@ def _mock_gh_pr_view(monkeypatch, *, head_ref, is_cross_repo, owner=None):
             return SimpleNamespace(returncode=0, stdout=_json.dumps(payload), stderr="")
         raise AssertionError(f"unexpected subprocess.run call: {argv}")
 
-    monkeypatch.setattr("openprogram.state.worktree.pull_request_reference.subprocess.run", fake_run)
+    monkeypatch.setattr("openprogram.state.worktree.pull_request_reference.run_with_deadline", fake_run)
 
 
 def test_fetch_pr_branch_same_repo_uses_head_ref_name(monkeypatch):

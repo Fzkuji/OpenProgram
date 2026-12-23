@@ -112,7 +112,8 @@ def execute(
     from openprogram.host.backend import LocalBackend
     from openprogram.host.backend.workdir import prepare_command
     from openprogram.host.machines import get_active_backend
-    from openprogram.host.sandbox import SandboxPathDenied
+    from openprogram.host._platform.command_shell import resolve_shell
+    from openprogram.host.sandbox import SandboxPathDenied, resolve_policy, unconfined_note
     from openprogram.runtime.permissions import refusal
     from openprogram.state.worktree.context import current_worktree_path
 
@@ -121,6 +122,7 @@ def execute(
         python = sys.executable if isinstance(backend, LocalBackend) else "python3"
     started = time.time()
     sandbox_error = None
+    note = ""
 
     if isinstance(backend, LocalBackend):
         if cwd and not os.path.isdir(cwd):
@@ -150,7 +152,7 @@ def execute(
             script_path = f.name
         try:
             inner_cmd, run_cwd, _ = prepare_command(
-                f"{shlex.quote(python)} {shlex.quote(script_path)}",
+                resolve_shell(policy=resolve_policy()).program_line([python, script_path]),
                 cwd,
                 backend_id=backend.backend_id,
                 worktree=worktree,
@@ -168,6 +170,7 @@ def execute(
                     f"## stdout (partial)\n{completed.stdout[:4000]}\n\n"
                     f"## stderr (partial)\n{completed.stderr[:4000]}"
                 ), is_error=True)
+            note = unconfined_note()
             return_code = completed.exit_code
             sandbox_error = completed.sandbox_error
             stdout_b = completed.stdout.encode("utf-8")
@@ -177,6 +180,30 @@ def execute(
                 os.unlink(script_path)
             except OSError:
                 pass
+    elif not getattr(backend, "spawns", True):
+        # No process to write to: the source is an argument. A Windows peer
+        # runs exactly this form in OpenProgram's own interpreter.
+        try:
+            shell_cmd, run_cwd, _ = prepare_command(
+                f"{shlex.quote(python)} -X utf8 -c {shlex.quote(code)}",
+                cwd,
+                backend_id=backend.backend_id,
+                worktree=current_worktree_path(),
+            )
+        except SandboxPathDenied as exc:
+            raise refusal.sandbox("execute_code", exc.violation) from exc
+        except (OSError, ValueError, RuntimeError) as exc:
+            return ToolReturn(text=f"Error: invalid cwd: {exc}", is_error=True)
+        completed = backend.run(shell_cmd, timeout=timeout, cwd=run_cwd)
+        if completed.timed_out:
+            return ToolReturn(text=(
+                f"Error: timed out after {time.time() - started:.1f}s via {backend.backend_id}\n\n"
+                f"## stdout (partial)\n{completed.stdout[:4000]}\n\n"
+                f"## stderr (partial)\n{completed.stderr[:4000]}"
+            ), is_error=True)
+        return_code = completed.exit_code
+        stdout_b = completed.stdout.encode("utf-8")
+        stderr_b = completed.stderr.encode("utf-8")
     else:
         # Non-local: spawn python reading from stdin, pipe code in.
         # backend.spawn merges stderr into stdout (see Backend contract),
@@ -231,6 +258,7 @@ def execute(
     suffix = f" backend={backend.backend_id}" if backend.backend_id != "local" else ""
     parts = [
         f"# execute_code exit={return_code} elapsed={elapsed:.2f}s{suffix}",
+        *([note] if note else []),
         "",
         "## stdout" + (" (truncated)" if out_truncated else ""),
         out_text or "(empty)",

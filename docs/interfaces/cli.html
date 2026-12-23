@@ -27,6 +27,9 @@
 <p>Piped input goes along with the prompt as a <code translate="no">&lt;stdin&gt;</code> block; <code translate="no">-p</code> is short for <code translate="no">--print</code>, and with no prompt the prompt itself comes from stdin:</p>
 <pre translate="no"><code>cat &lt;file&gt; | openprogram -p "Review this code"
 echo "Summarize the README" | openprogram -p</code></pre>
+<p>Windows PowerShell 5.1 turns every character outside ASCII into <code translate="no">?</code> in a pipe until <code translate="no">$OutputEncoding</code> is set, and reads a file without a byte order mark in the system code page:</p>
+<pre translate="no"><code>$OutputEncoding = [Text.Encoding]::UTF8
+Get-Content -Raw -Encoding UTF8 &lt;file&gt; | openprogram -p "Review this code"</code></pre>
 <p><code translate="no">--json-schema PATH</code> requires output matching a JSON Schema; <code translate="no">-</code> reads the schema from stdin.</p>
 <h2 id="progress">On a terminal</h2>
 <p>A text run shows its progress on stderr. The reply goes to stdout, as it is written when stdout is a terminal too.</p>

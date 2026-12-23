@@ -5,7 +5,6 @@ import asyncio
 import logging
 import os
 import re
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from fastapi import Request
 
 from openprogram.host._platform import runtime_layout, served_version
 from openprogram.host._platform.dev_releases import Releases
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 _log = logging.getLogger(__name__)
 
@@ -28,9 +28,9 @@ def _read_revision(package: Path | None = None) -> str:
         import openprogram
         root = Path(openprogram.__file__).resolve().parents[1]
         if (root / ".git").exists():
-            res = subprocess.run(
+            res = run_with_deadline(
                 ["git", "rev-parse", "HEAD"], cwd=str(root),
-                capture_output=True, text=True, timeout=5,
+                encoding="utf-8", errors="replace", text=True, timeout=5,
             )
             return res.stdout.strip() if res.returncode == 0 else ""
         marker = (package or Path(openprogram.__file__).resolve().parent) / "_build_revision.txt"

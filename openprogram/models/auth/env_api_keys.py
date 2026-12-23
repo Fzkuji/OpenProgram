@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import logging
+import sys
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +91,16 @@ def _bedrock_access_key_ok() -> bool:
     return has_access_key()
 
 
+def _gcloud_folder() -> Path:
+    """Where ``gcloud`` keeps its settings and sign-ins, as google-auth looks for them."""
+    named = os.environ.get("CLOUDSDK_CONFIG")
+    if named:
+        return Path(named)
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "gcloud"
+    return Path.home() / ".config" / "gcloud"
+
+
 def _vertex_adc_ok() -> bool:
     project = (
         os.environ.get("GOOGLE_CLOUD_PROJECT")
@@ -102,8 +113,7 @@ def _vertex_adc_ok() -> bool:
     explicit = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
     if explicit and Path(explicit).is_file():
         return True
-    default_adc = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
-    return default_adc.is_file()
+    return (_gcloud_folder() / "application_default_credentials.json").is_file()
 
 
 def is_configured(provider_id: str) -> bool:

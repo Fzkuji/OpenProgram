@@ -50,6 +50,10 @@ function createQuickEntry({
   let registeredAccelerator = null;
   let willQuitHooked = false;
   let justOpenedAt = 0;
+  // Pages that listen for messages, by their WebContents, and the messages
+  // waiting for a page that does not listen yet.
+  const listening = new WeakSet();
+  const waiting = new Map(); // WebContents -> [() => void]
 
   function isOverlaySender(event) {
     return Boolean(entryWin && !entryWin.isDestroyed?.() && event?.sender === entryWin.webContents);
@@ -166,7 +170,8 @@ function createQuickEntry({
     }
   }
 
-  function reveal(win) {
+  // `reset: false` brings the window back with the text it still holds.
+  function reveal(win, { reset = true } = {}) {
     if (!win || win.isDestroyed?.()) return;
     currentHeight = COLLAPSED_HEIGHT;
     win.setOpacity?.(0);
@@ -178,7 +183,7 @@ function createQuickEntry({
     justOpenedAt = Date.now();
     win.show?.();
     win.focus?.();
-    win.webContents?.send?.("quick-entry:show", currentContext);
+    if (reset) win.webContents?.send?.("quick-entry:show", currentContext);
     win.setOpacity?.(1);
   }
 
@@ -260,6 +265,40 @@ function createQuickEntry({
     return currentContext;
   });
 
+  // An App page subscribed to `quick-entry:deliver` (main/preload.js).
+  ipcMain?.on?.("quick-entry:listening", (event) => {
+    if (ownsPage && !ownsPage(event)) return;
+    const page = event.sender;
+    if (!listening.has(page)) {
+      listening.add(page);
+      // The next document in this window has to subscribe again.
+      page.once?.("did-navigate", () => { listening.delete(page); });
+    }
+    const sends = waiting.get(page) || [];
+    waiting.delete(page);
+    for (const send of sends) send();
+  });
+
+  /** Send a message to a window's page once it listens; false when the window closes first. */
+  function deliver(win, channel, payload) {
+    if (!win || win.isDestroyed?.()) return Promise.resolve(false);
+    const page = win.webContents;
+    const send = () => {
+      if (win.isMinimized?.()) win.restore();
+      win.show?.();
+      win.focus?.();
+      page.send(channel, payload);
+    };
+    if (listening.has(page)) {
+      send();
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      waiting.set(page, [...(waiting.get(page) || []), () => { send(); resolve(true); }]);
+      win.once("closed", () => { waiting.delete(page); resolve(false); });
+    });
+  }
+
   ipcMain?.on?.("quick-entry:close", (event) => {
     if (!isOverlaySender(event)) return;
     hide();
@@ -300,13 +339,10 @@ function createQuickEntry({
     hide();
     let target = typeof targetWindow === "function" ? targetWindow() : null;
     if ((!target || target.isDestroyed?.()) && typeof ensureMainWindow === "function") {
-      target = await ensureMainWindow();
+      // The gate resolves to the window's context, `{ win, ... }`.
+      target = (await Promise.resolve(ensureMainWindow()).catch(() => null))?.win;
     }
-    if (!target || target.isDestroyed?.()) return false;
-    if (target.isMinimized?.()) target.restore();
-    target.show?.();
-    target.focus?.();
-    target.webContents?.send?.("quick-entry:deliver", {
+    const delivered = await deliver(target, "quick-entry:deliver", {
       text,
       mode,
       projectId,
@@ -314,7 +350,9 @@ function createQuickEntry({
       appContext,
       autoSend: payload?.autoSend !== false,
     });
-    return true;
+    // A prompt no window took stays in the box.
+    if (!delivered) reveal(entryWin, { reset: false });
+    return delivered;
   });
 
   return {
@@ -323,6 +361,7 @@ function createQuickEntry({
     toggle,
     registerShortcut,
     captureFrontAppContext,
+    deliver,
   };
 }
 

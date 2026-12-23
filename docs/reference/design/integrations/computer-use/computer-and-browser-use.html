@@ -219,7 +219,7 @@
 <li>A request is sent as tools, then system prompt, then messages, so a tool definition that changes when a device connects or a grant changes re-reads the whole prompt. The description and schema of <code translate="no">computer_use</code> are therefore constants in <code translate="no">tool.py</code>, with no enum of targets.</li>
 <li>What is set up goes in <code translate="no">&lt;devices&gt;</code> beside the user's message: the whole list when no earlier note is in view, then what was added, changed or removed (<a href="machines-and-targets.html#model-surface">Machines and targets</a>). It lists:
 <ul>
-<li><code translate="no">type="window"</code> where the platform backend loads, and <code translate="no">type="screen"</code> on macOS once the owner turns on <code translate="no">computer_use.whole_screen</code></li>
+<li><code translate="no">type="window"</code> where the platform backend loads, and <code translate="no">type="screen"</code> on macOS, Windows 10 2004 and later, and Linux X11 once the owner turns on <code translate="no">computer_use.whole_screen</code></li>
 <li><code translate="no">type="browser"</code> while the browser application is enabled</li>
 <li>the user's own browsers (<code translate="no">app="chrome"</code>, <code translate="no">"safari"</code>, <code translate="no">"firefox"</code>, …) where they are installed, a Chromium browser only with the Playwright Extension (<code translate="no">extension.installed_browsers</code>, which reads the data directory and never touches the browser; <a href="user-browsers.html">User browsers</a>)</li>
 <li>whether calls may send code, where the sandbox runs</li>
@@ -236,7 +236,7 @@
 <thead><tr><th scope="col">Call</th><th scope="col">Backend</th><th scope="col">Opening returns</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">type="window"</code></th><td><code translate="no">openprogram/programs/tools/computer_use/computer_use/desktop/</code> (macOS, Linux X11, Windows)</td><td><code translate="no">app</code> given: its state (tree and screenshot); otherwise the app list</td></tr>
-<tr><th scope="row"><code translate="no">type="screen"</code></th><td><code translate="no">desktop/macos/screen.py</code></td><td>a screenshot of the main display, or of <code translate="no">display</code></td></tr>
+<tr><th scope="row"><code translate="no">type="screen"</code></th><td><code translate="no">screen.py</code> in <code translate="no">desktop/macos/</code>, <code translate="no">desktop/windows/</code> and <code translate="no">desktop/linux/</code></td><td>a screenshot of the main display, or of <code translate="no">display</code></td></tr>
 <tr><th scope="row"><code translate="no">type="browser"</code></th><td>the <a href="../browser/tab-driver.html">tab driver</a>: a page opens as a tab in the App, or in a browser of the driver's own with no window when no App window can be reached</td><td>the tab list</td></tr>
 <tr><th scope="row"><code translate="no">type="browser", app="chrome"</code>, <code translate="no">"safari"</code>, <code translate="no">"firefox"</code>, …</th><td>the user's browser: Playwright MCP in extension mode for Chromium browsers, AppleScript for Safari, WebDriver BiDi for Firefox (<a href="user-browsers.html">User browsers</a>)</td><td>the tab list</td></tr>
 <tr><th scope="row"><code translate="no">device="m", type="screen"</code></th><td>the OSWorld-compatible server at the machine's <code translate="no">url</code></td><td>a screenshot</td></tr>

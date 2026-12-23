@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import time
 
+from .delivery import check_accepted
 from .win32 import _EXTENDED_VKS, _STATE, _thread
 from . import win32
 
@@ -86,7 +87,7 @@ class _INPUT(ctypes.Structure):
 
 def _send(inputs: list[_INPUT]) -> None:
     array = (_INPUT * len(inputs))(*inputs)
-    win32._user32().SendInput(len(inputs), array, ctypes.sizeof(_INPUT))
+    check_accepted(int(win32._user32().SendInput(len(inputs), array, ctypes.sizeof(_INPUT))), len(inputs))
 
 
 def _send_key(vk: int, up: bool) -> None:

@@ -13,7 +13,7 @@ _DECISIONS = {'deny', 'ask', 'allow', 'unmatched'}
 
 
 def _rules(path):
-    value = json.loads(Path(path).read_text(encoding='utf-8'))
+    value = json.loads(Path(path).read_bytes())
     if not isinstance(value, dict) or set(value) - {'allow', 'deny', 'ask'}:
         raise ValueError('rules must be an object with allow, ask and deny lists')
     for items in value.values():
@@ -133,7 +133,7 @@ def run(args) -> int:
             ok = result.get('passed', True)
         else:
             rules = _rules(args.rules)
-            cases = json.loads(Path(args.cases).read_text(encoding='utf-8'))
+            cases = json.loads(Path(args.cases).read_bytes())
             if not isinstance(cases, list) or not cases:
                 raise ValueError('cases must be a nonempty JSON array')
             results = []

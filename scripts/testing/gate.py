@@ -198,7 +198,9 @@ def _keep_run(common: Path, run: dict) -> None:
     """Written only when a run has judged what it started: one that ended early proves nothing."""
     folder = _store(common) / "runs"
     folder.mkdir(parents=True, exist_ok=True)
-    partial = folder / f"{time.time_ns():020d}.partial"
+    # The clock of Windows can stand still for 15 ms, and the names are the order of the runs.
+    last = max((int(kept.stem) for kept in folder.glob("*.json")), default=0)
+    partial = folder / f"{max(time.time_ns(), last + 1):020d}.partial"
     partial.write_text(json.dumps(run), encoding="utf-8")
     partial.rename(partial.with_suffix(".json"))
     for old in sorted(folder.glob("*.json"))[:-RUNS_KEPT]:

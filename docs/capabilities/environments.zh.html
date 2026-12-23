@@ -49,7 +49,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col"></th><th scope="col">需要与行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">SSH 登录</th><td>系统 <code translate="no">ssh</code> 加 <code translate="no">BatchMode=yes</code>：不能有任何提示。使用 SSH agent 或 <code translate="no">~/.ssh/config</code> 已提供的密钥。新主机密钥首次接受，之后校验。连接共享五分钟。</td></tr>
+<tr><th scope="row">SSH 登录</th><td>系统 <code translate="no">ssh</code> 加 <code translate="no">BatchMode=yes</code>：不能有任何提示。使用 SSH agent 或 <code translate="no">~/.ssh/config</code> 已提供的密钥。新主机密钥首次接受，之后校验。连接共享五分钟；Windows 上每次调用都新建连接。</td></tr>
 <tr><th scope="row">SSH 主机</th><td>POSIX shell、<code translate="no">find</code>、<code translate="no">grep</code>；安装了 <code translate="no">rg</code> 时使用</td></tr>
 <tr><th scope="row">Docker</th><td><code translate="no">docker</code> 在 PATH 上，daemon 正在运行</td></tr>
 <tr><th scope="row">Docker 容器</th><td>每个会话一个，名为 <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>。第一条命令启动，后续复用，安装的包保留。Docker 重启、<code translate="no">docker stop</code> 或手动删除之后，下一条命令会重新启动它。会话文件夹变化时重建。会话被删除时（单独删除或全部清除）连同其中的文件移除，机器被删除或关闭时也移除。共用同一个 Docker 的另一套 OpenProgram 安装保留自己的容器。</td></tr>

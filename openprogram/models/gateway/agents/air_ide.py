@@ -26,6 +26,8 @@ import re
 import sys
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import read_text
+
 from . import air_wsl
 from .air import ENTRY, OPENCODE_FILE, air_notice, air_wire
 from .base import Agent, Field
@@ -72,7 +74,7 @@ def _detect() -> bool:
     if ide_since(2026, 2):
         return True
     try:
-        doc = json.loads(config_path().read_text(encoding="utf-8"))
+        doc = json.loads(read_text(config_path()))
     except (OSError, ValueError):
         return False
     server = ((doc.get("agent_servers") or {}).get(ENTRY.split(".", 1)[1]) or {}) if isinstance(doc, dict) else {}

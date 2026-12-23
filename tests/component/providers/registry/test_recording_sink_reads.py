@@ -112,3 +112,17 @@ def test_the_whole_file_is_never_read_as_text(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(Path, "read_text", refuse)
     monkeypatch.setattr(Path, "read_bytes", refuse)
     assert _call(sink, "second") == 1
+
+
+def test_a_recording_has_newline_ends_and_one_with_crlf_ends_is_numbered_by_the_row_ends(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "ends.jsonl"
+    sink = RecordingSink(path)
+    _call(sink, "first")
+    raw = path.read_bytes()
+    assert b"\r" not in raw
+
+    path.write_bytes(raw.replace(b"\n", b"\r\n"))
+    parsed: list[object] = []
+    monkeypatch.setattr(recording.json, "loads", lambda row, *a, **k: parsed.append(row) or {})
+    assert _call(RecordingSink(path), "second") == 1
+    assert parsed == []

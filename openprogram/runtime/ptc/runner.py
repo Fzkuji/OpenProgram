@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,6 +23,7 @@ from openprogram.runtime.ptc.protocol import (
     MAX_FRAME_BYTES,
     MAX_OPS,
     MAX_OUTPUT_BYTES,
+    MEMORY_LIMIT_MB,
     encode_reply,
     read_frame_fd,
     write_frame_fd,
@@ -226,9 +228,37 @@ class PTCResult:
     isolation_mode: str = "host"
 
 
+async def start_unsandboxed_windows(
+    cmd: list[str], *, memory_limit_mb: int, **options: Any,
+) -> tuple[asyncio.subprocess.Process, Any]:
+    """Start an interpreter on the Windows host, and the owner that ends it with everything its code started.
+
+    The interpreter and each program its code starts may commit ``memory_limit_mb``,
+    as ``RLIMIT_AS`` limits each process on Linux. Nothing else confines the code.
+    """
+    from openprogram.host._platform.process_ownership import ProcessTreeOwner
+
+    if memory_limit_mb > 0:
+        # OpenBLAS (in NumPy and SciPy), MKL and OpenMP start a thread per logical
+        # processor and commit a buffer of about 32 MB for each. A program in
+        # which OpenBLAS gets none fails or hangs.
+        options["env"] = {"OMP_NUM_THREADS": "4", **options["env"]}
+    tree = ProcessTreeOwner(process_memory_bytes=max(0, int(memory_limit_mb)) * 1024 * 1024)
+    return await tree.create_subprocess_exec(*cmd, **options), tree
+
+
+async def _wait_for_exit(proc: asyncio.subprocess.Process, timeout_s: float) -> None:
+    """Wait for the process alone; ``proc.wait()`` may also wait for programs that hold its output pipes."""
+    process = proc._transport.get_extra_info("subprocess")
+    try:
+        await asyncio.to_thread(process.wait, timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        raise asyncio.TimeoutError from exc
+
+
 def _child_env(req_w: int, resp_r: int, *, memory_limit_mb: int, timeout_s: float) -> dict[str, str]:
     env: dict[str, str] = {}
-    for key in ("PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT"):
+    for key in ("PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "SYSTEMDRIVE"):
         if key in os.environ:
             env[key] = os.environ[key]
     env["OPENPROGRAM_PTC_REQ_FD"] = str(req_w)
@@ -290,7 +320,7 @@ def _build_ptc_command(
     isolation_mode: str,
     require_isolation: bool,
     bootstrap: str = _CHILD_BOOTSTRAP,
-    memory_limit_mb: int = 512,
+    memory_limit_mb: int = MEMORY_LIMIT_MB,
     env_vars: dict[str, str] | None = None,
     container_name: str | None = None,
 ) -> tuple[list[str], str]:
@@ -463,6 +493,15 @@ import threading
 
 _PREFIX = "__OP_PTC_FRAME__:"
 _REAL_OUT = sys.__stdout__
+_REAL_IN = sys.stdin
+if sys.platform == "win32":
+    # A program the code starts inherits fd 0. Windows holds it up at its first
+    # look at that pipe for as long as this process waits for a line there, so
+    # it gets the null device and the pipe moves to a descriptor of its own.
+    _REAL_IN = os.fdopen(os.dup(0), encoding="utf-8")
+    _null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(_null, 0)
+    os.close(_null)
 _MAX_OUT = int(os.environ.pop("OPENPROGRAM_PTC_MAX_OUTPUT", str(65536)))
 _MAX_FRAME = int(os.environ.pop("OPENPROGRAM_PTC_MAX_FRAME", str(65536)))
 
@@ -513,7 +552,7 @@ class _ContainerToolsProxy:
 
     def _pump_stdin(self):
         try:
-            for line in sys.stdin:
+            for line in _REAL_IN:
                 raw = line.strip()
                 if not raw:
                     continue
@@ -656,7 +695,7 @@ async def run_ptc_code(
     broker: PTCToolBroker,
     cwd: str | None = None,
     timeout_s: float = 30.0,
-    memory_limit_mb: int = 512,
+    memory_limit_mb: int = MEMORY_LIMIT_MB,
     isolation_mode: Literal["os_sandbox", "host", "container"] | None = None,
     require_isolation: bool = False,
     workspace_id: str | None = None,
@@ -756,6 +795,8 @@ async def run_ptc_code(
                 + "        pass\n"
                 + "asyncio.run(_run_mesh())\n"
             )
+            # A Windows peer runs exactly this command in OpenProgram's own
+            # interpreter (``remote_ops._sent_python``); it has no python3.
             remote_py = shlex.quote(os.environ.get("OPENPROGRAM_MESH_PYTHON", "python3").strip() or "python3")
             res = await asyncio.to_thread(
                 backend.run, f"{remote_py} -I -B -X utf8 -c {shlex.quote(wrapper)}", timeout=timeout_s
@@ -882,16 +923,22 @@ async def run_ptc_code(
             spawn_env = _child_env(-1, -1, memory_limit_mb=memory_limit_mb, timeout_s=timeout_s)
             spawn_env["OPENPROGRAM_PTC_MAX_OUTPUT"] = str(MAX_OUTPUT_BYTES)
             spawn_env["OPENPROGRAM_PTC_MAX_FRAME"] = str(MAX_FRAME_BYTES)
-        proc = await asyncio.create_subprocess_exec(
-            *c_cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=cwd or None,
-            env=spawn_env,
-            limit=MAX_FRAME_BYTES + 4096,
-        )
+        spawn_options: dict[str, Any] = {
+            "stdin": asyncio.subprocess.PIPE,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "cwd": cwd or None,
+            "env": spawn_env,
+            "limit": MAX_FRAME_BYTES + 4096,
+        }
+        tree = None
+        if is_container:
+            proc = await asyncio.create_subprocess_exec(*c_cmd, **spawn_options)
+        else:
+            proc, tree = await start_unsandboxed_windows(
+                c_cmd, memory_limit_mb=memory_limit_mb, **spawn_options)
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        exited = False
         stdin_lock = asyncio.Lock()
         rpc_tasks: set[asyncio.Task[Any]] = set()
 
@@ -936,8 +983,17 @@ async def run_ptc_code(
             done_frame, stray_out = await asyncio.wait_for(_pump_container(), timeout=max(0.1, float(timeout_s)))
             with contextlib.suppress(Exception):
                 proc.stdin.close()
-            stderr_b = await asyncio.wait_for(stderr_task, timeout=2.0)
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
+            if done_frame and tree is not None:
+                # The code ended by itself, so a program it left running goes
+                # on. It may hold the output pipes.
+                await _wait_for_exit(proc, 2.0)
+                exited = True
+                tree.release()
+                await asyncio.wait({stderr_task}, timeout=0.5)
+                stderr_b = stderr_task.result() if stderr_task.done() else b""
+            else:
+                stderr_b = await asyncio.wait_for(stderr_task, timeout=2.0)
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
             if done_frame:
                 c_out = str(done_frame.get("stdout") or "")
                 if stray_out:
@@ -979,7 +1035,9 @@ async def run_ptc_code(
             for t in (*rpc_tasks, stderr_task):
                 t.cancel()
             try:
-                if proc.returncode is None:
+                if tree is not None:
+                    tree.terminate()
+                if proc.returncode is None and not exited:
                     proc.kill()
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(proc.wait(), timeout=2.0)

@@ -18,18 +18,26 @@ import uuid
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from openprogram.host._platform.filesystem import deep_directory, filesystem_path, is_link_metadata
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, is_link_metadata, plain_path, under,
+)
 
 from . import manifest
 from .operations import HALF_WAY, UNDECIDED, FileOperations
 from .paths import (
+    first_spelling,
+    names_one_file,
+    one_row_per_file,
     path_basename,
+    path_key,
     session_backup_root,
     turn_backup_dir,
     turn_manifest_path,
 )
 from .prompt_checkpoints import current_mutation_sequence, record_writer
-from openprogram.host._platform.filesystem import replace_file, sync_directory
+from openprogram.host._platform.filesystem import (
+    publish_new_file, read_json_or_none, remove_file, replace_file, retry_sharing_violation, sync_directory,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -47,6 +55,8 @@ _DIR_FD_APPLY_SUPPORTED = (
     and os.link in os.supports_dir_fd
     and os.link in os.supports_follow_symlinks
     and os.unlink in os.supports_dir_fd
+    and os.mkdir in os.supports_dir_fd
+    and os.rmdir in os.supports_dir_fd
 )
 
 
@@ -154,13 +164,14 @@ def _count_changed_lines(
 
 def _git_line_counts(before: Path, after: Path) -> tuple[int, int] | None:
     from openprogram.host._platform.process_ownership import no_window_creation_flags
+    from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
 
     try:
         # The user's git settings must not change what counts as a line. The
         # caller holds the conversation lock, so the wait is short.
         done = subprocess.run(
-            ["git", "-c", "core.autocrlf=false", "diff", "--no-index", "--numstat", "--text",
-             "--no-ext-diff", "--no-textconv", "--", str(before), str(after)],
+            ["git", "-c", "core.autocrlf=false", *LONG_PATH_OPTIONS, "diff", "--no-index", "--numstat", "--text",
+             "--no-ext-diff", "--no-textconv", "--", plain_path(before), plain_path(after)],
             capture_output=True, stdin=subprocess.DEVNULL, timeout=1,
             creationflags=no_window_creation_flags(),
         )
@@ -181,6 +192,41 @@ def with_provenance(row: dict) -> dict:
             and not str(row.get("path") or "").startswith("mesh://")):
         return {**row, "recoverability": "observed"}
     return row
+
+
+def folder_root(row: dict) -> str | None:
+    """The folder below which a restore of this record may make the folders that are gone.
+
+    The project's folder as it was recorded, or the folder the command ran in.
+    """
+    return (row.get("project_locator") or {}).get("recorded_root") or row.get("workspace_root")
+
+
+def pair_moves(created: dict[str, Any], gone: dict[str, Any]) -> dict[str, str]:
+    """The file that is gone each new file continues, by equal keys; one of the same name first.
+
+    A key identifies a file or its content; a path whose key is ``None`` is left out.
+    """
+    sources: dict[Any, list[str]] = {}
+    for path, key in sorted(gone.items()):
+        if key is not None:
+            sources.setdefault(key, []).append(path)
+    found = {}
+    for path, key in sorted(created.items()):
+        if key is None or key not in sources:
+            continue
+        candidates = sources[key]
+        name = os.path.basename(path)
+        found[path] = next((each for each in candidates if os.path.basename(each) == name), candidates[0])
+        if len(candidates) > 1:
+            candidates.remove(found[path])
+    return found
+
+
+def content_key(state: dict | None) -> str | None:
+    """The digest of a recorded state that has content; an empty file has none to lose."""
+    state = state or {}
+    return state.get("digest") if state.get("kind") == "regular" and state.get("size") != 0 else None
 
 
 def _only_observed(paths: list[str]) -> dict:
@@ -210,8 +256,12 @@ class CheckpointStore:
 
     def _provenance(self, turn_id: str, entry: dict) -> dict:
         row = with_provenance(entry)
-        if row.get("recoverability") == "exact" and (turn_id, row.get("path")) in self.unattributed:
-            row = {**row, "recoverability": "observed"}
+        if self.unattributed and row.get("recoverability") == "exact":
+            path = str(row.get("path") or "")
+            if (turn_id, path) in self.unattributed or os.name == "nt" and any(
+                turn == turn_id and names_one_file(listed, path) for turn, listed in self.unattributed
+            ):
+                row = {**row, "recoverability": "observed"}
         return row
 
     def _capture_regular(self, source: Path, destination: Path) -> dict:
@@ -265,6 +315,23 @@ class CheckpointStore:
             destination.unlink(missing_ok=True)
             raise MutationJournalError(f"cannot snapshot {source}: {exc}") from exc
 
+    @staticmethod
+    def _backup_name(manifest_path: Path, path: str) -> str:
+        """The name a turn's manifest lists ``path`` under, else its new name.
+
+        On Windows a turn can name one file by several paths, and an entry
+        keeps the path it was first recorded with.
+        """
+        name = path_basename(path)
+        if os.name != "nt" or path.startswith("mesh://"):
+            return name
+        files = manifest.load(manifest_path).get("files", {})
+        if name in files:
+            return name
+        return next(
+            (listed for listed, entry in files.items() if names_one_file(entry["path"], path)), name,
+        )
+
     def backup_before_edit(
         self,
         turn_id: str,
@@ -275,11 +342,11 @@ class CheckpointStore:
     ) -> None:
         if not turn_id or not abs_path:
             return
-        backup_name = path_basename(abs_path)
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        backup_name = self._backup_name(manifest_path, abs_path)
         target = Path(abs_path)
         try:
-            target_stat = os.lstat(target)
+            target_stat = os.lstat(filesystem_path(target))
         except FileNotFoundError:
             target_stat = None
         except OSError as exc:
@@ -316,7 +383,7 @@ class CheckpointStore:
         else:
             source = Path(content_src) if content_src is not None else target
             try:
-                source_stat = os.lstat(source)
+                source_stat = os.lstat(filesystem_path(source))
             except FileNotFoundError:
                 source_stat = None
             if source_stat is None or not stat.S_ISREG(source_stat.st_mode):
@@ -344,8 +411,8 @@ class CheckpointStore:
     ) -> None:
         if not turn_id or not abs_path:
             return
-        backup_name = path_basename(abs_path)
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        backup_name = self._backup_name(manifest_path, abs_path)
         value = manifest.load(manifest_path)
         entry = value.get("files", {}).get(backup_name)
         if not entry:
@@ -353,7 +420,7 @@ class CheckpointStore:
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         target = Path(abs_path)
         try:
-            target_stat = os.lstat(target)
+            target_stat = os.lstat(filesystem_path(target))
         except FileNotFoundError:
             target_stat = None
         except OSError as exc:
@@ -437,16 +504,19 @@ class CheckpointStore:
         operation: str = "bash",
         project_locator: dict | None = None,
         observed: bool = False,
+        workspace_root: str | None = None,
+        moved_from: str | None = None,
     ) -> None:
         """Persist one pre/post-mutation pair caught from bash or ``mesh://`` tools.
 
         ``observed`` marks a difference found around a shell command: the
-        command, the user or another program may have written it.
+        command, the user or another program may have written it. ``workspace_root``
+        is the folder the command ran in; ``moved_from`` the path the file had before it.
         """
         if not turn_id or not target_path:
             return
-        backup_name = path_basename(target_path)
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        backup_name = self._backup_name(manifest_path, target_path)
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         backup_dir.mkdir(parents=True, exist_ok=True)
 
@@ -505,6 +575,8 @@ class CheckpointStore:
             diff_state=diff_state,
             mutation_sequence=mutation_sequence,
             recoverability="observed" if observed else None,
+            workspace_root=workspace_root,
+            moved_from=moved_from,
         )
 
     def explains_change(
@@ -515,8 +587,8 @@ class CheckpointStore:
         A turn can run an edit tool beside a command. When something else
         changed the file before that edit, the edit's record is marked too.
         """
-        name = path_basename(path)
         manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        name = self._backup_name(manifest_path, path)
         entry = manifest.load(manifest_path).get("files", {}).get(name)
         if not entry or entry.get("status") != "committed" or entry.get("recoverability") != "exact":
             return False
@@ -588,11 +660,8 @@ class CheckpointStore:
     def abort_edit(self, turn_id: str, abs_path: str, error: str | None = None) -> None:
         if turn_id and abs_path:
             self._note_writer(abs_path, "aborted")
-            manifest.abort(
-                turn_manifest_path(self.session_dir, turn_id),
-                path_basename(abs_path),
-                error,
-            )
+            manifest_path = turn_manifest_path(self.session_dir, turn_id)
+            manifest.abort(manifest_path, self._backup_name(manifest_path, abs_path), error)
 
     def with_history(self, turn_ids: Iterable[str]) -> list[str]:
         """Those of these turns that changed a file, each once. One look, however many turns there are."""
@@ -615,7 +684,7 @@ class CheckpointStore:
                     row.update(recoverability="unavailable", unavailable_reason="mutation_incomplete",
                                diff_state="unavailable")
                 rows.append(row)
-        return rows
+        return one_row_per_file(rows)
 
     def list_file_history(self, turn_id: str) -> list[dict]:
         """Project incomplete intents as unknown, never as successful mutations."""
@@ -667,7 +736,13 @@ class CheckpointStore:
             os.close(descriptor)
 
     @staticmethod
-    def _capture_parent_chain(path: str) -> dict:
+    def _capture_parent_chain(path: str, *, make_below: str | None = None) -> dict:
+        """The folders that lead to ``path``, each by its identity; none of them is a link.
+
+        Folders that are gone raise ``FileNotFoundError``, unless they are below
+        ``make_below`` and that folder is there. The chain then names them under
+        ``missing``, and the restore makes them (:meth:`_make_missing_folders`).
+        """
         target = Path(path)
         if not target.is_absolute() or not target.name:
             raise OSError(f"history path must be an absolute file path: {path}")
@@ -675,13 +750,20 @@ class CheckpointStore:
         if not parts:
             raise OSError(f"history path has no parent: {path}")
         current = Path(parts[0])
-        root_info = os.lstat(current)
+        root_info = os.lstat(filesystem_path(current))
         if not stat.S_ISDIR(root_info.st_mode) or is_link_metadata(root_info):
             raise OSError(f"unsafe root for history path: {path}")
         components = []
-        for name in parts[1:]:
-            current = current / name
-            info = os.lstat(current)
+        missing: list[str] = []
+        for position, name in enumerate(parts[1:], 1):
+            above, current = current, current / name
+            try:
+                info = os.lstat(filesystem_path(current))
+            except FileNotFoundError:
+                if make_below is None or ".." in parts or not under(path_key(str(above)), path_key(make_below)):
+                    raise
+                missing = list(parts[position:])
+                break
             if not stat.S_ISDIR(info.st_mode) or is_link_metadata(info):
                 raise OSError(f"unsafe parent for history path: {current}")
             components.append({"name": name, "dev": info.st_dev, "ino": info.st_ino})
@@ -690,15 +772,18 @@ class CheckpointStore:
             "root_dev": root_info.st_dev,
             "root_ino": root_info.st_ino,
             "components": components,
+            **({"missing": missing} if missing else {}),
         }
 
     @staticmethod
     def _verify_parent_path(path: str, chain: dict) -> Path:
+        if chain.get("missing"):
+            raise FileNotFoundError(f"a folder of {path} is missing")
         # Windows has no equivalent dir_fd primitive. This fallback rechecks each
         # parent with lstat but cannot prevent symlink-swap races; that weaker
         # guarantee is an accepted tradeoff for making restore available there.
         current = Path(str(chain["root"]))
-        info = os.lstat(current)
+        info = os.lstat(filesystem_path(current))
         if (
             not stat.S_ISDIR(info.st_mode)
             or is_link_metadata(info)
@@ -709,7 +794,7 @@ class CheckpointStore:
             raise OSError(f"history root changed before apply: {path}")
         for component in chain.get("components", []):
             current = current / component["name"]
-            info = os.lstat(current)
+            info = os.lstat(filesystem_path(current))
             if (
                 not stat.S_ISDIR(info.st_mode)
                 or is_link_metadata(info)
@@ -722,6 +807,8 @@ class CheckpointStore:
 
     @staticmethod
     def _open_verified_parent(path: str, chain: dict) -> int:
+        if chain.get("missing"):
+            raise FileNotFoundError(f"a folder of {path} is missing")
         flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
         nofollow = getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(str(chain["root"]), flags | nofollow)
@@ -747,6 +834,80 @@ class CheckpointStore:
         except Exception:
             os.close(descriptor)
             raise
+
+    @staticmethod
+    def _make_folder(path: str, chain: dict) -> dict:
+        """Make one folder in the parent ``chain`` leads to, and return it as a component of a chain.
+
+        Nothing that is there already is taken for it, a link least of all.
+        """
+        name = Path(path).name
+        if not _DIR_FD_APPLY_SUPPORTED:
+            parent = CheckpointStore._verify_parent_path(path, chain)
+            native = filesystem_path(parent / name)
+            os.mkdir(native)
+            info = os.lstat(native)
+            if not stat.S_ISDIR(info.st_mode) or is_link_metadata(info):
+                raise OSError(f"history folder changed while it was made: {path}")
+            return {"name": name, "dev": info.st_dev, "ino": info.st_ino}
+        descriptor = CheckpointStore._open_verified_parent(path, chain)
+        try:
+            os.mkdir(name, dir_fd=descriptor)
+            info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                raise OSError(f"history folder changed while it was made: {path}")
+            os.fsync(descriptor)
+            return {"name": name, "dev": info.st_dev, "ino": info.st_ino}
+        finally:
+            os.close(descriptor)
+
+    def _make_missing_folders(self, intent: dict, save: Callable[[], None]) -> None:
+        """Make the folders the files of an operation go into, and note which they are.
+
+        From here on the chains hold their identities, so each later step
+        refuses another folder or a link in the place of one.
+        """
+        made: dict[Path, dict] = {}
+        for action in intent["actions"]:
+            chain = action["expected_current"].get("parent_chain")
+            if not chain or not chain.get("missing"):
+                continue
+            whole = {key: value for key, value in chain.items() if key != "missing"}
+            whole["components"] = list(chain["components"])
+            folder = Path(chain["root"], *(component["name"] for component in whole["components"]))
+            for name in chain["missing"]:
+                folder = folder / name
+                if folder not in made:
+                    above = {**whole, "components": list(whole["components"])}
+                    made[folder] = self._make_folder(str(folder), above)
+                    intent.setdefault("made_folders", []).append(
+                        {"path": str(folder), "parent_chain": above, **made[folder]})
+                whole["components"].append(made[folder])
+            for state in ("expected_current", "target", "rollback"):
+                action[state]["parent_chain"] = whole
+        if made:
+            save()
+
+    def _remove_made_folders(self, intent: dict) -> None:
+        """Take away the folders of an operation that was put back, as far as nothing is in them."""
+        for folder in reversed(intent.get("made_folders") or []):
+            path, chain, name = folder["path"], folder["parent_chain"], folder["name"]
+            is_ours = lambda info, identity=(folder["dev"], folder["ino"]): stat.S_ISDIR(info.st_mode) and not is_link_metadata(info) and (
+                info.st_dev, info.st_ino) == identity
+            try:
+                if not _DIR_FD_APPLY_SUPPORTED:
+                    native = filesystem_path(self._verify_parent_path(path, chain) / name)
+                    if is_ours(os.lstat(native)):
+                        os.rmdir(native)
+                    continue
+                descriptor = self._open_verified_parent(path, chain)
+                try:
+                    if is_ours(os.stat(name, dir_fd=descriptor, follow_symlinks=False)):
+                        os.rmdir(name, dir_fd=descriptor)
+                finally:
+                    os.close(descriptor)
+            except OSError:
+                _log.debug("the folder %s stays", path, exc_info=True)
 
     @staticmethod
     def _inspect_state_path(path: Path) -> dict:
@@ -833,12 +994,36 @@ class CheckpointStore:
         except OSError:
             return False
 
+    def _only_copies(self, mutations: list[dict], direction: str) -> list[str]:
+        """Files an Undo would delete or overwrite although they hold the content of a file a command removed.
+
+        An Undo leaves what a command did, so that content would be nowhere.
+        """
+        if direction != "revert":
+            return []
+        created: dict[str, str | None] = {}
+        gone: dict[str, str | None] = {}
+        for row in sorted(mutations, key=lambda row: row.get("mutation_sequence") or 0):
+            path, before, after = row.get("path"), row.get("before") or {}, row.get("after") or {}
+            if not path:
+                continue
+            if row.get("recoverability") == "observed":
+                created.pop(path, None)
+                gone[path] = content_key(before) if after.get("kind") == "absent" else None
+            else:
+                created[path] = content_key(after)
+        return sorted(
+            path for path, source in pair_moves(created, gone).items()
+            if self._inspect_state(source).get("digest") != gone[source]
+        )
+
     def plan_history_operation(self, turn_id: str, direction: str) -> dict:
         if direction not in {"revert", "reapply"}:
             return {"status": "error", "error": f"unknown direction {direction!r}"}
         mutations = self.list_mutations(turn_id)
         if not mutations:
             return {"status": "error", "error": "no committed mutations"}
+        only_copies = self._only_copies(mutations, direction)
         backup_dir = turn_backup_dir(self.session_dir, turn_id)
         actions = []
         conflicts = []
@@ -855,6 +1040,7 @@ class CheckpointStore:
             target = mutation.get("before") if direction == "revert" else mutation.get("after")
             if (
                 not path
+                or path in only_copies
                 or mutation.get("recoverability") != "exact"
                 or not isinstance(source, dict)
                 or not isinstance(target, dict)
@@ -867,7 +1053,7 @@ class CheckpointStore:
                 parent_chain = []
             else:
                 try:
-                    parent_chain = self._capture_parent_chain(path)
+                    parent_chain = self._capture_parent_chain(path, make_below=folder_root(mutation))
                 except OSError:
                     unavailable.append(path)
                     continue
@@ -929,19 +1115,30 @@ class CheckpointStore:
         if direction not in {"revert", "reapply"}:
             return {"status": "error", "error": f"unknown direction {direction!r}"}
         ordered_turn_ids = self.with_history(turn_ids)
-        observed = {
-            row["path"] for turn_id in ordered_turn_ids for row in self.list_mutations(turn_id)
-            if row.get("recoverability") == "observed"
-        }
         folded: dict[str, dict] = {}
-        unavailable: list[str] = []
+        roots: dict[str, str] = {}
         discontinuous: list[str] = []
         records = [
             (turn_id, mutation)
             for turn_id in reversed(ordered_turn_ids)
             for mutation in self.list_mutations(turn_id)
-            if mutation.get("path") not in observed
         ]
+        # A file whose name changed only in case between turns has one path here.
+        spelled = first_spelling(
+            mutation["path"] for _turn_id, mutation in
+            sorted(records, key=lambda item: item[1].get("mutation_sequence") or 0)
+            if mutation.get("path")
+        )
+        unavailable: list[str] = self._only_copies([mutation for _turn_id, mutation in records], direction)
+        for _turn_id, mutation in records:
+            if root := folder_root(mutation):
+                roots[spelled(mutation["path"])] = root
+        observed = {
+            spelled(mutation["path"]) for _turn_id, mutation in records
+            if mutation.get("recoverability") == "observed"
+        }
+        if observed:
+            records = [item for item in records if spelled(item[1].get("path") or "") not in observed]
         if observed and not records:
             return _only_observed(sorted(observed))
         if records and all(
@@ -950,7 +1147,7 @@ class CheckpointStore:
         ):
             records.sort(key=lambda item: item[1]["mutation_sequence"])
         for turn_id, mutation in records:
-            path = mutation.get("path") or ""
+            path = spelled(mutation.get("path") or "")
             before = mutation.get("before")
             after = mutation.get("after")
             if (
@@ -969,7 +1166,7 @@ class CheckpointStore:
                 parent_chain = []
             else:
                 try:
-                    parent_chain = self._capture_parent_chain(path)
+                    parent_chain = self._capture_parent_chain(path, make_below=roots.get(path))
                 except OSError:
                     unavailable.append(path)
                     continue
@@ -1158,15 +1355,13 @@ class CheckpointStore:
 
             if state.get("kind") == "regular":
                 try:
-                    os.link(
+                    publish_new_file(
                         tmp_name, target.name,
                         src_dir_fd=parent_descriptor,
                         dst_dir_fd=parent_descriptor,
-                        follow_symlinks=False,
                     )
                 except FileExistsError as exc:
                     raise OSError(f"external writer created {path}") from exc
-                os.unlink(tmp_name, dir_fd=parent_descriptor)
             elif state.get("kind") != "absent":
                 raise OSError(f"unsupported target state for {path}")
 
@@ -1226,11 +1421,11 @@ class CheckpointStore:
                     os.close(tmp_descriptor)
 
             if expected.get("kind") == "regular":
-                os.rename(native_target, guard_path)
+                retry_sharing_violation(lambda: os.rename(native_target, guard_path))
                 moved = self._inspect_state_path(guard_path)
                 if not self._state_matches(moved, expected):
                     try:
-                        os.rename(guard_path, native_target)
+                        retry_sharing_violation(lambda: os.rename(guard_path, native_target))
                     except FileExistsError:
                         pass
                     raise OSError(f"stale current state for {target}")
@@ -1239,10 +1434,9 @@ class CheckpointStore:
 
             if state.get("kind") == "regular":
                 try:
-                    os.link(tmp_path, native_target)
+                    publish_new_file(tmp_path, native_target)
                 except FileExistsError as exc:
                     raise OSError(f"external writer created {target}") from exc
-                os.unlink(tmp_path)
             elif state.get("kind") != "absent":
                 raise OSError(f"unsupported target state for {target}")
 
@@ -1250,10 +1444,7 @@ class CheckpointStore:
             guard_exists = self._inspect_state_path(guard_path).get("kind") != "absent"
             return str(parent / guard_name) if guard_exists else None
         finally:
-            try:
-                os.unlink(tmp_path)
-            except FileNotFoundError:
-                pass
+            remove_file(tmp_path, read_only=True)
 
     def _restore_changed_guard(
         self,
@@ -1301,11 +1492,11 @@ class CheckpointStore:
         applied_path = parent / applied_name
         guard_path = parent / guard.name
         if self._inspect_state_path(target).get("kind") != "absent":
-            os.rename(filesystem_path(target), filesystem_path(applied_path))
+            retry_sharing_violation(lambda: os.rename(filesystem_path(target), filesystem_path(applied_path)))
             action["recovery_artifact"] = str(applied_path)
         if self._inspect_state_path(target).get("kind") != "absent":
             raise OSError(f"external writer recreated {target}")
-        os.rename(filesystem_path(guard_path), filesystem_path(target))
+        retry_sharing_violation(lambda: os.rename(filesystem_path(guard_path), filesystem_path(target)))
         sync_directory(parent)
 
     @staticmethod
@@ -1316,7 +1507,7 @@ class CheckpointStore:
     def _unlink_sibling(self, action: dict, name: str) -> None:
         chain = action["expected_current"].get("parent_chain") or self._capture_parent_chain(action["path"])
         if not _DIR_FD_APPLY_SUPPORTED:
-            os.unlink(filesystem_path(self._verify_parent_path(action["path"], chain) / name))
+            remove_file(self._verify_parent_path(action["path"], chain) / name, read_only=True)
             return
         descriptor = self._open_verified_parent(action["path"], chain)
         try:
@@ -1351,15 +1542,23 @@ class CheckpointStore:
                 except OSError:
                     # Absent unless the transaction was interrupted.
                     pass
+            if intent.get("status") == "rolled_back":
+                self._remove_made_folders(intent)
             intent["guards_discarded"] = True
             save()
         except Exception:
             _log.warning("could not finish guard removal for %s", transaction_id, exc_info=True)
 
-    def _put_guard_back(self, action: dict, guard: Path, expected: dict) -> bool:
-        """Return a file moved aside by an interrupted apply to its path."""
-        if expected.get("kind") != "regular" or not self._state_matches(
-            self._inspect_state(str(guard)), expected,
+    def _put_guard_back(self, action: dict, guard: Path, expected: dict | None) -> bool:
+        """Return a file moved aside by an interrupted apply to its path.
+
+        ``expected`` is the state it must still hold; ``None`` takes any content.
+        """
+        moved = self._inspect_state(str(guard))
+        if moved.get("kind") != "regular":
+            return False
+        if expected is not None and (
+            expected.get("kind") != "regular" or not self._state_matches(moved, expected)
         ):
             return False
         target = Path(action["path"])
@@ -1368,20 +1567,17 @@ class CheckpointStore:
             if _DIR_FD_APPLY_SUPPORTED:
                 descriptor = self._open_verified_parent(action["path"], chain)
                 try:
-                    os.link(
+                    publish_new_file(
                         guard.name, target.name,
                         src_dir_fd=descriptor, dst_dir_fd=descriptor,
-                        follow_symlinks=False,
                     )
-                    os.unlink(guard.name, dir_fd=descriptor)
                     os.fsync(descriptor)
                 finally:
                     os.close(descriptor)
             else:
                 parent = self._verify_parent_path(action["path"], chain)
                 native_guard = filesystem_path(parent / guard.name)
-                os.link(native_guard, filesystem_path(target))
-                os.unlink(native_guard)
+                publish_new_file(native_guard, filesystem_path(target))
                 sync_directory(parent)
         except OSError:
             _log.warning("could not put back %s", guard, exc_info=True)
@@ -1413,7 +1609,9 @@ class CheckpointStore:
 
         An apply that stopped between moving the current file aside and
         linking the new one leaves the path absent; the moved file is put back
-        and the action reads as it was before that step.
+        and the action reads as it was before that step. Another program that
+        still had the file open may have written to it since: that content goes
+        back too, and the action reads as changed from outside.
         """
         actual = self._inspect_state(action["path"])
         if self._state_matches(actual, action["rollback"]):
@@ -1429,7 +1627,35 @@ class CheckpointStore:
                 action, self._sibling(action, f"{transaction_id}_rollback", "guard"), action["target"],
             ):
                 return "target"
+            for moved_by in (transaction_id, f"{transaction_id}_rollback"):
+                if self._put_guard_back(action, self._sibling(action, moved_by, "guard"), None):
+                    break
         return "external"
+
+    def _roll_back_action(self, action: dict, backup_dir: Path, transaction_id: str) -> bool:
+        """Return one touched path to its state before the transaction.
+
+        ``False`` says that the path needs recovery. A step that stops after it
+        moved the current file aside leaves the path absent, so the file is
+        put back from its guard, also when the rollback itself stops there.
+        """
+        try:
+            standing = self._classify_interrupted_action(action, transaction_id)
+            if standing == "external":
+                action["error"] = "external change prevents rollback"
+                return False
+            if standing == "target":
+                self._put_back(action, transaction_id, backup_dir)
+        except Exception as rollback_error:
+            action["error"] = str(rollback_error)
+            try:
+                if self._classify_interrupted_action(action, transaction_id) != "source":
+                    return False
+            except OSError:
+                _log.warning("could not inspect %s after its rollback failed", action["path"], exc_info=True)
+                return False
+        action["state"] = "rolled_back"
+        return True
 
     @staticmethod
     def _intent_result(intent: dict) -> dict:
@@ -1494,14 +1720,10 @@ class CheckpointStore:
         states = [self._classify_interrupted_action(action, transaction_id) for action in actions]
         failed = "external" in states
         intent["error"] = "external state prevents deterministic recovery" if failed else "interrupted operation was taken back"
-        for action, state in reversed(list(zip(actions, states))) if not failed else ():
-            try:
-                if state == "target":
-                    self._put_back(action, transaction_id, backup_dir)
-                action["state"] = "rolled_back"
-            except Exception as error:  # noqa: BLE001 - the others are still put back
+        for action in reversed(actions) if not failed else ():
+            if not self._roll_back_action(action, backup_dir, transaction_id):
                 failed = True
-                action["error"], intent["error"] = str(error), "automatic rollback could not complete"
+                intent["error"] = "automatic rollback could not complete"
         self._end(intent, save, failed)
 
     def _put_back(self, action: dict, transaction_id: str, backup_dir: Path) -> None:
@@ -1530,6 +1752,7 @@ class CheckpointStore:
         """
         transaction_id, touched = intent["transaction_id"], []
         try:
+            self._make_missing_folders(intent, save)
             for action in intent["actions"]:
                 touched.append(action)
                 if not self._state_matches(self._inspect_state(action["path"]), action["expected_current"]):
@@ -1552,16 +1775,8 @@ class CheckpointStore:
             intent["status"] = "applying"
             failed = False
             for action in reversed(touched):
-                try:
-                    actual = self._inspect_state(action["path"])
-                    if not self._state_matches(actual, action["rollback"]):
-                        if not self._state_matches(actual, action["target"]):
-                            raise OSError("external change prevents rollback")
-                        self._put_back(action, transaction_id, backup_dir)
-                    action["state"] = "rolled_back"
-                except Exception as rollback_error:  # noqa: BLE001 - the others are still put back
+                if not self._roll_back_action(action, backup_dir, transaction_id):
                     failed = True
-                    action["error"] = str(rollback_error)
             intent["error"] = str(error)
             self._end(intent, save, failed)
             return
@@ -1607,7 +1822,7 @@ class CheckpointStore:
     def restored_writes(self) -> dict[tuple[str, str], int]:
         """Writes a committed rewind already took back.
 
-        Keys are ``(turn id, path)``; the value is the workspace sequence
+        Keys are ``(turn id, path_key(path))``; the value is the workspace sequence
         through which that turn's writes to the path are gone from the file.
         """
         restored: dict[tuple[str, str], int] = {}
@@ -1615,7 +1830,7 @@ class CheckpointStore:
             through = int(operation.get("restores_through") or 0)
             for action in operation["actions"]:
                 for turn in action.get("turn_ids") or []:
-                    key = (str(turn), str(action.get("path")))
+                    key = (str(turn), path_key(str(action.get("path"))))
                     restored[key] = max(restored.get(key, 0), through)
         return restored
 
@@ -1722,7 +1937,7 @@ class CheckpointStore:
 
     def _capture_manual_blob(self, source: Path, destination: Path) -> dict:
         try:
-            info = os.lstat(source)
+            info = os.lstat(filesystem_path(source))
         except FileNotFoundError as exc:
             raise MutationJournalError(f"snapshot source is missing: {source}") from exc
         if (not stat.S_ISREG(info.st_mode) or is_link_metadata(info)
@@ -1757,21 +1972,24 @@ class CheckpointStore:
     def publish_document(
         self, operation_id: str, target_path: str | Path, source_path: str | Path,
         *, expected_revision: str | None = None, expected_mtime: int | float | None = None,
-        fingerprint: str, metadata: dict | None = None,
+        fingerprint: str, metadata: dict | None = None, make_below: str | None = None,
     ) -> dict:
         with self._manual_operation_lock(operation_id):
             return self._publish_document_locked(
                 operation_id, target_path, source_path,
                 expected_revision=expected_revision, expected_mtime=expected_mtime,
-                fingerprint=fingerprint, metadata=metadata,
+                fingerprint=fingerprint, metadata=metadata, make_below=make_below,
             )
 
     def _publish_document_locked(
         self, operation_id: str, target_path: str | Path, source_path: str | Path,
         *, expected_revision: str | None = None, expected_mtime: int | float | None = None,
-        fingerprint: str, metadata: dict | None = None,
+        fingerprint: str, metadata: dict | None = None, make_below: str | None = None,
     ) -> dict:
-        """Durably publish one bounded ordinary file and return its receipt."""
+        """Durably publish one bounded ordinary file and return its receipt.
+
+        With ``make_below`` the folders of ``target_path`` that are gone below that folder are made.
+        """
         operation_dir = self._manual_operation_path(operation_id)
         intent_path = operation_dir / "intent.json"
         if not isinstance(fingerprint, str) or not fingerprint:
@@ -1789,8 +2007,9 @@ class CheckpointStore:
             raise ValueError("document paths must be absolute")
         operation_dir.mkdir(parents=True, exist_ok=True)
         before = {"kind": "absent"}
+        native_target = filesystem_path(target)
         try:
-            target_info = os.lstat(target)
+            target_info = os.lstat(native_target)
         except FileNotFoundError:
             target_info = None
         if target_info is not None:
@@ -1809,7 +2028,7 @@ class CheckpointStore:
             raise MutationJournalError("document baseline does not match")
         if expected_mtime is not None and target_info is not None and target_info.st_mtime != expected_mtime:
             raise MutationJournalError("document mtime does not match")
-        parent_chain = self._capture_parent_chain(str(target))
+        parent_chain = self._capture_parent_chain(str(target), make_below=make_below)
         if before.get("kind") == "regular":
             before["blob_path"] = str(operation_dir / before["blob_ref"])
         before_state = {**before, "parent_chain": parent_chain}
@@ -1831,11 +2050,36 @@ class CheckpointStore:
         save()
         result = self._execute_history_intent(intent, save, operation_dir)
         if result.get("status") == "committed":
-            intent["mtime"] = target.stat().st_mtime if target.exists() else None
+            intent["mtime"] = os.stat(native_target).st_mtime if os.path.exists(native_target) else None
             manifest.save(intent_path, intent)
         result.update({"fingerprint": fingerprint, "before": intent["before"], "after": intent["after"],
                        "revision": candidate["sha256"], "mtime": intent.get("mtime")})
         return result
+
+    def put_back_document(self, target_path: str | Path) -> None:
+        """Return a document that an unfinished publication left moved aside.
+
+        A publication renames the current file before it puts the new one in
+        its place; one that ended in between leaves the document absent. An
+        existing file, whatever it holds, is left alone.
+        """
+        if self.recovery_root is None or os.path.lexists(filesystem_path(target_path)):
+            return
+        operations = Path(self.recovery_root) / "operations"
+        if not operations.is_dir():
+            return
+        with self._workspace_lock([str(target_path)]):
+            for intent_path in operations.glob("*/intent.json"):
+                intent = read_json_or_none(intent_path)
+                if not isinstance(intent, dict) or intent.get("status") in {"committed", "rolled_back", "aborted"}:
+                    continue
+                transaction_id = str(intent.get("transaction_id") or "")
+                for action in intent.get("actions") or []:
+                    if action.get("path") != str(target_path):
+                        continue
+                    self._classify_interrupted_action(action, transaction_id)
+                    if os.path.lexists(filesystem_path(target_path)):
+                        return
 
     def read_document_operation(self, operation_id: str) -> dict:
         path = self._manual_operation_path(operation_id) / "intent.json"
@@ -2108,7 +2352,7 @@ class CheckpointStore:
                     continue
                 if not pre_existing:
                     if Path(original).exists():
-                        Path(original).unlink()
+                        remove_file(original, read_only=True)
                         restored.append(original)
                     continue
                 source = backup_dir / str((entry.get("before") or {}).get("blob_ref") or backup_name)
@@ -2117,11 +2361,17 @@ class CheckpointStore:
                 destination = Path(original)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 tmp = destination.with_suffix(destination.suffix + ".restore.tmp")
-                shutil.copy2(source, tmp)
-                mode = (entry.get("before") or {}).get("mode")
-                if mode is not None:
-                    os.chmod(tmp, int(mode, 8))
-                replace_file(tmp, destination)
+                try:
+                    shutil.copy2(source, tmp)
+                    mode = (entry.get("before") or {}).get("mode")
+                    if mode is not None:
+                        os.chmod(tmp, int(mode, 8))
+                    if os.name == "nt" and os.path.isfile(filesystem_path(destination)):
+                        # Windows replaces no read-only file.
+                        os.chmod(filesystem_path(destination), stat.S_IWRITE)
+                    replace_file(tmp, destination)
+                finally:
+                    remove_file(tmp, read_only=True)
                 restored.append(original)
             except OSError:
                 continue

@@ -120,7 +120,7 @@ def read_runs(paper: Path, out: Path) -> list[dict]:
 def ai_commits(paper: Path) -> list[dict]:
     """Commits whose Co-Authored-By trailer names an AI tool, with the areas they touched."""
     done = subprocess.run(["git", "-C", str(paper), "log", "--name-only", "--format=\x1e%H\x1f%B\x1f"],
-                          capture_output=True, text=True)
+                          capture_output=True, encoding="utf-8", errors="replace")
     if done.returncode != 0:
         return []
     found = []

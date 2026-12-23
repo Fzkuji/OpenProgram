@@ -88,7 +88,7 @@ class _Endpoint:
                 conn.sendall(self.refusal)
                 return
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.amazon.eventstream\r\n"
-                         b"Transfer-Encoding: chunked\r\n\r\n")
+                         b"Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n")
             for event in self.events:
                 conn.sendall(_chunk(event))
             if not self.stall:
@@ -159,13 +159,14 @@ async def _read(idle_s):
 
 
 def test_a_stalled_stream_ends_at_the_bound_without_freezing_the_loop(endpoint):
-    # botocore loads its service model on the first client (about 0.2s idle,
-    # several times that on a loaded machine): a first reply before the
-    # stalled one keeps that load out of the bound being measured.
-    endpoint([_event("messageStart", {"role": "assistant"}),
-              _event("messageStop", {"stopReason": "end_turn"})])
+    # botocore loads its service model on the first client, and each client
+    # reads the certificates (about 0.2s idle, several times that on a loaded
+    # machine): a first reply of the same endpoint, whose client is kept,
+    # leaves both out of the bound being measured.
+    server = endpoint([_event("messageStart", {"role": "assistant"}),
+                       _event("messageStop", {"stopReason": "end_turn"})])
     assert asyncio.run(_read(30))[1] is None
-    server = endpoint([_event("messageStart", {"role": "assistant"})], stall=True)
+    server.events, server.stall = server.events[:1], True
     events, error, longest_pause = asyncio.run(_read(IDLE_S))
     assert [event.type for _, event in events] == ["start"]
     assert error is not None and isinstance(error[1], StreamIdleTimeout)

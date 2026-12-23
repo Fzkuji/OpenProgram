@@ -812,3 +812,44 @@ def test_a_download_voice_input_or_a_meeting_started_shows_how_far_it_is(monkeyp
             finish.set()
             thread.join(5)
     assert speech_to_text.download_fraction(features._whisper_model()) is None and diarize.download_fraction() is None
+
+
+@pytest.mark.parametrize("feature", ["speakers", "whisper"])
+def test_packages_that_cannot_be_removed_keep_the_models(monkeypatch, tmp_path, feature):
+    from openprogram.interfaces.speech import diarize, speech_to_text
+    from openprogram.host._platform import filesystem
+    from openprogram.state import paths as state_paths
+
+    monkeypatch.setattr(state_paths, "get_state_dir", lambda: tmp_path / "profile")
+    models, group, remove = {
+        "speakers": (diarize.models_dir(), diarize.PACKAGES, features._speakers_remove),
+        "whisper": (speech_to_text.local_models_dir(), speech_to_text.LOCAL_PACKAGES, features._whisper_remove),
+    }[feature]
+    models.mkdir(parents=True)
+    (models / "model").touch()
+    (group.folder() / "package").mkdir(parents=True)
+
+    def refused(folder, removed):
+        raise PermissionError(13, "a file of it is open")
+
+    with monkeypatch.context() as held, pytest.raises(PermissionError):
+        held.setattr(filesystem, "discard_folder", refused)
+        remove()
+    assert (models / "model").is_file() and (group.folder() / "package").is_dir()
+    remove()
+    assert not models.exists() and not group.folder().exists()
+
+
+def test_the_server_deletes_what_an_uninstall_had_to_leave(tmp_path, monkeypatch):
+    from openprogram.state import paths as state_paths
+
+    monkeypatch.setattr(state_paths, "get_state_dir", lambda: tmp_path / "state")
+    left = tmp_path / "state" / "extras" / ".removed" / "group" / "loaded.pyd"
+    left.parent.mkdir(parents=True)
+    left.touch()
+    monkeypatch.setattr(features, "UPDATE_DELAY_S", 0)
+    looked = threading.Event()
+    monkeypatch.setattr(features, "update_outdated", looked.set)
+    features.update_outdated_later()
+    assert looked.wait(10)
+    assert list((tmp_path / "state" / "extras").iterdir()) == []

@@ -145,10 +145,6 @@ def log_files(folder: Path) -> list[Path]:
             if os.path.exists(filesystem_path(path))]
 
 
-def is_old_conversation(folder: Path) -> bool:
-    return bool(log_files(folder))
-
-
 def read(folder: str | Path) -> OldConversation:
     """Fold a conversation. It opens files to read and nothing else."""
     folder = Path(folder)
@@ -495,5 +491,4 @@ def _function(path: Path, fold: _Fold) -> dict[str, Any]:
     return {"saved": saved, "nodes": nodes, "steps": steps, "requests": requests}
 
 
-__all__ = ["Journal", "OldConversation", "RUN_TABLES", "Response", "Step", "decode_line", "is_old_conversation", "log_files",
-           "read"]
+__all__ = ["Journal", "OldConversation", "RUN_TABLES", "Response", "Step", "decode_line", "log_files", "read"]

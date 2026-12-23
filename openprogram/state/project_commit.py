@@ -68,7 +68,7 @@ def is_enabled() -> bool:
         return False
     try:
         from openprogram.state.paths import get_config_path
-        cfg = json.loads(get_config_path().read_text(encoding="utf-8"))
+        cfg = json.loads(get_config_path().read_bytes())
         val = cfg.get("project_auto_commit")
         if val is not None:
             if val:

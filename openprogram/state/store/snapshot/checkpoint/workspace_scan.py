@@ -31,6 +31,12 @@ import threading
 import time
 from typing import NamedTuple
 
+from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata, resolved_path, under
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
+
+from .paths import recorded_path
+
 _log = logging.getLogger(__name__)
 
 SKIP_DIRS = frozenset({
@@ -58,6 +64,9 @@ _ENTRY_BYTES = 600
 _TICK_NS = 20_000_000
 _COARSE_TICK_NS = 2_000_000_000
 _GIT_SECONDS = 20
+#: Windows' attributes ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS``: the content is
+#: not on this computer, and reading it makes OneDrive or the like download it.
+_NOT_HERE = 0x1000 | 0x400000
 
 
 class SeenFile(NamedTuple):
@@ -66,6 +75,8 @@ class SeenFile(NamedTuple):
     mode_bits: int
     device: int
     content: bytes | None = None
+    #: The content is not on this computer (:data:`_NOT_HERE`), so it is not read.
+    away: bool = False
 
     @property
     def size(self) -> int:
@@ -114,10 +125,15 @@ def _keeps_program_state(folder: str) -> bool:
     return name.startswith(".") or name in {"Library", "AppData"}
 
 
+def _native(path: str) -> str:
+    """``path`` as the system opens it: past ``MAX_PATH``, Windows needs another spelling."""
+    return path if os.name != "nt" or len(path) < 248 else filesystem_path(path)
+
+
 def read_regular_nofollow(path: str | Path, *, inode: int, device: int) -> bytes | None:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
-        fd = os.open(path, flags)
+        fd = os.open(_native(os.fspath(path)), flags)
     except OSError:
         return None
     try:
@@ -151,17 +167,25 @@ def _signature(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino
 
 
+def _away(info: os.stat_result) -> bool:
+    return bool(getattr(info, "st_file_attributes", 0) & _NOT_HERE)
+
+
+def _seen(info: os.stat_result) -> SeenFile:
+    return SeenFile(_signature(info), stat.S_IMODE(info.st_mode), info.st_dev, away=_away(info))
+
+
 def seen_now(path: str) -> SeenFile | None:
     """The ordinary file at ``path``, whether or not a scan reaches it."""
     try:
-        info = os.lstat(path)
+        info = os.lstat(_native(path))
     except OSError:
         return None
-    return SeenFile(_signature(info), stat.S_IMODE(info.st_mode), info.st_dev) if stat.S_ISREG(info.st_mode) else None
+    return _seen(info) if stat.S_ISREG(info.st_mode) else None
 
 
 def read_seen(path: str, item: SeenFile) -> bytes | None:
-    return read_regular_nofollow(path, inode=item.signature[3], device=item.device)
+    return None if item.away else read_regular_nofollow(path, inode=item.signature[3], device=item.device)
 
 
 # --- Git -------------------------------------------------------------------
@@ -178,12 +202,11 @@ def _git(root: str, *args: str, input: bytes | None = None, index: str | None = 
     if index is not None:
         env |= {"GIT_INDEX_FILE": index, "GIT_LITERAL_PATHSPECS": "1"}
     try:
-        ran = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}",
+        ran = run_with_deadline(
+            ["git", *LONG_PATH_OPTIONS, "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}",
              "-C", root, *args],
-            input=input, stdin=subprocess.DEVNULL if input is None else None,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=_GIT_SECONDS,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            input=input, **({"stdin": subprocess.DEVNULL} if input is None else {}),
+            stderr=subprocess.DEVNULL, env=env, timeout=_GIT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -345,8 +368,10 @@ class Scan(NamedTuple):
 class Workspace:
     """What was read of one folder, for the next scan of it."""
 
-    def __init__(self, root: str) -> None:
+    def __init__(self, root: str, real: str | None = None) -> None:
         self.root = root
+        #: ``root`` with links resolved; another spelling only on Windows (:func:`_scan_root`).
+        self._real = real or root
         self.lock = threading.Lock()
         self.used = time.monotonic()
         self._home = ""
@@ -380,6 +405,8 @@ class Workspace:
         with self.lock:
             self.used = time.monotonic()
             self._home = os.path.realpath(os.path.expanduser("~"))
+            if self.root != self._real and under(self._home, self._real):
+                self._home = str(Path(self.root, self._home[len(self._real):].lstrip(os.sep)))
             self._read_index()
             now = time.time_ns()
             seen: dict[str, SeenFile] = {}
@@ -443,22 +470,25 @@ class Workspace:
 
     def _look(self, paths, seen: dict[str, SeenFile], limit: int) -> bool:
         """The stat of each file; false once ``limit`` files are seen and another is left."""
-        known, lstat, regular = self._files.get, os.lstat, stat.S_ISREG
+        known, lstat, regular, windows = self._files.get, os.lstat, stat.S_ISREG, os.name == "nt"
         for path in paths:
             try:
-                info = lstat(path)
+                info = lstat(_native(path) if windows else path)
             except OSError:
                 continue
             signature = _signature(info)
             item = known(path)
-            if item is None or item.signature != signature:
+            # Downloading a file, or freeing its space again, leaves the signature as it is.
+            if item is None or item.signature != signature or (
+                windows and item.content is None and item.away != _away(info)
+            ):
                 if not regular(info.st_mode):
                     continue
                 if len(seen) >= limit:
                     return False
                 if info.st_size <= MAX_FILE_BYTES or (item is not None and item.content is not None):
                     self._kept_for = None  # a growing log does not choose the contents again
-                item = SeenFile(signature, stat.S_IMODE(info.st_mode), info.st_dev)
+                item = _seen(info)
             if len(seen) >= limit:
                 return False
             seen[path] = item
@@ -471,7 +501,7 @@ class Workspace:
         time is coarse the folder is read each time: FAT does not keep it.
         """
         try:
-            info = os.stat(folder)
+            info = os.stat(_native(folder))
         except OSError:
             return _UNREADABLE
         signature = (info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
@@ -482,18 +512,20 @@ class Workspace:
         folders: list[str] = []
         skipped: list[str] = []
         try:
-            with os.scandir(folder) as entries:
+            with os.scandir(_native(folder)) as entries:
                 for entry in sorted(entries, key=lambda entry: entry.name):
                     try:
-                        is_folder = entry.is_dir(follow_symlinks=False)
+                        # A junction is a folder to Windows; like a link, it is not entered.
+                        is_folder = entry.is_dir(follow_symlinks=False) and not entry.is_junction()
                     except OSError:
                         continue
+                    path = os.path.join(folder, entry.name)
                     if not is_folder:
-                        files.append(entry.path)
-                    elif entry.name in SKIP_DIRS or (folder == self._home and _keeps_program_state(entry.path)):
-                        skipped.append(entry.path)
+                        files.append(path)
+                    elif entry.name in SKIP_DIRS or (folder == self._home and _keeps_program_state(path)):
+                        skipped.append(path)
                     else:
-                        folders.append(entry.path)
+                        folders.append(path)
         except OSError:
             return _UNREADABLE
         reusable = not _coarse(info.st_mtime_ns) and _settled(max(signature[:2]), now)
@@ -620,10 +652,30 @@ _workspaces: OrderedDict[str, Workspace] = OrderedDict()
 _workspaces_lock = threading.Lock()
 
 
+def _scan_root(folder: str | Path, real: str) -> str:
+    """The folder a scan names files under; ``real`` is ``folder`` with links resolved.
+
+    Links are resolved, because a rewind refuses a path that goes through one.
+    Windows also resolves a mapped or substituted drive to what it stands for;
+    a tool names the same file by the drive letter, so the letter is kept.
+    """
+    if os.name != "nt":
+        return real
+    given = Path(recorded_path(str(folder)))
+    if given.drive.casefold() == Path(real).drive.casefold():
+        return real
+    try:
+        linked = any(is_link_metadata(os.lstat(filesystem_path(part))) for part in (given, *given.parents))
+    except OSError:
+        return real
+    return real if linked else str(given)
+
+
 def workspace(folder: str | Path) -> Workspace:
-    root = os.path.realpath(folder)
+    real = resolved_path(folder)
+    root = _scan_root(folder, real)
     with _workspaces_lock:
-        found = _workspaces.pop(root, None) or Workspace(root)
+        found = _workspaces.pop(root, None) or Workspace(root, real)
         _workspaces[root] = found
         return found
 

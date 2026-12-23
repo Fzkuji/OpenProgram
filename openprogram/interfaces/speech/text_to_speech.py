@@ -28,6 +28,9 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 
+#: How long the Windows ``MediaPlayer`` may take to open the audio.
+_OPEN_SECONDS = 10
+
 _WARNED_PROVIDERS: set[str] = set()
 
 
@@ -82,15 +85,18 @@ def _player_argv(path: str) -> list[str] | None:
             # an apostrophe in the temp path can't break out of the
             # PowerShell string literal. We block in this background
             # thread for the clip's natural duration so the process
-            # isn't reaped mid-playback.
+            # isn't reaped mid-playback, in milliseconds: PowerShell 5.1
+            # rounds ``-Seconds`` to whole ones. A file that cannot be
+            # opened never gets a duration, so the wait for it ends too.
             uri = path.replace("'", "''")
             script = (
                 "Add-Type -AssemblyName presentationCore;"
                 "$mp=New-Object System.Windows.Media.MediaPlayer;"
                 f"$mp.Open([uri]::new('{uri}'));$mp.Play();"
-                "while(-not $mp.NaturalDuration.HasTimeSpan)"
+                f"for($i=0;$i -lt {_OPEN_SECONDS * 20} -and -not $mp.NaturalDuration.HasTimeSpan;$i++)"
                 "{Start-Sleep -Milliseconds 50};"
-                "Start-Sleep -Seconds $mp.NaturalDuration.TimeSpan.TotalSeconds"
+                "if(-not $mp.NaturalDuration.HasTimeSpan){exit 1};"
+                "Start-Sleep -Milliseconds ([int]($mp.NaturalDuration.TimeSpan.TotalMilliseconds+300))"
             )
             return [ps, "-NoProfile", "-ExecutionPolicy", "Bypass",
                     "-Command", script]
@@ -111,8 +117,8 @@ def _play_file(path: str, *, cleanup: bool = False) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        if cleanup:
-            proc.wait()
+        if cleanup and proc.wait() != 0:
+            _log.warning("%s could not play the audio (exit %s)", os.path.basename(argv[0]), proc.returncode)
     except Exception as e:
         _log.warning("player failed: %s", e)
     finally:

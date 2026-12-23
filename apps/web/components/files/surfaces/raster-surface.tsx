@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { createBoundRasterEditor, type RasterEditorInstance } from "@/lib/documents/raster-editor";
 import styles from "./document-window.module.css";
 
@@ -8,7 +9,7 @@ export function RasterSurface({ controller, bytes, path, readOnly, mode, onReady
   const currentMode = useRef(mode); currentMode.current = mode;
   const host = useRef<HTMLDivElement>(null); const editor = useRef<RasterEditorInstance | null>(null); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(true);
   useEffect(() => { let active = true; const container = host.current; if (!container) return; const abort = new AbortController();
-    void createBoundRasterEditor({ container, controller, bytes, fileName: path.split("/").pop() ?? "image", readonly: readOnly, signal: abort.signal })
+    void createBoundRasterEditor({ container, controller, bytes, fileName: fileName(path), readonly: readOnly, signal: abort.signal })
       .then((value) => { if (!active) { void value.destroy(); return; } editor.current = value; onReady?.(value); value.setReadonly(readOnly || currentMode.current === "preview"); setLoading(false); })
       .catch((e) => { if (active) { setError(e instanceof Error ? e.message : String(e)); setLoading(false); } });
     return () => { active = false; abort.abort(); const value = editor.current; editor.current = null; onReady?.(null); if (value) void value.destroy(); };

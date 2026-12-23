@@ -34,6 +34,7 @@ from openprogram.operations.mesh.p2p_nat import (
     estimate_port_stride,
     parse_stun_binding_response,
 )
+from openprogram.operations.mesh.transport_loop import on_transport_loop
 
 _ORIG_STUN_QUERY_FN = _p2p_nat._stun_query_once_sync
 
@@ -761,20 +762,24 @@ class P2PUDPTransport:
         self._stream_bytes_sent = 0
         self._stream_bytes_received = 0
 
+    @staticmethod
+    def _open_port(port: int, transport: asyncio.DatagramTransport | None) -> int:
+        """*port*, or 0 once its transport closed, also after a socket error, so that ``start`` binds again."""
+        return 0 if transport is not None and transport.is_closing() else port
+
     @property
     def local_port(self) -> int:
-        with self._lock:
-            return self._port4 or self._port6
+        return self.local_ipv4_port or self.local_ipv6_port
 
     @property
     def local_ipv4_port(self) -> int:
         with self._lock:
-            return self._port4
+            return self._open_port(self._port4, self._transport4)
 
     @property
     def local_ipv6_port(self) -> int:
         with self._lock:
-            return self._port6
+            return self._open_port(self._port6, self._transport6)
 
     def _get_start_lock(self, loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
         with self._lock:
@@ -813,16 +818,28 @@ class P2PUDPTransport:
                 return "peer_hop"
         return None
 
+    @on_transport_loop
     async def start(self, *, host: str = "0.0.0.0", port: int = 0) -> int:
-        """Bind UDP socket(s) and start NAT pinhole keepalive loop; returns bound port."""
+        """Bind UDP socket(s) and start NAT pinhole keepalive loop; returns bound port.
+
+        Open sockets keep their port and direct peers, whichever loop awaits
+        this. They are bound again on the loop that runs this when they are
+        closed or the loop that owned them has ended.
+        """
         loop = asyncio.get_running_loop()
         async with self._get_start_lock(loop):
             with self._lock:
                 prev_loop = self._loop
+                owned_elsewhere = prev_loop is not None and prev_loop is not loop and prev_loop.is_running()
+                if not owned_elsewhere:
+                    self._loop = loop
+            if owned_elsewhere:  # another loop started the transport since this was called
+                return await self.start(host=host, port=port)
+            with self._lock:
                 already = self._port4 or self._port6
-                active_t4 = self._transport4 is not None and not self._transport4.is_closing()
-                active_t6 = self._transport6 is not None and not self._transport6.is_closing()
-                if already > 0 and prev_loop is loop and not loop.is_closed() and (active_t4 or active_t6):
+                bound = [t for t in (self._transport4, self._transport6) if t is not None]
+                all_open = bool(bound) and not any(t.is_closing() for t in bound)
+                if already > 0 and prev_loop is loop and not loop.is_closed() and all_open:
                     return already
                 stale_t4 = self._transport4
                 stale_t6 = self._transport6
@@ -835,23 +852,14 @@ class P2PUDPTransport:
                 self._bound_host6 = ""
                 self._keepalive_task = None
                 self._direct_peers.clear()
-                self._loop = loop
 
-            def _close_stale() -> None:
-                if stale_ka is not None and not stale_ka.done():
+            if stale_ka is not None and not stale_ka.done():
+                with contextlib.suppress(RuntimeError):  # its loop is closed
                     stale_ka.cancel()
-                if stale_t4 is not None:
+            for stale in (stale_t4, stale_t6):
+                if stale is not None:
                     with contextlib.suppress(Exception):
-                        stale_t4.close()
-                if stale_t6 is not None:
-                    with contextlib.suppress(Exception):
-                        stale_t6.close()
-
-            if prev_loop is not None and prev_loop is not loop and prev_loop.is_running() and not prev_loop.is_closed():
-                with contextlib.suppress(RuntimeError):
-                    prev_loop.call_soon_threadsafe(_close_stale)
-            else:
-                _close_stale()
+                        stale.close()
 
             async def _bind_v6(bind_host: str, bind_port: int):
                 sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
@@ -1801,6 +1809,7 @@ class P2PUDPTransport:
             )
         ev.set()
 
+    @on_transport_loop
     async def pair_peer_over_udp(
         self,
         target_node_id: str,
@@ -2311,6 +2320,7 @@ class P2PUDPTransport:
         if tx_ev is not None:
             tx_ev.set()
 
+    @on_transport_loop
     async def send_stream_bytes(
         self,
         peer_node_id: str,
@@ -2844,6 +2854,7 @@ class P2PUDPTransport:
                 ev: asyncio.Event = slot[2]
             ev.set()
 
+    @on_transport_loop
     async def upgrade_peer_hop_to_direct(
         self,
         target_node_id: str,
@@ -2970,6 +2981,7 @@ class P2PUDPTransport:
             self._tasks.add(task)
         task.add_done_callback(lambda t: self._tasks.discard(t))
 
+    @on_transport_loop
     async def punch_peer(
         self,
         peer_node_id: str,
@@ -3074,6 +3086,7 @@ class P2PUDPTransport:
                     if not evs:
                         self._punch_events.pop(pid, None)
 
+    @on_transport_loop
     async def birthday_punch_peer(
         self,
         peer_node_id: str,
@@ -3419,6 +3432,7 @@ class P2PUDPTransport:
             return PRIORITY_CONTROL
         return PRIORITY_INTERACTIVE
 
+    @on_transport_loop
     async def send_envelope(
         self,
         envelope: dict[str, Any],
@@ -3564,6 +3578,7 @@ class P2PUDPTransport:
             with contextlib.suppress(Exception):
                 await self.notify_endpoint_change(updated_prof, include_known_peers=True)
 
+    @on_transport_loop
     async def check_network_roam(self) -> bool:
         """Detect local IPv4/IPv6 interface changes and trigger NAT re-probe + peer re-punching."""
         loop = asyncio.get_running_loop()
@@ -3688,6 +3703,7 @@ class P2PUDPTransport:
                     self._peer_neighbors.pop(oldest_n, None)
                 self._peer_neighbors[origin] = (now_m, neigh_set)
 
+    @on_transport_loop
     async def gossip_endpoints_to_peers(
         self,
         *,
@@ -3762,6 +3778,7 @@ class P2PUDPTransport:
                 self._gossip_sent += len(delivered)
         return {"sent": len(delivered), "targets": delivered}
 
+    @on_transport_loop
     async def probe_better_route(
         self,
         peer_node_id: str,
@@ -3795,6 +3812,7 @@ class P2PUDPTransport:
         with self._lock:
             return self._direct_peers.get(pid)
 
+    @on_transport_loop
     async def probe_all_better_routes(
         self,
         *,
@@ -3846,6 +3864,7 @@ class P2PUDPTransport:
                 }
         return {"probed": len(targets), "upgraded": upgraded, "peers": peers_summary}
 
+    @on_transport_loop
     async def probe_nat_on_socket(
         self,
         *,
@@ -4039,6 +4058,7 @@ class P2PUDPTransport:
         st.put_crdt(_DEFAULT_CRDT_NS, self.node_id, doc)
         return doc
 
+    @on_transport_loop
     async def notify_endpoint_change(
         self,
         nat_profile: NatProfile,

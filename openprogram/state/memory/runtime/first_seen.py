@@ -22,6 +22,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from ..workspace_layout import ensure_runtime_dir
 
 logger = logging.getLogger(__name__)
@@ -50,11 +51,11 @@ def _added_on(memory_dir: Path, topic_path: str) -> str | None:
     if not (memory_dir / ".git").exists():
         return None
     try:
-        output = subprocess.run(
+        output = run_with_deadline(
             ["git", "--literal-pathspecs", "log", "--diff-filter=A",
              # Git reads pathspecs with forward slashes on Windows too.
              "--format=%cs", "--", "topics/" + str(topic_path).replace("\\", "/")],
-            cwd=memory_dir, capture_output=True, text=True, encoding="utf-8", timeout=15,
+            cwd=memory_dir, text=True, encoding="utf-8", errors="replace", timeout=15,
             check=True,
         ).stdout
     except (OSError, subprocess.SubprocessError):

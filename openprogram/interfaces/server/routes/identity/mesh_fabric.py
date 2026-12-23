@@ -52,6 +52,7 @@ from openprogram.operations.mesh.workspace_sync import (
     read_or_materialize_peer_chunk,
     read_verified_chunk,
     reconcile_sync_pair_remote,
+    refused_sync_files,
     resolve_sync_conflict,
     store_chunk,
     subscribe_sync_events,
@@ -749,7 +750,8 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             project_id=project_id.strip() or None,
             peer_node_id=peer_node_id.strip() or None,
         )
-        return JSONResponse({"pairs": rows})
+        refused = await asyncio.to_thread(refused_sync_files, _coord().store())
+        return JSONResponse({"pairs": [{**row, "refused_files": refused.get(row["pair_id"], {})} for row in rows]})
 
     @router.post("/api/mesh/nodes/{node_id}/sync/snapshot")
     async def post_node_sync_snapshot(node_id: str, request: Request):
@@ -1081,9 +1083,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 for item in raw_items:
                     if not isinstance(item, dict):
                         continue
-                    rel_path = str(item.get("rel_path") or "").strip()
+                    rel_path = str(item.get("rel_path") or "")
                     ch = str(item.get("sha256") or "").strip().lower()
-                    if not rel_path or not _SAFE_CHUNK_RE.fullmatch(ch):
+                    if not rel_path.strip() or not _SAFE_CHUNK_RE.fullmatch(ch):
                         return [], JSONResponse({"error": "invalid_sync_item"}, status_code=400)
                     b64 = item.get("content_b64")
                     cdc_raw = item.get("cdc_chunks")
@@ -1139,6 +1141,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 conflicts=conflicts_in,
                 project_id=pid,
                 fencing_tokens=fencing_tokens,
+                reports_refused=body.get("reports_refused") is True,
             )
             return JSONResponse({"applied": res})
         except PermissionError as exc:
@@ -1215,9 +1218,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         if perr is not None:
             return perr
         assert body is not None
-        rel_path = str(body.get("rel_path") or "").strip()
+        rel_path = str(body.get("rel_path") or "")  # Spaces around a file name belong to it.
         resolution = str(body.get("resolution") or "").strip()
-        if not rel_path or not resolution:
+        if not rel_path.strip() or not resolution:
             return JSONResponse({"error": "rel_path and resolution are required"}, status_code=400)
         st = _coord().store()
         try:

@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
-from .base import Agent, Wiring, Write, find_tool
+from .base import Agent, Wiring, Write, find_tool, tool_env
 from .json_kept import read_json
 
 PROVIDER_ID = "openprogram"
@@ -55,11 +56,14 @@ def _installed_version() -> str:
     """The fx agent's version: the installer's ``~/.local/bin/fx``, else the fx
     on PATH. A version that isn't 0.x is another program's (the JSON viewer's
     fx is 30 on); "" when unknown."""
-    for binary in (Path.home() / ".local" / "bin" / "fx", find_tool("fx")):
+    from openprogram.host._platform.process_ownership import run_with_deadline
+    own = Path.home() / ".local" / "bin" / ("fx.exe" if sys.platform == "win32" else "fx")
+    for binary in (own, find_tool("fx")):
         if not binary or not Path(binary).is_file():
             continue
         try:
-            said = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=5).stdout
+            said = run_with_deadline([str(binary), "--version"], text=True, errors="replace", timeout=5,
+                                     env=tool_env()).stdout
         except (OSError, subprocess.SubprocessError):
             continue
         found = re.search(r"\d+\.\d+\.\d+", said or "")

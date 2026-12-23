@@ -177,10 +177,17 @@ class App:
 
     async def serve_mcp_stdio(self) -> None:
         """Run the MCP stdio loop for this :class:`App`."""
+        import io
+
+        import anyio
         from mcp.server.stdio import stdio_server
 
+        from openprogram.host._platform.environment import private_stdin
+
         server = self.build_mcp_server()
-        async with stdio_server() as (read_stream, write_stream):
+        # The programs a command starts must not inherit the pipe the protocol arrives on.
+        reader = io.TextIOWrapper(private_stdin(), encoding="utf-8", errors="replace")
+        async with stdio_server(stdin=anyio.wrap_file(reader)) as (read_stream, write_stream):
             await server.run(
                 read_stream,
                 write_stream,

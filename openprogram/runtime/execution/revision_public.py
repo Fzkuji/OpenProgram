@@ -8,10 +8,10 @@ projection so REST and WebSocket cannot acquire separate mutation semantics.
 from __future__ import annotations
 
 import hashlib
-import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state.authority import normalize_authority
 
 from .authorization import (
@@ -61,11 +61,10 @@ def _subject(actor: Mapping[str, Any]) -> dict[str, str]:
 
 def _git_head(path: Path) -> str | None:
     try:
-        result = subprocess.run(
+        result = run_with_deadline(
             ["git", "-C", str(path), "rev-parse", "HEAD"],
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
-            check=False,
             timeout=2,
         )
     except OSError:

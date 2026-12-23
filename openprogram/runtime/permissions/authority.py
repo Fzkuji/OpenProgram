@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.filesystem import publish_new_file
 from openprogram.state.authority import LOCAL_OWNER_SPEAKER, normalize_authority, sanitize_speaker_display
 
 
@@ -66,16 +67,16 @@ def owner_principal_id() -> str:
                 ensure_ascii=False,
                 indent=2,
             ) + "\n"
-            # Written whole beside the target, then linked into place: the
-            # link fails when another process got there first, and a reader
-            # never sees the file before its content.
+            # Written whole beside the target, then published: that fails when
+            # another process got there first, and a reader never sees the
+            # file before its content.
             draft = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
             fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(payload)
                 os.chmod(draft, 0o600)
-                os.link(draft, path)
+                publish_new_file(draft, path)
             except FileExistsError:
                 principal = _read_owner(path)
             finally:

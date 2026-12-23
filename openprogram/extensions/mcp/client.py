@@ -424,8 +424,6 @@ def _package_runner_cache(cmd: list[str]) -> dict[str, str]:
 #: Variables an MCP server started without the sandbox keeps beyond the
 #: sandbox's own allowlist, as the other unsandboxed children do.
 _UNSANDBOXED_PASS_ENV = (
-    "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT",
-    "USERPROFILE", "APPDATA", "LOCALAPPDATA",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 )
@@ -1331,9 +1329,13 @@ class MCPClient:
         cmd = self.config.command
         self._last_local_used_proxy = False
         # Outside the sandbox the server runs as an ordinary program: it keeps
-        # what Windows needs to start a process and the user's proxy, and
-        # still loses anything whose name reads as a credential.
-        policy = sandbox_mod.SandboxPolicy(pass_env=_UNSANDBOXED_PASS_ENV)
+        # what Windows gives every program and the user's proxy, and still
+        # loses anything whose name reads as a credential.
+        pass_env = _UNSANDBOXED_PASS_ENV
+        if sys.platform == "win32":
+            from openprogram.host._platform.environment import WINDOWS_SYSTEM_VARIABLES
+            pass_env += tuple(WINDOWS_SYSTEM_VARIABLES)
+        policy = sandbox_mod.SandboxPolicy(pass_env=pass_env)
         safe_base_env = sandbox_mod.child_env(policy, dict(os.environ))
         safe_cfg_env = self._filter_config_env(self.config.env)
         return StdioServerParameters(

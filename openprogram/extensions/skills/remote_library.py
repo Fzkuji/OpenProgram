@@ -15,7 +15,8 @@ every computer that uses it.
   in ``~/.openprogram/cache/openprogram-remotes/<id>/``, a skill source of
   their own between plugins and the user's (``loader._source_dirs``). The
   user's own skill of the same name wins and is reported as kept as
-  theirs (magpie's ``Kept``). Each read replaces the whole folder; a
+  theirs (magpie's ``Kept``). A skill with a name Windows cannot store is
+  left out there and reported. Each read replaces the whole folder; a
   Library that didn't change since (its ETag) isn't sent again.
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ import shutil
 import secrets
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from openprogram.host._platform.filesystem import deep_directory, name_kept_by_windows
 
 _log = logging.getLogger(__name__)
 
@@ -79,7 +82,7 @@ def shared() -> dict[str, Any]:
             continue
         folder = Path(skill.path).parent
         try:
-            files = _files(folder)
+            files = _files(deep_directory(folder))
         except OSError:
             skipped.append(skill.name)
             continue
@@ -103,27 +106,49 @@ def _safe(rel: str) -> PurePosixPath:
     return path
 
 
+def _stored(path: PurePosixPath) -> PurePosixPath | None:
+    """``path`` as this system stores and opens it, ``None`` where it cannot.
+
+    The other system's rules decide what the names hold: on Windows a
+    backslash or a colon in one would name a file outside the skill.
+    """
+    names = [name_kept_by_windows(part) for part in path.parts]
+    return None if None in names else PurePosixPath(*names)
+
+
 def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
     """Keep the Library ``body`` the remote ``provider_id`` (named
     ``remote_name``) shares, in place of what was taken in of it before;
-    ``{"added", "kept"}``. Raises ``ValueError`` for a body that isn't one."""
+    ``{"added", "kept", "left_out"}``, the last being the skills whose names
+    this system cannot store. Raises ``ValueError`` for a body that isn't one."""
     del remote_name  # its skills are named by their folders, as there
     data = json.loads(body or b"null")
     if not isinstance(data, dict) or not isinstance(data.get("skills"), list):
         raise ValueError("not a Library")
-    from .loader import user_dir
-    target = remotes_dir() / provider_id
-    stage = remotes_dir() / f".{provider_id}.{secrets.token_hex(6)}"
-    added, kept = [], []
+    from .loader import skill_text, user_dir
+    root = deep_directory(remotes_dir())  # another system's file names may pass MAX_PATH here
+    target = root / provider_id
+    stage = root / f".{provider_id}.{secrets.token_hex(6)}"
+    own = deep_directory(user_dir())
+    added, kept, left_out = [], [], []
+    folders: set[str] = set()
     try:
         for skill in data["skills"]:
             if not isinstance(skill, dict) or not isinstance(skill.get("files"), dict):
                 continue
-            name = _safe(str(skill.get("name") or ""))
-            if (user_dir() / Path(*name.parts) / "SKILL.md").exists():
+            told = _safe(str(skill.get("name") or ""))
+            name = _stored(told)
+            files = [(_stored(_safe(str(rel))), encoded) for rel, encoded in skill["files"].items()]
+            # Two names of the other system can be one folder on Windows.
+            folder = os.path.normcase(name.as_posix()) if name else ""
+            if name is None or any(rel is None for rel, _ in files) or (os.name == "nt" and folder in folders):
+                left_out.append(told.as_posix())
+                continue
+            folders.add(folder)
+            if (own / name / "SKILL.md").exists():
                 kept.append(name.as_posix())  # the user's own of that name wins
-            for rel, encoded in skill["files"].items():
-                path = stage / Path(*name.parts) / Path(*_safe(str(rel)).parts)
+            for rel, encoded in files:
+                path = stage / name / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(base64.b64decode(str(encoded), validate=True))
             added.append(name.as_posix())
@@ -143,7 +168,7 @@ def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
             for skill_name in set(added):
                 skill_md = target / Path(*_safe(skill_name).parts) / "SKILL.md"
                 if skill_md.is_file() and not skill_md.is_symlink():
-                    sha = hashlib.sha256(skill_md.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+                    sha = hashlib.sha256(skill_text(skill_md).encode("utf-8")).hexdigest()
                     pin_store.record_pin("skill", f"{src_label}:{skill_name}", sha, source=src_label)
         except Exception:
             _log.warning("failed recording supply-chain pins for remote library %s", provider_id, exc_info=True)
@@ -154,12 +179,12 @@ def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
         shutil.rmtree(stage, ignore_errors=True)
         raise
     _changed()
-    return {"added": sorted(set(added) - set(kept)), "kept": sorted(kept)}
+    return {"added": sorted(set(added) - set(kept)), "kept": sorted(kept), "left_out": sorted(left_out)}
 
 
 def drop(provider_id: str) -> None:
     """Take out what was taken in of a remote no longer read."""
-    target = remotes_dir() / provider_id
+    target = deep_directory(remotes_dir()) / provider_id
     if target.exists():
         shutil.rmtree(target, ignore_errors=True)
         _changed()

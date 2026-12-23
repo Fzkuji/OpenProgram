@@ -13,10 +13,36 @@ const RUNNABLE = new Set([
   ".wsf", ".zsh",
 ]);
 
+// More types Windows starts a program for: installers and app packages,
+// bytecode and archives an installed Python or Java runs, script hosts, help
+// and console files that carry scripts, files that run or link to a command,
+// Office add-ins and compiled Access files, and disk images, which open as a
+// drive holding programs. Windows has no executable bit to tell such a file by.
+const WINDOWS_RUNNABLE = new Set([
+  ".a3x", ".accda", ".accde", ".ade", ".adp", ".ahk", ".appinstaller", ".application", ".appref-ms",
+  ".appx", ".appxbundle", ".au3", ".chm", ".deskthemepack", ".diagcab", ".diagcfg", ".diagpkg",
+  ".gadget", ".hlp", ".img", ".inf", ".iqy", ".iso", ".jnlp", ".library-ms", ".mda", ".mde", ".msh",
+  ".msix", ".msixbundle", ".mst", ".msu", ".oqy", ".osd", ".php", ".ppa", ".ppam", ".ps1xml",
+  ".psc1", ".psd1", ".psm1", ".pyc", ".pyo", ".pyz", ".pyzw", ".rdp", ".rqy", ".scf", ".sct",
+  ".search-ms", ".searchconnector-ms", ".settingcontent-ms", ".shb", ".shs", ".slk", ".theme",
+  ".themepack", ".vhd", ".vhdx", ".vsix", ".website", ".wll", ".wsc", ".wsh", ".xbap", ".xla",
+  ".xlam", ".xll",
+]);
+
+/** Whether Windows would run a path instead of opening it. */
+function windowsRuns(filePath, path) {
+  // A colon after the drive names an alternate data stream: `a.exe:$DATA`.
+  if (filePath.slice(path.parse(filePath).root.length).includes(":")) return true;
+  // Windows drops trailing dots and spaces from a name, so `a.exe.` is `a.exe`.
+  const extension = path.extname(filePath.replace(/[. ]+$/, "")).toLowerCase();
+  return RUNNABLE.has(extension) || WINDOWS_RUNNABLE.has(extension);
+}
+
 function openableFile(filePath, { fs, path, platform }) {
   if (typeof filePath !== "string" || !filePath || filePath.includes("\0")) return false;
   if (!path.isAbsolute(filePath)) return false;
   if (RUNNABLE.has(path.extname(filePath).toLowerCase())) return false;
+  if (platform === "win32" && windowsRuns(filePath, path)) return false;
   let stat;
   try { stat = fs.statSync(filePath); } catch { return false; }
   if (!stat.isFile()) return false;

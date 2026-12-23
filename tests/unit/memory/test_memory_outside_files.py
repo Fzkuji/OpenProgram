@@ -391,7 +391,7 @@ def test_a_topic_file_that_is_not_text_is_named_once(tmp_path):
     from openprogram.state.memory.runtime.writer_status import unreadable_topics
 
     root = _root(tmp_path)
-    (root / "topics/scan.md").write_bytes(b"\xff\xfe\x00binary")
+    (root / "topics/scan.md").write_bytes(b"\x89PNG\x00\xffbinary")
     assert unreadable_topics(root) == ["topics/scan.md"]
 
 

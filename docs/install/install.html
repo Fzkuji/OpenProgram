@@ -31,7 +31,7 @@ irm https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/
 <tbody>
 <tr><th scope="row">macOS</th><td>App for Apple Silicon and Intel, signed and notarized, and the terminal install.</td></tr>
 <tr><th scope="row">Linux</th><td>App as deb and AppImage, and the terminal install; x86_64 and arm64.</td></tr>
-<tr><th scope="row">Windows</th><td>App installer and the terminal install, x64. Windows on Arm is not supported.</td></tr>
+<tr><th scope="row">Windows</th><td>App installer and the terminal install, x64. Windows 11 on Arm runs them under emulation; there is no Arm package.</td></tr>
 </tbody>
 </table>
 <p class="note">The links on this page always fetch the newest release. A package missing from a release is named under "Not in this release" in its notes on <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a>. <a href="download.html">Every file</a>.</p>
@@ -142,7 +142,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>The short script finds the latest stable GitHub Release, confirms it has a package for this system and runs the installer from that release's tag.</li>
 <li>Prints the size, checks free space first (a disk that is too full is told how much is missing), shows progress, and resumes an interrupted download on the next run.</li>
 <li>macOS, Linux: installs under <code translate="no">~/.openprogram/runtime/cli/releases/&lt;version&gt;</code>, creates <code translate="no">~/.local/bin/openprogram</code>, and adds that directory to <code translate="no">PATH</code> with one marked line in the shell profile.</li>
-<li>Windows: installs under <code translate="no">%USERPROFILE%\.openprogram\runtime\cli\releases</code>, creates <code translate="no">%LOCALAPPDATA%\OpenProgram\bin\openprogram.cmd</code> and adds it to the user <code translate="no">PATH</code>. The default script policy is left alone.</li>
+<li>Windows: installs into the version store <code translate="no">%USERPROFILE%\.openprogram\runtime</code>, or under its <code translate="no">cli\releases</code> for a release <a href="upgrade.html#releases-that-carry-a-seed">without a seed</a>, creates <code translate="no">%LOCALAPPDATA%\OpenProgram\bin\openprogram.cmd</code> and adds it to the user <code translate="no">PATH</code>. The default script policy is left alone.</li>
 <li>Serialized by a per-user lock. It resolves no product dependencies, clones no repository and builds no JavaScript.</li>
 <li>Before switching <code translate="no">current</code> it verifies the architecture-matched manifest and bundled Ink TUI, then Web, providers, MCP, memory, channels, search, Ink and the Playwright driver, then cold-starts the worker and checks health on an OS-assigned loopback port. <a href="upgrade.html#cli-and-server-release">Activation and failure</a>.</li>
 <li><code translate="no">openprogram doctor</code> reports what is still missing, such as provider credentials.</li>
@@ -184,7 +184,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <li>Needs Node.js 22.12 or newer; Node.js 22 LTS is the validated major version. <code translate="no">-Minimal</code> installs only the Python CLI and server, with no frontend dependencies or build.</li>
 <li>Installs editable CLI and server sources and the browser UI. Windows Desktop is packaged separately with the Desktop workspace's <code translate="no">dist:win</code> command.</li>
 <li>Release and development installs include the Ink terminal UI, with the Python Rich interface as a capability fallback.</li>
-<li>Windows sandboxing is optional: <code translate="no">auto</code> keeps native commands usable without WSL2 and bubblewrap; an explicit <code translate="no">workspace-write</code> policy requires that backend.</li>
+<li>Windows sandboxing is optional: <code translate="no">auto</code> keeps native commands usable without WSL2 and bubblewrap, and so does <code translate="no">workspace-write</code> unless <code translate="no">sandbox.unavailable_policy</code> is <code translate="no">refuse</code>.</li>
 </ul>
 </details>
 
@@ -192,12 +192,13 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Installed as</th><th scope="col">Remove</th></tr></thead>
 <tbody>
+<tr><th scope="row">Connected apps, first</th><td>Run <code translate="no">openprogram gateway disconnect-all</code>: Claude Desktop, Claude Code and every other app connected to OpenProgram's models get their own settings and sign-in back. Uninstalling the Windows App does this by itself</td></tr>
 <tr><th scope="row">macOS App</th><td><code translate="no">OpenProgram.app</code></td></tr>
-<tr><th scope="row">Windows App</th><td>Uninstall from <strong>Installed apps</strong></td></tr>
+<tr><th scope="row">Windows App</th><td>Uninstall from <strong>Installed apps</strong>. It asks whether to also delete <code translate="no">%APPDATA%\openprogram-desktop</code>, which holds the only copy of unsaved file edits, unsent messages, bookmarks, appearance and other App preferences, browsing history and the sign-ins in browser tabs. Another OpenProgram App installed for the same user uses the same folder. The default answer is No, and a silent uninstall keeps the folder.</td></tr>
 <tr><th scope="row">Linux deb</th><td><code translate="no">sudo apt remove openprogram-desktop</code></td></tr>
 <tr><th scope="row">Linux AppImage</th><td>The <code translate="no">.AppImage</code> file</td></tr>
 <tr><th scope="row">macOS, Linux terminal install</th><td><code translate="no">~/.local/bin/openprogram</code> and <code translate="no">~/.openprogram/runtime/cli</code></td></tr>
-<tr><th scope="row">Windows terminal install</th><td><code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> and <code translate="no">%USERPROFILE%\.openprogram\runtime\cli</code></td></tr>
+<tr><th scope="row">Windows terminal install</th><td>Run <code translate="no">openprogram worker uninstall</code>, then <code translate="no">openprogram stop</code>. Delete <code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> and <code translate="no">%USERPROFILE%\.openprogram\runtime</code>, and take the first folder out of the user <code translate="no">PATH</code>. Keep <code translate="no">runtime</code> if the Windows App stays installed: it runs from the same folder.</td></tr>
 <tr><th scope="row">User data</th><td>Back up, then purge <code translate="no">~/.openprogram</code> explicitly</td></tr>
 </tbody>
 </table>

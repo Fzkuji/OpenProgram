@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { fileName } from "@/lib/files/prose-file-paths";
 import type { PDFViewer, EventBus, PDFLinkService } from "pdfjs-dist/web/pdf_viewer.mjs";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import { useTranslation } from "@/lib/i18n";
@@ -132,14 +133,14 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
         onEdit={(name) => runtime.current?.bus.dispatch("editingaction", { name })} onSave={() => void controller?.flush().catch(() => undefined)}
         findOpen={findOpen} onFind={() => setFindOpen(!findOpen)} inverted={inverted} onInvert={() => setInverted((value) => !value)}
         cleanCopy={cleanCopy} onCleanCopy={() => setCleanCopy((value) => !value)}
-        download={hideDownload ? undefined : { href: sourceUrl, name: path.split("/").pop() ?? "document.pdf" }} />
+        download={hideDownload ? undefined : { href: sourceUrl, name: fileName(path) }} />
     </PreviewToolbar>
     {findOpen && <FindBar value={query} disabled={!ready} placeholder={text("Find in PDF", "在 PDF 中查找")}
       count={searchedFor && searchedFor === query.trim() ? matches : null}
       onChange={(value) => { setQuery(value); activeSearch.current = false; setMatches({ current: 0, total: 0 }); runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); }}
       onNext={() => search()} onPrevious={() => search(true)}
       onClose={() => { setFindOpen(false); setQuery(""); setSearchedFor(""); activeSearch.current = false; runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); host.current?.focus(); }} />}
-    {error && <div role="alert" className={styles.alert}>{error} <a href={sourceUrl} download={path.split("/").pop()} className="underline">{text("Download original", "下载原文件")}</a></div>}
+    {error && <div role="alert" className={styles.alert}>{error} <a href={sourceUrl} download={fileName(path)} className="underline">{text("Download original", "下载原文件")}</a></div>}
     <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex" }}>
       {sidebar && <aside className={styles.sidebar} aria-label={text("PDF navigation", "PDF 导航")}><div className="mb-2 flex"><ToolbarChoice label={text("Navigation view", "导航视图")} value={sidebarMode} onChange={setSidebarMode} showLabels options={[{ value: "pages", label: text("Pages", "页面"), icon: GalleryVertical }, { value: "outline", label: text("Outline", "目录"), icon: ListTree }]} /></div>{sidebarMode === "outline" ? (outline?.length ? renderOutline(outline) : outline ? <p>{text("No outline", "没有目录")}</p> : null) : Array.from({ length: total }, (_, index) => <Thumbnail key={index} pdf={runtime.current?.pdf} page={index + 1} selected={page === index + 1} onClick={() => go(index + 1)} />)}</aside>}
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>

@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.filesystem import replace_file, sync_directory, write_json_atomic
+from openprogram.host._platform.filesystem import replace_file, retry_sharing_violation, sync_directory, write_json_atomic
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 
 _log = logging.getLogger(__name__)
@@ -123,7 +123,7 @@ def row(project_id: str) -> Row | None:
 
 def _load(path: Path) -> Row | None:
     try:
-        value = json.loads(path.read_bytes())
+        value = json.loads(retry_sharing_violation(path.read_bytes))    # Windows refuses it while the file is replaced
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as error:

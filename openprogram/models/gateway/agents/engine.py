@@ -39,6 +39,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -348,6 +349,125 @@ def _copy_path(path: Path) -> Path:
     return path.with_name(path.name + ".before-openprogram")
 
 
+# A connection whose record is gone: the files still hold OpenProgram's
+# values, which are never kept as the user's and are taken out by a disconnect
+
+#: An agent's gateway key, or a gateway's address on this computer.
+_GATEWAY = re.compile(r"opgw-|https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/gateway(/|$)")
+#: What only an OpenProgram gives, whichever state folder it runs on: an
+#: agent's gateway key, or the address that carries one.
+_ANY_OPENPROGRAM = re.compile(r"opgw-|https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/gateway/agent/")
+
+
+def _this_gateway(value: Any) -> bool:
+    """``value`` is, or holds, this gateway's address or a key it takes."""
+    from ..keys import verify_gateway_key
+    from .lifecycle import on_gateway
+    if isinstance(value, dict):
+        return any(map(_this_gateway, value.values()))
+    return isinstance(value, str) and (on_gateway(value) or verify_gateway_key(value))
+
+
+def _any_openprogram(value: Any) -> bool:
+    """``value`` is, or holds, a key or an address only an OpenProgram gives."""
+    if isinstance(value, dict):
+        return any(map(_any_openprogram, value.values()))
+    return isinstance(value, str) and _ANY_OPENPROGRAM.match(value) is not None
+
+
+def _openprograms(values: dict[str, Any], *, wired: bool = False, sign_in: str = "") -> Optional[set[str]]:
+    """The keys of one file's ``values`` that hold OpenProgram's; ``None``
+    when the file is on no gateway of its. For an agent whose sign-in a
+    connection replaces (``sign_in``) another OpenProgram's counts too (the
+    stable and the dev instance), whose gateway is not where the sign-in is."""
+    if not wired and not any(_this_gateway(value) or (sign_in and _any_openprogram(value)) for value in values.values()):
+        return None
+    from ..conversion import asked_at, enabled_model_refs
+    served = {row["id"] for row in enabled_model_refs()}
+
+    def ours(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(map(ours, value.values()))
+        return isinstance(value, str) and (_GATEWAY.match(value) is not None or _this_gateway(value)
+                                           or asked_at(value.removesuffix("[1m]"))[0] in served)
+    return {key for key, value in values.items() if ours(value)}
+
+
+def _left_over(plans: list[_Plan], sign_in: str = "") -> Optional[set[str]]:
+    """The keys of one file, among those ``plans`` write, that hold a value of
+    OpenProgram's from a connection with no record; ``None`` when the file is
+    on no such connection. A list is never one: it may hold the user's entries."""
+    present = {key: value for plan in plans for key, (had, value) in plan.originals.items()
+               if had and not isinstance(value, list)}
+    found = _openprograms(present, wired=any(plan.write.wired for plan in plans), sign_in=sign_in)
+    if found is None:
+        return None
+    return found | {key for plan in plans for key in plan.write.sets
+                    if key in present and present[key] == plan.write.sets[key]}
+
+
+def _forget_own_originals(record: dict[str, Any], sign_in: str) -> None:
+    """Take out of ``record`` what an earlier version recorded as the user's
+    though it was a gateway's of OpenProgram's: a disconnect ends in the
+    agent's own sign-in, not on that gateway."""
+    for kept in (record.get("files") or {}).values():
+        originals = kept.get("originals") or {}
+        had = {key: original.get("value") for key, original in originals.items()
+               if original.get("had") and not isinstance(original.get("value"), list)}
+        for key in _openprograms(had, sign_in=sign_in) or ():
+            originals[key] = {"had": False}
+
+
+def _wired(agent: Agent) -> bool:
+    """The agent's files are on OpenProgram, whatever is recorded here."""
+    try:
+        if agent.wired is not None:
+            return bool(agent.wired())
+        return bool(agent.sign_in) and _this_gateway(_load("json", ConfigText.read(agent.path()).text, agent.id))
+    except Exception:  # noqa: BLE001 - not known to be on
+        return False
+
+
+def _record_from_files(agent: Agent) -> dict[str, Any]:
+    """The record of a connection whose own is gone, for a disconnect: what a
+    connect would write now, where the files hold OpenProgram's values, with
+    nothing known of what was there before. A file that can't be read is left
+    out, so it doesn't keep the others from being put back."""
+    from ..conversion import enabled_model_refs
+    model = next((row["id"] for row in enabled_model_refs()), "openprogram/none")
+    by_path: dict[str, list[_Plan]] = {}
+    for write in agent.wire(wiring(agent, {"model": model})):
+        try:
+            plan = _plan(write)
+        except ConfigUnreadable as exc:
+            _log.warning("%s left as it is: %s", agent.name, exc)
+            continue
+        by_path.setdefault(str(plan.text.path), []).append(plan)
+    files: dict[str, Any] = {}
+    for path, plans in by_path.items():
+        keys = _left_over(plans)
+        if keys is None:
+            continue
+        wrote: dict[str, Any] = {}
+        for plan in plans:
+            for key in keys & set(plan.originals):
+                wrote[key] = {"set": plan.originals[key][1], **({"owns": True} if key in plan.write.owns else {})}
+            wrote.update({key: {"members": _members_record(m)} for key, m in plan.write.members.items()})
+        files[path] = {"format": plans[0].write.format, "originals": {key: {"had": False} for key in keys},
+                       "wrote": wrote, "parents": sorted({parent for key in wrote for parent in _ancestors(key)}),
+                       "shared": any(plan.write.shared for plan in plans)}
+    return {"files": files, "values": {}}
+
+
+def sign_in_note(agent: Agent) -> str:
+    """What connecting does to the agent's own sign-in and where to undo it,
+    ``""`` for an agent whose sign-in stays."""
+    if not agent.sign_in:
+        return ""
+    return (f"While it is connected, {agent.name} runs on OpenProgram instead of your {agent.sign_in} sign-in; "
+            f"\"openprogram gateway disconnect {agent.id}\" gives the sign-in back.")
+
+
 def _merged_wrote(plan: _Plan, previous: dict[str, Any]) -> dict[str, Any]:
     """What OpenProgram holds in the file after ``plan``: its own writes, and
     every earlier one the file still holds as written (a re-apply that sets
@@ -372,6 +492,8 @@ def _apply(agent: Agent, plans: list[_Plan], *, stamp: bool = True) -> bool:
     copies: list[Path] = []
     written: list[tuple[ConfigText, str, bool]] = []
     reclaimed: list[str] = []
+    recorded = (before or {}).get("files") or {}
+    leftovers: dict[str, Optional[set[str]]] = {}
     try:
         for plan in plans:
             path = str(plan.text.path)
@@ -400,20 +522,29 @@ def _apply(agent: Agent, plans: list[_Plan], *, stamp: bool = True) -> bool:
                     stash.update_file(agent.id, path, made=list(first["made"]))
                 if isinstance(first.get("text"), str):
                     stash.update_file(agent.id, path, text=first["text"])
+            if path not in leftovers:
+                leftovers[path] = None if path in recorded or first is not None else _left_over(
+                    [other for other in plans if other.text.path == plan.text.path], agent.sign_in)
+            left = leftovers[path]
             copy_to = None
             if kept is None and first is None and plan.text.exists and (
                     agent.before_copy or plan.write.format == "file" or ROOT in plan.write.owns):
-                copy_to = str(_copy_path(plan.text.path))
-                edit.write_atomic(Path(copy_to), plan.text.text)
-                copies.append(Path(copy_to))
+                if left is None:
+                    copy_to = str(_copy_path(plan.text.path))
+                    edit.write_atomic(Path(copy_to), plan.text.text)
+                    copies.append(Path(copy_to))
+                elif _copy_path(plan.text.path).exists():
+                    copy_to = str(_copy_path(plan.text.path))  # the one the earlier connect took
             # a table OpenProgram added and now takes out again was never the user's
             added = set((kept or {}).get("parents") or [])
+            added |= left or set()
             originals = {key: ((False, None) if key in added else value) for key, value in plan.originals.items()}
+            parents = [*plan.parents, *(parent for key in left or () for parent in _ancestors(key))]
             stash.remember(agent.id, path, originals, fmt=plan.write.format, absent=absent,
-                           copy=copy_to, parents=plan.parents, keep=list(plan.write.keep))
+                           copy=copy_to, parents=parents, keep=list(plan.write.keep))
             if plan.write.shared:
                 stash.update_file(agent.id, path, shared=True)
-            if (kept is None and first is None and copy_to is None and plan.text.exists
+            if (kept is None and first is None and left is None and copy_to is None and plan.text.exists
                     and plan.write.format != "file" and not isinstance(plan.text, edit.SqliteRowText)
                     and len(plan.text.text) <= TEXT_KEPT):
                 # the file as the user had it, put back byte for byte where
@@ -424,6 +555,13 @@ def _apply(agent: Agent, plans: list[_Plan], *, stamp: bool = True) -> bool:
                 made = [str(p) for p in plan.text.path.parents if not p.exists()]
                 if made:
                     stash.update_file(agent.id, path, made=made)
+        for plan in plans:
+            # recorded before the first file changes: a connect cut off
+            # between two files is put back by the next disconnect
+            path = str(plan.text.path)
+            previous = (((stash.entry(agent.id) or {}).get("files") or {}).get(path) or {}).get("wrote") or {}
+            if set(plan.wrote) - set(previous):
+                stash.update_file(agent.id, path, wrote={**plan.wrote, **previous})
         for plan in plans:
             if plan.new != plan.text.text or not plan.text.exists:
                 was, existed = plan.text.text, plan.text.exists
@@ -831,10 +969,15 @@ def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
     (``Agent.notice_off``) and offers a restart of an app still on what it
     read before, until it is connected again. A quit putting it back
     (``mark=False``, ``lifecycle.restore_on_quit``) leaves no mark, which
-    would keep the next start from connecting it again."""
+    would keep the next start from connecting it again.
+
+    An agent whose sign-in the connection replaced ends off the gateway: what
+    its file still holds of OpenProgram's after the record is put back (a
+    connect cut off, a record of OpenProgram's own values) is taken out too."""
     agent = _find(agent_id)
     try:
         record = stash.entry(agent.id)
+        recorded = record is not None
         if record is None:
             if agent.on is not None and agent.on():
                 # on through agents of the user's own it runs (Orca): only
@@ -843,14 +986,19 @@ def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
                 refused = follows(agent)
                 if refused:
                     raise AgentConfigError(refused)
-            if agent.wired is not None and agent.live is not None and agent.wired():
+            if not _wired(agent):
+                return status(agent.id)
+            if agent.live is not None:
                 # on with no record of OpenProgram's (a source added by hand):
                 # taken out as it is (magpie Unwire of an unwired agent)
                 agent.live.disconnect({})
                 if mark:
                     from . import marks
                     marks.mark_disconnected(agent.id, time.time())
-            return status(agent.id)
+                return status(agent.id)
+            record = _record_from_files(agent)
+        elif agent.sign_in:
+            _forget_own_originals(record, agent.sign_in)
         linked = _linked(agent)
         formats = _formats(agent, record)
         if agent.live is not None:
@@ -866,8 +1014,10 @@ def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
             # them since (magpie ``Unwire``): what is stashed goes back after
             agent.unwire(record)
         # a shared file last: the agent's own files are back first, so a scan
-        # for agents still naming it sees this one's put back (magpie unwire)
-        files = sorted((record.get("files") or {}).items(), key=lambda pair: bool(pair[1].get("shared")))
+        # for agents still naming it sees this one's put back (magpie unwire).
+        # Otherwise the last file written goes back first: cut off in between,
+        # the first ones still say that the agent is on OpenProgram
+        files = sorted(reversed((record.get("files") or {}).items()), key=lambda pair: bool(pair[1].get("shared")))
         for path, kept in files:
             if kept.get("shared") and _shared_record(agent.id, path) is None and agent.shared_used is not None \
                     and agent.shared_used(Path(path)):
@@ -900,6 +1050,8 @@ def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
         agent.on_route(agent.path().parent, False, record)
     if agent.after is not None:
         agent.after(False, record)
+    if recorded and agent.sign_in and _wired(agent):
+        return _with_linked(disconnect(agent.id, mark=mark), linked)
     return _with_linked(status(agent.id), linked)
 
 
@@ -956,16 +1108,19 @@ def take_out(agent_id: str) -> bool:
 
 
 def disconnect_all() -> list[str]:
-    """Disconnect every agent; the messages of those that were left alone."""
+    """Disconnect every agent, one on OpenProgram with no record here too;
+    the messages of those that were left alone."""
+    from . import all_agents
     errors = []
     try:
         ids = stash.agents()
     except stash.StashUnreadable as exc:
         return [str(exc)]
+    ids += [agent.id for agent in all_agents() if agent.id not in ids and _wired(agent)]
     for agent_id in ids:
         try:
             disconnect(agent_id)
-        except AgentConfigError as exc:
+        except (AgentConfigError, OSError) as exc:
             errors.append(f"{agent_id}: {exc}")
     return errors
 
@@ -1078,18 +1233,10 @@ def changed_at(agent_id: str) -> Optional[float]:
 
 def _applied(agent: Agent, record: Optional[dict[str, Any]]) -> bool:
     """Whether the row is connected: its record here, or what the agent says
-    where that isn't it (``Agent.on``: Orca; ``Agent.wired``: a source the
-    user added by hand, magpie ``Wired``)."""
+    where that isn't it (``Agent.on``: Orca), or its files (:func:`_wired`)."""
     if agent.on is not None:
         return bool(agent.on())
-    if record is not None:
-        return True
-    if agent.wired is not None:
-        try:
-            return bool(agent.wired())
-        except Exception:  # noqa: BLE001 - not known to be on
-            return False
-    return False
+    return record is not None or _wired(agent)
 
 
 def _desktop_copy(agent: Agent, result: dict[str, Any], record: Optional[dict[str, Any]]) -> None:
@@ -1102,6 +1249,7 @@ def _desktop_copy(agent: Agent, result: dict[str, Any], record: Optional[dict[st
     if agent.id == claude_desktop.AGENT_ID:
         if claude_desktop.isolated_on(dict(result["values"])):
             result["label"] = claude_desktop.LAUNCHER_NAME
+            result["signIn"] = ""  # the user's own Desktop stays signed in
     elif record is None and agent.id.startswith("claude_code#") and claude_desktop.twin_code(agent.id):
         result["twinCode"] = True
         result["through"] = f"On OpenProgram through {claude_desktop.LAUNCHER_NAME}"
@@ -1137,9 +1285,10 @@ def status(agent_id: str) -> dict[str, Any]:
         "config": {"path": path, "applied": _applied(agent, record), "drift": [], "error": unreadable},
         "values": dict((record or {}).get("values") or {}),
         "notice": agent.notice() if agent.notice and record is not None else "",
+        "startNotice": agent.start_notice() if agent.start_notice and record is not None else "",
         "along": [],
         "restart": False, "gateway": agent.gateway, "launch": "",
-        "switch": agent.switch, "link": False, "through": "",
+        "switch": agent.switch, "link": False, "through": "", "signIn": agent.sign_in,
     }
     kept_keys = [f.key for f in agent.fields if f.kept]
     if kept_keys:

@@ -53,6 +53,13 @@ def read_wav(path: str):
     return np.ascontiguousarray(samples, dtype=np.float32)
 
 
+def _write_utf8() -> None:
+    """Output is UTF-8, which :mod:`speech_to_text` reads: ``-I`` leaves out the UTF-8 mode
+    of the process that started this one, and Windows writes the system code page then."""
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+
+
 def main(arguments: list[str]) -> int:
     if len(arguments) not in (5, 6):
         sys.stderr.write(__doc__.split("\n\n")[1].strip() + "\n")
@@ -77,4 +84,5 @@ def main(arguments: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    _write_utf8()
     raise SystemExit(main(sys.argv[1:]))

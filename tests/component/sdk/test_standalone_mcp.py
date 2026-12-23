@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -14,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram import Agent, Runtime
+from openprogram.host._platform.processes import process_alive
 from openprogram.models.providers.types import (
     AssistantMessage,
     EventDone,
@@ -87,23 +87,13 @@ def _pid_wrapper_script(tmp_path: Path, pid_file: Path) -> Path:
     return wrapper
 
 
-def _is_pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _wait_pid_exited(pid: int, *, timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not _is_pid_alive(pid):
+        if not process_alive(pid):
             return True
         time.sleep(0.05)
-    return not _is_pid_alive(pid)
+    return not process_alive(pid)
 
 
 def test_import_isolation_agent_does_not_import_mcp() -> None:
@@ -187,7 +177,7 @@ def test_connect_agent_calls_auto_research_lite_mcp_and_exits_subprocess(
             assert program_host.host().get("research__search_papers") is None
 
             pid = int(pid_file.read_text(encoding="utf-8").strip())
-            assert _is_pid_alive(pid)
+            assert process_alive(pid)
 
             agent = Agent(instructions="Search papers via MCP.", tools=tools, runtime=runtime)
             reply = agent("Find retrieval papers", stream_fn=stream_fn)
@@ -232,7 +222,7 @@ def test_connect_cleans_up_subprocess_on_exception_and_partial_open(
         with connect("research") as tools:
             assert tools
             pid = int(pid_file.read_text(encoding="utf-8").strip())
-            assert _is_pid_alive(pid)
+            assert process_alive(pid)
             raise RuntimeError("user error inside with")
 
     assert _wait_pid_exited(pid), f"stdio subprocess {pid} leaked on exception"
@@ -649,7 +639,7 @@ def test_connect_async_works_and_closes_subprocess(
         try:
             async with connect_async("research", allow=True) as tools:
                 pid = int(pid_file.read_text(encoding="utf-8").strip())
-                assert _is_pid_alive(pid)
+                assert process_alive(pid)
                 agent = Agent(instructions="Async MCP", tools=tools, runtime=runtime)
                 reply = await agent.arun("Find retrieval", stream_fn=stream_fn)
                 assert reply == "async-ok"

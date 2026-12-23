@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -117,7 +118,8 @@ def test_a_live_run_spends_a_tenth_of_its_time_on_the_map(monkeypatch) -> None:
             changes.signal(RECORDS_TOPIC, SID)
         during = list(built)
     gaps = [later - earlier for earlier, later in zip(during, during[1:])]
-    assert min(gaps) >= took * (1 + dag.LIVE_MAP_SHARE) * 0.95, gaps
+    # The monotonic clock moves in steps of 16 ms on Windows.
+    assert min(gaps) >= took * (1 + dag.LIVE_MAP_SHARE) * 0.95 - (0.032 if os.name == "nt" else 0), gaps
     assert len(built) > len(during), "the map the run ends with goes out"
 
 

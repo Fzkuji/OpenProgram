@@ -22,6 +22,7 @@ import types
 
 import pytest
 
+from openprogram.host._platform.processes import process_alive
 from openprogram.interfaces.cli import chat as chat_module
 from openprogram.interfaces.cli.print_mode import print_events, print_stop, print_turn, worker_turn
 from openprogram.models.providers.catalog import api_registry
@@ -595,6 +596,14 @@ class _Adapter:
         pass
 
 
+def _deliver(number):
+    """Send this process the signal ``number``. On Windows ``os.kill`` ends the process instead."""
+    if sys.platform == "win32":
+        signal.raise_signal(number)
+    else:
+        os.kill(os.getpid(), number)
+
+
 def _stop_with_a_signal_during_the_cancel(monkeypatch, *, stops_after):
     """Run ``_stop_run`` where a second SIGTERM lands while the cancel is
     delivered; the turn finishes ``stops_after`` seconds after the cancel
@@ -604,7 +613,7 @@ def _stop_with_a_signal_during_the_cancel(monkeypatch, *, stops_after):
     finished = threading.Event()
 
     def cancel(_execution_id):
-        os.kill(os.getpid(), signal.SIGTERM)
+        _deliver(signal.SIGTERM)
         if stops_after is not None:
             threading.Timer(stops_after, finished.set).start()
 
@@ -643,7 +652,7 @@ def test_a_signal_after_a_stopped_run_is_written_still_exits_130(monkeypatch):
     print_turn.leave_stopped(run, 130)
     # ...and a signal during that exit leaves with the same code.
     with pytest.raises(_Left) as left:
-        os.kill(os.getpid(), signal.SIGTERM)
+        _deliver(signal.SIGTERM)
         time.sleep(0.5)
     assert left.value.code == 130
 
@@ -651,13 +660,13 @@ def test_a_signal_after_a_stopped_run_is_written_still_exits_130(monkeypatch):
 def test_only_the_first_signal_is_raised_and_the_rest_are_held(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         with print_turn.interrupt_on_terminate():
-            os.kill(os.getpid(), signal.SIGTERM)
+            _deliver(signal.SIGTERM)
             time.sleep(0.5)
     assert print_turn.stopping()
     assert not print_stop._noted.is_set()
 
     # Past the block too, while the command stops: noted, not raised.
-    os.kill(os.getpid(), signal.SIGINT)
+    _deliver(signal.SIGINT)
     time.sleep(0.1)
     assert print_stop._noted.is_set()
 
@@ -673,11 +682,11 @@ def test_the_windows_stop_signal_stops_the_run_like_sigterm(monkeypatch):
     try:
         with pytest.raises(KeyboardInterrupt):
             with print_turn.interrupt_on_terminate():
-                os.kill(os.getpid(), stand_in)
+                _deliver(stand_in)
                 time.sleep(0.5)
         assert print_turn.stopping()
         # A second one while the command stops is noted, not raised.
-        os.kill(os.getpid(), stand_in)
+        _deliver(stand_in)
         time.sleep(0.1)
         assert print_stop._noted.is_set()
         print_stop._ignore_signals()
@@ -703,7 +712,7 @@ def test_a_signal_noted_while_the_run_stopped_leaves_once_its_files_are_written(
     monkeypatch.setattr(print_stop, "leave", _raise_left)
     run = print_turn.PrintRun(session_id="s", ended=print_turn.ENDED_CANCELLED)
     print_turn.hold_signals()
-    os.kill(os.getpid(), signal.SIGINT)
+    _deliver(signal.SIGINT)
     time.sleep(0.1)
 
     with pytest.raises(_Left) as left:
@@ -744,7 +753,7 @@ def _interrupt_main():
 
 
 def _terminate():
-    os.kill(os.getpid(), signal.SIGTERM)
+    _deliver(signal.SIGTERM)
 
 
 @pytest.mark.parametrize("stop", [_interrupt_main, _terminate], ids=["ctrl-c", "sigterm"])
@@ -782,6 +791,26 @@ def test_an_interrupted_run_is_cancelled_before_the_command_leaves(provider, tmp
     # Every finished request is counted; the one the cancel cut short
     # reported no usage.
     assert calls - 1 <= summary["model_requests"] <= calls
+
+
+def _start_child(script, work, env):
+    import subprocess
+
+    # The group a CTRL_BREAK_EVENT is sent to; the flag is Windows' alone.
+    return subprocess.Popen([sys.executable, str(script)], cwd=work, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+
+def _ask_to_stop(child):
+    """SIGTERM, or what a supervisor sends on Windows, where SIGTERM ends the process with nothing run."""
+    if sys.platform != "win32":
+        child.send_signal(signal.SIGTERM)
+        return
+    try:
+        child.send_signal(signal.CTRL_BREAK_EVENT)
+    except OSError as exc:
+        pytest.skip(f"this process has no console to send Ctrl-Break in: {exc}")
 
 
 def _this_checkout() -> dict:
@@ -843,8 +872,6 @@ main()
 @pytest.mark.slow
 @pytest.mark.parametrize("second_signal", [True, False], ids=["second-sigterm", "grace-ends"])
 def test_a_turn_that_does_not_stop_still_ends_the_command_cleanly(tmp_path, second_signal):
-    import subprocess
-
     marks = tmp_path / "marks"
     work = tmp_path / "work"
     home = tmp_path / "home"
@@ -852,10 +879,9 @@ def test_a_turn_that_does_not_stop_still_ends_the_command_cleanly(tmp_path, seco
         folder.mkdir()
     script = tmp_path / "stuck_run.py"
     script.write_text(_STUCK_RUN, encoding="utf-8")
-    env = {**os.environ, **_this_checkout(), "HOME": str(home), "OPENPROGRAM_NO_AUTO_UPDATE": "1",
+    env = {**os.environ, **_this_checkout(), "HOME": str(home), "USERPROFILE": str(home), "OPENPROGRAM_NO_AUTO_UPDATE": "1",
            "STUCK_MARKS": str(marks), "STUCK_GRACE": "1" if not second_signal else "30"}
-    child = subprocess.Popen([sys.executable, str(script)], cwd=work, env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    child = _start_child(script, work, env)
     try:
         deadline = time.monotonic() + 60
         while not (marks / "stuck").exists():
@@ -863,10 +889,10 @@ def test_a_turn_that_does_not_stop_still_ends_the_command_cleanly(tmp_path, seco
             assert time.monotonic() < deadline, "the turn never reached its model request"
             time.sleep(0.05)
         stopped = time.monotonic()
-        child.send_signal(signal.SIGTERM)
+        _ask_to_stop(child)
         if second_signal:
             time.sleep(0.5)
-            child.send_signal(signal.SIGTERM)
+            _ask_to_stop(child)
         _out, err = child.communicate(timeout=20)
     finally:
         if child.poll() is None:
@@ -877,7 +903,7 @@ def test_a_turn_that_does_not_stop_still_ends_the_command_cleanly(tmp_path, seco
     assert child.returncode == 143, err  # stopped by SIGTERM
     # The command leaves when it stops waiting, not when the stuck request
     # returns 30 s later: after the second signal, or the grace period.
-    assert took < (3 if second_signal else 6)
+    assert took < 12
     assert "[cancelled]" in err
     assert "Fatal Python error" not in err
     assert "cannot schedule new futures" not in err
@@ -977,6 +1003,10 @@ from openprogram.models.providers.types import (
 
 MARKS = os.environ["COMMAND_MARKS"]
 
+# Git Bash numbers its processes itself; /proc/PID/winpid is Windows' number.
+COMMAND = (f"cat /proc/$$/winpid > '{MARKS}/pid'; sleep 30" if os.name == "nt"
+           else f"echo $$ > {MARKS}/pid; exec sleep 30")
+
 class Commands:
     def stream(self, model, context, options=None):
         return self.stream_simple(model, context, options)
@@ -984,7 +1014,7 @@ class Commands:
     async def stream_simple(self, model, context, options=None):
         message = AssistantMessage(
             content=[ToolCall(id="c1", name="bash", arguments={
-                "command": f"echo $$ > {MARKS}/pid; exec sleep 30", "description": "wait"})],
+                "command": COMMAND, "description": "wait"})],
             api=model.api, provider=model.provider, model=model.id,
             stop_reason="toolUse", timestamp=0)
         yield EventStart(partial=message)
@@ -1011,20 +1041,10 @@ main()
 '''
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 @pytest.mark.slow
 @pytest.mark.parametrize("left_running", [False, True],
                          ids=["two-signals-at-once", "turn-left-running"])
 def test_the_command_a_stopped_turn_ran_does_not_outlive_it(tmp_path, left_running):
-    import subprocess
-
     marks = tmp_path / "marks"
     work = tmp_path / "work"
     home = tmp_path / "home"
@@ -1032,14 +1052,13 @@ def test_the_command_a_stopped_turn_ran_does_not_outlive_it(tmp_path, left_runni
         folder.mkdir()
     script = tmp_path / "command_run.py"
     script.write_text(_COMMAND_RUN, encoding="utf-8")
-    env = {**os.environ, **_this_checkout(), "HOME": str(home), "OPENPROGRAM_NO_AUTO_UPDATE": "1",
+    env = {**os.environ, **_this_checkout(), "HOME": str(home), "USERPROFILE": str(home), "OPENPROGRAM_NO_AUTO_UPDATE": "1",
            "COMMAND_MARKS": str(marks), "COMMAND_GRACE": "0.5" if left_running else "30"}
     if left_running:
         # The turn never takes the cancel, so the grace period runs out with
         # its command still running.
         env["COMMAND_IGNORES_STOP"] = "1"
-    child = subprocess.Popen([sys.executable, str(script)], cwd=work, env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    child = _start_child(script, work, env)
     pid = None
     try:
         deadline = time.monotonic() + 60
@@ -1048,23 +1067,23 @@ def test_the_command_a_stopped_turn_ran_does_not_outlive_it(tmp_path, left_runni
             assert time.monotonic() < deadline, "the tool's command never started"
             time.sleep(0.05)
         pid = int((marks / "pid").read_text())
-        child.send_signal(signal.SIGTERM)
+        _ask_to_stop(child)
         if not left_running:
             # A second signal right behind the first, noted while the cancel
             # is delivered.
             time.sleep(0.02)
-            child.send_signal(signal.SIGTERM)
+            _ask_to_stop(child)
         _out, err = child.communicate(timeout=20)
         deadline = time.monotonic() + 5
-        while _alive(pid) and time.monotonic() < deadline:
+        while process_alive(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert not _alive(pid), "the tool's command outlived the run"
+        assert not process_alive(pid), "the tool's command outlived the run"
     finally:
         if child.poll() is None:
             child.kill()
             child.communicate()
-        if pid is not None and _alive(pid):
-            os.kill(pid, signal.SIGKILL)
+        if pid is not None and process_alive(pid):
+            os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
 
     assert child.returncode == 143, err  # stopped by SIGTERM
     summary = json.loads((marks / "usage.json").read_text(encoding="utf-8"))

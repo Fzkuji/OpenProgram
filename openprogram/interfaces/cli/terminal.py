@@ -16,6 +16,8 @@ import unicodedata
 from contextlib import contextmanager
 from typing import Any, Iterable
 
+from openprogram.state.files.text_encoding import decoded
+
 MARKS = {
     "needs_input": ("!", "33"), "failed": ("✕", "31"), "working": ("◐", "32"),
     "unread": ("●", "34"), "idle": ("·", "2"), "done": ("✓", "32"),
@@ -103,10 +105,57 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
 # -- What a stream can show -----------------------------------------------------
 
 def is_tty(stream: Any) -> bool:
+    """Whether a person can read or type at ``stream``; the null device is no terminal."""
+    from openprogram.host._platform.terminal import is_terminal
+
+    return is_terminal(stream)
+
+
+# -- What comes in on a pipe ----------------------------------------------------
+
+def read_all(stream: Any) -> str:
+    """The whole of ``stream``, decoded by :func:`decoded`.
+
+    ``sys.stdin`` alone would decode a pipe in the Windows ANSI code page.
+    """
+    data = getattr(stream, "buffer", stream).read()
+    return decoded(data) if isinstance(data, bytes) else data or ""
+
+
+def read_secret(prompt: str) -> str:
+    """One secret: typed without an echo, or the next line of a pipe.
+
+    ``getpass`` on Windows reads the console whatever standard input is, so
+    without a console it would wait for ever; there a line is read from
+    standard input instead. ``EOFError`` when nothing comes.
+    """
+    import getpass
+
+    if sys.platform != "win32" or is_tty(sys.stdin):
+        return getpass.getpass(prompt)
+    print(prompt, end="", file=sys.stderr, flush=True)
+    line = _piped_line(sys.stdin) if sys.stdin is not None else ""
+    print(file=sys.stderr)
+    if not line:
+        raise EOFError("standard input ended before the secret")
+    return line.rstrip("\r\n")
+
+
+def _piped_line(stream: Any) -> str:
+    """The next line of ``stream``, decoded by :func:`decoded`; a UTF-8 mark is no part of it.
+
+    The text layer keeps what it has read ahead, so its encoding is set before
+    the first line is read and every later line comes through it too.
+    """
     try:
-        return bool(stream.isatty())
-    except (AttributeError, ValueError, OSError):
-        return False
+        stream.reconfigure(encoding="utf-8-sig", errors="surrogateescape")
+    except (AttributeError, OSError, ValueError):
+        pass  # Not a text layer over bytes, or it holds lines read ahead.
+    line = stream.readline()
+    try:
+        return decoded(line.encode("utf-8", "surrogateescape"))
+    except UnicodeEncodeError:
+        return line
 
 
 def enable_ansi(stream: Any) -> bool:

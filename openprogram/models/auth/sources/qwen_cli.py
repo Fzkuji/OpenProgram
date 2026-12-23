@@ -22,6 +22,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import read_text
+
 from ..types import (
     Credential,
     CredentialData,
@@ -48,8 +50,8 @@ class QwenCliSource:
         if not path.exists():
             return []
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            data = json.loads(read_text(path))
+        except (OSError, ValueError):
             return []
         if not data.get("access_token"):
             return []

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
+import { fileName } from "@/lib/files/prose-file-paths";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { useTranslation } from "@/lib/i18n";
@@ -180,7 +181,7 @@ export function ModelPreview({ sourceUrl, path, resolveSibling, hideDownload = f
     };
   }, [sourceUrl, path]);
 
-  const name = path.split("/").pop() || path;
+  const name = fileName(path);
   const ext = fileExtension(path).toUpperCase();
   const kindLabel = status.phase === "ready"
     ? status.kind === "splat" ? text(`Gaussian splat · ${status.count.toLocaleString()} splats`, `高斯泼溅 · ${status.count.toLocaleString()} 个点`)

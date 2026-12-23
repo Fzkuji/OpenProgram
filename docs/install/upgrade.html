@@ -9,7 +9,7 @@
 <tr><th scope="row">macOS App</th><td data-label="Update">Small updates install by themselves. For a larger one, <strong>New</strong> appears beside the OpenProgram name at the top left once it is downloaded and checked: click it, then <strong>Update now</strong> or <strong>Restart to update</strong>. To look sooner: <strong>Settings → Versions and Updates → Application → Check now</strong>.</td><td data-label="Go back">Download that version's DMG from <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> and replace the App the same way.</td></tr>
 <tr><th scope="row">Windows or Linux App</th><td data-label="Update">The same. On a deb, the system asks for your password when the App itself is replaced.</td><td data-label="Go back"><strong>Settings → Versions and Updates → Go back</strong>. <a href="#app-recovery">If the App can't start</a>.</td></tr>
 <tr><th scope="row">Terminal or server, every system</th><td data-label="Update"><code translate="no">openprogram upgrade</code>, then <code translate="no">openprogram worker restart</code></td><td data-label="Go back"><a href="install.html#exact-version">Install the older version</a> with its exact number, then <code translate="no">openprogram worker restart</code></td></tr>
-<tr><th scope="row">Source checkout</th><td data-label="Update"><a href="development-checkout.html"><code translate="no">openprogram dev deploy</code></a> for the development instance, or <a href="../server/upgrading.html"><code translate="no">openprogram upgrade</code></a>. Restarts by itself.</td><td data-label="Go back"><a href="conversational-self-update.html#undoing-a-change">Undo a change</a></td></tr>
+<tr><th scope="row">Source checkout</th><td data-label="Update"><a href="development-checkout.html"><code translate="no">openprogram dev deploy</code></a> for the development instance on macOS or Linux, or <a href="../server/upgrading.html"><code translate="no">openprogram upgrade</code></a>. Restarts by itself.</td><td data-label="Go back"><a href="conversational-self-update.html#undoing-a-change">Undo a change</a></td></tr>
 </tbody>
 </table>
 <p class="note">Installations never follow <code translate="no">origin/main</code> directly: they take only <a href="#which-updates">releases published on GitHub Releases</a>. State under <code translate="no">~/.openprogram</code> is left unchanged. If the terminal command itself is broken, reinstall the latest version:</p>
@@ -58,7 +58,7 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <thead class="sr"><tr><th scope="col">Way</th><th scope="col">How</th></tr></thead>
 <tbody>
 <tr><th scope="row">Reinstall</th><td>Download the latest DMG or installer from <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> and replace the App. Conversations, settings and files stay.</td></tr>
-<tr><th scope="row">Terminal</th><td>With the update already downloaded: <code translate="no">~/.openprogram/runtime/bin/openprogram versions list</code>, then <code translate="no">versions use</code> with the newest version's name</td></tr>
+<tr><th scope="row">Terminal</th><td>With the update already downloaded: <code translate="no">~/.openprogram/runtime/bin/openprogram versions list</code> (PowerShell: <code translate="no">&amp; "$HOME\.openprogram\runtime\bin\openprogram.cmd" versions list</code>), then <code translate="no">versions use</code> with the newest version's name</td></tr>
 </tbody>
 </table>
 </details>

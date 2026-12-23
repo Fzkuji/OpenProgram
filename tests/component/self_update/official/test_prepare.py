@@ -37,7 +37,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _seal(layout, NEW, commit=RELEASE)
     pointers.create(layout, pointers.Pointer(generation=1, version=OLD, base=BASE, last_good=OLD,
                                              last_good_base=BASE, writer="test"))
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "new.py\0", ""))
+    monkeypatch.setattr(official_update, "run_with_deadline",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, "new.py\0", ""))
     monkeypatch.setattr(switch, "PROBATION_SECONDS", 0)
     monkeypatch.setattr(official_update, "_tell_owner", lambda result: None)
     monkeypatch.setattr("openprogram.operations.self_update.repair.diagnosis.dispatch_pending", lambda: None)

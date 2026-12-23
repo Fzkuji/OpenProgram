@@ -16,6 +16,7 @@ from ..runtime.derived_views import (
 )
 from ..runtime import memory_guide
 from ..runtime.state import RuntimeStateStore
+from ..markdown.parser import read_topic_text
 from ..markdown.syntax import BLOCK_TARGET_ID
 from ..markdown import (
     definition_match,
@@ -194,7 +195,7 @@ class BlockViewsMixin:
             topic_path = Path("topics") / relative
             annotations = evidence_by_path.get(relative, {})
             rendered = []
-            for line in path.read_text(encoding="utf-8").splitlines():
+            for line in read_topic_text(path).splitlines():
                 match = definition_match(line)
                 if match and match.group("id") in annotations:
                     annotation = annotations[match.group("id")]
@@ -230,7 +231,7 @@ class BlockViewsMixin:
 
                 rendered.append(block_link.sub(replace_block, line))
             normalized = "\n".join(rendered).rstrip() + "\n"
-            if normalized != path.read_text(encoding="utf-8"):
+            if normalized != read_topic_text(path):
                 path.write_text(normalized, encoding="utf-8")
 
     @staticmethod

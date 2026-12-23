@@ -1,6 +1,7 @@
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { fileUrlFromPath } from "./local-file-url";
+import { fileName } from "./prose-file-paths";
 
 /** Show an HTML file as a page in a browser tab: beside its chat when it
  *  belongs to one, otherwise as its own tab. An automatic open only takes
@@ -8,7 +9,7 @@ import { fileUrlFromPath } from "./local-file-url";
 export function openHtmlPage(absolutePath: string, sessionId?: string, automatic = false): boolean {
   const url = fileUrlFromPath(absolutePath);
   const tabs = useCenterTabs.getState();
-  if (sessionId && tabs.openPagePreview(sessionId, { url, title: absolutePath.split("/").pop() || absolutePath }, automatic)) return true;
+  if (sessionId && tabs.openPagePreview(sessionId, { url, title: fileName(absolutePath) }, automatic)) return true;
   if (automatic) return false;
   tabs.openWebTab(url);
   return true;

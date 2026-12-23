@@ -60,7 +60,7 @@ from typing import Any, Optional
 
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable, get_path
-from .base import Wiring, Write, find_tool
+from .base import Wiring, Write, find_tool, tool_env
 from .json_kept import merge_theirs
 
 PROVIDER_ID = "openprogram"
@@ -130,8 +130,10 @@ def version_parts(value: str) -> Optional[tuple[int, int, int]]:
 
 @functools.lru_cache(maxsize=8)
 def _version_of(path: str, _mtime: float) -> str:
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10).stdout
+        out = run_with_deadline([path, "--version"], text=True, errors="replace", timeout=10,
+                                env=tool_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     found = re.search(r"\d+\.\d+(\.\d+)?", out or "")

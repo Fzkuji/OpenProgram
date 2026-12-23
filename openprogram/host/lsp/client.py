@@ -21,6 +21,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -51,6 +52,15 @@ class ServerSpec:
     arguments: tuple[str, ...]
     install_hint: str
     extensions: tuple[str, ...]
+    #: What to say on Windows, where the ``install_hint`` command does not exist.
+    windows_install: str = ""
+
+    @property
+    def how_to_install(self) -> str:
+        """The install instruction for this system."""
+        if sys.platform == "win32" and self.windows_install:
+            return self.windows_install
+        return f"`{self.install_hint}`"
 
 
 SERVERS: tuple[ServerSpec, ...] = (
@@ -88,6 +98,8 @@ SERVERS: tuple[ServerSpec, ...] = (
         arguments=("--background-index=false",),
         install_hint="brew install llvm  # or apt install clangd",
         extensions=(".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hxx"),
+        windows_install="`winget install LLVM.LLVM`, then add its bin folder "
+                        "(C:\\Program Files\\LLVM\\bin) to PATH",
     ),
     ServerSpec(
         language_id="java",
@@ -95,6 +107,9 @@ SERVERS: tuple[ServerSpec, ...] = (
         arguments=(),
         install_hint="brew install jdtls",
         extensions=(".java",),
+        windows_install="download Eclipse JDT Language Server from "
+                        "https://github.com/eclipse-jdtls/eclipse.jdt.ls and add its bin folder to PATH; "
+                        "its jdtls script also needs Java and Python on PATH",
     ),
 )
 
@@ -547,6 +562,25 @@ def _touch_server(server: Any) -> None:
         server.last_used_at = time.monotonic()
 
 
+def _new_windows_folders() -> list[str]:
+    """The folders of the registry's PATH on Windows; empty elsewhere.
+
+    An installer changes that PATH; this process keeps the one it started with.
+    """
+    if sys.platform != "win32":
+        return []
+    from openprogram.host._platform.tool_folders import registry_path
+    return registry_path()
+
+
+def _find_program(name: str) -> str | None:
+    """The path of the server program ``name``, or None when it is not installed."""
+    found = shutil.which(name)
+    if found is None and (folders := _new_windows_folders()):
+        found = shutil.which(name, path=os.pathsep.join(folders))
+    return found
+
+
 def get_server(file_path: str) -> LanguageServer:
     """Return the running server for ``file_path``, starting it if needed.
 
@@ -560,9 +594,9 @@ def get_server(file_path: str) -> LanguageServer:
             f"no language server configured for {os.path.basename(file_path)} "
             f"— supported: {supported}"
         )
-    if shutil.which(spec.binary) is None:
+    if _find_program(spec.binary) is None:
         raise ServerUnavailable(
-            f"unavailable: install {spec.binary} — `{spec.install_hint}`")
+            f"unavailable: install {spec.binary} — {spec.how_to_install}")
 
     workspace = find_workspace(file_path, language_id=spec.language_id)
     key = (spec.language_id, workspace)
@@ -602,8 +636,24 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
     from openprogram.host._platform.process_ownership import no_window_creation_flags
 
     command = shlex.join([spec.binary, *spec.arguments])
+    argv = [spec.binary, *spec.arguments]
+    if sys.platform == "win32":
+        from openprogram.host._platform.command_shell import resolve_shell
+        # Git Bash finds no .bat or .cmd file by its name without the extension.
+        argv[0] = _find_program(spec.binary) or spec.binary
+        shell = resolve_shell()
+        if shell.kind != "wsl-bash":  # a Linux shell finds its own programs by name
+            command = shell.program_line(argv)
     try:
-        args, use_shell, env, _sandboxed = _invocation(command, cwd=workspace)
+        args, use_shell, env, sandboxed = _invocation(command, cwd=workspace)
+        if sys.platform == "win32":
+            env = dict(os.environ if env is None else env)
+            # The server's script starts node, java or python by name.
+            env["PATH"] = os.pathsep.join([env.get("PATH", ""), *_new_windows_folders()])
+            if not sandboxed:
+                # Git Bash cannot start a batch file with blanks in both its path and an argument.
+                from openprogram.host._platform.terminal import executable_cmd
+                args, use_shell = executable_cmd(argv), False
         process = subprocess.Popen(
             args,
             shell=use_shell,
@@ -634,7 +684,7 @@ def ensure_server_warming(file_path: str | Path, *, sync_file: bool = True) -> b
         return False
     target_str = str(file_path)
     spec = spec_for_file(target_str)
-    if spec is None or shutil.which(spec.binary) is None:
+    if spec is None or _find_program(spec.binary) is None:
         return False
     workspace = find_workspace(target_str, language_id=spec.language_id)
     key = (spec.language_id, workspace)

@@ -6,9 +6,16 @@ import os
 import shutil
 import subprocess
 
+from openprogram.host._platform.filesystem import (
+    copy_junction, copy_tree, filesystem_path, is_directory_link, remove_file, remove_tree, resolved_path,
+)
+
+from openprogram.state.files.text_encoding import wide_encoding
+
 from .shared import _BINARY_SNIFF_BYTES
 from .shared import _READ_MAX_BYTES
 from .shared import _WRITE_MAX_BYTES
+from .shared import _inside
 from .shared import _open
 from .shared import _resolve_entry
 from .shared import _resolve
@@ -21,14 +28,15 @@ def _read_file(project_id: str, path: str) -> dict:
     target, error = _resolve(project_id, path)
     if error:
         return {"error": error}
-    if not os.path.isfile(target):
+    if not os.path.isfile(filesystem_path(target)):
         return {"error": f"not a file: {path!r}"}
     try:
-        stat = os.stat(target)
+        stat = os.stat(filesystem_path(target))
         result: dict = {"size": stat.st_size, "mtime": stat.st_mtime}
         with _open(target, "rb") as f:
             head = f.read(_BINARY_SNIFF_BYTES)
-            if b"\x00" in head:
+            wide = wide_encoding(head)
+            if b"\x00" in head and wide is None:
                 result["binary"] = True
                 return result
             if stat.st_size > _READ_MAX_BYTES:
@@ -44,9 +52,23 @@ def _read_file(project_id: str, path: str) -> dict:
                 return result
     except OSError as e:
         return {"error": f"{type(e).__name__}: {e}"}
-    result["content"] = raw.decode("utf-8", errors="replace")
+    encoding, mark = wide or ("utf-8", b"")
+    result["content"] = raw[len(mark):].decode(encoding, errors="replace")
     result["revision"] = hashlib.sha256(raw).hexdigest()
     return result
+
+
+def _encoded_like(target: str, content: str) -> bytes:
+    """``content`` in the encoding of the file it replaces: UTF-8, or the wide one its byte order mark states."""
+    try:
+        with _open(target, "rb") as stream:
+            wide = wide_encoding(stream.read(_BINARY_SNIFF_BYTES))
+    except OSError:
+        wide = None
+    if wide is None:
+        return content.encode("utf-8")
+    encoding, mark = wide
+    return mark + content.encode(encoding)
 
 
 def _write_file(project_id: str, path: str, content: str,
@@ -60,7 +82,7 @@ def _write_file(project_id: str, path: str, content: str,
     target, error = _resolve(project_id, path)
     if error:
         return {"error": error}
-    raw = content.encode("utf-8")
+    raw = _encoded_like(target, content)
     if len(raw) > _WRITE_MAX_BYTES:
         return {"error": "content exceeds 5 MB"}
     from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
@@ -91,11 +113,11 @@ def _create_entry(project_id: str, path: str, kind: str) -> dict:
     target, error = _resolve_entry(project_id, path)
     if error:
         return {"error": error}
-    if not os.path.isdir(os.path.dirname(target)):
+    if not os.path.isdir(filesystem_path(os.path.dirname(target))):
         return {"error": f"parent directory does not exist for {path!r}"}
     try:
         if kind == "dir":
-            os.makedirs(target, exist_ok=False)
+            os.makedirs(filesystem_path(target), exist_ok=False)
         else:
             with _open(target, "x"):
                 pass
@@ -116,6 +138,7 @@ def _rename_entry(project_id: str, path: str, new_path: str) -> dict:
     dst, error = _resolve_entry(project_id, new_path)
     if error:
         return {"error": error}
+    src, dst = filesystem_path(src), filesystem_path(dst)
     if not os.path.lexists(src):
         return {"error": f"source does not exist: {path!r}"}
     # Case-only rename (apple.txt → Apple.txt) on a case-insensitive
@@ -140,7 +163,7 @@ def _rename_entry(project_id: str, path: str, new_path: str) -> dict:
     try:
         if case_only:
             dst = os.path.join(os.path.dirname(dst), requested_base)
-            tmp = f"{src}.casetmp.{os.getpid()}"
+            tmp = filesystem_path(f"{src}.casetmp.{os.getpid()}")
             os.rename(src, tmp)
             try:
                 os.rename(tmp, dst)
@@ -164,6 +187,7 @@ def _copy_entry(project_id: str, path: str, new_path: str) -> dict:
     dst, error = _resolve_entry(project_id, new_path)
     if error:
         return {"error": error}
+    src, dst = filesystem_path(src), filesystem_path(dst)
     if not os.path.lexists(src):
         return {"error": f"source does not exist: {path!r}"}
     if os.path.lexists(dst):
@@ -171,13 +195,32 @@ def _copy_entry(project_id: str, path: str, new_path: str) -> dict:
     try:
         if os.path.islink(src):
             os.symlink(os.readlink(src), dst, target_is_directory=os.path.isdir(src))
+        elif is_directory_link(src):
+            copy_junction(src, dst)
         elif os.path.isdir(src):
-            shutil.copytree(src, dst, symlinks=True)
+            # Each folder of such a copy would hold another copy, without an end.
+            if _inside(os.path.normcase(resolved_path(os.path.dirname(dst))), os.path.normcase(resolved_path(src))):
+                return {"error": "invalid destination: a folder cannot be copied into itself"}
+            copy_tree(src, dst)
         else:
             shutil.copy2(src, dst)
-    except OSError as e:
+    except FileExistsError as e:
+        return {"error": f"{type(e).__name__}: {e}"}  # Made by another program meanwhile.
+    except (OSError, RecursionError) as e:
+        _remove_partial_copy(dst)
         return {"error": f"{type(e).__name__}: {e}"}
     return {"ok": True}
+
+
+def _remove_partial_copy(target: str) -> None:
+    """Remove what a failed copy made, so that the same copy can be tried again."""
+    try:
+        if os.path.isdir(target) and not is_directory_link(target):
+            remove_tree(target, ignore_errors=True)
+        else:
+            remove_file(target)
+    except OSError:
+        pass  # The error of the copy is the one to report.
 
 
 def _delete_entry(project_id: str, path: str) -> dict:
@@ -192,7 +235,7 @@ def _delete_entry(project_id: str, path: str) -> dict:
     root, _ = _resolve_entry(project_id, "")
     if target == root:
         return {"error": "refusing to delete project root"}
-    if not os.path.lexists(target):
+    if not os.path.lexists(filesystem_path(target)):
         return {"error": f"does not exist: {path!r}"}
     try:
         from openprogram.state.paths import get_state_dir
@@ -210,7 +253,7 @@ def _reveal_entry(project_id: str, path: str) -> dict:
     target, error = _resolve(project_id, path)
     if error:
         return {"error": error}
-    if not os.path.exists(target):
+    if not os.path.exists(filesystem_path(target)):
         return {"error": f"does not exist: {path!r}"}
     return reveal_in_file_manager(target)
 

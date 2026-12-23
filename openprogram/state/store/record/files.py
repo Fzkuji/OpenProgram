@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 
 import zstandard
 
-from openprogram.host._platform.filesystem import O_BINARY, replace_file, restrict_directory_to_user, sync_directory
+from openprogram.host._platform.filesystem import O_BINARY, filesystem_path, replace_file, restrict_directory_to_user, sync_directory
 
 from .database import flush_file
 from .packing import dumps, frame, loads, pack, unpack
@@ -120,7 +120,7 @@ class Files:
             os.makedirs(self.folder, exist_ok=True)
             restrict_directory_to_user(self.folder)
             sync_directory(os.path.dirname(self.folder))
-        temporary = os.path.join(self.folder, f".{uuid.uuid4().hex}.tmp")
+        temporary = filesystem_path(os.path.join(self.folder, f".{uuid.uuid4().hex}.tmp"))
         digest, size = hashlib.sha256(), 0
         try:
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_BINARY, 0o600)
@@ -129,7 +129,7 @@ class Files:
                     blocks = iter((content,))
                     source = None
                 else:
-                    source = open(content, "rb")
+                    source = open(filesystem_path(content), "rb")
                     blocks = iter(lambda: source.read(_BLOCK), b"")
                 try:
                     for block in blocks:
@@ -150,7 +150,7 @@ class Files:
         """Give a kept file its name, inside the write that adds its row: a purge of the same content cannot run now."""
         target = self.path(kept.stored)
         if not os.path.exists(kept.temporary):
-            if target.exists():
+            if os.path.exists(filesystem_path(target)):
                 return  # the same one was named before
             raise FileNotFoundError(kept.temporary)
         replace_file(kept.temporary, target)
@@ -161,7 +161,7 @@ class Files:
 
         One that is missing there is missing here too: its text is lost, and nothing else.
         """
-        source, target = other.path(stored), self.path(stored)
+        source, target = (Path(filesystem_path(files.path(stored))) for files in (other, self))
         if not source.exists():
             _log.warning("%s is missing", source)
             return
@@ -189,13 +189,13 @@ class Files:
             sync_directory(self.folder)
 
     def read(self, stored: str) -> bytes:
-        return self.path(stored).read_bytes()
+        return Path(filesystem_path(self.path(stored))).read_bytes()
 
     @staticmethod
     def discard(path: str) -> bool:
         """Remove a file. ``False`` when Windows refuses because somebody has it open."""
         try:
-            os.unlink(path)
+            os.unlink(filesystem_path(path))
         except FileNotFoundError:
             pass
         except OSError:

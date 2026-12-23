@@ -70,8 +70,8 @@ def read_providers_config() -> dict[str, dict[str, Any]]:
     if cached is not None and cached[0] == key:
         return cached[1]
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        cfg = json.loads(path.read_bytes())
+    except (OSError, ValueError):
         return {}
     providers = cfg.get("providers") if isinstance(cfg, dict) else None
     providers = providers if isinstance(providers, dict) else {}

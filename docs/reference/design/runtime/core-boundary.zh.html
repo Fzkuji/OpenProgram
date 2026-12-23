@@ -166,6 +166,8 @@
 <tr><th scope="row">启动一段代码</th><td>与 <code translate="no">execute_code</code> 同样判定，不是由所有者发起的轮次也一样。使用自动工具集时，模型通过 <code translate="no">tool_search</code> 找到它。</td></tr>
 <tr><th scope="row">工具</th><td>运行它的 Agent 的工具，外面的审批相同；可以再收窄（<code translate="no">allowed_tools</code>）。不含 <code translate="no">ptc_execute</code> 自己。</td></tr>
 <tr><th scope="row">自己打开的文件</th><td>只能写工作文件夹。读不到凭据和 OpenProgram 的状态文件夹，其中只有两样例外：运行它的 Python 和它自己的工作文件夹。</td></tr>
+<tr><th scope="row">没有沙箱</th><td>在 Windows 上，以及没有 bubblewrap 的 Linux 上，代码以用户自己的权限运行：文件、网络和程序都不受限。工具说明、审批卡片和结果（<code translate="no">isolation_mode: "host"</code>）都会写明；没有命令工具的 Deep Researcher 安装时不带 <code translate="no">ptc_execute</code>。</td></tr>
+<tr><th scope="row">它留下的程序</th><td>在 Windows 上代码被停止或超时时，它启动的程序随之结束，同一个解释器里先前的代码留下的程序也一起结束。代码自己运行完时，它启动的程序继续运行。</td></tr>
 <tr><th scope="row">需要回答的调用</th><td>拒绝，因为审批在工具开始之前完成，而代码已经开始。拒绝文字会让模型单独发起这次调用。</td></tr>
 <tr><th scope="row">停止</th><td>立即传到所有正在运行的工具</td></tr>
 <tr><th scope="row">暂停</th><td>等代码结束，因为代码不能从中间继续。其中本来可以暂停的程序会一直运行完。</td></tr>

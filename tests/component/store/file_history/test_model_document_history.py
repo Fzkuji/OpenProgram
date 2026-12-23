@@ -8,6 +8,7 @@ import pytest
 from openprogram.state.store import reader_floor
 
 from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
+from openprogram.state.store.record import close_all
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore, manifest
 from openprogram.state.store.snapshot.checkpoint.paths import turn_manifest_path, turn_backup_dir
@@ -264,6 +265,7 @@ def test_first_read_creates_private_history_directory(model_history):
 def test_missing_registered_session_marks_backfill_unavailable(model_history):
     history,sessions,_,_=model_history
     sessions.close()
+    close_all()     # Windows deletes no open file
     folder = sessions._session_dir("s1")
     for name in ("record.sqlite-wal", "record.sqlite-shm"):
         (folder / name).unlink(missing_ok=True)

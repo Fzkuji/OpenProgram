@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -42,14 +43,14 @@ def repo(tmp_path: Path) -> Path:
 def commands(monkeypatch) -> list[list[str]]:
     """Every process the module starts: git's own arguments, or the program and its."""
     seen: list[list[str]] = []
-    real = subprocess.run
+    real = folder_git.run_with_deadline
 
     def run(argv, **kwargs):
         git = Path(argv[0]).name.startswith("git")
-        seen.append([a for a in argv[3:] if not a.startswith("--literal")] if git else list(argv))
+        seen.append([a for a in argv[argv.index("-C") + 2:] if not a.startswith("--literal")] if git else list(argv))
         return real(argv, **kwargs)
 
-    monkeypatch.setattr(folder_git.subprocess, "run", run)
+    monkeypatch.setattr(folder_git, "run_with_deadline", run)
     return seen
 
 
@@ -117,11 +118,12 @@ def test_the_pull_request_is_a_request_of_its_own(repo: Path, monkeypatch) -> No
 
 
 def test_names_with_pathspec_characters_and_very_many_names_are_counted(repo: Path, monkeypatch, commands) -> None:
-    for name in ("*", "b[1].txt"):
+    pattern = "[a-c].txt" if os.name == "nt" else "*"  # Windows allows no asterisk in a name.
+    for name in (pattern, "b[1].txt"):
         (repo / "pkg" / name).write_text("one\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "names")
-    for name in ("*", "b[1].txt", "b.txt"):
+    for name in (pattern, "b[1].txt", "b.txt"):
         (repo / "pkg" / name).write_text("one\ntwo\n")
     (repo / "a.txt").write_text("one\ntwo\n")
 
@@ -148,14 +150,14 @@ def test_a_status_does_not_fork_the_worker(repo: Path, monkeypatch) -> None:
 @pytest.mark.parametrize("command", ["rev-parse", "status", "diff"])
 def test_a_read_git_did_not_finish_says_nothing_about_the_folder(repo: Path, monkeypatch, command: str) -> None:
     (repo / "a.txt").write_text("two\n")
-    real = subprocess.run
+    real = folder_git.run_with_deadline
 
     def run(argv, **kwargs):
         if command in argv:
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         return real(argv, **kwargs)
 
-    monkeypatch.setattr(folder_git.subprocess, "run", run)
+    monkeypatch.setattr(folder_git, "run_with_deadline", run)
     status = folder_git.folder_status(str(repo), summary=True)
     assert status == {"path": str(repo), "is_repo": True, "error": "git did not answer in time"}
     if command == "rev-parse":
@@ -385,14 +387,14 @@ def test_a_worktree_whose_status_timed_out_is_not_taken_for_an_unchanged_one(rep
     from openprogram.state.worktree.types import Worktree, WorktreeStatus
 
     (repo / "new.txt").write_text("x\n")
-    real = subprocess.run
+    real = manager.run_with_deadline
 
     def run(argv, **kwargs):
         if "status" in argv:
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         return real(argv, **kwargs)
 
-    monkeypatch.setattr(manager.subprocess, "run", run)
+    monkeypatch.setattr(manager, "run_with_deadline", run)
     row = Worktree(id="w", source_repo=str(repo), worktree_path=str(repo), branch_name="main", base_ref="main",
                    base_sha=_git(repo, "rev-parse", "HEAD").strip(), status=WorktreeStatus.ACTIVE, ephemeral=True)
     monkeypatch.setattr(manager, "load_worktree", lambda _id: row)

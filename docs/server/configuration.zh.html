@@ -71,7 +71,9 @@
 </tbody>
 </table>
 <p class="note">后三项防止你访问的网页向 <code translate="no">127.0.0.1</code> 打开 WebSocket 驱动 agent，或把自己的域名重新解析到回环地址。已存储的 API key 无法读回：旧的 reveal 路由返回 410。</p>
-<pre translate="no"><code>openprogram config set web.allowed_origins '["https://agent.example.com"]'   # 你自己的反向代理；下次启动生效</code></pre>
+<pre translate="no"><code># 你自己的反向代理；下次启动生效
+openprogram config set web.allowed_origins '["https://agent.example.com"]'      # macOS、Linux
+openprogram config set web.allowed_origins '[\"https://agent.example.com\"]'    # PowerShell</code></pre>
 
 <h2 id="network-proxy">网络代理</h2>
 <table class="stack">
@@ -118,6 +120,7 @@
 <h2 id="multiple-instances">多实例</h2>
 <p><code translate="no">--profile &lt;name&gt;</code> 或 <code translate="no">OPENPROGRAM_PROFILE</code> 把配置、会话和日志移到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。再配不同的 <code translate="no">OPENPROGRAM_WEB_PORT</code> 可同时运行多个。</p>
 <pre translate="no"><code>openprogram --profile dev
-OPENPROGRAM_PROFILE=dev openprogram status</code></pre>
+OPENPROGRAM_PROFILE=dev openprogram status              # macOS、Linux
+$env:OPENPROGRAM_PROFILE = "dev"; openprogram status    # PowerShell</code></pre>
 <p class="next"><a href="../install/profiles.zh.html">Profile</a></p>
 

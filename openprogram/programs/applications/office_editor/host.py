@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 # (0.05 s) into every process that loads the Programs.
 from starlette.responses import Response, StreamingResponse
 
+from openprogram.host._platform.filesystem import O_BINARY, filesystem_path, register_web_media_types
 from openprogram.host.security.backend_endpoint import OwnerAuthError, canonicalize_origin, is_loopback_host
 
 from .assets import (
@@ -97,7 +98,7 @@ async def serve_asset(scope, receive, send, pack: OfficeAssetPack, port: int, fr
         "Content-Security-Policy": _asset_csp(target, frame_ancestors),
     }
     try:
-        fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(filesystem_path(target), os.O_RDONLY | O_BINARY | getattr(os, "O_NOFOLLOW", 0))
         stat = os.fstat(fd)
         expected = pack.assets[relative]
         if stat.st_size != expected[0] or stat.st_mtime_ns != expected[2] or stat.st_ino != expected[3]:
@@ -126,6 +127,7 @@ async def serve_asset(scope, receive, send, pack: OfficeAssetPack, port: int, fr
 def _media_type(path: Path) -> str:
     if path.suffix.lower() == ".wasm":
         return "application/wasm"
+    register_web_media_types()
     return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
 

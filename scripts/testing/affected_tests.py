@@ -77,6 +77,7 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import shlex
 import shutil
@@ -133,9 +134,11 @@ WEB_SOURCE_SUFFIXES = (".ts", ".tsx", ".mjs", ".js", ".mts", ".cjs", ".jsx")
 WEB_RESOLVE_SUFFIXES = ("", ".ts", ".tsx", ".mjs", ".js", "/index.ts", "/index.tsx", "/index.js")
 
 # npm hoists TypeScript, while Vitest is installed in the CLI workspace.
-# Invoke the locked entries directly, without npm or global PATH fallback.
+# Invoke the locked entries directly, without npm or global PATH fallback:
+# npx is a .cmd file on Windows, which subprocess does not find.
 CLI_VITEST = "node_modules/vitest/vitest.mjs"
 CLI_TSC = "../../node_modules/typescript/bin/tsc"
+WEB_TYPECHECK = ["node", CLI_TSC, "--noEmit", "-p", "."]
 REQUIRED_NODE_TREE = "node_modules"
 EXIT_UNAVAILABLE = 2
 PROCESSES_VARIABLE = "OPENPROGRAM_TEST_PROCESSES"
@@ -278,7 +281,7 @@ def _web_resolve(root: Path, base_directory: str, specifier: str, known: set[str
     if specifier.startswith("@/"):
         candidate = f"{WEB_ROOT}/{specifier[2:]}"
     elif specifier.startswith("."):
-        candidate = os.path.normpath(f"{base_directory}/{specifier}")
+        candidate = posixpath.normpath(f"{base_directory}/{specifier}")
     else:
         candidate = f"{WEB_ROOT}/{specifier}"
     for suffix in WEB_RESOLVE_SUFFIXES:
@@ -336,7 +339,7 @@ def build_web_graph(root: Path, files: Iterable[str]) -> WebGraph:
                 targets.add(target)
             elif target is None and "/" in specifier:
                 # Read from its own folder, from apps/web or from the root.
-                named = {os.path.normpath(f"{base}{specifier}") for base in (f"{directory}/", f"{WEB_ROOT}/", "")}
+                named = {posixpath.normpath(f"{base}{specifier}") for base in (f"{directory}/", f"{WEB_ROOT}/", "")}
                 outside.setdefault(path, set()).update(
                     one for one in named if one.startswith(_REPOSITORY_PATH) and not one.startswith(f"{WEB_ROOT}/"))
         imports[path] = targets
@@ -918,7 +921,7 @@ def commands(
             "--test-concurrency=2", "--test-reporter=spec", f"--test-timeout={WEB_FILE_LIMIT_MS}", *web_tests,
         ]))
     if selection.typecheck:
-        planned.append((WEB_ROOT, ["npx", "tsc", "--noEmit", "-p", "."]))
+        planned.append((WEB_ROOT, [*WEB_TYPECHECK]))
     if selection.cli_changes:
         planned.append((CLI_ROOT, ["node", CLI_VITEST, "run", "--maxWorkers=2"]))
         planned.append((CLI_ROOT, ["node", CLI_TSC, "--noEmit"]))
@@ -1154,7 +1157,7 @@ def _vitest_passed(lines: Iterable[str]) -> bool:
 def cli_environment(home: str) -> dict[str, str]:
     # The REPL can write history and drafts. Keep children away from the
     # caller's profile, credentials, backend, and Node startup hooks.
-    env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "COMSPEC", "PATHEXT") if key in os.environ}
+    env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT") if key in os.environ}
     env.update(
         HOME=home, USERPROFILE=home, OPENPROGRAM_DATA_DIR=str(Path(home) / "data"),
         OPENPROGRAM_STATE_DIR=str(Path(home) / "state"), PYTHONDONTWRITEBYTECODE="1",
@@ -1197,12 +1200,12 @@ def _label(command: list[str]) -> str:
         return "async blocking check"
     if CLI_VITEST in command:
         return "CLI Vitest"
+    if command[:len(WEB_TYPECHECK)] == WEB_TYPECHECK:
+        return "tsc"
     if CLI_TSC in command:
         return "CLI tsc"
     if command[0] == "node":
         return "node --test"
-    if command[0] == "npx":
-        return "tsc"
     if "scripts.testing.perf" in command:
         return {"worker": WORKER_WORK, "page": PAGE_WORK}.get(command[3], "scenario coverage")
     return "docs check" if "scripts.docs_site.check" in command else "pytest"
@@ -1366,7 +1369,7 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
         print(f"\nCOULD NOT RUN CLI Vitest and the typecheck: {cli_unavailable}", file=sys.stderr)
     if unavailable and web_commands:
         files = sum(1 for command in web_commands if command[0] == "node" for arg in command if arg.endswith(".test.mjs"))
-        typecheck = any(command[0] == "npx" for command in web_commands)
+        typecheck = any(_label(command) == "tsc" for command in web_commands)
         print(
             f"\nCOULD NOT RUN {files} Web test files{' and the typecheck' if typecheck else ''}: {unavailable}",
             file=sys.stderr,

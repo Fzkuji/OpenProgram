@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from types import SimpleNamespace
 from typing import Any
 
+from openprogram.host.sandbox import code_isolation
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import ToolReturn, _allowed_tool_names, all_tools, function
 from openprogram.runtime.ptc import PTCToolBroker, run_ptc_code
-from openprogram.runtime.ptc.protocol import MAX_BATCH_CONCURRENCY, MAX_OPS
+from openprogram.runtime.ptc.protocol import MAX_BATCH_CONCURRENCY, MAX_OPS, MEMORY_LIMIT_MB
 from openprogram.runtime.tool_calls.call import current_call
 
 _log = logging.getLogger(__name__)
@@ -142,7 +145,7 @@ async def _ptc_execute_impl(
     res = await run_ptc_code(
         code,
         broker=broker,
-        cwd=cwd,
+        cwd=drive_path(cwd),
         timeout_s=max(1.0, min(float(timeout_s), 300.0)),
     )
     summary = {
@@ -154,6 +157,9 @@ async def _ptc_execute_impl(
         "elapsed_ms": round(res.elapsed_ms, 2),
         "error": res.error,
     }
+    if res.isolation_mode == "host":
+        # No sandbox held the code: it could do whatever the user can.
+        summary["isolation_mode"] = res.isolation_mode
     if broker.cut_short:
         summary["stopped_calls"] = broker.cut_short
     return ToolReturn(
@@ -163,17 +169,37 @@ async def _ptc_execute_impl(
     )
 
 
+_DESCRIPTION = (
+    "Run Python code that calls your other tools: to loop over many calls, to run several at once, or to "
+    "filter long results before you read them. In the code, `await tools.call(name, **arguments)` gives a "
+    "dict: `ok` and `text`, or `error` and `message` when the call was refused. "
+    "`await tools.batch(calls)` takes a list of `(name, arguments)` pairs, runs them side by side and gives "
+    "a list of such dicts. You see only what the code prints or returns. Wait for every call: one that still "
+    "runs when the code ends is stopped, and `stopped_calls` names its tool. A call that has to ask the user "
+    "is refused: make that one yourself. "
+)
+_CONFINED = "The code itself has no network and writes only inside `cwd`."
+_UNCONFINED = (
+    "This computer has no sandbox for the code: it runs with the user's own permissions, so it can use the "
+    "network, write anywhere they can and start programs."
+)
+_WINDOWS_MEMORY = (
+    f" It and each program it starts can take {MEMORY_LIMIT_MB} MB of memory; beyond that an allocation fails, in "
+    "Python with MemoryError. Start a program that needs more with another tool."
+)
+
+
+def _describe() -> dict[str, Any]:
+    """The description that holds on this computer now."""
+    if code_isolation() != "host":
+        return {"description": _DESCRIPTION + _CONFINED}
+    return {"description": _DESCRIPTION + _UNCONFINED + (_WINDOWS_MEMORY if sys.platform == "win32" else "")}
+
+
 @function(
     name="ptc_execute",
-    description=(
-        "Run Python code that calls your other tools: to loop over many calls, to run several at once, or to "
-        "filter long results before you read them. In the code, `await tools.call(name, **arguments)` gives a "
-        "dict: `ok` and `text`, or `error` and `message` when the call was refused. "
-        "`await tools.batch(calls)` takes a list of `(name, arguments)` pairs, runs them side by side and gives "
-        "a list of such dicts. You see only what the code prints or returns. Wait for every call: one that still "
-        "runs when the code ends is stopped, and `stopped_calls` names its tool. A call that has to ask the user "
-        "is refused: make that one yourself. The code itself has no network and writes only inside `cwd`."
-    ),
+    description=_describe()["description"],
+    describe=_describe,
     toolset=["core"],
     unsafe_in=["plan"],
     path_params={"cwd": "dir"},
@@ -194,7 +220,7 @@ async def ptc_execute(
         max_ops: Most calls the code may make. Default and limit: 100.
         max_concurrency: Most calls that run at the same time. Default and limit: 8.
         timeout_s: Seconds until the code is ended. Default: 30, limit: 300.
-        cwd: Directory the code runs in and may write to. Default: it may write to the temporary directory.
+        cwd: Directory the code runs in. In a sandbox it may write there, by default to the temporary directory.
     """
     return await _ptc_execute_impl(
         code,

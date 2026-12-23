@@ -42,6 +42,7 @@ from typing import Optional
 
 from openprogram.runtime.harnesses.codex.client import AppServerError, ProcessPool
 from openprogram.runtime.harnesses.deepseek.client import AcpServer
+from openprogram.state.files.text_encoding import read_text
 
 _log = logging.getLogger(__name__)
 
@@ -120,9 +121,10 @@ def binary_version(binary: str) -> str:
                 version = str(data.get("version") or "")
             break
     if not version:
+        from openprogram.host._platform.process_ownership import run_with_deadline
         try:
-            out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30,
-                                 stdin=subprocess.DEVNULL, env={**os.environ, **_path_env(binary)}).stdout
+            out = run_with_deadline([binary, "--version"], text=True, errors="replace", timeout=30,
+                                    stdin=subprocess.DEVNULL, env={**os.environ, **_path_env(binary)}).stdout
             match = re.search(r"\d+\.\d+\.\d+\S*", out or "")
             version = match.group(0) if match else ""
         except (OSError, subprocess.SubprocessError):
@@ -159,7 +161,7 @@ def _system_settings_path() -> Path:
 def _read_settings(path: Path) -> dict:
     """A settings file (it may hold comments, which are left out here)."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
     except OSError:
         return {}
     try:
@@ -194,7 +196,7 @@ def _env_key() -> bool:
     if os.environ.get("GEMINI_API_KEY"):
         return True
     try:
-        lines = (gemini_home() / ".env").read_text(encoding="utf-8").splitlines()
+        lines = read_text(gemini_home() / ".env").splitlines()
     except OSError:
         return False
     return any(re.match(r"^\s*(?:export\s+)?GEMINI_API_KEY\s*=\s*\S", line) for line in lines)

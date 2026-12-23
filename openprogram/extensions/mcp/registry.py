@@ -286,11 +286,15 @@ async def restart_server(name: str,
     """Stop + respawn one server.
 
     ``new_cfg`` lets the caller replace the previous config (e.g. the
-    user edited it in the UI). If omitted, reuses the existing one.
+    user edited it in the UI). If omitted, reuses the existing one, and
+    for a server that is configured but not loaded the one on disk.
     """
-    if name not in _clients and new_cfg is None:
-        raise KeyError(name)
-    cfg = new_cfg or _clients[name].config
+    cfg = new_cfg or (_clients[name].config if name in _clients else None)
+    if cfg is None:
+        configured = await asyncio.to_thread(load_configs, include_disabled=True)
+        cfg = next((c for c in configured if c.name == name), None)
+        if cfg is None:
+            raise KeyError(name)
     if name in _clients:
         await _stop_and_unregister(name)
     await _spawn_and_register(cfg)

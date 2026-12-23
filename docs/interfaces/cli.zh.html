@@ -27,6 +27,9 @@
 <p>管道输入作为 <code translate="no">&lt;stdin&gt;</code> 块随提示一起发送；<code translate="no">-p</code> 是 <code translate="no">--print</code> 的简写，不给提示时提示本身从 stdin 读：</p>
 <pre translate="no"><code>cat &lt;file&gt; | openprogram -p "审查这段代码"
 echo "总结 README" | openprogram -p</code></pre>
+<p>Windows PowerShell 5.1 在设置 <code translate="no">$OutputEncoding</code> 之前，会把管道里 ASCII 以外的每个字符变成 <code translate="no">?</code>，并按系统代码页读取没有字节顺序标记的文件：</p>
+<pre translate="no"><code>$OutputEncoding = [Text.Encoding]::UTF8
+Get-Content -Raw -Encoding UTF8 &lt;file&gt; | openprogram -p "审查这段代码"</code></pre>
 <p><code translate="no">--json-schema PATH</code> 要求输出符合 JSON Schema；<code translate="no">-</code> 表示从 stdin 读 Schema。</p>
 <h2 id="progress">在终端里</h2>
 <p>文本格式的运行把进度写到 stderr。回复写到 stdout；stdout 也是终端时，边生成边显示。</p>

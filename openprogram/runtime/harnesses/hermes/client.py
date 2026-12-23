@@ -4,7 +4,7 @@
 editors (user-guide/features/acp): newline-delimited JSON-RPC 2.0 on stdio,
 the line protocol DeepSeek Harness's ACP server speaks, so that client's
 ``AcpServer`` and the Codex client's process pool are reused. Its sessions
-are Hermes's own, saved in ``~/.hermes/state.db`` (``$HERMES_HOME``) with
+are Hermes's own, saved in ``state.db`` in its folder (:func:`hermes_home`) with
 its terminal's and reopened with ``session/load``; ``session/new`` and
 ``session/load`` answer with the models of the providers signed in to Hermes
 (``models.availableModels``, ids like ``openrouter:z-ai/glm-5.1``), and
@@ -13,7 +13,7 @@ models, so the listing offers Hermes's own default until a turn has seen
 them, and keeps them since.
 
 Hermes signs in to its providers with its own setup (``hermes model``,
-``~/.hermes/.env``, ``config.yaml``); none of its credentials is read here.
+``.env`` and ``config.yaml`` in its folder); none of its credentials is read here.
 """
 from __future__ import annotations
 
@@ -71,8 +71,9 @@ def binary_path() -> Optional[str]:
 
 
 def hermes_home() -> Path:
-    """Hermes's folder: ``$HERMES_HOME``, else ``~/.hermes``."""
-    return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
+    """Hermes's folder: ``$HERMES_HOME``, else its default one."""
+    from openprogram.state.store.session.external_import.hermes import home
+    return home()
 
 
 def state_db() -> Path:
@@ -106,9 +107,10 @@ def binary_version(binary: str) -> str:
         return ""
     if key in _versions:
         return _versions[key]
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=30,
-                             stdin=subprocess.DEVNULL, env={**os.environ, **_path_env(binary)}).stdout
+        out = run_with_deadline([binary, "--version"], text=True, errors="replace", timeout=30,
+                                stdin=subprocess.DEVNULL, env={**os.environ, **_path_env(binary)}).stdout
         match = re.search(r"\d+\.\d+\.\d+\S*", out or "")
         version = match.group(0) if match else ""
     except (OSError, subprocess.SubprocessError):

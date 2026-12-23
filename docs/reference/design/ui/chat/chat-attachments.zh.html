@@ -72,6 +72,7 @@
 <tr><th scope="row">开销</th><td>屏幕上所有回复的候选，每个对话合成一次请求（每次最多 64 条，只做 <code translate="no">stat</code>）；答案保留五分钟（不存在的文件二十秒，因为智能体可能还在生成）。文字先画出来，从不等待</td></tr>
 <tr><th scope="row">不是路由</th><td>只可能是本地路径的 markdown 链接（不是应用页面的 <code translate="no">/…</code>、<code translate="no">~/</code>、<code translate="no">./</code>、<code translate="no">../</code>、<code translate="no">file://</code>、盘符）在外壳路由之前被拦下，否则路由会把 <code translate="no">/Users/…</code> 当成页面。尚未确认的链接在点击时再查；文件不在时会提示。不带前缀的目标（<code translate="no">notes/plan.md</code>，或省略了协议的网址 <code translate="no">docs.example.ai</code>）要等确认后才变成文件链接，之前点击保持链接原本的行为</td></tr>
 <tr><th scope="row">路径里有空格</th><td>指向根目录、<code translate="no">~/</code>、<code translate="no">file://</code> 或盘符路径、且路径里有空格的链接（<code translate="no">[deck](/Users/me/ICDM 2026/deck.pptx)</code>）仍然是链接；按 CommonMark，空格会截断目标，整段变成纯文本。模型就是这样写路径的。网址仍按原规则（<code translate="no">lib/markdown/spaced-path-links.ts</code>）</td></tr>
+<tr><th scope="row">路径里有反斜杠</th><td>指向盘符路径的链接或图片保留每个分隔符（<code translate="no">C:\Users\me\.config\a.md</code>）；按 CommonMark，<code translate="no">\.</code> 是转义。<code translate="no">file:///C:/…</code> 指 <code translate="no">C:/…</code></td></tr>
 <tr><th scope="row">样式</th><td>和应用里渲染的 markdown 链接（文件预览里的链接）一个画法：链接色，下面一条淡下划线，悬停时变实。行内代码保留底色，也用链接色和这条下划线，所以即使链接色和代码色相近，不悬停也能和普通代码分开。只改装饰，路径变成链接时段落排版不变。回车可打开</td></tr>
 </tbody>
 </table>
@@ -84,7 +85,7 @@
 <tr><th scope="row">打开预览</th><td>即点击的动作；卡片上的文件这里无法显示时不出现</td></tr>
 <tr><th scope="row">复制 ›</th><td>绝对路径、相对路径（相对对话的项目，项目外不可用）、文件名</td></tr>
 <tr><th scope="row">在 Finder 中显示</th><td>按平台为资源管理器或文件管理器，经 <code translate="no">POST /api/file-reveal</code>；仅当 Worker 在本机运行</td></tr>
-<tr><th scope="row">用默认应用打开</th><td>桌面应用的 <code translate="no">files:open-default</code>：系统像双击一样打开文件，演示文稿会在 Keynote 或 PowerPoint 里打开。拒绝文件夹、可执行文件和系统会运行的东西（脚本、应用、安装包、快捷方式）。浏览器里或其他机器上没有这一项</td></tr>
+<tr><th scope="row">用默认应用打开</th><td>桌面应用的 <code translate="no">files:open-default</code>：系统像双击一样打开文件，演示文稿会在 Keynote 或 PowerPoint 里打开。拒绝文件夹、可执行文件和系统会运行的东西（脚本、应用、安装包、快捷方式；在 Windows 上还有 Python 和 Java 归档、帮助和控制台文件、Office 加载项、编译后的 Access 文件、磁盘映像和备用数据流）。浏览器里或其他机器上没有这一项</td></tr>
 <tr><th scope="row">作为上下文附加</th><td>在对话输入框里加上该文件的 <code translate="no">@</code> 引用</td></tr>
 </tbody>
 </table>

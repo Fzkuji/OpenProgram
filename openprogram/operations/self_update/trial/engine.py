@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 import uuid
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from ..store import SelfUpdateStore
 from ..types import UpdateRecord
 from ..verification.system_probe import SystemProbeError, doctor_baseline, probe_browser, probe_instance
@@ -94,7 +95,7 @@ class _Run:
         self.old_manifest = version_store.read_manifest(self.layout, request.previous)
         self.destructive = self.manifest.get("destructive_migration")
         self.evidence = request.store.root / self.record.request.update_id / "trial"
-        self.evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.evidence.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         self.port = sandbox.free_port()
         self.model = FakeModel()
         self.result = TrialResult(False, sandbox.isolation_level(), evidence=self.evidence)

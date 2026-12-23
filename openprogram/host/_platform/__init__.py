@@ -8,7 +8,9 @@ owner-only permissions, directory handles), ``locking`` (``flock``),
 command without copying this process), ``process_ownership``
 (process groups and Windows jobs), ``command_shell`` (which shell a
 command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
+``terminal_process`` (a program in a Windows pseudo console, like a ``Popen``),
 ``environment`` (browser, WSL, release and service backends),
+``tool_folders`` (where a Windows user's command-line tools are besides PATH),
 ``own_browser`` (the switches that keep a browser OpenProgram starts from asking
 for a password),
 ``screen_capture_audio`` (audio-only ScreenCaptureKit streams on macOS),
@@ -19,6 +21,7 @@ picks packages), ``front`` (giving the front back to the application the user is
 (how long the computer has slept),
 ``keychain`` (the one way to macOS' keychain, by an act of the person),
 ``timer_resolution`` (the fine system timer a Windows Worker asks for),
+``scheduled_task`` (what a Windows scheduled task runs, without a window),
 ``clipboard`` (copying text), ``json_codec`` (large JSON, with exact rules)
 and ``asyncio``.
 """

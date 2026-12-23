@@ -1,11 +1,18 @@
-"""Showing a file in the file manager of the computer the worker runs on."""
+"""Show a file in the file manager, or start an exported application, on this computer.
+
+This computer is the one the worker runs on, which a client may be far from.
+"""
 from __future__ import annotations
 
 import ntpath
 import os
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Mapping
+
+from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+from openprogram.host._platform.terminal import cmd_script_arguments
 
 
 class NoFileManager(OSError):
@@ -42,18 +49,35 @@ def reveal_command(target: str, platform: str | None = None,
 
 
 def open_command(target: str, platform: str | None = None,
-                 which: Callable[[str], str | None] | None = None,
                  environ: Mapping[str, str] | None = None) -> list[str]:
-    """The command that launches an exported standalone application."""
+    """The command that starts an exported standalone application.
+
+    ``target`` is an ``.app`` on macOS and elsewhere a folder, whose launcher
+    is ``run.cmd`` or ``run.sh`` (``programs/_host/ui/export.py``).
+    """
     platform = sys.platform if platform is None else platform
     environ = os.environ if environ is None else environ
     if platform == "darwin":
         return ["open", target]
     if platform == "win32":
-        return ["cmd", "/c", "start", "", os.path.normpath(target)]
+        return cmd_script_arguments(ntpath.join(ntpath.normpath(target), "run.cmd"), [])
     if not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY")):
         raise NoFileManager("This computer has no graphical session to open the application.")
-    opener = (which or shutil.which)("xdg-open")
-    if opener is None:
-        raise NoFileManager("Opening a file on Linux needs xdg-open (the xdg-utils package).")
-    return [opener, target]
+    return ["/bin/sh", os.path.join(target, "run.sh")]
+
+
+def open_application(target: str) -> None:
+    """Start an exported standalone application, as a double click on it does.
+
+    It gets none of this process's own settings: an exported application has
+    its own data folder and Python.
+    """
+    command = open_command(target)
+    if sys.platform != "darwin":
+        launcher = os.path.join(target, "run.cmd" if sys.platform == "win32" else "run.sh")
+        if not os.path.isfile(launcher):
+            raise FileNotFoundError(f"{launcher} does not exist")
+    environment = {name: value for name, value in os.environ.items()
+                   if not name.upper().startswith(("OPENPROGRAM_", "PYTHON"))}
+    subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, **process_tree_popen_kwargs())

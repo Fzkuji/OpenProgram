@@ -31,13 +31,15 @@ import json
 import logging
 import os
 
-from openprogram.host._platform.filesystem import O_BINARY, deep_directory, remove_tree, replace_file
+from openprogram.host._platform.filesystem import (
+    O_BINARY, PRIVATE_DIRECTORY_MODE, deep_directory, is_directory_link, make_staging_directory, remove_tree,
+    replace_file,
+)
 import secrets
 import shutil
 import sqlite3
 import stat
 import tarfile
-import tempfile
 import time
 from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, contextmanager
@@ -244,10 +246,10 @@ def _excluded(path: Path) -> bool:
     # inventory's redaction (openprogram.state.files.last_good).
     if path.name.endswith(BACKUP_SUFFIX) or UNREADABLE_SUFFIX in path.name:
         return True
-    # Symlinks are skipped rather than followed: a link out of the state
+    # Symlinks and junctions are skipped rather than followed: a link out of the state
     # dir would silently pull unrelated (possibly huge, possibly secret)
     # trees into the archive.
-    return path.is_symlink()
+    return is_directory_link(path)
 
 
 def _entries_to_archive(state: Path, include_credentials: bool) -> list[str]:
@@ -323,7 +325,7 @@ def _holding_folder(state: Path):
     """An empty folder on the volume of the state directory. One that a killed backup left goes first."""
     for left in (state / "backups").glob(".holding-*"):
         remove_tree(left, ignore_errors=True)
-    made = Path(tempfile.mkdtemp(prefix=".holding-", dir=backups_dir()))
+    made = make_staging_directory(backups_dir(), ".holding-")
     try:
         yield made
     finally:
@@ -725,7 +727,7 @@ class _RestoreJournal:
 
     def start(self) -> None:
         try:
-            os.mkdir(self.backup_dir, 0o700)
+            os.mkdir(self.backup_dir, PRIVATE_DIRECTORY_MODE)
         except FileExistsError as exc:
             raise OSError("restore journal directory already exists") from exc
         if not _RESTORE_DIR_FD_CAPABLE:
@@ -1500,7 +1502,7 @@ def restore_archive(
     # characters on Windows, and the writers add to a name.
     state = deep_directory(state)
 
-    staging = Path(tempfile.mkdtemp(prefix=".restore-staging-", dir=state.parent))
+    staging = make_staging_directory(state.parent, ".restore-staging-")
     try:
         from openprogram.host._platform.filesystem import restrict_directory_to_user
 
@@ -1960,7 +1962,7 @@ def create_pitr_checkpoint(
     """Capture an atomic online WAL-consistent PITR checkpoint of SQLite DBs and Postgres state."""
     from openprogram.state.relational import RelationalStore, configured_relational_dialect
 
-    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    state = deep_directory(Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve())
     root = pitr_dir(state)
     with _restore_state_lock(state):
         created_at = time.time()
@@ -1969,12 +1971,12 @@ def create_pitr_checkpoint(
         suffix = f"-{clean_label}" if clean_label else ""
         ckpt_id = f"ckpt-{stamp}-{secrets.token_hex(4)}{suffix}"
         ckpt_path = root / ckpt_id
-        ckpt_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ckpt_path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
 
         db_records: dict[str, dict[str, object]] = {}
         for rel, source in _collect_live_sqlite_targets(state):
             dest = ckpt_path / rel
-            dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            dest.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             # A conversation comes with the files it names: a purge takes them from the folder it is in.
             taken = _snapshot_record(source.parent, dest.parent) if _is_record(rel) else _snapshot_sqlite(source, dest)
             if not taken or not dest.is_file():
@@ -2087,7 +2089,7 @@ def restore_pitr_checkpoint(
     """Verify checksums and atomically restore SQLite and Postgres state from a PITR checkpoint."""
     from openprogram.state.relational import RelationalStore
 
-    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    state = deep_directory(Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve())
     ckpt_path = (state / "pitr" / checkpoint_id).resolve()
     if not str(ckpt_path).startswith(str((state / "pitr").resolve()) + os.sep) or not ckpt_path.is_dir():
         raise FileNotFoundError(f"PITR checkpoint not found: {checkpoint_id}")
@@ -2129,7 +2131,7 @@ def restore_pitr_checkpoint(
             target = (state / rel).resolve()
             if not str(target).startswith(str(state) + os.sep):
                 raise ValueError(f"unsafe restore path in PITR manifest: {rel}")
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
             shutil.copyfile(snap_file, tmp)
             os.chmod(tmp, 0o600)
@@ -2178,7 +2180,7 @@ def upload_pitr_checkpoint_to_object_store(
     """Archive a local PITR checkpoint directory and upload it to :class:`ObjectStore`."""
     if not _CKPT_ID_RE.fullmatch(str(checkpoint_id or "")):
         raise ValueError(f"invalid PITR checkpoint id: {checkpoint_id!r}")
-    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    state = deep_directory(Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve())
     ckpt_path = (state / "pitr" / checkpoint_id).resolve()
     if not ckpt_path.is_relative_to((state / "pitr").resolve()) or not ckpt_path.is_dir():
         raise FileNotFoundError(f"PITR checkpoint not found: {checkpoint_id}")
@@ -2272,7 +2274,7 @@ def download_backup_from_object_store(
         if actual != head_meta.sha256:
             raise ValueError(f"backup checksum mismatch for {object_key}")
     target_dir = Path(dest_dir) if dest_dir is not None else backups_dir()
-    target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     filename = Path(object_key).name
     if not filename or filename in (".", ".."):
         raise ValueError(f"invalid backup object key: {object_key!r}")

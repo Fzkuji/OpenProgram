@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -122,6 +123,7 @@ def _here(store, sent=None):
             sent.append((list(args["changed"]), list(args["deleted"])))
         return reading.refresh(reader, args["changed"], args["deleted"], seconds=args["seconds"])
 
+    call.index = reader.get_search_index()
     return call
 
 
@@ -299,6 +301,8 @@ def test_a_search_answers_without_the_index_file_and_recovers(store, refresher, 
         _say(store, f"s{i}", f"m{i}", "zircon", float(i))
     assert len(store.search_messages("zircon")) == 3
     held.clear()
+    if os.name == "nt":  # Windows deletes no file that is open.
+        here.index.close()
     _without_index_file(store)
     monkeypatch.setattr(reading, "QUERY_WAIT_SECONDS", 0.05)
     began = time.monotonic()

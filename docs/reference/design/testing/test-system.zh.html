@@ -65,7 +65,8 @@
 <tr><th scope="row">仓库契约</th><td>只读 Git 受跟踪文件，所以干净检出和含忽略文件或嵌套仓库的检出结果相同。通用扫描器的根由调用方提供</td></tr>
 <tr><th scope="row">顶层 <code translate="no">conftest.py</code></th><td>只保留防止访问真实用户状态的隔离；领域 fixture 留在本地。临时 HOME 确定性清理</td></tr>
 <tr><th scope="row">本机的网络设置</th><td>导入时排除：代理变量、macOS 系统代理，以及假 IP 代理返回的 DNS 结果（<code translate="no">198.18.0.0/15</code>），普通域名改为公网替身地址（在 <code translate="no">93.184.0.0/15</code> 的同一偏移，每个名字各不相同），保留的测试域名解析失败。测试看到的是没有这些设置的电脑上的网络；线上测试（<code translate="no">OPENPROGRAM_TEST_LIVE=1</code>）保留它们</td></tr>
-<tr><th scope="row">每个测试进程</th><td>包括每个 xdist worker，都清掉继承来的 <code translate="no">GIT_DIR</code> 一类变量，并装上审计钩子（<code translate="no">tests/support/host_guard.py</code>）。它拒绝会改动套件所在检出的 git 命令、对其 <code translate="no">.git</code> 或真实 <code translate="no">~/.openprogram*</code> 的任何写入，以及 HOME 未设或指向真实 home 的 Python 子进程</td></tr>
+<tr><th scope="row">每个测试进程</th><td>包括每个 xdist worker，都清掉继承来的 <code translate="no">GIT_DIR</code> 一类变量，并装上审计钩子（<code translate="no">tests/support/host_guard.py</code>）</td></tr>
+<tr><th scope="row">这个钩子拒绝什么</th><td>会改动套件所在检出的 git 命令，对其 <code translate="no">.git</code> 或用户 home、<code translate="no">%APPDATA%</code>、<code translate="no">%LOCALAPPDATA%</code> 之下的任何写入（临时文件夹、检出和包管理器的缓存除外），以其中之一作为 home 或设置文件夹启动的进程，以及没有 home 的 OpenProgram 进程。测试启动的 Python 进程拒绝同样的写入（<code translate="no">tests/support/python_start</code>）</td></tr>
 <tr><th scope="row">拷到临时文件夹运行，或带 <code translate="no">--noconftest</code> 运行的测试文件</th><td>HOME 仍是真实的，所以路径层自己拒绝：只要设置了 <code translate="no">PYTEST_CURRENT_TEST</code>，<code translate="no">get_state_dir()</code> 的文件夹位于账户自己的 home 下时就抛错；账户 home 取自账户记录，不取 <code translate="no">HOME</code></td></tr>
 <tr><th scope="row">状态路径和 Worker 的端点文件</th><td>都经过这个函数，所以这样的测试既不能在 <code translate="no">~/.openprogram*</code> 里登记项目或对话，也找不到稳定版或开发版实例。子进程继承这个变量；<code translate="no">OPENPROGRAM_TEST_REAL_HOME=1</code> 放行真实文件夹</td></tr>
 <tr><th scope="row">被拒绝的测试</th><td>按名字失败；会话结束时检查 <code translate="no">.git/config</code> 和从本次 HOME 登记进来的 worktree，覆盖子进程</td></tr>
@@ -80,7 +81,7 @@
 <li>结构契约检测直接和别名的资源导入、直接的 sleep 导入和线程类替换。</li>
 <li>Autouse 运行时守卫拦截测试代码里的线程创建、线程池构造和固定等待。</li>
 <li>只允许模块限定的 <code translate="no">asyncio.sleep(0)</code>（位置或关键字参数）作为调度让出。</li>
-<li>合并轮次测试自有临时 SessionStore。fixture 构造后立即注册关闭，任何结果都会在守卫运行前排空索引写入并 join 定时器。</li>
+<li>合并轮次测试自有临时 SessionStore。fixture 构造后立即注册关闭：在 Windows 上它关闭打开的记录，所以无论测试结果如何，临时文件夹都能删除。</li>
 <li>历史页对象用本地名 <code translate="no">historyWindow</code>，让浏览器 <code translate="no">window</code> 的源码检查不产生歧义。</li>
 </ul>
 </details>

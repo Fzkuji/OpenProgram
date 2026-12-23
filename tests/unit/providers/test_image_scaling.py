@@ -147,7 +147,7 @@ def test_the_note_says_the_size_the_scale_and_how_to_see_a_part():
     (_image((3000, 3000))[:-500], "damaged"),
     (_image((300, 300), format="JPEG")[:-200], "damaged"),
     (_image((300, 300))[:40], "damaged"),
-])
+], ids=["text", "nothing", "cut PNG", "cut JPEG", "only the head"])   # the bytes are longer than a name may be on Windows
 def test_what_cannot_be_sent_says_why(raw, reason):
     with pytest.raises(scaling.Unreadable, match=reason):
         scaling.fit(raw)

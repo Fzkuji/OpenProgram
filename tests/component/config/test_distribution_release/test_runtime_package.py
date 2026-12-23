@@ -778,7 +778,8 @@ def test_package_cli_upgrades_and_uninstalls_a_recorded_clone_in_place(
     calls = []
     monkeypatch.setattr(subprocess, "call", lambda args: calls.append(args) or 0)
     _cmd_install("owner/demo_harness", upgrade=True)
-    pull = [["git", "-C", str(clone), "pull", "--ff-only"]]
+    long_paths = ["-c", "core.longpaths=true"] if os.name == "nt" else []
+    pull = [["git", *long_paths, "-C", str(clone), "pull", "--ff-only"]]
     assert calls[1:] == ([] if symlink else pull)
     _cmd_uninstall("demo_harness")
     assert not clone.exists() and not clone.is_symlink()

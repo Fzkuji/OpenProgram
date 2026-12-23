@@ -9,7 +9,9 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from openprogram.host._platform.filesystem import replace_file, sync_directory
+from openprogram.host._platform.filesystem import (
+    make_staging_directory, move_folder, replace_file, sync_directory,
+)
 
 _MANIFEST = "openprogram-office-assets.json"
 OFFICE_SOURCE = "d15d12b6945be4d8b0f3aa1806120e740d2950ee"
@@ -220,7 +222,7 @@ def install_office_pack(source: Path, target: Path) -> Path:
     versions.mkdir(parents=True, exist_ok=True)
     destination = versions / version
     if not destination.exists():
-        stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=versions))
+        stage = make_staging_directory(versions)
         try:
             for relative in [*pack.assets, _MANIFEST]:
                 original = _contained_file(pack.root, relative)
@@ -236,7 +238,7 @@ def install_office_pack(source: Path, target: Path) -> Path:
             for directory, _, _ in os.walk(stage, topdown=False):
                 sync_directory(Path(directory))
             try:
-                os.rename(stage, destination)
+                move_folder(stage, destination)
             except OSError:
                 if not destination.is_dir():
                     raise

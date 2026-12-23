@@ -37,6 +37,8 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+
 SHELL = Path(__file__).parent / "shell"
 COOKIE = "openprogram_standalone"
 #: Paths a page reaches before it is signed in: the shell itself, sign-in
@@ -240,7 +242,8 @@ def serve(package: Path, data: Path, *, settings_from: Path | None, port: int = 
 
     app = build(package, data, idle_minutes=idle_minutes)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if sys.platform != "win32":  # there two listeners could then share a port
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", port))
     chosen = sock.getsockname()[1]
     server_file = _server_file(data)
@@ -284,7 +287,12 @@ def open_window(url: str) -> None:
         subprocess.Popen(["open", url])
         return
     if sys.platform == "win32":
-        subprocess.Popen(["cmd", "/c", "start", "", "msedge", f"--app={url}"], shell=False)
+        try:
+            # Windows finds Edge through its registered application path.
+            os.startfile("msedge.exe", arguments=f"--app={url}")  # type: ignore[attr-defined]
+        except OSError:
+            import webbrowser
+            webbrowser.open(url)
         return
     import shutil
     for command in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
@@ -301,13 +309,16 @@ def launch(package: Path, data: Path, *, settings_from: Path | None, idle_minute
     port = running(data)
     if port is None:
         log = _runtime_folder(data) / "server.log"
-        command = [sys.executable, "-m", "openprogram.interfaces.standalone", "serve",
+        command = [sys.executable, "-X", "utf8", "-m", "openprogram.interfaces.standalone", "serve",
                    "--package", str(package), "--data", str(data), "--idle-minutes", str(idle_minutes)]
         if settings_from is not None:
             command += ["--settings-from", str(settings_from)]
+        # The server outlives this process: a session of its own on POSIX, a
+        # hidden console of its own on Windows, where closing the console
+        # window run.cmd was typed in would end every process attached to it.
         with open(log, "ab") as output:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                             start_new_session=True, close_fds=True, env=dict(os.environ))
+                             close_fds=True, env=dict(os.environ), **process_tree_popen_kwargs())
         deadline = time.monotonic() + wait_s
         while port is None:
             if time.monotonic() > deadline:
@@ -359,8 +370,14 @@ def main(argv: list[str] | None = None) -> None:
     if args.verb == "serve":
         serve(package, data, settings_from=args.settings_from, port=args.port, idle_minutes=args.idle_minutes)
     else:
-        url = launch(package, data, settings_from=args.settings_from, idle_minutes=args.idle_minutes,
-                     open_it=not args.no_open)
+        try:
+            url = launch(package, data, settings_from=args.settings_from, idle_minutes=args.idle_minutes,
+                         open_it=not args.no_open)
+        except Exception as exc:
+            if sys.platform == "win32" and sys.stderr is None:  # pythonw.exe: no console shows the error
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(None, f"{type(exc).__name__}: {exc}", _title(package), 0x10)
+            raise
         if args.no_open:
             print(url)  # noqa: T201 - command output: the address to open
 

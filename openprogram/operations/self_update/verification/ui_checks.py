@@ -273,7 +273,7 @@ def _observe_trial_page(store, record, check, grant):
     from openprogram.host.security.backend_endpoint import build_owner_auth_url
     from openprogram.host.security.backend_endpoint import read_active_web_access, read_web_token
     from .system_probe import _probe_system
-    from .system_probe import trial_target
+    from .system_probe import browser_environment, trial_target
 
     if "interaction" in check:
         raise ValueError("a trial captures the page only; UI interactions run after the switch")
@@ -286,10 +286,9 @@ def _observe_trial_page(store, record, check, grant):
     access = read_active_web_access(target.state_dir)
     url = build_owner_auth_url(origin, token=read_web_token(target.state_dir), effective_origins=access.effective_origins)
     from openprogram.host.resources import background_browser
-    environment = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR") if key in os.environ}
-    environment["PLAYWRIGHT_BROWSERS_PATH"] = str(background_browser.folder())
+    environment = browser_environment(background_browser.folder())
     done = subprocess.run([sys.executable, "-I", "-B", "-c", _PAGE_CAPTURE], input=url, capture_output=True, text=True,
-                          timeout=seconds, env=environment)
+                          encoding="utf-8", errors="replace", timeout=seconds, env=environment)
     if done.returncode != 0:
         raise ValueError("the trial's page could not be captured")
     captured = json.loads(done.stdout)

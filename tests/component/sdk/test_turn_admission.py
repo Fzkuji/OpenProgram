@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from functools import partial
 
 import pytest
 
@@ -11,6 +12,7 @@ from openprogram.interfaces.sdk import AsyncOpenProgram, RequestError, TextDelta
 from openprogram.interfaces.sdk.connection import Connection
 from openprogram.interfaces.server.websocket_actions import runtime
 from openprogram.interfaces.server.websocket_actions.chat import handle_chat
+from openprogram.models.providers.streams import event_stream, stream_idle
 from tests.component.agent.execution import test_agent_continuation_real as chat
 from tests.component.providers.scripted_provider import ScriptedProvider, ScriptedText
 
@@ -179,6 +181,13 @@ def test_sdk_cancel_targets_the_admitted_execution_and_next_send_completes(real_
                 first_closed.set()
 
     monkeypatch.setattr(h.provider, "stream_simple", provider)
+    if late_first:
+        # The stopped read answers once the second request has reached the
+        # provider. Its time to end by itself has to last until then, on a
+        # slow computer too.
+        monkeypatch.setattr(stream_idle, "_STOP_GRACE_S", 10.0)
+        monkeypatch.setattr(stream_idle, "_UNWIND_S", 10.0)
+        monkeypatch.setattr(event_stream, "settle_unwinding", partial(event_stream.settle_unwinding, grace=10.0))
 
     async def scenario():
         peers = _connect(monkeypatch, h)

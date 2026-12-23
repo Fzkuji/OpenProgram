@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import importlib.util
-import shutil
 import subprocess
 import sys
 import textwrap
@@ -10,6 +9,7 @@ import uuid
 
 import pytest
 
+from openprogram.host._platform.filesystem import remove_tree
 from openprogram.runtime.context import Context
 from openprogram.programs._authoring.testing import script_roles
 
@@ -198,7 +198,7 @@ def test_reload_and_removal_dispose_the_workflow_context(tmp_path):
         assert _runtime.get(f"{name}_a") is None and _runtime.get(f"{name}_b") is not None
 
         # Deleting the package disposes its context.
-        shutil.rmtree(package)
+        remove_tree(package)
         packages.load_user_packages(tmp_path)
         assert _registry.program_tools(name) == []
         assert _runtime.get(f"{name}_b") is None
@@ -234,7 +234,10 @@ def test_a_same_second_same_size_edit_reloads_from_source(tmp_path, monkeypatch)
         stat = init.stat()
         init.write_text(init.read_text(encoding="utf-8").replace(f"{name}_a", f"{name}_b"), encoding="utf-8")
         os.utime(init, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        _git(package, "commit", "-qam", "rename")
+        # Git, too, compares time and size first; without an index it reads the file.
+        _git(package, "rm", "-rq", "--cached", ".")
+        _git(package, "add", "-A")
+        _git(package, "commit", "-qm", "rename")
         _mark_checked(package)
         packages.load_user_packages(tmp_path)
         assert _registry.program_tools(name) == [f"{name}_b"]
@@ -292,6 +295,35 @@ def test_check_commits_only_when_tests_pass(tmp_path):
     checked = subprocess.run(["git", "-C", str(package), "rev-parse", "refs/openprogram/checked"],
                              capture_output=True, text=True).stdout.strip()
     assert checked == report["revision"]
+
+
+def test_checked_tests_see_a_home_and_a_temporary_folder_of_their_own(tmp_path):
+    from openprogram.programs._host.check import _run_tests
+
+    package = _write_package(tmp_path, f"wf_home_{uuid.uuid4().hex[:8]}", test_body="""
+        import tempfile
+        from pathlib import Path
+
+        def test_folders():
+            check = Path.home().resolve().parent
+            assert check.name.startswith("openprogram-program-check-")
+            assert Path(tempfile.gettempdir()).resolve() == check / "tmp"
+    """)
+    report = _run_tests(package)
+    assert report["passed"], report["output"]
+
+
+def test_a_failed_check_shows_the_tests_text_in_any_language(tmp_path):
+    from openprogram.programs._host.check import _run_tests
+
+    package = _write_package(tmp_path, f"wf_text_{uuid.uuid4().hex[:8]}", test_body="""
+        def test_text():
+            print("打印的内容")
+            assert False, "失败的原因"
+    """)
+    report = _run_tests(package)
+    assert not report["passed"]
+    assert "打印的内容" in report["output"] and "失败的原因" in report["output"]
 
 
 def test_resumable_entries_are_synchronous_subprocess_tools():

@@ -658,6 +658,56 @@ def test_agent_python_and_execute_code_deletions_are_recoverable(agent_run):
     assert len(_manifest(trash)) == 4
 
 
+def test_a_python_childs_temporary_directory_is_cleaned_up(agent_run):
+    from openprogram.host.backend.local import LocalBackend
+
+    code = (
+        "import os, tempfile\n"
+        "with tempfile.TemporaryDirectory(dir='.') as folder:\n"
+        "    open(os.path.join(folder, 'f'), 'w').close()\n"
+        "assert not os.path.exists(folder)\n"
+        "tempfile.TemporaryDirectory(dir='.').cleanup()\n"
+        "folder = tempfile.TemporaryDirectory(dir='.')\n"
+        "os.rmdir(folder.name)\n"
+        "folder.cleanup()\n"
+    )
+    work = agent_run / "temporary"
+    work.mkdir()
+    (agent_run / "program.py").write_text(code)
+
+    result = LocalBackend().run(f"{shlex.quote(sys.executable)} ../program.py", 30, str(work))
+
+    assert result.exit_code == 0, result.stderr
+    assert not result.stderr and os.listdir(work) == []
+
+
+def test_a_python_child_loads_its_own_packages_before_those_beside_openprogram(tmp_path, monkeypatch):
+    import openprogram.host.sandbox.recoverable_delete as rd
+
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr("openprogram.state.user.config.read_config", dict)
+    # ``setup`` is a module in the folder that holds this checkout's openprogram.
+    assert (Path(rd.__file__).parents[3] / "setup.py").is_file()
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "setup.py").write_text("")
+    (tmp_path / "work").mkdir()
+    with rd.bind_trash_scope("s1", "e1"):
+        env = rd.prepare_child_env({**os.environ, "PYTHONPATH": str(own)})
+
+    def child(code, **more):
+        done = subprocess.run([sys.executable, "-c", code], env={**env, **more}, cwd=tmp_path / "work",
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    assert child("import importlib.util as u; print(u.find_spec('setup').origin)") == str(own / "setup.py")
+    assert child("import os; print(os.unlink.__module__)") == rd.__name__
+    # The shims' own process runs this installation's module.
+    where = "import openprogram.host.sandbox.recoverable_delete as rd; print(rd.__file__)"
+    assert child(where, OPENPROGRAM_DELETE_HELPER="1") == rd.__file__
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_agent_node_sync_callback_and_promises_deletions_are_recoverable(agent_run):
     from openprogram.host.backend.local import LocalBackend

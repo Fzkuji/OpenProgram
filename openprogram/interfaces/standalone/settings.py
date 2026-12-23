@@ -6,16 +6,20 @@ the model and voice settings of that computer's OpenProgram (``source``,
 ``~/.openprogram`` unless the export named another) into the
 application's own data folder, so a key changed in OpenProgram reaches
 it on the next launch. Speech models are linked, not copied (they are
-large). Without an OpenProgram there, the application uses what its data
+large); where the folder cannot be linked, the application starts without
+them. Without an OpenProgram there, the application uses what its data
 folder already holds; its window says when speech or a model is missing.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import is_directory_link, link_directory, replace_file
+
+_log = logging.getLogger(__name__)
 
 #: What is taken from the source state folder.
 COPIED = ("config.json", "auth")
@@ -50,14 +54,18 @@ def sync(source: Path | None, data: Path) -> list[str]:
         origin, target = source / name, data / name
         if not origin.is_dir():
             continue
-        if target.is_symlink() and Path(os.readlink(target)) == origin:
+        if is_directory_link(target) and target.resolve() == origin.resolve():
             taken.append(name)
             continue
-        if target.is_symlink() or target.is_file():
+        if is_directory_link(target) or target.is_file():
             target.unlink()
         elif target.is_dir():
             continue  # the application keeps speech models of its own
-        target.symlink_to(origin, target_is_directory=True)
+        try:
+            link_directory(origin, target)
+        except OSError as exc:
+            _log.warning("%s is not available here: %s cannot be linked: %s", name, origin, exc)
+            continue
         taken.append(name)
     return taken
 

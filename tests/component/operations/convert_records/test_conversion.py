@@ -245,7 +245,7 @@ def test_one_an_older_program_writes_waits(state: Path) -> None:
     code = (f"import sys, time\nfrom openprogram.host._platform.locking import LOCK_EX, flock\nhandle = open({str(lock)!r}, 'a+b')\n"
             "flock(handle.fileno(), LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()")
     with subprocess.Popen([sys.executable, "-c", code], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as writer:
-        assert writer.stdout is not None and writer.stdin is not None and writer.stdout.readline() == b"held\n"
+        assert writer.stdout is not None and writer.stdin is not None and writer.stdout.readline().strip() == b"held"
         step = convert_some(state)
         assert states(step)["helpers"] == "busy" and not step.more
         assert [(about["id"], about["state"]) for about in waiting(state)] == [("helpers", "waiting")]

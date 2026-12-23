@@ -1,5 +1,6 @@
 "use client";
 import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-requests";
+import { fileName } from "@/lib/files/prose-file-paths";
 
 /** Shared project, attachment and retained-version preview dispatch.
  * FileViewer owns the authorized source URL. Format adapters only consume that
@@ -314,7 +315,7 @@ function TextViewer({
     return (
       <div className={styles.viewerHint}>
         <div className={styles.binaryCard}>
-          <div className={styles.binaryName}>{path.split("/").pop()}</div>
+          <div className={styles.binaryName}>{fileName(path)}</div>
           <div className={styles.binaryMeta}>
             {fmtSize(data.size)}
             {data.binary
@@ -326,7 +327,7 @@ function TextViewer({
           <a
             className={styles.downloadLink}
             href={downloadUrl ?? (abs ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path))}
-            download={path.split("/").pop()}
+            download={fileName(path)}
           >
             <Download size={14} />
             {text("Download", "下载")}

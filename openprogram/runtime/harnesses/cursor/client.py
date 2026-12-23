@@ -12,9 +12,12 @@ folder (magpie resumes one as ``cd <folder> && cursor-agent --resume <id>``).
 
 Which ``cursor-agent``: ``CURSOR_AGENT_BINARY``, else ``cursor-agent`` on PATH,
 in the person's login shell, or in ``~/.local/bin`` (where its installer puts
-it). Its sign-in is its own (``cursor-agent login``) or ``CURSOR_API_KEY``; a
-run without either shows a "Press any key to sign in" screen, which is never
-answered here: the run is stopped and the turn says to sign in.
+it; on Windows ``%LOCALAPPDATA%\\cursor-agent``). On Windows it is a batch file
+beside the ``node.exe`` and ``index.js`` it runs, which are started directly
+(:func:`command`): a batch file cuts a message at its first line break. Its
+sign-in is its own (``cursor-agent login``) or ``CURSOR_API_KEY``; a run without
+either shows a "Press any key to sign in" screen, which is never answered here:
+the run is stopped and the turn says to sign in.
 """
 from __future__ import annotations
 
@@ -31,6 +34,9 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Optional
+
+from openprogram.runtime.harnesses import launch
+from openprogram.state.files.text_encoding import read_text
 
 #: The models a turn can ask for (``--model``); the first, Auto, is Cursor's own choice.
 MODELS = (
@@ -79,17 +85,48 @@ def binary_path() -> Optional[str]:
         return None
     path = shutil.which("cursor-agent") or _login_shell_which("cursor-agent")
     if path is None:
-        local = Path.home() / ".local" / "bin" / "cursor-agent"
+        if sys.platform == "win32":
+            local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+            local = local / "cursor-agent" / "cursor-agent.cmd"
+        else:
+            local = Path.home() / ".local" / "bin" / "cursor-agent"
         path = str(local) if local.is_file() else None
     _found = (path, time.monotonic())
     return path
 
 
+_VERSION_FOLDER = re.compile(r"(\d{4})\.(\d{1,2})\.(\d{1,2})(?!\d)")
+
+
+def command(binary: str) -> list[str]:
+    """The start of the argv that runs ``binary``. Cursor's batch file runs ``node.exe`` on
+    ``index.js``, both in its own folder or in the newest ``versions\\<version>`` below it."""
+    if not launch.is_batch(binary):
+        return [binary]
+    folder = Path(binary).parent
+    dated = []
+    try:
+        for version in (folder / "versions").iterdir():
+            match = _VERSION_FOLDER.match(version.name)
+            if match:
+                dated.append((tuple(map(int, match.groups())), version.stat().st_mtime, version))
+    except OSError:
+        pass
+    for place in (folder, *(version for *_, version in sorted(dated, reverse=True))):
+        script, node = place / "index.js", place / "node.exe"
+        if script.is_file():
+            found = str(node) if node.is_file() else shutil.which("node.exe") or _login_shell_which("node.exe")
+            if found:
+                return [found, str(script)]
+    return launch.command(binary)
+
+
 def binary_version(binary: str) -> str:
     """``cursor-agent --version`` (``2025.09.18-7ae6800``), which needs no sign-in."""
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20,
-                             stdin=subprocess.DEVNULL).stdout
+        out = run_with_deadline([*command(binary), "--version"], text=True, errors="replace", timeout=20,
+                                stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     match = re.search(r"\d{4}\.\d{1,2}\.\d{1,2}(?:-[0-9a-f]+)?|\d+\.\d+\.\d+", out or "")
@@ -118,7 +155,7 @@ def signed_in() -> bool:
     if auth.is_file():
         return True
     try:
-        config = json.loads((home / "cli-config.json").read_text(encoding="utf-8"))
+        config = json.loads(read_text(home / "cli-config.json"))
     except (OSError, ValueError):
         return False
     return isinstance(config, dict) and bool(config.get("authInfo"))
@@ -145,9 +182,10 @@ _ID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 def create_chat(binary: str, cwd: str, timeout: float = 60.0) -> str:
     """A new empty chat kept under ``cwd`` (``cursor-agent create-chat``); its id."""
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([binary, "create-chat"], cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                             stdin=subprocess.DEVNULL, env=child_env(binary))
+        out = run_with_deadline([*command(binary), "create-chat"], cwd=cwd, text=True, errors="replace",
+                                timeout=timeout, stdin=subprocess.DEVNULL, env=child_env(binary))
     except subprocess.TimeoutExpired as exc:
         said = (exc.stdout or b"").decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         if signs_in(said):
@@ -167,7 +205,7 @@ def create_chat(binary: str, cwd: str, timeout: float = 60.0) -> str:
 
 
 def turn_args(binary: str, prompt: str, *, chat_id: Optional[str], model: Optional[str], force: bool) -> list[str]:
-    argv = [binary, "-p", "--output-format", "stream-json"]
+    argv = [*command(binary), "-p", "--output-format", "stream-json"]
     if chat_id:
         argv += ["--resume", chat_id]
     if model:
@@ -180,14 +218,16 @@ def turn_args(binary: str, prompt: str, *, chat_id: Optional[str], model: Option
 
 
 class Run:
-    """One ``cursor-agent -p``: its JSON lines read as they come; Stop ends it."""
+    """One ``cursor-agent -p`` of ``binary``: its JSON lines read as they come; Stop ends it."""
 
-    def __init__(self, argv: list[str], *, cwd: str) -> None:
+    def __init__(self, argv: list[str], *, binary: str, cwd: str) -> None:
+        from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+        env = child_env(binary)  # argv may start with the node.exe behind a batch file
         try:
             self.proc = subprocess.Popen(
-                argv, cwd=cwd, env=child_env(argv[0]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, start_new_session=sys.platform != "win32")
-        except OSError as exc:
+                launch.start_argv(argv, env), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, **process_tree_popen_kwargs())
+        except (OSError, launch.CommandLineError) as exc:
             raise CursorError(f"cursor-agent did not start: {exc}") from exc
         self.lines: "queue.Queue[Optional[str]]" = queue.Queue()
         self.said: deque[str] = deque(maxlen=40)  # what it wrote that was not JSON, stderr too
@@ -266,8 +306,9 @@ class Run:
         try:
             if sys.platform != "win32":
                 os.killpg(self.proc.pid, sig)
-            elif sig == signal.SIGTERM:
-                self.proc.terminate()
+            else:
+                from openprogram.host._platform.processes import kill_process_tree
+                kill_process_tree(self.proc.pid)
         except (OSError, ProcessLookupError):
             try:
                 self.proc.kill()

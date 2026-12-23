@@ -1,3 +1,4 @@
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -217,7 +218,7 @@ def agy_command(agent_home, monkeypatch):
                         lambda: [shellfn.Profile("posix", agent_home / ".zshrc", True)])
     monkeypatch.setattr(antigravity, "admin_path", lambda: agent_home / "no-admin.json")
     monkeypatch.delenv("AGY_LLM_GATEWAY_URL", raising=False)
-    return folder / "agy"
+    return folder / ("agy.cmd" if sys.platform == "win32" else "agy")
 
 
 def test_antigravity_follows_agy_while_its_command_is_here(agent_home, agy_command):

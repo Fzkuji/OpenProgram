@@ -56,3 +56,19 @@ test("a map is kept under the name of the file that names it, and nothing served
   assert.deepEqual(["a.js", "b.css", "polyfill.js"].map((name) => read(maps, `${name}.map`)), ["map of a", "map of b", "map of p"]);
   assert.equal(read(maps, "a.js"), read(out, "a.js"), "the copy has the positions of what was served");
 });
+
+test("the absolute path a Windows build leaves in a map becomes the source's name on other systems", () => {
+  const moved = (repository, source) => {
+    const root = mkdtempSync(join(tmpdir(), "maps-"));
+    mkdirSync(join(root, "out"));
+    writeFileSync(join(root, "out", "a.js.map"), JSON.stringify({ sources: [source], sourcesContent: [`open("${source}")`] }));
+    moveSourceMaps(join(root, "out"), join(root, "out-maps"), { repository });
+    return JSON.parse(readFileSync(join(root, "out-maps", "a.js.map"), "utf8"));
+  };
+  const source = "C:/a (b)/apps/web/components/x.tsx";
+  assert.deepEqual(moved("c:\\a (b)\\", source), {
+    sources: ["turbopack:///[project]/apps/web/components/x.tsx"], sourcesContent: [`open("${source}")`],
+  });
+  assert.deepEqual(moved("C:\\a\\", source).sources, [source], "another folder");
+  assert.deepEqual(moved("/a/", "/a/apps/web/x.tsx").sources, ["/a/apps/web/x.tsx"], "other systems need no change");
+});

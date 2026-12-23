@@ -556,3 +556,24 @@ def test_a_browser_name_finds_its_mac_window_application(monkeypatch):
     assert computer._running_match_once("pid:7") is headless
     apps.remove(apps[1])
     assert computer._running_match_once("chrome") is None
+
+
+def test_firefox_on_windows_is_found_in_the_process_list(monkeypatch):
+    from openprogram.host._platform import processes
+
+    def listed(*names):
+        assert names == ("firefox.exe", "firefox-esr.exe")
+        if isinstance(running, OSError):
+            raise running
+        return running
+
+    monkeypatch.setattr(firefox.sys, "platform", "win32")
+    # what a strict decode of tasklist's localized answer leaves
+    monkeypatch.setattr(firefox.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=None, returncode=0))
+    monkeypatch.setattr(processes, "windows_processes", listed, raising=False)
+    running = []
+    assert firefox.running() is False
+    running = [(41, 1, "firefox.exe")]
+    assert firefox.running() is True
+    running = OSError("not listed")
+    assert firefox.running() is False

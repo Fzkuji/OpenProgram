@@ -25,6 +25,8 @@ def folder(tmp_path):
 
 
 def _notices(told, **kwargs):
+    if sys.platform != "darwin":
+        _tick()  # what the test made so far is older than what it registers
     return Notices(announce=lambda topic, *keys: told.append((topic, *keys)), **kwargs)
 
 
@@ -34,7 +36,8 @@ def _ran(notices):
 
 
 def _tick():
-    """What is written from here on has a later time than all before, on file systems with coarse ones too."""
+    """What is written from here on has a later time than all before, on file systems with coarse ones
+    too, and a look from here on tells once of what is there."""
     began = time.time()
     assert wait_until(lambda: time.time() > began + 0.03)
 
@@ -43,6 +46,8 @@ def _write(*parts):
     path = os.path.join(*parts)
     with open(path, "w", encoding="utf-8") as out:
         out.write("x")
+    if sys.platform != "darwin":
+        _tick()
     return path
 
 
@@ -238,20 +243,21 @@ def test_the_files_of_the_hub_are_its_own(folder, monkeypatch):
 # -- What is told --------------------------------------------------------------
 
 def test_a_notice_reaches_the_topics_it_concerns(told, folder):
-    os.makedirs(f"{folder}/tree/a/b")
+    tree = os.path.join(folder, "tree")
+    os.makedirs(os.path.join(tree, "a", "b"))
     notices = _notices(told)
     notices.watch(Watched(folder, "named", names=frozenset({"config.json"})),
                   Watched(folder, "flat", key=lambda path: path.name),
-                  Watched(f"{folder}/tree", "tree", recursive=True, key=str),
-                  Watched(f"{folder}/tree", "pruned", recursive=True,
+                  Watched(tree, "tree", recursive=True, key=str),
+                  Watched(tree, "pruned", recursive=True,
                           skip=lambda path: "node_modules" in path))
     _ran(notices)
     for path, expected in (("worker.log", {("flat", "worker.log")}),
                            ("config.json", {("flat", "config.json"), ("named",)}),
                            ("nested/config.json", set()),
-                           ("tree/a/b/f", {("tree", f"{folder}/tree/a/b/f"), ("pruned",)}),
-                           ("tree/node_modules/f", {("tree", f"{folder}/tree/node_modules/f")})):
-        notices.tell(f"{folder}/{path}")
+                           ("tree/a/b/f", {("tree", os.path.join(tree, "a", "b", "f")), ("pruned",)}),
+                           ("tree/node_modules/f", {("tree", os.path.join(tree, "node_modules", "f"))})):
+        notices.tell(os.path.join(folder, *path.split("/")))
         notices.after(1)
         assert set(told) == expected, path
         told.clear()
@@ -304,17 +310,18 @@ def test_a_folder_made_moved_into_place_or_removed_is_told(told, folder):
 # -- What is not told ------------------------------------------------------------
 
 def test_a_change_before_the_watcher_runs_is_found(told, folder):
-    os.mkdir(f"{folder}/tree")
+    tree = os.path.join(folder, "tree")
+    os.mkdir(tree)
     old = _write(folder, "old"), _write(folder, "tree", "old")
     _tick()
     notices = _notices(told)
     notices.watch(Watched(folder, "flat", names=frozenset({"old", "new", "gone"})),
-                  Watched(f"{folder}/tree", "tree", recursive=True, key=str),
+                  Watched(tree, "tree", recursive=True, key=str),
                   Watched(folder, "quiet", names=frozenset({"old"})))
     _write(folder, "new")
     new = _write(folder, "tree", "new")
     _ran(notices)
-    assert sorted(told) == [("flat",), ("tree", f"{folder}/tree", new)]
+    assert sorted(told) == [("flat",), ("tree", tree, new)]
     assert all(map(os.path.exists, old))
     # Once, not at every look after it.
     told.clear()
@@ -332,18 +339,19 @@ def test_a_file_removed_before_the_watcher_runs_is_found(told, folder):
 
 
 def test_dropped_notices_lead_to_a_look_at_what_they_concern(told, folder):
-    for name in ("one", "two"):
-        os.mkdir(f"{folder}/{name}")
+    one, two = os.path.join(folder, "one"), os.path.join(folder, "two")
+    for path in (one, two):
+        os.mkdir(path)
     notices = _notices(told)
-    notices.watch(Watched(f"{folder}/one", "one", recursive=True, key=str),
-                  Watched(f"{folder}/two", "two", recursive=True, key=str))
+    notices.watch(Watched(one, "one", recursive=True, key=str),
+                  Watched(two, "two", recursive=True, key=str))
     _ran(notices)
     _tick()
     path = _write(folder, "one", "f")
     _write(folder, "two", "f")
-    notices.source.batch.dropped.append(f"{folder}/one")
+    notices.source.batch.dropped.append(one)
     notices.after(1)
-    assert told == [("one", f"{folder}/one", path)]
+    assert told == [("one", one, path)]
 
 
 def test_late_notices_are_not_waited_for(told, folder, caplog):
@@ -493,15 +501,16 @@ def test_looking_for_lost_notices_costs_a_thousandth_of_a_processor(told, folder
 
 
 def test_a_folder_the_system_tells_nothing_of_is_looked_at(told, folder):
-    os.mkdir(f"{folder}/network")
+    network = os.path.join(folder, "network")
+    os.mkdir(network)
     notices = _notices(told)
-    notices.source.refuses = {f"{folder}/network"}
-    notices.watch(Watched(f"{folder}/network", "t", recursive=True, key=str), Watched(folder, "other"))
+    notices.source.refuses = {network}
+    notices.watch(Watched(network, "t", recursive=True, key=str), Watched(folder, "other"))
     _ran(notices)
     _tick()
     path = _write(folder, "network", "f")
     notices.after(file_events.LOOK_SECONDS + 0.5)
-    assert told == [("t", f"{folder}/network", path)] and not notices.hub.late
+    assert told == [("t", network, path)] and not notices.hub.late
 
 
 def test_a_tree_is_looked_at_as_seldom_as_it_costs(told, folder, monkeypatch):
@@ -553,6 +562,127 @@ def test_a_write_ahead_log_that_comes_and_goes_is_not_a_change(told, folder):
     notices.tell(log)
     notices.after(1)
     assert told == [("t",)]
+
+
+# -- Folders that are looked at so that they can be renamed ----------------------
+
+@pytest.fixture
+def movable(told, folder, monkeypatch):
+    """``movable(name, **kwargs)`` registers a folder as on Windows."""
+    monkeypatch.setattr(file_events, "_WATCH_HOLDS_FOLDERS", True)
+    monkeypatch.setattr(file_events, "_watched", [])
+    notices = _notices(told)
+
+    def register(path, **kwargs):
+        notices.watch(file_events.watch(path, "t", key=str, movable=True, **kwargs))
+        _ran(notices)
+        told.clear()
+        return notices
+
+    return register
+
+
+def _looked(notices, told):
+    told.clear()
+    notices.after(file_events.LOOK_SECONDS + 0.5)
+    return {key for _topic, *keys in told for key in keys}
+
+
+def test_the_system_is_not_asked_for_a_movable_folder(told, folder, movable):
+    os.mkdir(f"{folder}/project")
+    notices = movable(f"{folder}/project", recursive=True)
+    notices.watch(Watched(folder, "own"))
+    notices.after(5)
+    assert [placed for placed in notices.source.placed if placed != (set(), set())] == [({folder}, set())]
+    assert not notices.hub.late
+
+
+def test_a_movable_folder_that_holds_all_there_is_asks_nothing_every_minute(told, folder, movable):
+    notices = movable(folder)
+    before = notices.source.made
+    notices.after(5 * file_events.SHRINK_SECONDS)
+    assert notices.source.made == before
+
+
+def test_a_look_at_a_movable_tree_names_exactly_what_changed(told, folder, movable):
+    for name in ("src", "node_modules"):
+        os.mkdir(os.path.join(folder, name))
+    source, moved = _write(folder, "src", "a.py"), os.path.join(folder, "b.py")
+    notices = movable(folder, recursive=True)
+    new = _write(folder, "src", "new.py")
+    _write(folder, "node_modules", "x.js")
+    assert _looked(notices, told) == {new}
+    os.rename(source, moved)
+    assert _looked(notices, told) == {source, moved}
+    os.unlink(moved)
+    assert _looked(notices, told) == {moved}
+    assert _looked(notices, told) == set()
+
+
+def test_a_copy_that_keeps_an_old_time_is_a_change(told, folder, movable):
+    path = _write(folder, "f")
+    os.utime(path, (1000, 1000))
+    notices = movable(folder, names={"f"})
+    with open(path, "w", encoding="utf-8") as out:
+        out.write("restored")
+    os.utime(path, (900, 900))
+    assert _looked(notices, told) == {path}
+
+
+def test_a_movable_folder_that_goes_and_comes_back_tells_that_and_not_its_files(told, folder, movable):
+    inside, away = os.path.join(folder, "above", "project"), os.path.join(folder, "away")
+    os.makedirs(inside)
+    _write(inside, "f")
+    notices = movable(inside, recursive=True)
+    os.rename(os.path.dirname(inside), away)
+    notices.after(file_events.LOOK_SECONDS + 0.5)
+    assert told == [("t",)]
+    told.clear()
+    notices.after(20)
+    assert told == []
+    os.rename(away, os.path.dirname(inside))
+    notices.after(file_events.LOOK_SECONDS + 0.5)
+    assert told == [("t",)]
+
+
+def test_a_change_beside_a_folder_that_cannot_be_listed_is_found(told, folder, movable, monkeypatch):
+    os.mkdir(os.path.join(folder, "locked"))
+    listed = os.scandir
+
+    def scandir(path):
+        if os.path.basename(path) == "locked":
+            raise PermissionError(path)
+        return listed(path)
+
+    monkeypatch.setattr(file_events.os, "scandir", scandir)
+    notices = movable(folder, recursive=True)
+    assert _looked(notices, told) == set()
+    path = _write(folder, "main.py")
+    assert _looked(notices, told) == {path}
+
+
+def test_a_change_is_found_below_a_path_of_any_length(told, folder, movable):
+    from openprogram.host._platform.filesystem import deep_directory, remove_tree
+
+    deep = os.path.join(folder, *["d" * 60] * 5)
+    deep_directory(deep).mkdir(parents=True)
+    notices = movable(folder, recursive=True)
+    (deep_directory(deep) / "main.py").write_text("x = 1\n", encoding="utf-8")
+    assert _looked(notices, told) == {os.path.join(deep, "main.py")}
+    remove_tree(os.path.join(folder, "d" * 60))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junctions")
+def test_a_look_does_not_enter_a_junction(told, folder, movable):
+    import _winapi
+
+    for name in ("project", "elsewhere"):
+        os.mkdir(os.path.join(folder, name))
+    _winapi.CreateJunction(folder, os.path.join(folder, "project", "loop"))
+    notices = movable(os.path.join(folder, "project"), recursive=True)
+    _write(folder, "elsewhere", "f")
+    assert _looked(notices, told) == set()
+    os.rmdir(os.path.join(folder, "project", "loop"))
 
 
 # -- The registry -------------------------------------------------------------------

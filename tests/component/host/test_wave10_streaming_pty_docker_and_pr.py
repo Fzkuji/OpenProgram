@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import os
-import pty
 import struct
 import subprocess
-import termios
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,16 +49,22 @@ def test_tool_output_delta_pty_resize_and_route(tmp_path, monkeypatch):
         "delta": "compiling...\n",
     }
 
-    # 2) Real PTY TIOCSWINSZ ioctl resize readback
-    master, slave = pty.openpty()
-    try:
-        resize_pty_fd(master, 42, 132)
-        winsz = fcntl.ioctl(slave, termios.TIOCGWINSZ, b"\0" * 8)
-        rows, cols, _, _ = struct.unpack("HHHH", winsz)
-        assert (rows, cols) == (42, 132)
-    finally:
-        os.close(master)
-        os.close(slave)
+    # 2) Real PTY TIOCSWINSZ ioctl resize readback; a Windows pseudo console
+    # has no such file (tests/component/runtime/test_windows_pseudo_console.py)
+    if sys.platform != "win32":
+        import fcntl
+        import pty
+        import termios
+
+        master, slave = pty.openpty()
+        try:
+            resize_pty_fd(master, 42, 132)
+            winsz = fcntl.ioctl(slave, termios.TIOCGWINSZ, b"\0" * 8)
+            rows, cols, _, _ = struct.unpack("HHHH", winsz)
+            assert (rows, cols) == (42, 132)
+        finally:
+            os.close(master)
+            os.close(slave)
 
     # 3) ProcessStore resize command + helper + REST endpoints
     proc_store = ProcessStore(tmp_path / "proc.db")

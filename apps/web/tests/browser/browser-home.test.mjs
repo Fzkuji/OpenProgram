@@ -243,6 +243,39 @@ describe("browser data import", () => {
     await view.unmount();
   });
 
+  test("a partly failed import names what is missing and what to do, and leaves only that selected", async () => {
+    for (const [code, advice] of [
+      ["source_browser_running", "close Google Chrome completely, then import again."],
+      ["cookies_protected", "Google Chrome does not let other programs read its cookies. Sign in to your sites again here."],
+    ]) {
+      const browserImport = importApi();
+      const [source] = structuredClone(SOURCES);
+      source.profiles[0].available.cookies = true;
+      browserImport.api.listSources = async () => [source];
+      globalThis.__bridge = { browserImport: browserImport.api };
+      prefs.requestBrowserImport();
+      const view = await mount();
+      await view.act(() => byText(view.container, "Import").click());
+      await view.act(flush);
+      await view.act(() => byText(view.container, "Import").click());
+      await view.act(async () => {
+        browserImport.finish({
+          ok: true, history: { imported: 12 }, bookmarks: [], cookies: { imported: 0, failed: 0 }, failed: { cookies: code },
+          source: { label: "Google Chrome · Person 1" },
+        });
+        await flush();
+      });
+      const status = view.container.querySelector("[role=status]").textContent;
+      assert.match(status, /^Imported 12 history entries/);
+      assert.ok(status.endsWith(`Cookies were not imported: ${advice}`), status);
+      await view.act(() => byText(view.container, "Import").click());
+      assert.deepEqual(browserImport.calls.run.at(-1).items, ["cookies"]);
+      await view.act(async () => { browserImport.finish({ ok: false, error: code }); await flush(); });
+      assert.equal(view.container.querySelector("[role=status]").textContent, `Import failed: ${advice}`);
+      await view.unmount();
+    }
+  });
+
   test("a finished import reports the counts and marks the prompt finished", async () => {
     const browserImport = importApi();
     globalThis.__bridge = { browserImport: browserImport.api };

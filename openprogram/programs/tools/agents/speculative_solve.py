@@ -131,6 +131,7 @@ async def _execute_result(
     forker = None
     deleter = None
     sandbox_exec_fn = None
+    sandbox_patch_fn = None
     promoter = None
     if base_sandbox_id:
         from openprogram.operations.sandbox_manager import get_sandbox_manager
@@ -151,10 +152,14 @@ async def _execute_result(
         async def _exec(sbx_id: str, command: str, sbx_ws: str) -> dict[str, Any]:
             return await asyncio.to_thread(mgr.exec_command, sbx_id, command, workspace_id=sbx_ws)
 
+        async def _patch(sbx_id: str, patch: str, check: bool, sbx_ws: str) -> dict[str, Any] | None:
+            return await asyncio.to_thread(mgr.apply_patch, sbx_id, patch, check, sbx_ws)
+
         forker = _fork
         deleter = _delete
         sandbox_exec_fn = _exec
-        promoter = build_sandbox_winner_promoter(sandbox_exec_fn=_exec)
+        sandbox_patch_fn = _patch
+        promoter = build_sandbox_winner_promoter(sandbox_exec_fn=_exec, sandbox_patch_fn=_patch)
 
     cfg = SpeculativeSearchConfig.from_dict({
         "prompt": text_prompt,
@@ -175,6 +180,7 @@ async def _execute_result(
         if cfg.execution_mode == "dry_run"
         else SpeculativeAgentExecutor(
             sandbox_exec_fn=sandbox_exec_fn,
+            sandbox_patch_fn=sandbox_patch_fn,
             test_command=cfg.test_command,
             execution_mode=cfg.execution_mode,
         )

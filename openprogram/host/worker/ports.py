@@ -181,7 +181,7 @@ def pids_on_port(port: int) -> list[int]:
     """PIDs listening on TCP ``port``. Empty on any error / no match.
 
     POSIX: ``lsof -iTCP:<port> -sTCP:LISTEN -nP -Fp``.
-    Windows: ``netstat -ano -p TCP`` → LISTENING rows, last column is PID.
+    Windows: ``netstat -ano -p TCP`` → rows without a foreign address, last column is PID.
     """
     from openprogram.host._platform.processes import pids_on_port as compat_pids_on_port
 

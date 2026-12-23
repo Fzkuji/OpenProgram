@@ -29,10 +29,10 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import is_link_metadata
+from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
 from . import manifest
-from .paths import session_backup_root
+from .paths import file_key, names_one_file, path_key, recorded_path, session_backup_root
 from openprogram.host._platform.filesystem import replace_file
 
 _log = logging.getLogger(__name__)
@@ -72,7 +72,16 @@ class PromptCheckpoints:
     def _path(self, user_msg_id: str) -> Path:
         return self.directory / f"{user_msg_id}.json"
 
-    def _read_cached(self, user_msg_id: str, stat_info: os.stat_result | None = None) -> dict | None:
+    def _read_cached(
+        self, user_msg_id: str, stat_info: os.stat_result | None = None,
+        seen: dict[str, str] | None = None,
+    ) -> dict | None:
+        value = self._read_raw(user_msg_id, stat_info)
+        if value is not None and isinstance(value.get("files"), dict):
+            value["files"] = _one_listing_per_file(value["files"], seen)
+        return value
+
+    def _read_raw(self, user_msg_id: str, stat_info: os.stat_result | None = None) -> dict | None:
         path = self._path(user_msg_id)
         try:
             st = stat_info if stat_info is not None else os.stat(path)
@@ -102,6 +111,7 @@ class PromptCheckpoints:
         """Every readable checkpoint, oldest first."""
         rows: list[dict] = []
         seen_ids: set[str] = set()
+        seen: dict[str, str] = {}
         try:
             entries = list(os.scandir(self.directory))
         except OSError:
@@ -116,7 +126,7 @@ class PromptCheckpoints:
                 st = entry.stat()
             except OSError:
                 st = None
-            value = self._read_cached(uid, st)
+            value = self._read_cached(uid, st, seen)
             if value is not None:
                 rows.append(value)
         with self._cache_lock:
@@ -196,6 +206,7 @@ class PromptCheckpoints:
         this one does not lead to wrote it after the checkpoint read it: the
         state to return to is then the one that turn left.
         """
+        abs_path = recorded_path(abs_path)
         with self._lock():
             rows = self.all()
             if not rows:
@@ -205,6 +216,7 @@ class PromptCheckpoints:
             if owner is None:
                 owner = rows[-1]
             files = owner.setdefault("files", {})
+            abs_path = _listed_as(files, abs_path)
             if abs_path in files:
                 others = [row for row in rows if row is not owner]
                 if not (bound and written_since and written_since(owner, others, files[abs_path])):
@@ -221,6 +233,7 @@ class PromptCheckpoints:
         written_since=None,
     ) -> None:
         """Record an explicit snapshot descriptor (bash or remote ``mesh://``) for the turn."""
+        path_key = recorded_path(path_key)
         with self._lock():
             rows = self.all()
             if not rows:
@@ -230,6 +243,7 @@ class PromptCheckpoints:
             if owner is None:
                 owner = rows[-1]
             files = owner.setdefault("files", {})
+            path_key = _listed_as(files, path_key)
             if path_key in files:
                 others = [row for row in rows if row is not owner]
                 if not (bound and written_since and written_since(owner, others, files[path_key])):
@@ -297,7 +311,7 @@ class PromptCheckpoints:
         if entry.get("kind") in {"mesh_file", "mesh_absent"} or str(path).startswith("mesh://"):
             return dict(entry)
         try:
-            info = os.lstat(path)
+            info = os.lstat(filesystem_path(path))
         except FileNotFoundError:
             return {"kind": "absent", "captured_sequence": current_mutation_sequence()}
         except OSError:
@@ -316,7 +330,7 @@ class PromptCheckpoints:
         # Read before the file, so a write racing this capture counts as later.
         sequence = current_mutation_sequence()
         try:
-            info = os.lstat(source)
+            info = os.lstat(filesystem_path(source))
         except FileNotFoundError:
             return {"kind": "absent", "captured_sequence": sequence}
         except OSError:
@@ -343,7 +357,7 @@ class PromptCheckpoints:
         temporary = self.blobs / f".tmp-{uuid.uuid4().hex}"
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         try:
-            with os.fdopen(os.open(source, flags), "rb") as handle:
+            with os.fdopen(os.open(filesystem_path(source), flags), "rb") as handle:
                 before = os.fstat(handle.fileno())
                 digest = hashlib.sha256()
                 output_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -382,15 +396,12 @@ class PromptCheckpoints:
         target = self.get(user_ids_oldest_first[0])
         if target is None:
             return None
-        states = dict(target.get("files") or {})
+        states = [*(target.get("files") or {}).items()]
         there = self.ids()
         for user_id in user_ids_oldest_first[1:]:
             later = (self.get(user_id) or {}) if user_id in there else {}
-            for path, entry in (later.get("files") or {}).items():
-                held = states.get(path)
-                if held is None or _read_before(entry, held):
-                    states[path] = entry
-        return {path: self._with_blob(entry) for path, entry in states.items()}
+            states.extend((later.get("files") or {}).items())
+        return {path: self._with_blob(entry) for path, entry in _read_earliest(states).items()}
 
     def beside_other_prompts(
         self,
@@ -409,14 +420,18 @@ class PromptCheckpoints:
         on top of the listed turns' own edits, cannot be put back without
         losing the other turn's work: those are the second value.
         """
-        rows = [row for row in map(self.get, user_ids_oldest_first) if row]
+        seen: dict[str, str] = {}
+        listings = [
+            {file_key(path, seen): entry for path, entry in (row.get("files") or {}).items()}
+            for row in map(self.get, user_ids_oldest_first) if row
+        ]
         targets: dict[str, dict] = {}
         overwritten: set[str] = set()
         for path, newest in other_writes.items():
             first = int(first_writes.get(path) or 0)
             between = [
-                entry for row in rows
-                if isinstance(entry := (row.get("files") or {}).get(path), dict)
+                entry for listing in listings
+                if isinstance(entry := listing.get(file_key(path, seen)), dict)
                 and newest <= _read_at(entry, -1) < first
             ]
             if newest > first or not between:
@@ -442,6 +457,36 @@ class PromptCheckpoints:
         except (OSError, ValueError):
             return {}
         return value if isinstance(value, dict) else {}
+
+
+def _one_listing_per_file(files: dict, seen: dict[str, str] | None = None) -> dict:
+    """A checkpoint's listing with one entry per file, under its recorded path.
+
+    A file an older record lists under several Windows spellings keeps the
+    entry read earliest: that is the state before the turn's first edit.
+    """
+    if os.name != "nt":
+        return files
+    seen = {} if seen is None else seen
+    return _read_earliest(((recorded_path(path, seen), entry) for path, entry in files.items()), seen)
+
+
+def _read_earliest(listed, seen: dict[str, str] | None = None) -> dict[str, dict]:
+    """Of the ``(path, entry)`` pairs of one file, the one read earliest."""
+    seen = {} if seen is None else seen
+    earliest: dict[str, tuple[str, dict]] = {}
+    for path, entry in listed:
+        key = file_key(path, seen)
+        if key not in earliest or _read_before(entry, earliest[key][1]):
+            earliest[key] = (path, entry)
+    return dict(earliest.values())
+
+
+def _listed_as(files: dict, path: str) -> str:
+    """The path a checkpoint already lists a file under, else ``path``."""
+    if path in files:
+        return path
+    return next((listed for listed in files if names_one_file(listed, path)), path)
 
 
 def _read_at(entry: dict, unknown: int = 0) -> int:
@@ -522,14 +567,37 @@ def _writers_root() -> Path:
 
 
 def _writers_file(path: str) -> Path:
+    """Where the writers of one file are kept, under whatever path they named it by."""
+    return _writers_file_named(path_key(path))
+
+
+def _writers_file_named(path: str) -> Path:
     name = hashlib.sha256(path.encode("utf-8")).hexdigest()[:32]
     return _writers_root() / f"{name}.json"
 
 
 def _read_writers(path: str) -> tuple[dict[str, int], dict[str, int]]:
     """``(finished, started)``: each session's newest write to a path."""
+    finished, started = _read_writers_file(_writers_file(path))
+    for earlier in _earlier_writers_files(path):
+        older_finished, older_started = _read_writers_file(earlier)
+        finished = {**older_finished, **finished}
+        started = {**older_started, **started}
+    return finished, started
+
+
+def _earlier_writers_files(path: str) -> list[Path]:
+    """Files named after a path as given, before Windows spellings were compared."""
+    current = _writers_file(path)
+    named = {_writers_file_named(path)}
+    if os.name == "nt":
+        named.add(_writers_file_named(path.replace("\\", "/")))
+    return sorted(named - {current})
+
+
+def _read_writers_file(file: Path) -> tuple[dict[str, int], dict[str, int]]:
     try:
-        value = json.loads(_writers_file(path).read_text(encoding="utf-8"))
+        value = json.loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}, {}
     if not isinstance(value, dict):
@@ -560,6 +628,8 @@ def record_writer(path: str, session: str, sequence: int, stage: str) -> None:
     root = _writers_root()
     root.mkdir(parents=True, exist_ok=True)
     manifest.save(_writers_file(path), {"path": path, "finished": newest_finished, "started": newest_started})
+    for earlier in _earlier_writers_files(path):
+        earlier.unlink(missing_ok=True)  # Its rows are in the file just written.
 
 
 def writers_after(path: str, sequence: int) -> list[tuple[str, int]]:

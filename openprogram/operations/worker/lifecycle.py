@@ -31,7 +31,7 @@ from typing import Optional
 
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import open_append, replace_file
 from openprogram.host.worker import paths
 from openprogram.operations.worker import handover
 from openprogram.host.worker.process import (
@@ -250,7 +250,10 @@ def rotate_worker_log(path: Path | None = None, *, limit_bytes: int = WORKER_LOG
     worker's whole life, so the file cannot be renamed away under them:
     its contents move to ``worker.log.1`` (older generations shift up, the
     oldest past ``keep`` goes) and the file itself is truncated, which an
-    O_APPEND writer follows without noticing. Runs once at worker start.
+    appending writer follows without noticing. Runs once at worker start.
+
+    A log that cannot be truncated, because another process holds it without
+    write sharing, is left as it is together with its generations.
     """
     log_file = paths.log_path() if path is None else Path(path)
     try:
@@ -259,22 +262,19 @@ def rotate_worker_log(path: Path | None = None, *, limit_bytes: int = WORKER_LOG
     except OSError:
         return False
     try:
-        for index in range(keep, 0, -1):
-            source = log_file.with_name(f"{log_file.name}.{index}")
-            if not source.exists():
-                continue
-            if index == keep:
-                source.unlink()
-            else:
-                replace_file(source, log_file.with_name(f"{log_file.name}.{index + 1}"))
-        with open(log_file, "rb") as current, open(log_file.with_name(f"{log_file.name}.1"), "wb") as previous:
-            while chunk := current.read(1024 * 1024):
-                previous.write(chunk)
-        try:
-            os.truncate(log_file, 0)
-        except OSError:
-            with open(log_file, "r+b") as handle:
-                handle.truncate(0)
+        with open(log_file, "r+b") as current:
+            for index in range(keep, 0, -1):
+                source = log_file.with_name(f"{log_file.name}.{index}")
+                if not source.exists():
+                    continue
+                if index == keep:
+                    source.unlink()
+                else:
+                    replace_file(source, log_file.with_name(f"{log_file.name}.{index + 1}"))
+            with open(log_file.with_name(f"{log_file.name}.1"), "wb") as previous:
+                while chunk := current.read(1024 * 1024):
+                    previous.write(chunk)
+            current.truncate(0)
     except OSError as exc:
         logging.getLogger(__name__).warning("worker log rotation failed for %s: %s", log_file, exc)
         return False
@@ -291,9 +291,8 @@ def _launch_detached(log_file: Path, environment: Mapping[str, str] | None):
     # The child has its own copy of the descriptor. The CLI or TUI parent must
     # not keep one for the rest of an interactive session; doing so leaked one
     # descriptor on every worker recovery.
-    with open(log_file, "a", buffering=1, encoding="utf-8") as log:
-        log.write("\n" + dated("--- worker starting ---\n"))
-        log.flush()
+    with open_append(log_file) as log:
+        log.write(("\n" + dated("--- worker starting ---\n")).encode("utf-8"))
         if sys.platform == "darwin":
             # Its own responsible process: macOS then checks the worker's
             # privacy grants against OpenProgram's desktop App identity, not
@@ -378,7 +377,9 @@ def spawn_detached(
         if worker_pid == proc.pid:
             return True
         if not wrapped:
-            return False
+            # On Windows the started process is the launcher or the virtual environment's
+            # python.exe; the worker is a child of it. No worker ran before this start.
+            return sys.platform == "win32"
         try:
             return os.getpgid(worker_pid) == proc.pid
         except OSError:
@@ -391,7 +392,7 @@ def spawn_detached(
         if rc is not None:
             print(f"worker exited immediately (rc={rc}). Tail of {log_file}:")
             try:
-                lines = log_file.read_text(encoding="utf-8").splitlines()[-20:]
+                lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
                 for line in lines:
                     print(f"  {line}")
             except OSError:

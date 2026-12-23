@@ -19,24 +19,58 @@ const exists = (p: string) => files.has(p);
 
 describe('pasted paths', () => {
   it('reads quoted, escaped, file:// and ~ forms', () => {
-    expect(unescapePath("'/shots/a b.png'")).toBe('/shots/a b.png');
-    expect(unescapePath('/shots/a\\ b.png')).toBe('/shots/a b.png');
-    expect(unescapePath('file:///shots/a%20b.png')).toBe('/shots/a b.png');
-    expect(unescapePath('~/pic.JPG', '/home/me')).toBe('/home/me/pic.JPG');
-    expect(pathTokens('/shots/a\\ b.png "/docs/spec.pdf"')).toEqual(['/shots/a\\ b.png', '"/docs/spec.pdf"']);
+    expect(unescapePath("'/shots/a b.png'", '/home/me', 'linux')).toBe('/shots/a b.png');
+    expect(unescapePath('/shots/a\\ b.png', '/home/me', 'linux')).toBe('/shots/a b.png');
+    expect(unescapePath('file:///shots/a%20b.png', '/home/me', 'linux')).toBe('/shots/a b.png');
+    expect(unescapePath('~/pic.JPG', '/home/me', 'linux')).toBe('/home/me/pic.JPG');
+    expect(pathTokens('/shots/a\\ b.png "/docs/spec.pdf"', 'linux')).toEqual(['/shots/a\\ b.png', '"/docs/spec.pdf"']);
   });
 
   it('attaches only when every token is an existing image or PDF', () => {
-    expect(pastedAttachmentPaths('/shots/a\\ b.png /docs/spec.pdf\n', exists)).toEqual(['/shots/a b.png', '/docs/spec.pdf']);
-    expect(pastedAttachmentPaths('rel.webp', exists, '/work')).toEqual(['/work/rel.webp']);
-    expect(pastedAttachmentPaths('look at /docs/spec.pdf', exists)).toBeNull();
-    expect(pastedAttachmentPaths('/docs/missing.pdf', exists)).toBeNull();
-    expect(pastedAttachmentPaths('/docs/notes.txt', () => true)).toBeNull();
+    expect(pastedAttachmentPaths('/shots/a\\ b.png /docs/spec.pdf\n', exists, '/work', 'linux')).toEqual(['/shots/a b.png', '/docs/spec.pdf']);
+    expect(pastedAttachmentPaths('rel.webp', exists, '/work', 'linux')).toEqual(['/work/rel.webp']);
+    expect(pastedAttachmentPaths('look at /docs/spec.pdf', exists, '/work', 'linux')).toBeNull();
+    expect(pastedAttachmentPaths('/docs/missing.pdf', exists, '/work', 'linux')).toBeNull();
+    expect(pastedAttachmentPaths('/docs/notes.txt', () => true, '/work', 'linux')).toBeNull();
   });
 
   it('finds @path mentions of attachable files', () => {
-    expect(mentionedAttachmentPaths('see @/docs/spec.pdf and @src/x.ts', exists)).toEqual([
+    expect(mentionedAttachmentPaths('see @/docs/spec.pdf and @src/x.ts', exists, '/work', 'linux')).toEqual([
       { token: '@/docs/spec.pdf', path: '/docs/spec.pdf' },
+    ]);
+  });
+});
+
+describe('pasted paths on Windows', () => {
+  const shots = new Set([
+    'C:\\Users\\me\\pic.png', 'C:\\Users\\me\\a b.png', "C:\\Users\\O'Neil\\x.png", 'D:\\work\\rel.webp', '\\\\nas\\share\\s.pdf',
+  ]);
+  const onDisk = (p: string) => shots.has(p);
+  const pasted = (text: string) => pastedAttachmentPaths(text, onDisk, 'D:\\work', 'win32');
+
+  it('keeps backslashes, bare and quoted', () => {
+    expect(pasted('C:\\Users\\me\\pic.png')).toEqual(['C:\\Users\\me\\pic.png']);
+    expect(pasted('"C:\\Users\\me\\a b.png" C:\\Users\\me\\pic.png\r\n'))
+      .toEqual(['C:\\Users\\me\\a b.png', 'C:\\Users\\me\\pic.png']);
+    expect(pasted('\\\\nas\\share\\s.pdf')).toEqual(['\\\\nas\\share\\s.pdf']);
+    expect(pasted('.\\rel.webp')).toEqual(['D:\\work\\rel.webp']);
+  });
+
+  it('takes an apostrophe inside a path as part of its name', () => {
+    expect(pasted("C:\\Users\\O'Neil\\x.png C:\\Users\\me\\pic.png"))
+      .toEqual(["C:\\Users\\O'Neil\\x.png", 'C:\\Users\\me\\pic.png']);
+  });
+
+  it('reads file:// addresses and ~\\', () => {
+    expect(pasted('file:///C:/Users/me/a%20b.png')).toEqual(['C:\\Users\\me\\a b.png']);
+    expect(unescapePath('file://nas/share/s.pdf', 'C:\\Users\\me', 'win32')).toBe('\\\\nas\\share\\s.pdf');
+    expect(unescapePath('~\\pic.png', 'C:\\Users\\me', 'win32')).toBe('C:\\Users\\me\\pic.png');
+    expect(unescapePath('~/pic.png', 'C:\\Users\\me', 'win32')).toBe('C:\\Users\\me\\pic.png');
+  });
+
+  it('finds an @C:\\ mention', () => {
+    expect(mentionedAttachmentPaths('look @C:\\Users\\me\\pic.png now', onDisk, 'D:\\work', 'win32')).toEqual([
+      { token: '@C:\\Users\\me\\pic.png', path: 'C:\\Users\\me\\pic.png' },
     ]);
   });
 });

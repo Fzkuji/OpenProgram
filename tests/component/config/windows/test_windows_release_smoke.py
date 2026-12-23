@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -120,6 +122,30 @@ def test_the_desktop_smoke_installs_under_a_group_policy_that_allows_signed_scri
     assert "Get-ExecutionPolicy -Scope MachinePolicy" in text
     install = text.index('Start-Process -FilePath $Installer -ArgumentList "/S", "/currentuser"')
     assert policy < install < text.index("Remove-Item -Path $PolicyKey", install)
+
+
+def test_the_desktop_smoke_registers_the_logon_task_as_the_worker_does():
+    from openprogram.host._platform.scheduled_task import CONSOLE_HOST, console_arguments
+
+    script = (ROOT / "scripts" / "release" / "smoke-windows-desktop.ps1").read_text(encoding="utf-8")
+    arguments = console_arguments("$TaskScript").replace('"', '`"')
+    assert f'New-ScheduledTaskAction -Execute "{CONSOLE_HOST}" -Argument "{arguments}"' in script
+    # A logon trigger for every user is one only an administrator may register.
+    assert "New-ScheduledTaskTrigger -AtLogOn -User " in script
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell's parser")
+def test_the_desktop_smoke_script_parses():
+    script = ROOT / "scripts" / "release" / "smoke-windows-desktop.ps1"
+    done = subprocess.run(
+        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+         "$errors = $null; [void][Management.Automation.Language.Parser]::ParseFile("
+         "$env:OPENPROGRAM_SMOKE_SCRIPT, [ref]$null, [ref]$errors); $errors | ForEach-Object { \"$_\" }; exit $errors.Count"],
+        env={**os.environ, "OPENPROGRAM_SMOKE_SCRIPT": str(script)},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def _post(base_url: str, messages: list, tools: list) -> dict:

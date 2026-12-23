@@ -60,7 +60,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional, Union
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote
+
+from openprogram.host._platform.filesystem import file_uri_path
 
 from .model import CURSOR, Activity, ExternalSession, ToolBlock, Turn
 from .timeparse import parse_timestamp
@@ -184,8 +186,7 @@ def _editor_updated(chat: dict[str, Any]) -> float:
 
 
 def _folder(uri: Any) -> Optional[str]:
-    parsed = urlparse(str(uri or ""))
-    return unquote(parsed.path) if parsed.scheme == "file" and parsed.path else None
+    return file_uri_path(str(uri or "")) or None
 
 
 def _workspace_folders(home: Path) -> dict[str, str]:
@@ -277,7 +278,12 @@ def _chat_folder(chat: dict[str, Any]) -> Optional[str]:
     uri = space.get("uri") if isinstance(space, dict) else None
     if not isinstance(uri, dict):
         return None
-    return uri.get("fsPath") or uri.get("path") or None
+    path = uri.get("fsPath")
+    if path or uri.get("scheme", "file") != "file":
+        return path or uri.get("path") or None
+    # VS Code writes ``fsPath`` only once it was asked for; ``path`` is the URI's
+    # own, ``/c:/Users/me/proj`` on Windows.
+    return _folder(f"file://{uri.get('authority') or ''}{quote(str(uri.get('path') or ''), errors='surrogatepass')}")
 
 
 def _composer(con: sqlite3.Connection, cid: str) -> dict[str, Any]:

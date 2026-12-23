@@ -31,6 +31,8 @@ import threading
 import time
 import uuid
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+
 
 class WindowUnavailable(RuntimeError):
     """A window operation cannot run safely in the background."""
@@ -312,7 +314,7 @@ def window_session(app_name, window_id=None):
 
     window = MacWindow(app_name, window_id)
     directory = Path(tempfile.gettempdir()) / f"openprogram-window-locks-{os.getuid()}"
-    directory.mkdir(mode=0o700, exist_ok=True)
+    directory.mkdir(mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
     if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
         raise WindowUnavailable("Unsafe window lock directory")
     fd = os.open(directory / f"{window.pid}-{window.identity['window_id']}.lock",

@@ -8,6 +8,7 @@ pin, which the person makes, names exactly its text.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -101,6 +102,10 @@ def test_two_conversations_of_one_worker_are_offered_their_own_projects_skills(w
 
 def test_the_list_is_the_same_text_until_a_skill_changes_and_costs_no_walk(worker, monkeypatch):
     trust_all(worker.folders["alpha"])
+    # A change time of just now does not yet tell a later change apart.
+    skills = worker.folders["alpha"] / "skills"
+    for path in [skills, *skills.rglob("*")]:
+        os.utime(path, (1_700_000_000, 1_700_000_000))
     first = block("s-alpha")
     counts = {"walk": 0, "pins read": 0}
     real_walk, real_loads = loader.os.walk, pins.json.loads

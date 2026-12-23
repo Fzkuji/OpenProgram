@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.host._platform import changes
+from openprogram.host._platform import changes, file_events
 from openprogram.interfaces.server.routes.files import document_changes
 from tests.support.file_notices import tell
 
@@ -60,3 +60,17 @@ def test_following_another_file_of_a_folder_leaves_no_moment_unwatched(tmp_path,
     monkeypatch.setattr(changes.Watched, "close", lambda self: seen.append((self.names, *watched())) or close(self))
     document_changes.follow(second)
     assert seen == [({"a.txt"}, {"a.txt", "b.txt"})]
+
+
+def test_a_change_between_two_looks_outlives_following_another_file(tmp_path, monkeypatch):
+    """Where the folder is looked at and not watched, the new registration looks back to the last look."""
+    monkeypatch.setattr(file_events, "_WATCH_HOLDS_FOLDERS", True)
+    first, second = tmp_path / "a.txt", tmp_path / "b.txt"
+    for path in (first, second):
+        path.write_text("x", encoding="utf-8")
+    document_changes.follow(first)
+    [before] = document_changes._folders.values()
+    before.since = 1.0
+    document_changes.follow(second)
+    [after] = document_changes._folders.values()
+    assert after is not before and after.compared and after.since == 1.0

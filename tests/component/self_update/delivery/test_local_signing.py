@@ -1,9 +1,26 @@
-"""Signing subprocess failures cannot publish private keychain arguments."""
+"""The local signer runs without an openprogram package, and its failures
+cannot publish private keychain arguments."""
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from openprogram.operations.self_update.delivery import local_signing
+
+ROOT = Path(__file__).resolve().parents[4]
+
+
+def test_the_signing_script_needs_no_openprogram_package(tmp_path):
+    # -I and -S: neither the working folder nor site-packages is on the path,
+    # as with the system Python that scripts/local-instances/install-dev-app.sh uses.
+    bare = [sys.executable, "-I", "-S"]
+    probe = subprocess.run([*bare, "-c", "import openprogram"], cwd=tmp_path, capture_output=True, timeout=60)
+    assert probe.returncode, "openprogram is importable here, so this test shows nothing"
+    result = subprocess.run([*bare, str(ROOT / "scripts/release/local-macos-signing.py"), "--help"],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "prepare" in result.stdout and "sign" in result.stdout
 
 
 @pytest.mark.parametrize("failure", ["timeout", "exit"])

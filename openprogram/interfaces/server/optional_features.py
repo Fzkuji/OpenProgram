@@ -301,8 +301,9 @@ def _whisper_install(progress: Progress) -> None:
 
 def _whisper_remove() -> None:
     from openprogram.interfaces.speech import speech_to_text
-    speech_to_text.remove_local_models()
+    # First: it is refused while a file of it is open, and the models then stay too.
     speech_to_text.remove_local_package()
+    speech_to_text.remove_local_models()
 
 
 def _whisper_outdated() -> bool:
@@ -752,9 +753,14 @@ UPDATE_DELAY_S = 30.0
 
 
 def update_outdated_later() -> None:
-    """:func:`update_outdated` on a thread, once the server has started and settled."""
+    """:func:`update_outdated` on a thread, once the server has started and settled.
+
+    Before it, what an uninstall had to leave because the worker had it loaded is deleted.
+    """
     def run() -> None:
+        from openprogram.state.extra_packages import delete_removed
         time.sleep(UPDATE_DELAY_S)
+        delete_removed()
         update_outdated()
 
     threading.Thread(target=run, name="feature-updates", daemon=True).start()

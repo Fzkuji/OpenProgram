@@ -221,7 +221,8 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_ms_exec.add_argument("--project", default="default", help="Project ID (default: default)")
     p_ms_exec.add_argument("--timeout", type=float, default=30.0, help="Command timeout in seconds (default: 30)")
     p_ms_exec.add_argument("--json", action="store_true", help="Emit JSON")
-    p_ms_exec.add_argument("command", nargs=argparse.REMAINDER, help="Command tokens to execute")
+    # A destination named "command" would replace the name of the top-level command.
+    p_ms_exec.add_argument("mesh_command", metavar="command", nargs=argparse.REMAINDER, help="Command tokens to execute")
 
     p_ms_handoff = mesh_sub.add_parser("handoff", help="Transfer a live session and working diff to another computer")
     p_ms_handoff.add_argument("session_id", help="Session ID to transfer")
@@ -310,7 +311,7 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_gw_connect.add_argument("--model", default=None, help="Default model ref to configure on connect")
     p_gw_connect.add_argument("--json", action="store_true", help="Emit JSON")
 
-    p_gw_disconnect = gw_sub.add_parser("disconnect", help="Disconnect an external agent and restore its config")
+    p_gw_disconnect = gw_sub.add_parser("disconnect", help="Disconnect an external agent and restore its config and sign-in")
     p_gw_disconnect.add_argument("agent_id", help="Gateway agent ID")
     p_gw_disconnect.add_argument("--json", action="store_true", help="Emit JSON")
 

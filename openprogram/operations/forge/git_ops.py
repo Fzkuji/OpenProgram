@@ -15,8 +15,11 @@ from openprogram.operations.forge.common import resolve_installation_secret, scr
 from openprogram.operations.forge.github_app import GitHubAppClient
 from openprogram.runtime.execution.speculative_agent_executor import _count_secret_taints
 from openprogram.runtime.execution.trajectory import redact_secrets
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.secrets.vault import SecretVaultStore
+from openprogram.host._platform.environment import windows_system_environment
 from openprogram.host._platform.lean_imports import on_use
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 # Imported where first used: binding the Worker's port does not load an HTTP client.
 httpx = on_use("httpx")
@@ -158,6 +161,7 @@ def _run_git_ephemeral(
     allow_file_protocol: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     git_flags = [
+        *LONG_PATH_OPTIONS,
         "-c",
         "core.hooksPath=/dev/null",
         "-c",
@@ -180,6 +184,7 @@ def _run_git_ephemeral(
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_TERMINAL_PROMPT": "0",
         "LC_ALL": "C",
+        **windows_system_environment(),
     }
     if password:
         with tempfile.TemporaryDirectory(prefix="op_git_auth_") as tmp_dir:
@@ -199,20 +204,20 @@ def _run_git_ephemeral(
                 "OPENPROGRAM_GIT_USERNAME": username or "x-access-token",
                 "OPENPROGRAM_GIT_PASSWORD": password,
             })
-            proc = subprocess.run(
+            proc = run_with_deadline(
                 ["git", *git_flags, *args],
                 cwd=str(cwd),
                 env=env,
-                capture_output=True,
+                encoding="utf-8", errors="replace",
                 text=True,
                 timeout=timeout_s,
             )
     else:
-        proc = subprocess.run(
+        proc = run_with_deadline(
             ["git", *git_flags, *args],
             cwd=str(cwd),
             env=env,
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             timeout=timeout_s,
         )
@@ -317,6 +322,14 @@ def ephemeral_git_clone(
         workspace_id=ws,
         allow_file_protocol=(local_remote_path is not None),
     )
+
+    def answer(*arguments: str) -> tuple[int, str]:
+        try:
+            return 0, _run_git_ephemeral(dest, arguments, workspace_id=ws).stdout
+        except RuntimeError:
+            return 1, ""
+
+    keep_long_paths(str(dest), answer)
     sha_p = _run_git_ephemeral(dest, ["rev-parse", "HEAD"], workspace_id=ws)
     br_p = _run_git_ephemeral(dest, ["rev-parse", "--abbrev-ref", "HEAD"], workspace_id=ws)
     return {

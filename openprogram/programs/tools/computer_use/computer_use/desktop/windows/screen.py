@@ -39,7 +39,8 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
-from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
+from ..cross_platform.base import BadArgument, ComputerUseError, check_cancelled
+from ..cross_platform.protected_bundles import WINDOWS_CREDENTIAL_PROGRAMS
 
 _log = logging.getLogger(__name__)
 
@@ -65,8 +66,6 @@ MOUSE_WHEEL, MOUSE_HWHEEL = 0x0800, 0x1000
 BUTTON_FLAGS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
 VK_RETURN, VK_TAB, VK_CONTROL = 0x0D, 0x09, 0x11
 
-_HIGHER_PRIVILEGE = ("{label} runs with higher privileges than OpenProgram (as administrator). Windows drops input "
-                     "sent to it without reporting an error, so nothing was sent. Ask the user to do this step.")
 _UAC = ("The screen is held by Windows: a User Account Control prompt is on the secure desktop, where no "
         "application can read or operate. Ask the user to answer it.")
 
@@ -87,15 +86,23 @@ class Display:
 
 @dataclass(frozen=True)
 class Owner:
-    """The application a point or the keyboard focus belongs to: its process and executable name."""
+    """The application a point or the keyboard focus belongs to: its process, its executable name, its name and
+    application id in the Start menu, and the DLL whose window it shows when it is rundll32."""
     pid: int
     bundle: str = ""
     name: str = ""
+    app_id: str = ""
+    dll: str = ""
 
     @property
     def own(self) -> bool:
         """OpenProgram itself: the App, the worker's runtime, or this process."""
         return self.bundle.lower().startswith(OWN_PREFIX) or self.pid == os.getpid()
+
+    @property
+    def credential(self) -> bool:
+        """A Windows sign-in or credential window, refused in every permission mode."""
+        return bool({self.bundle.lower(), self.name.lower(), self.dll.lower()} & WINDOWS_CREDENTIAL_PROGRAMS)
 
     @property
     def label(self) -> str:
@@ -208,7 +215,6 @@ class System:
                 user32 = ctypes.WinDLL("user32", use_last_error=True)
                 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
                 dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
                 handle, pointer = ctypes.c_void_p, ctypes.c_void_p
                 for dll, function, restype, argtypes in (
@@ -243,22 +249,16 @@ class System:
                                                           ctypes.c_int, ctypes.c_int, wintypes.DWORD]),
                     (gdi32, "GetDIBits", ctypes.c_int, [handle, handle, ctypes.c_uint, ctypes.c_uint, pointer,
                                                         pointer, ctypes.c_uint]),
-                    (kernel32, "OpenProcess", handle, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]),
                     (kernel32, "CloseHandle", wintypes.BOOL, [handle]),
                     (kernel32, "CreateToolhelp32Snapshot", handle, [wintypes.DWORD, wintypes.DWORD]),
                     (kernel32, "Process32FirstW", wintypes.BOOL, [handle, pointer]),
                     (kernel32, "Process32NextW", wintypes.BOOL, [handle, pointer]),
-                    (advapi32, "OpenProcessToken", wintypes.BOOL, [handle, wintypes.DWORD, pointer]),
-                    (advapi32, "GetTokenInformation", wintypes.BOOL, [handle, ctypes.c_int, pointer,
-                                                                      wintypes.DWORD, pointer]),
-                    (advapi32, "GetSidSubAuthorityCount", ctypes.POINTER(ctypes.c_ubyte), [pointer]),
-                    (advapi32, "GetSidSubAuthority", ctypes.POINTER(wintypes.DWORD), [pointer, wintypes.DWORD]),
                     (dwmapi, "DwmGetWindowAttribute", ctypes.c_long, [handle, wintypes.DWORD, pointer,
                                                                       wintypes.DWORD]),
                 ):
                     proc = getattr(dll, function)
                     proc.restype, proc.argtypes = restype, argtypes
-                self._dlls.update(user32=user32, gdi32=gdi32, kernel32=kernel32, advapi32=advapi32, dwmapi=dwmapi)
+                self._dlls.update(user32=user32, gdi32=gdi32, kernel32=kernel32, dwmapi=dwmapi)
             return self._dlls[name]
 
     # -- the computer -----------------------------------------------------------
@@ -359,32 +359,16 @@ class System:
         from . import win32
         return win32._exe(pid)
 
+    def start_menu_app(self, pid: int, exe: str) -> tuple[str, str]:
+        """The name and application id a process has in the Start menu; its program's name and "" without one."""
+        from . import start_menu, win32
+        row = start_menu.entry_of(start_menu.entries(), pid, exe) or {}
+        return row.get("name") or win32._program(pid, exe), row.get("app_id", "")
+
     def integrity(self, pid: int) -> int | None:
         """The mandatory integrity level of a process (0x2000 medium, 0x3000 high); None when it cannot be read."""
-        from ctypes import wintypes
-        kernel32, advapi32 = self._dll("kernel32"), self._dll("advapi32")
-        process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not process:
-            return None
-        token = ctypes.c_void_p()
-        try:
-            if not advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
-                return None
-            try:
-                size = wintypes.DWORD()
-                advapi32.GetTokenInformation(token, 25, None, 0, ctypes.byref(size))  # TokenIntegrityLevel
-                if not size.value:
-                    return None
-                buffer = ctypes.create_string_buffer(size.value)
-                if not advapi32.GetTokenInformation(token, 25, buffer, size, ctypes.byref(size)):
-                    return None
-                sid = ctypes.c_void_p.from_buffer(buffer).value  # TOKEN_MANDATORY_LABEL.Label.Sid
-                count = advapi32.GetSidSubAuthorityCount(sid).contents.value
-                return int(advapi32.GetSidSubAuthority(sid, count - 1).contents.value)
-            finally:
-                kernel32.CloseHandle(token)
-        finally:
-            kernel32.CloseHandle(process)
+        from .delivery import integrity
+        return integrity(pid)
 
     def windows(self) -> list[TopWindow]:
         """The visible top-level windows, front to back."""
@@ -509,9 +493,8 @@ class System:
             return
         array = (_INPUT * len(inputs))(*inputs)
         sent = int(self._dll("user32").SendInput(len(inputs), array, ctypes.sizeof(_INPUT)))
-        if sent != len(inputs):
-            raise ComputerUseError(f"Windows accepted {sent} of {len(inputs)} input events (another program or a "
-                                   "secure desktop blocks input)")
+        from .delivery import check_accepted
+        check_accepted(sent, len(inputs))
 
     def clipboard_text(self) -> str | None:
         from .clipboard import _clipboard_text
@@ -577,14 +560,18 @@ class WindowsScreen:
             raise ComputerUseError("this computer reports no monitor")
         return sorted(found, key=lambda display: not display.main)
 
-    def _owner(self, pid: int, names: dict[int, str] | None = None) -> Owner:
-        if names is not None and pid in names:
-            stem = names[pid]
-        else:
-            stem = PureWindowsPath(self._system.exe(pid) or "").stem
-            if names is not None:
-                names[pid] = stem
-        return Owner(pid, stem, stem)
+    def _owner(self, pid: int, known: dict[int, Owner] | None = None) -> Owner:
+        if known is not None and pid in known:
+            return known[pid]
+        from . import win32
+        exe = self._system.exe(pid) or ""
+        stem = PureWindowsPath(exe).stem
+        name, app_id = self._system.start_menu_app(pid, exe)
+        dll = win32._program(pid, exe) if stem.lower() == "rundll32" else ""
+        owner = Owner(pid, stem, name or stem, app_id, dll)
+        if known is not None:
+            known[pid] = owner
+        return owner
 
     def _exclude_own(self, windows: Iterable[TopWindow]) -> set[int]:
         own = os.getpid()
@@ -617,9 +604,9 @@ class WindowsScreen:
         out_width, out_height = max(1, int(round(rw * scale))), max(1, int(round(rh * scale)))
         image = self._system.grab(left, top, width, height, out_width, out_height)
         sx, sy = out_width / width, out_height / height
-        names: dict[int, str] = {}
+        owners: dict[int, Owner] = {}
         for window in windows:
-            if window.cloaked or not hidden(self._owner(window.pid, names)):
+            if window.cloaked or not hidden(self._owner(window.pid, owners)):
                 continue
             # Only skip painting an own click-through overlay when Windows already excluded it from capture.
             if window.click_through and window.hwnd in excluded:
@@ -656,12 +643,8 @@ class WindowsScreen:
 
     def _check_privilege(self, pid: int, label: str) -> None:
         """Refuse input to a process with higher integrity than this one: Windows would drop it silently."""
-        if not pid or pid == os.getpid():
-            return
-        mine, theirs = self._system.integrity(os.getpid()), self._system.integrity(pid)
-        # A token this process cannot read belongs to an elevated or protected process.
-        if theirs is None or (mine is not None and theirs > mine):
-            raise NotDispatched(_HIGHER_PRIVILEGE.format(label=label))
+        from .delivery import refuse_higher_privilege
+        refuse_higher_privilege(pid, label, self._system.integrity)
 
     def _check_point(self, point: tuple[float, float]) -> None:
         hwnd = self._system.root_at(point)

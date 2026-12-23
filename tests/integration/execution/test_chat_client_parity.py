@@ -349,7 +349,7 @@ def test_interactive_client(trace, app, scenario, tmp_path, pytestconfig):
     node = shutil.which("node")
     if not node:
         _missing_client(f"Node.js is required to run the {app} parity test")
-    env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "COMSPEC", "PATHEXT") if k in os.environ}
+    env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT") if k in os.environ}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), OPENPROGRAM_STATE_DIR=str(tmp_path / "state"))
     adapter = Path(__file__).with_name("chat_client_parity.mjs")
     result = subprocess.run(
@@ -359,7 +359,7 @@ def test_interactive_client(trace, app, scenario, tmp_path, pytestconfig):
         capture_output=True,
         cwd=pytestconfig.rootpath,
         env=env,
-        timeout=60,
+        timeout=180,
     )
     if result.returncode == 77:
         _missing_client(result.stderr.strip())

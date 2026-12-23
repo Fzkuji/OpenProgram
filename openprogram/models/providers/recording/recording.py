@@ -29,7 +29,7 @@ from typing import Any, AsyncGenerator, Callable, Iterator
 import secrets
 
 from openprogram.host._platform import locking
-from openprogram.host._platform.filesystem import restrict_to_user
+from openprogram.host._platform.filesystem import O_BINARY, PRIVATE_DIRECTORY_MODE, restrict_to_user
 from openprogram.state.secrets.removal import remove_secret_values
 
 from ..types import (
@@ -197,7 +197,7 @@ class RecordingSink:
         inside_managed_root = _is_managed_recording_path(self.path)
         if inside_managed_root:
             _reject_managed_path_symlinks(self.path.parent, managed_root)
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         if sys.platform != "win32" and _is_managed_recording_path(self.path.parent):
             os.chmod(self.path.parent, 0o700)
         with self._locked():
@@ -261,7 +261,7 @@ class RecordingSink:
                 if b'"type": "request"' not in raw:
                     continue
                 head = _REQUEST_ROW_HEAD.match(raw)
-                if head is not None and raw.endswith(_REQUEST_ROW_END):
+                if head is not None and raw.endswith(_REQUEST_ROW_ENDS):
                     index = int(head.group(1))
                 else:
                     row = json.loads(raw)
@@ -288,7 +288,7 @@ class RecordingSink:
                 os.close(lock_fd)
 
     def _ensure_header_locked(self) -> None:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | O_BINARY
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         fd = os.open(self.path, flags, 0o600)
@@ -304,7 +304,7 @@ class RecordingSink:
             os.close(fd)
 
     def _append_locked(self, row: dict[str, Any], *, fsync: bool = False) -> None:
-        flags = os.O_WRONLY | os.O_APPEND
+        flags = os.O_WRONLY | os.O_APPEND | O_BINARY
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         fd = os.open(self.path, flags)
@@ -317,9 +317,10 @@ class RecordingSink:
             os.close(fd)
 
 
-#: How a request row :func:`_encode_line` wrote begins and ends.
+#: How a request row :func:`_encode_line` wrote begins and ends. A recording
+#: an earlier version made on Windows has CRLF line ends.
 _REQUEST_ROW_HEAD = re.compile(rb'\{"call_index": (\d+), ')
-_REQUEST_ROW_END = b'"type": "request"}\n'
+_REQUEST_ROW_ENDS = (b'"type": "request"}\n', b'"type": "request"}\r\n')
 
 
 def _encode_line(line: dict[str, Any]) -> bytes:
@@ -531,7 +532,7 @@ def create_managed_recording(name: str | None = None) -> RecordingInfo:
     """Create a new header-only managed recording without overwriting."""
     recording_id = _validated_recording_id(name)
     path = _managed_path(recording_id)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_BINARY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -754,7 +755,9 @@ def _print_json(value: Any) -> None:
 def _confirmed(action: str, target: str, assume_yes: bool) -> bool:
     if assume_yes:
         return True
-    if not sys.stdin.isatty():
+    from openprogram.host._platform.terminal import is_terminal
+
+    if not is_terminal(sys.stdin):
         print(f"error: {action} requires --yes when stdin is not a TTY", file=sys.stderr)
         return False
     return input(f"Type {target} to confirm {action}: ").strip() == target

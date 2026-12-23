@@ -10,12 +10,13 @@ and saved in that order; ``"ephemeral"`` Codex's memory. With ``[features]
 secret_auth_storage`` on (the default on Windows), keyring and auto mean
 Codex's encrypted auth storage instead of the keychain.
 
-Only ``auth.json`` is read and written here. A sign-in in the keychain is
-never looked for: whether there is one is not known, and OpenProgram neither
-switches such a Codex among its accounts nor sends its turns on another one.
-Its turns still go on to OpenAI, on the sign-in Codex itself sends with each
+Only ``auth.json`` is read and written here. A sign-in in the keychain or in
+the encrypted auth storage is never looked for (:func:`kept_elsewhere`):
+whether there is one is not known, and OpenProgram neither switches such a
+Codex among its accounts nor sends its turns on another one. Its turns still
+go on to OpenAI, on the sign-in Codex itself sends with each
 (``beside.sent_signin``). Under ``auto`` a file that is there is the sign-in,
-as Codex takes the file away when it saves to the keychain.
+as Codex takes the file away when it saves elsewhere.
 
 The sign-in is never logged.
 """
@@ -71,14 +72,15 @@ def setting(home: Path) -> Setting:
     return Setting(mode, secrets if isinstance(secrets, bool) else encrypted)
 
 
-def in_keychain(home: Path) -> bool:
-    """Codex under ``home`` keeps its sign-in in the system's keychain, or would
-    (``auto`` with no ``auth.json``): not read, so not known to be signed in."""
+def kept_elsewhere(home: Path) -> bool:
+    """Codex under ``home`` keeps its sign-in in the system's keychain or in its
+    encrypted auth storage, or would (``auto`` with no ``auth.json``): not read,
+    so not known to be signed in. ``setting(home).where()`` names the place."""
     try:
         s = setting(home)
     except StoreError:
         return False
-    return not s.secrets and (s.mode == "keyring" or s.mode == "auto" and not (home / "auth.json").exists())
+    return s.mode == "keyring" or s.mode == "auto" and not (home / "auth.json").exists()
 
 
 def _store_error(s: Setting, home: Path) -> StoreError:
@@ -119,15 +121,14 @@ def read(home: Path) -> bytes:
 def known(home: Path) -> tuple[Optional[dict], bool]:
     """Codex's sign-in under ``home`` parsed, and whether the read says
     anything (magpie ``CodexSignInKnown``): none there, or one in Codex's own
-    encrypted storage or memory, is known; one in the keychain, or a file that
-    doesn't parse (Codex rewrites ``auth.json`` in place as it refreshes), is
-    not."""
+    memory, is known; one :func:`kept_elsewhere`, or a file that doesn't parse
+    (Codex rewrites ``auth.json`` in place as it refreshes), is not."""
     try:
         parsed = json.loads(read(home))
     except SignedOut:
         return None, True
     except StoreError:
-        return None, not in_keychain(home)
+        return None, not kept_elsewhere(home)
     except (OSError, ValueError):
         return None, False
     return (parsed, True) if isinstance(parsed, dict) else (None, False)

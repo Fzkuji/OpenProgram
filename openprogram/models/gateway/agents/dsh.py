@@ -58,7 +58,8 @@ from typing import Any, Callable, Optional
 
 import yaml
 
-from .base import Agent, App, Field, Wiring, Write, find_tool
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+from .base import Agent, App, Field, Wiring, Write, find_tool, tool_env
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, max_tokens, name as model_name, native_api, window
 
 #: The mark on the id line of an entry OpenProgram wrote (magpie ``dshMark``).
@@ -177,8 +178,10 @@ def newer(a: str, b: str) -> bool:
 
 @functools.lru_cache(maxsize=8)
 def _probe(path: str, size: int, mtime: float) -> str:
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=5).stdout
+        out = run_with_deadline([path, "--version"], text=True, errors="replace", timeout=5,
+                                env=tool_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     found = _VERSION.search(out or "")
@@ -1065,7 +1068,7 @@ def make_profile(f: Path) -> None:
     profile's other files beside it on its first boot and keeps it (magpie
     ``dshMakeProfile``)."""
     from ..edit import write_atomic
-    f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    f.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
     if not f.exists():
         write_atomic(f, PROFILE_TEMPLATE, keep_mode=False)
 

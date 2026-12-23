@@ -342,9 +342,44 @@ def test_blocks_to_text_folds_editor_context() -> None:
         {"type": "resource_link", "uri": "file:///work/other.py"},
     ])
     assert "why is this slow?" in text
-    assert "Context from /work/app.py:" in text
+    assert f"Context from {Path('/work/app.py')}:" in text
     assert "def f():" in text
-    assert "@/work/other.py" in text
+    assert f"@{Path('/work/other.py')}" in text
+
+
+def test_an_attached_file_is_named_by_its_path(tmp_path) -> None:
+    """The file tools take a path, not the escapes of a URI."""
+    path = tmp_path / "my page é.html"
+    assert _blocks_to_text([{"type": "resource_link", "uri": path.as_uri()}]) == f"@{path}"
+    assert f"Context from {path}:" in _blocks_to_text([
+        {"type": "resource", "resource": {"uri": path.as_uri(), "text": "x"}}])
+    assert _blocks_to_text([{"type": "resource_link", "uri": "https://example.com/a%20b"}]) == "@https://example.com/a%20b"
+
+
+def _attached(uri: str) -> str:
+    return _blocks_to_text([{"type": "resource_link", "uri": uri}])
+
+
+def test_the_lines_of_an_attached_selection_stay_visible(tmp_path) -> None:
+    path = tmp_path / "my page.py"
+    path.write_text("x", encoding="utf-8")
+    assert _attached(path.as_uri() + "#L10:20") == f"@{path}#L10:20"
+    assert _attached(path.as_uri() + "?symbol=f#L5:9") == f"@{path}?symbol=f#L5:9"
+    # A file the editor has not saved yet,.
+    assert _attached((tmp_path / "new.py").as_uri() + "#L1:2") == f"@{tmp_path / 'new.py'}#L1:2"
+    assert f"Context from {path}#L3:4:" in _blocks_to_text([
+        {"type": "resource", "resource": {"uri": path.as_uri() + "#L3:4", "text": "x"}}])
+
+
+def test_an_attached_path_may_be_written_without_escapes(tmp_path) -> None:
+    folder = tmp_path / "C#" / "100%25"
+    folder.mkdir(parents=True)
+    (tmp_path / "C").mkdir()  # what is left of the name before its "#"
+    path = folder / "a.py"
+    path.write_text("x", encoding="utf-8")
+    uri = "file://" + ("" if path.as_posix().startswith("/") else "/") + path.as_posix()
+    assert _attached(uri) == f"@{path}"
+    assert _attached(uri + "#L10:20") == f"@{path}#L10:20"
 
 
 def test_tool_kind_mapping() -> None:
@@ -976,7 +1011,7 @@ def test_editor_context_reaches_the_model(tmp_db, client, tmp_path) -> None:
     user_msg = tmp_db.get_messages(sid)[0]
     assert "explain the selection" in user_msg["content"]
     assert "x = 1 + 1" in user_msg["content"]
-    assert "/work/sel.py" in user_msg["content"]
+    assert str(Path("/work/sel.py")) in user_msg["content"]
 
 
 def test_tool_calls_are_reported(tmp_db, client, tmp_path) -> None:

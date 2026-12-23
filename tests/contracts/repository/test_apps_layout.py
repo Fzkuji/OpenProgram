@@ -162,7 +162,7 @@ def test_rescue_probe_reports_the_apps_web_export_path(tmp_path, monkeypatch) ->
     assert str(out) in finding.detail
     assert finding.fix == (
         "Built when the worker starts. "
-        "Or build it now: npm install && npm run build --workspace apps/web"
+        f"Or build it now in {tmp_path}:\nnpm install\nnpm run build --workspace apps/web"
     )
 
 

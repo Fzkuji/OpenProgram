@@ -20,9 +20,10 @@
 <thead class="sr"><tr><th scope="col">Way</th><th scope="col">Example</th></tr></thead>
 <tbody>
 <tr><th scope="row">Global flag, before any subcommand; wins over the variable</th><td><code translate="no">openprogram --profile dev sessions list</code><br><code translate="no">openprogram --profile dev worker restart</code></td></tr>
-<tr><th scope="row">Profile by environment</th><td><code translate="no">OPENPROGRAM_PROFILE=dev openprogram</code></td></tr>
-<tr><th scope="row">Port for this run</th><td><code translate="no">OPENPROGRAM_WEB_PORT=18200 openprogram web</code></td></tr>
+<tr><th scope="row">Profile by environment</th><td><code translate="no">OPENPROGRAM_PROFILE=dev openprogram</code><br>PowerShell: <code translate="no">$env:OPENPROGRAM_PROFILE = "dev"; openprogram</code></td></tr>
+<tr><th scope="row">Port for this run</th><td><code translate="no">OPENPROGRAM_WEB_PORT=18200 openprogram web</code><br>PowerShell: <code translate="no">$env:OPENPROGRAM_WEB_PORT = 18200; openprogram web</code></td></tr>
 <tr><th scope="row">Port for this <code translate="no">openprogram web</code> only</th><td><code translate="no">openprogram web --web-port 18200</code></td></tr>
 </tbody>
 </table>
+<p class="note">PowerShell keeps such a variable for every later command in that window; <code translate="no">Remove-Item Env:OPENPROGRAM_PROFILE</code> clears it.</p>
 </details>

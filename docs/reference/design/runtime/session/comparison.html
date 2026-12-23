@@ -107,7 +107,7 @@
 <thead><tr><th scope="col"></th><th scope="col">Claude Code</th><th scope="col">OpenCode</th><th scope="col">OpenClaw</th><th scope="col">OpenProgram</th></tr></thead>
 <tbody>
 <tr><th scope="row">Method</th><td>Delete the JSONL file</td><td><code translate="no">DELETE FROM sessions WHERE id = ?</code></td><td>Delete the key from sessions.json</td><td><code translate="no">delete_session</code> marks the record as removed, moves the folder away, drops the row of the list</td></tr>
-<tr><th scope="row">Cascade cleanup</th><td>Deletes a single file only (metadata and messages live in the same file)</td><td><code translate="no">ON DELETE CASCADE</code> automatically clears messages and files</td><td>Manually archive the transcript file (<code translate="no">archiveSessionTranscripts</code>, not a direct delete)</td><td>Session directory + <code translate="no">.file-recovery/&lt;id&gt;</code> + run tables</td></tr>
+<tr><th scope="row">Cascade cleanup</th><td>Deletes a single file only (metadata and messages live in the same file)</td><td><code translate="no">ON DELETE CASCADE</code> automatically clears messages and files</td><td>Manually archive the transcript file (<code translate="no">archiveSessionTranscripts</code>, not a direct delete)</td><td>Session directory, which holds its files, undo recovery and run state</td></tr>
 <tr><th scope="row">Event notification</th><td>None</td><td>pubsub <code translate="no">DeletedEvent</code></td><td>None</td><td>WebSocket <code translate="no">session_deleted</code> broadcast</td></tr>
 </tbody>
 </table>

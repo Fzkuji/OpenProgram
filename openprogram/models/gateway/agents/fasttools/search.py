@@ -15,6 +15,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from .server import (
     OUT_CAP,
     ToolError,
@@ -304,9 +305,9 @@ def list_files(dir: str) -> list[str]:
     """The files under dir, slash-separated and relative: what git tracks
     and doesn't ignore in a checkout, the folder walked otherwise."""
     try:
-        r = subprocess.run(
+        r = run_with_deadline(
             ["git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            stdin=subprocess.DEVNULL, capture_output=True, env=git_env(), timeout=15,
+            stdin=subprocess.DEVNULL, env=git_env(), timeout=15,
         )
         ok = r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -478,8 +479,8 @@ def git_query(dir: str, args: str) -> str:
         full += ["-n", "--no-color"]
     full += words[1:]
     try:
-        r = subprocess.run(["git", *full], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, env=git_env(), timeout=20)
+        r = run_with_deadline(["git", *full], stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                              env=git_env(), timeout=20)
     except FileNotFoundError:
         raise ToolError('exec: "git": executable file not found in $PATH') from None
     except subprocess.TimeoutExpired as e:
@@ -514,7 +515,11 @@ def git_env() -> dict[str, str]:
 
 def split_words(s: str) -> list[str]:
     """s read as a shell would its words: '…' and "…" quote, a backslash
-    escapes the next character. Nothing is expanded."""
+    escapes the next character. Nothing is expanded. On Windows a backslash
+    before a character of a name stays, as in src\\app.py."""
+    def escapes(i: int) -> bool:
+        return i + 1 < len(s) and not (os.name == "nt" and (s[i + 1].isalnum() or s[i + 1] in "._-"))
+
     words: list[str] = []
     cur: list[str] = []
     in_word = False
@@ -525,7 +530,7 @@ def split_words(s: str) -> list[str]:
         if q:
             if c == q:
                 q = ""
-            elif c == "\\" and q == '"' and i + 1 < len(s):
+            elif c == "\\" and q == '"' and escapes(i):
                 i += 1
                 cur.append(s[i])
             else:
@@ -533,7 +538,7 @@ def split_words(s: str) -> list[str]:
         elif c in ("'", '"'):
             q = c
             in_word = True
-        elif c == "\\" and i + 1 < len(s):
+        elif c == "\\" and escapes(i):
             i += 1
             cur.append(s[i])
             in_word = True

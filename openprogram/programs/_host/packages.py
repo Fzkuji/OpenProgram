@@ -44,13 +44,18 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
 import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import (
+    is_directory_link,
+    make_staging_directory,
+    move_folder,
+    replace_file,
+)
+from openprogram.host._platform.process_ownership import run_with_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -327,7 +332,7 @@ def _candidates(root: Path) -> dict[str, Path]:
     if root.is_dir():
         for child in root.iterdir():
             if (child.name not in found and not child.name.startswith((".", "_"))
-                    and child.is_dir() and not child.is_symlink() and _checked_commit(child)):
+                    and child.is_dir() and not is_directory_link(child) and _checked_commit(child)):
                 found[child.name] = child
     return dict(sorted(found.items()))
 
@@ -450,7 +455,7 @@ def git_available() -> bool:
     if _git_found:
         return True
     try:
-        _git_found = subprocess.run(["git", "--version"], capture_output=True, timeout=10).returncode == 0
+        _git_found = run_with_deadline(["git", "--version"], timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
     return _git_found
@@ -458,8 +463,8 @@ def git_available() -> bool:
 
 def record_checked(directory: Path, commit: str) -> None:
     """Record ``commit`` as the version of the package that may load."""
-    completed = subprocess.run(["git", "-C", str(directory), "update-ref", CHECKED_REF, commit],
-                               capture_output=True, text=True, timeout=60)
+    completed = run_with_deadline(["git", "-C", str(directory), "update-ref", CHECKED_REF, commit],
+                                  encoding="utf-8", errors="replace", text=True, timeout=60)
     if completed.returncode != 0:
         raise RuntimeError("git update-ref failed: " + (completed.stderr or completed.stdout).strip())
 
@@ -473,10 +478,10 @@ def git_state(directory: Path) -> tuple[str, bool]:
         # only where they do not (a linked worktree, an unborn branch).
         head = _git_head_commit(directory / ".git")
         if not _COMMIT.fullmatch(head):
-            head = subprocess.run(["git", "-C", str(directory), "rev-parse", "--verify", "-q", "HEAD"],
-                                  capture_output=True, text=True, timeout=10).stdout.strip()
-        status = subprocess.run(["git", "-C", str(directory), "status", "--porcelain", "--untracked-files=all"],
-                                capture_output=True, text=True, timeout=10).stdout
+            head = run_with_deadline(["git", "-C", str(directory), "rev-parse", "--verify", "-q", "HEAD"],
+                                     encoding="utf-8", errors="replace", text=True, timeout=10).stdout.strip()
+        status = run_with_deadline(["git", "-C", str(directory), "status", "--porcelain", "--untracked-files=all"],
+                                   encoding="utf-8", errors="replace", text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return "", True
     # Importing the package rewrites __pycache__ in it; a package committed
@@ -518,10 +523,10 @@ def _materialize(directory: Path, cache: Path, commit: str) -> Path:
     if (target / "__init__.py").is_file():
         return target
     cache.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix=f".{commit[:12]}-", dir=cache))
+    scratch = make_staging_directory(cache, f".{commit[:12]}-")
     try:
-        archive = subprocess.run(["git", "-C", str(directory), "archive", "--format=tar", commit],
-                                 capture_output=True, timeout=120)
+        archive = run_with_deadline(["git", "-C", str(directory), "archive", "--format=tar", commit],
+                                    timeout=120)
         if archive.returncode != 0:
             raise RuntimeError("git archive failed: " + archive.stderr.decode(errors="replace").strip())
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
@@ -529,7 +534,7 @@ def _materialize(directory: Path, cache: Path, commit: str) -> Path:
         if not (scratch / "__init__.py").is_file():
             raise RuntimeError(f"Commit {commit[:7]} has no __init__.py.")
         try:
-            os.replace(scratch, target)
+            move_folder(scratch, target)
         except OSError:
             # Another process extracted the same commit first.
             if not (target / "__init__.py").is_file():

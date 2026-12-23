@@ -83,7 +83,7 @@ def test_compound_shell_command_never_matches_prefix_rule():
 
 def test_parse_command_write():
     import os
-    assert parse_command("write_file", {"path": "/tmp/x"}) == os.path.realpath("/tmp/x")
+    assert parse_command("write_file", {"path": "/srv/x"}) == os.path.realpath("/srv/x")
 
 
 def test_parse_command_no_field():

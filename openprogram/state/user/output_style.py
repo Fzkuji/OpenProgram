@@ -28,6 +28,7 @@ from pathlib import Path
 
 from openprogram.state import paths as state_paths
 from openprogram.state.files import frontmatter as _h
+from openprogram.state.files.text_encoding import text_or_none
 
 DEFAULT_STYLE = "default"
 
@@ -75,9 +76,8 @@ def project_dir(cwd: str | os.PathLike | None = None) -> Path:
 
 def _read_style_file(path: Path) -> str | None:
     """Return the style body, or None if the file is unreadable/empty."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
+    text = text_or_none(path)
+    if text is None:
         return None
     _, body = _h.parse_frontmatter(text)
     body = body.strip()

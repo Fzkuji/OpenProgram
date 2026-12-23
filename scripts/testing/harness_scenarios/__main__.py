@@ -40,7 +40,7 @@ def worker_environment(home):
         "OPENPROGRAM_DATA_DIR": str(home / "state"),
     }
     if os.name == "nt":
-        env["SystemRoot"] = os.environ["SystemRoot"]
+        env.update({name: os.environ[name] for name in ("SystemRoot", "SystemDrive")})
     return env
 
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ..markdown import EvidenceAnnotation, MemoryUnit, is_valid_temporal_value
+from ..markdown.parser import read_topic_text
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,7 @@ def render_core_block(memory_dir: Path, *, budget_tokens: int) -> CoreBlock:
         return CoreBlock(0, ())
     chunks = _core_chunks(
         _move_links(
-            master.read_text(encoding="utf-8"),
+            read_topic_text(master),
             source_dir="topics", target_dir=".",
         )
     )

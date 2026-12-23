@@ -62,9 +62,12 @@ def _have_questionary() -> bool:
         import questionary  # noqa: F401
     except ImportError:
         return False
-    from openprogram.host._platform.terminal import prompt_toolkit_usable
+    import sys
 
-    return prompt_toolkit_usable()
+    from openprogram.host._platform.terminal import is_terminal, prompt_toolkit_usable
+
+    # Without a terminal to type at, the prompt would read keys from a console nobody sees.
+    return (sys.platform != "win32" or is_terminal(sys.stdin)) and prompt_toolkit_usable()
 
 
 # Consistent look across every prompt in the wizard. Cursor-highlighted
@@ -269,9 +272,9 @@ def _password(prompt: str) -> str | None:
         ).unsafe_ask()
         return ans
     try:
-        import getpass
+        from openprogram.interfaces.cli.terminal import read_secret
 
-        return getpass.getpass(f"{prompt} ")
+        return read_secret(f"{prompt} ")
     except (EOFError, KeyboardInterrupt):
         return None
 

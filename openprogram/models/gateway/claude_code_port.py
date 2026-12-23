@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 _behaviours: dict[str, Callable[..., Any]] = {}
 
-BEHAVIOURS = frozenset({"binary", "command", "process", "process_error"})
+BEHAVIOURS = frozenset({"binary", "command", "process", "process_error", "start_argv"})
 
 
 class _NeverRaised(Exception):
@@ -46,6 +46,13 @@ def command(exe: str) -> list[str]:
     return found(exe) if found else [exe]
 
 
+def start_argv(argv: list[str], env: dict[str, str]) -> list[str]:
+    """``argv``, complete, as ``subprocess`` starts it with every argument as
+    given, a batch file's included. ``ValueError`` where Windows cannot."""
+    found = _behaviours.get("start_argv")
+    return found(argv, env) if found else argv
+
+
 def process(argv: list[str], *, cwd: str, env: dict[str, str]) -> Any:
     """A Claude Code process in stream-JSON mode, not started yet
     (``ClaudeProcess``: ``send``, ``control``, ``messages``, ``stderr_tail``…)."""
@@ -61,4 +68,4 @@ def process_error() -> type[BaseException]:
     return found() if found else _NeverRaised
 
 
-__all__ = ["BEHAVIOURS", "binary", "command", "process", "process_error", "register"]
+__all__ = ["BEHAVIOURS", "binary", "command", "process", "process_error", "register", "start_argv"]

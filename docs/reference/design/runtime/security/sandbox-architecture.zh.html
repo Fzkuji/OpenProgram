@@ -103,7 +103,7 @@
 <thead class="sr"><tr><th scope="col">范围</th><th scope="col">路径</th></tr></thead>
 <tbody>
 <tr><th scope="row">按名称，任意位置</th><td><code translate="no">.bashrc</code> <code translate="no">.bash_profile</code> <code translate="no">.bash_login</code> <code translate="no">.profile</code> <code translate="no">.zshrc</code> <code translate="no">.zprofile</code> <code translate="no">.zshenv</code> <code translate="no">.zlogin</code> <code translate="no">.gitconfig</code> <code translate="no">.gitmodules</code> <code translate="no">.ripgreprc</code> <code translate="no">.mcp.json</code> <code translate="no">.vscode/</code> <code translate="no">.idea/</code> <code translate="no">.claude/settings.json</code> <code translate="no">.claude/settings.local.json</code> <code translate="no">.claude/commands/</code> <code translate="no">.claude/agents/</code> <code translate="no">.claude/hooks/</code></td></tr>
-<tr><th scope="row">Home 目录</th><td><code translate="no">~/.ssh</code> <code translate="no">~/Library/LaunchAgents</code> <code translate="no">~/.config/autostart</code> <code translate="no">~/.config/systemd</code> <code translate="no">~/.config/git</code> <code translate="no">~/.claude</code>，以及每个 OpenProgram 状态目录（其配置可能在下一轮关闭沙箱）。位于其中的可写根（如会话 worktree）仍可写，名称规则在其内仍生效。</td></tr>
+<tr><th scope="row">Home 目录</th><td><code translate="no">~/.ssh</code> <code translate="no">~/Library/LaunchAgents</code> <code translate="no">~/.config/autostart</code> <code translate="no">~/.config/systemd</code> <code translate="no">~/.config/git</code> <code translate="no">~/.claude</code>；Windows 上还有启动文件夹，以及“文档”目录（以 Windows 记录的实际位置为准）里的 <code translate="no">WindowsPowerShell</code> 和 <code translate="no">PowerShell</code> 目录；以及每个 OpenProgram 状态目录（其配置可能在下一轮关闭沙箱）。位于其中的可写根（如会话 worktree）仍可写，名称规则在其内仍生效。</td></tr>
 <tr><th scope="row">启动时所在仓库</th><td>其 <code translate="no">.git/hooks</code> 和 <code translate="no">.git/config</code>。只限这个已有仓库，所以 <code translate="no">git init</code> 和 <code translate="no">git clone</code> 正常。</td></tr>
 </tbody>
 </table>
@@ -220,7 +220,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">范围</th><th scope="col">未完成</th></tr></thead>
 <tbody>
-<tr><th scope="row">Windows</th><td>已批准文件写入通过本地回归；原生 x64 和 arm64 执行未验证；没有进程沙箱</td></tr>
+<tr><th scope="row">Windows</th><td>没有原生进程沙箱：命令只经 WSL2 和 bubblewrap 隔离。已批准的文件写入在 Windows x64 上测试过；arm64 未验证</td></tr>
 <tr><th scope="row">提问等待</th><td>持久声明的端到端验收</td></tr>
 <tr><th scope="row">规则持久化</th><td>永久规则保存失败路径没有用文件系统故障注入验证</td></tr>
 <tr><th scope="row">未实现</th><td>资源配额、按工具的沙箱覆盖、完整的后台 Auto 分类器界面，以及非 macOS 平台的域名代理白名单</td></tr>

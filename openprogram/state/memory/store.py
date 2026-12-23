@@ -155,6 +155,7 @@ def cite_chats_directly(base: Path) -> bool:
     """
     from . import chat_references
     from .management.transaction import git_commit_state, workspace_write_lock
+    from .markdown.parser import read_topic_text
 
     sources = base / "sources"
     if not sources.is_dir():
@@ -187,7 +188,7 @@ def cite_chats_directly(base: Path) -> bool:
         for path in candidates:
             if not path.is_file():
                 continue
-            text = path.read_text(encoding="utf-8")
+            text = read_topic_text(path)
             updated = _OLD_SOURCE_LINK.sub(chat_link, text)
             if updated != text:
                 path.write_text(updated, encoding="utf-8")

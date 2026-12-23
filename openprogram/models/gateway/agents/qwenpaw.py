@@ -53,6 +53,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote, unquote
+from openprogram.state.files.text_encoding import read_text
 
 from .base import ROOT, Agent, Field, Pick, Wiring, Write
 from openprogram.host._platform.filesystem import read_json_or_none
@@ -101,7 +102,7 @@ def working() -> Path:
 def _dotenv_value(path: Path, name: str) -> str:
     """``name``'s value in a .env file as python-dotenv reads one; the last wins."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_text(path).splitlines()
     except (OSError, UnicodeDecodeError):
         return ""
     found = ""

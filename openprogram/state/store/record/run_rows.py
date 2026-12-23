@@ -75,9 +75,13 @@ class RunWrite:
 
     def __init__(self, write: Write) -> None:
         self._write = write
-        self.stamp = write.stamp
         #: Whether what the catalog keeps of the runs is another now.
         self.for_catalog = False
+
+    def newest(self) -> int:
+        """The stamp up to which who has read the rows here has seen every change. A write that changed nothing leaves
+        none, and another process may write in the same millisecond."""
+        return self._write.newest()
 
     def rows_after(self, tables: Iterable[str], after: int) -> list[tuple[str, str, Any]]:
         return rows_after(self._write._db, tables, after)  # noqa: SLF001

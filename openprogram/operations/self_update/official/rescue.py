@@ -98,7 +98,7 @@ def _note(layout, line: str) -> None:
 
 def stage(layout, published, transport) -> Path:
     """Write the new version's package to ``updater/<layer>/source``; that folder."""
-    from openprogram.host._platform.filesystem import replace_file
+    from openprogram.host._platform.filesystem import move_folder
     from openprogram.operations.self_update.versions.removal import remove_tree
 
     from . import assemble, objects
@@ -118,13 +118,13 @@ def stage(layout, published, transport) -> Path:
         if entry.chunks:
             store.join(entry)
         objects.place(store.path(entry.sha256), (staging / SOURCE).joinpath(*entry.path.split("/")[1:]), entry.mode)
-    replace_file(staging, target)
+    move_folder(staging, target)
     return target / SOURCE
 
 
 def command(source: Path, *arguments: str) -> list[str]:
     script = source / "openprogram" / "operations" / "self_update" / "official" / "rescue.py"
-    return [sys.executable, "-I", "-B", str(script), *arguments]
+    return [sys.executable, "-I", "-B", "-X", "utf8", str(script), *arguments]
 
 
 def run_new_code(layout, published, transport, *, as_json: bool, directory: str | None = None) -> int:

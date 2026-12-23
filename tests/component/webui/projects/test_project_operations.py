@@ -178,3 +178,18 @@ def test_stopping_a_worktree_removes_the_folder_and_branch(tmp_path, monkeypatch
     assert not (tmp_path / "copy").exists()
     assert not git("branch", "--list", "op/stopped")
     assert "copy" not in git("worktree", "list")
+
+
+def test_a_worktree_with_a_long_or_non_ascii_path_is_checked_out_and_recognized(tmp_path, monkeypatch):
+    from openprogram.host._platform.filesystem import deep_directory
+
+    use_state(monkeypatch, tmp_path / "state")
+    git = _repo_with_files(tmp_path / "s")
+    name = "/".join(["directory-of-thirty-six-characters-x"] * 5 + ["file.txt"])
+    git("update-index", "--add", "--cacheinfo", f"100644,{git('rev-parse', 'HEAD:f7')},{name}")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "long")
+    p = store.resolve_project(tmp_path / "s")
+    target = tmp_path / ("\u5de5\u4f5c " + "w" * 60)
+    created = store.create_project_worktree(p.id, str(target), "op/long")
+    assert (deep_directory(target) / name).read_text() == "7"
+    assert store.create_project_worktree(p.id, str(target), "op/long").id == created.id

@@ -16,6 +16,8 @@ from pathlib import Path
 from .diff_shared import _file_lines
 
 _MAX_HUNK_LINES = 5000
+# A clean filter (LFS, a notebook stripper) reads the whole file on ``git add``.
+_STAGE_SECONDS = 120.0
 _PREFIXES = (" ", "+", "-")
 
 
@@ -122,7 +124,7 @@ def stage_change(
         if segment == "staged":
             args.append("--reverse")
         try:
-            _git_output(root, *args, "-", input_data=patch)
+            _git_output(root, *args, "-", input_data=patch, timeout=_STAGE_SECONDS)
         except OSError as exc:
             return {"status": "conflict", "error_code": "CONFLICT", "error": str(exc)}
         return {"status": "ready"}
@@ -136,7 +138,7 @@ def stage_change(
     command = ("add", "--all") if segment == "unstaged" else ("reset", "-q")
     try:
         # As a pattern, "[id].tsx" would take i.tsx and d.tsx too.
-        _git_output(root, "--literal-pathspecs", *command, "--", *paths)
+        _git_output(root, "--literal-pathspecs", *command, "--", *paths, timeout=_STAGE_SECONDS)
     except OSError as exc:
         return {"status": "error", "error_code": "UNAVAILABLE", "error": str(exc)}
     return {"status": "ready"}

@@ -55,6 +55,7 @@
 <li>连接共享让首次之后每次工具调用只需一个往返。</li>
 <li><code translate="no">%C</code> 对主机、端口、用户取哈希，socket 路径不超过 macOS <code translate="no">sun_path</code> 上限。Windows 跳过 ControlMaster。</li>
 <li>文件夹开头的 <code translate="no">~</code> 不加引号传到远程 shell，在那里展开。</li>
+<li>Windows 上超过 4,000 字节的命令写入客户端的 stdin，参数改为 <code translate="no">eval "$(dd bs=1 count=N)"</code>：Windows 的命令行上限是 32,767 个字符，Git 自带的 <code translate="no">ssh</code> 会把参数截断到约 8,000 个字符。<code translate="no">docker exec</code> 和 <code translate="no">docker run</code> 做法相同。</li>
 </ul>
 </details>
 

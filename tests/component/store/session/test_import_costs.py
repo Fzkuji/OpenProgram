@@ -46,8 +46,19 @@ class Claude:
         while lines and not (result in lines[-1] and lines[-1].endswith("\n")):
             lines.pop()
         if lines:
-            self.path.write_text("".join(lines), encoding="utf-8")
+            self._cut_to("".join(lines))
         return sum(result in line for line in lines)
+
+    def _cut_to(self, text: str) -> None:
+        end = time.monotonic() + 10
+        while True:
+            try:
+                self.path.write_text(text, encoding="utf-8")
+                return
+            except OSError:     # Windows cuts no file short that a virus scan has mapped
+                if os.name != "nt" or time.monotonic() > end:
+                    raise
+                time.sleep(0.02)
 
     @staticmethod
     def _record(uuid: str, parent: str | None, kind: str, content: list) -> dict[str, Any]:

@@ -26,7 +26,7 @@ def _agents_directory() -> Path:
 
 def _directory(path: Path, *, create=False, private=False):
     if create:
-        path.mkdir(mode=0o700, exist_ok=True)
+        path.mkdir(mode=filesystem.PRIVATE_DIRECTORY_MODE, exist_ok=True)
     info = path.lstat()
     if (path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
             or info.st_mode & (0o077 if private else 0o022)):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import threading
 
@@ -26,7 +27,7 @@ def _ready(profile: Path, monkeypatch) -> None:
             origin_turn_id="turn-1",
             origin_assistant_id="turn-1_reply",
             agent_id="main",
-            repo="/tmp/OpenProgram",
+            repo=os.path.abspath("/tmp/OpenProgram"),
             worktree_id="wt_candidate",
             base_sha="1" * 40,
             candidate_sha="2" * 40,
@@ -48,7 +49,7 @@ def test_maintenance_is_idempotent_and_owner_scoped(tmp_path, monkeypatch) -> No
     enter_maintenance("su_maintenance")
 
     marker = profile / "self-updates" / "maintenance.json"
-    assert marker.stat().st_mode & 0o777 == 0o600
+    assert os.name == "nt" or marker.stat().st_mode & 0o777 == 0o600
     assert maintenance_blocks("web") is True
     assert maintenance_blocks("self_update_verify") is False
 

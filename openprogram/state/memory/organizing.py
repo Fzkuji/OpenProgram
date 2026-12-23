@@ -30,6 +30,7 @@ from .management.transaction import (
     git_commit_state,
     workspace_write_lock,
 )
+from .markdown.parser import read_topic_text
 from .markdown.syntax import LINK
 from .runtime.online import OnlineMemoryRuntime
 
@@ -92,7 +93,7 @@ def topic_links(root: Path) -> dict[str, set[str]]:
     for path in sorted((root / "topics").rglob("*.md")):
         source = path.relative_to(root).as_posix()
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = read_topic_text(path, lossy=True)
         except OSError:
             continue
         for match in LINK.finditer(text):

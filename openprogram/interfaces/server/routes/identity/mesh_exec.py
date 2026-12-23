@@ -179,6 +179,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                     if peer is None and isinstance(body.get("capability_credentials"), list)
                     else None
                 ),
+                trash=body.get("trash"),
             )
             return JSONResponse(res)
         except PermissionError as exc:

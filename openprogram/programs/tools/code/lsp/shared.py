@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.host.lsp import ServerUnavailable, get_server
 from openprogram.host.lsp.client import LanguageServer, uri_to_path
 
@@ -20,6 +21,8 @@ MAX_DIAGNOSTICS = 50
 
 def prepare(file_path: str) -> tuple[LanguageServer | None, str, str]:
     """Resolve the file, start/reuse its server, and open the current text.
+
+    The tools pass ``drive_path(file)`` and use that spelling throughout.
 
     Returns ``(server, uri, error)``. When ``error`` is non-empty the
     server is None and the string is the tool result to hand back.

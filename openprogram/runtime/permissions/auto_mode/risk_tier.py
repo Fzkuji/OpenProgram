@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from openprogram.runtime.security.taint import TaintSummary
+from openprogram.runtime.permissions.auto_mode import windows_commands
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
 RiskTier = Literal["low", "medium", "high", "critical"]
@@ -16,7 +17,7 @@ _MUTATING_TOOLS = frozenset({"bash", "write", "edit", "apply_patch"})
 _DELETE_WORDS = ("delete", "remove")
 
 _CRITICAL_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"""(?:^|[\s;|&"'])(?:/[^\s"']*/)?rm\s+[^\n;|&]*-[^\s;|&]*[rf][^\s;|&]*\s+['"]?(?:/\*?|~/|~(?!\w)|\$HOME\b)['"]?(?:\s|$|[;|&"'])""", re.I),
+    (re.compile(r"""(?:^|[\s;|&"'])(?:/[^\s"']*/)?rm(?:\.exe)?\s+[^\n;|&]*-[^\s;|&]*[rf][^\s;|&]*\s+['"]?(?:/\*?|~/|~(?!\w)|\$HOME\b)['"]?(?:\s|$|[;|&"'])""", re.I),
      "destructive root/home recursive delete"),
     (re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|dd\s+if=)\b", re.I), "raw filesystem/block write"),
     (re.compile(r":\(\)\s*\{\s*:\|\s*:&\s*\}\s*;:"), "fork bomb pattern"),
@@ -26,17 +27,17 @@ _CRITICAL_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 _HIGH_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsudo\b", re.I), "privilege escalation (sudo)"),
-    (re.compile(r"\brm\s+[^\n;|&]*-r", re.I), "recursive remove"),
-    (re.compile(r"\bgit\b(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+push\b[^\n]*\s(?:--force(?:-with-lease)?|-f)\b", re.I), "forced git push"),
-    (re.compile(r"\bgit\b(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+reset\b[^\n]*--hard", re.I), "hard git reset"),
+    (re.compile(r"\brm(?:\.exe)?\s+[^\n;|&]*-r", re.I), "recursive remove"),
+    (re.compile(r"\bgit(?:\.exe)?(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+push\b[^\n]*\s(?:--force(?:-with-lease)?|-f)\b", re.I), "forced git push"),
+    (re.compile(r"\bgit(?:\.exe)?(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+reset\b[^\n]*--hard", re.I), "hard git reset"),
 )
 # A plain curl or wget is an ordinary command: Sandbox decides whether it reaches
 # the network, as Codex's does. Piped into a shell it is critical (above), and
 # after suspicious input an upload asks (``_UPLOAD_CMD_RE``).
 
 _EXFIL_CMD_RE = re.compile(
-    r"\b(?:curl|wget|nc|ncat|scp|ssh|sftp|rsync)\b|"
-    r"python[0-9.]*\s+-c[^\n]*(?:urllib|requests|httpx|socket)",
+    r"\b(?:curl|wget|nc|ncat|scp|ssh|sftp|rsync|irm|iwr|invoke-restmethod|invoke-webrequest|start-bitstransfer)\b|"
+    r"net\.(?:webclient|http|sockets)\b|python[0-9.]*\s+-c[^\n]*(?:urllib|requests|httpx|socket)",
     re.I,
 )
 
@@ -47,8 +48,10 @@ _UPLOAD_CMD_RE = re.compile(
     r"\bcurl\b[^\n;|&]*\s(?:-d\b|--data\S*|-F\b|--form\S*|-T\b|--upload-file\b|"
     r"(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b)|"
     r"\bwget\b[^\n;|&]*--(?:post|body)-\S+|"
+    r"\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget)\b[^\n;|&]*\s-(?:body|infile|form|me\w*[\s:]+['\"]?(?:POST|PUT|PATCH|DELETE)\b)|"
+    r"\bstart-bitstransfer\b[^\n;|&]*\bupload|\.upload(?:string|data|file|values)\b|\bsend-mailmessage\b|"
     r"requests\.(?:post|put|patch)\b|httpx\.(?:post|put|patch)\b|method\s*=\s*['\"](?:POST|PUT|PATCH)['\"]|"
-    r"\bdata\s*=|(?:^|[\s/'\"@])\.env\b|id_rsa|\.ssh/|\.aws/",
+    r"\bdata\s*=|(?:^|[\s\\/'\"@])\.env\b|id_rsa|\.ssh[\\/]|\.aws[\\/]",
     re.I,
 )
 
@@ -93,16 +96,17 @@ def assess_tool_risk(
 
     if name in _SHELL_TOOLS:
         cmd = str(args_dict.get("command") or "")
-        for pat, desc in _CRITICAL_CMD_RES:
-            if pat.search(cmd):
-                reasons.append(desc)
-                return RiskAssessment(
-                    tier="critical",
-                    reasons=tuple(reasons),
-                    tainted=suspicious_taint,
-                    escalation="ask",
-                    fast_allow=False,
-                )
+        windows = windows_commands.rate(cmd)
+        critical = next((desc for pat, desc in _CRITICAL_CMD_RES if pat.search(cmd)), None) or (
+            windows[1] if windows and windows[0] == "critical" else None)
+        if critical:
+            return RiskAssessment(
+                tier="critical",
+                reasons=(critical,),
+                tainted=suspicious_taint,
+                escalation="ask",
+                fast_allow=False,
+            )
         if suspicious_taint and _UPLOAD_CMD_RE.search(cmd):
             reasons.append("outbound upload shell command while session holds suspicious untrusted input")
             return RiskAssessment(
@@ -127,6 +131,8 @@ def assess_tool_risk(
         for pat, desc in _HIGH_CMD_RES:
             if pat.search(cmd):
                 reasons.append(desc)
+        if windows and windows[1] not in reasons:
+            reasons.append(windows[1])
         if suspicious_taint:
             reasons.append("shell execution after suspicious untrusted input")
         if reasons:

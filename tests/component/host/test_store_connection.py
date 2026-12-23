@@ -60,7 +60,8 @@ def test_a_supervisor_opens_the_database_once(tmp_path):
                          input=json.dumps(launch).encode(), capture_output=True, timeout=60)
     assert store.get(record["id"])["status"] == "exited", ran.stderr.decode()
     assert store.output(record["id"]).split() == list("01234")
-    assert ran.stderr.decode() == "1"
+    # A supervisor on Windows opens it for each operation (``ProcessStore``).
+    assert os.name == "nt" or ran.stderr.decode() == "1"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX shell commands")

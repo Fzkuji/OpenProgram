@@ -106,7 +106,8 @@ def test_a_server_that_ends_between_calls_is_started_again_at_once(tmp_path):
     async def body():
         async with _connected(tmp_path) as (client, _executed):
             first = _text(await client.call_tool("pid", {}))
-            os.kill(int(first), signal.SIGKILL)
+            # On Windows any signal but the console ones ends the process at once.
+            os.kill(int(first), getattr(signal, "SIGKILL", signal.SIGTERM))
             await _until(lambda: client._session_generation == 2 and client.is_ready)
             assert _text(await client.call_tool("pid", {})) != first
     asyncio.run(body())

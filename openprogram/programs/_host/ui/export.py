@@ -23,6 +23,7 @@ are refused.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import plistlib
 import re
@@ -153,6 +154,16 @@ def _home_relative(path: Path) -> str:
         return path.as_posix()
 
 
+def _batch_path(path: Path) -> str:
+    """``path`` for a batch file, ``%USERPROFILE%``-relative when it is under the home folder."""
+    try:
+        parts = ["%USERPROFILE%", *(part.replace("%", "%%") for part in
+                                    path.resolve().relative_to(Path.home().resolve()).parts)]
+    except ValueError:
+        return str(path).replace("%", "%%")
+    return "\\".join(parts)
+
+
 def _shell_launcher(*, python: str, package: str, app_id: str, settings: str) -> str:
     return f"""#!/bin/sh
 # Starts the application's server unless it runs and opens its window.
@@ -170,17 +181,34 @@ exec "$python" -m openprogram.interfaces.standalone launch --package "$package" 
 """
 
 
-def _cmd_launcher(*, python: str, app_id: str) -> str:
+def _cmd_launcher(*, folder: str, python: str = "python.exe", app_id: str, settings: str) -> str:
+    """``run.cmd`` for the ``python`` in ``folder``, with the paths as a batch file spells them.
+
+    Started by a double click, it hands over to ``pythonw.exe``, which has no
+    console, so its console window closes at once. With arguments, or without
+    a ``pythonw.exe``, Python runs in this console: ``--no-open`` prints there.
+    """
+    arguments = ('-X utf8 -m openprogram.interfaces.standalone launch --package "%here%app" --data "%data%" '
+                 '--settings-from "%settings%"')
+    # cmd.exe reads a batch file in the console's code page; the file is UTF-8.
+    utf8 = "" if (folder + python + settings).isascii() else "chcp 65001 >nul\n"
     return f"""@echo off
+{utf8}\
 rem Starts the application's server unless it runs and opens its window.
 set "here=%~dp0"
 set "data=%LOCALAPPDATA%\\OpenProgram Applications\\{app_id}"
 if defined OPENPROGRAM_APPLICATION_DATA set "data=%OPENPROGRAM_APPLICATION_DATA%"
-set "settings=%USERPROFILE%\\.openprogram"
+set "settings={settings}"
+if not exist "%settings%\\" set "settings=%USERPROFILE%\\.openprogram"
 set "OPENPROGRAM_DATA_DIR=%data%"
 set "OPENPROGRAM_STANDALONE_APPLICATION=%here%app"
 set PYTHONNOUSERSITE=1
-{python} -m openprogram.interfaces.standalone launch --package "%here%app" --data "%data%" --settings-from "%settings%" %*
+set "console={folder}\\{python}"
+set "windowed={folder}\\pythonw.exe"
+if not exist "%windowed%" set "windowed="
+if not "%~1"=="" set "windowed="
+if defined windowed start "" "%windowed%" {arguments}
+if not defined windowed "%console%" {arguments} %*
 """
 
 
@@ -243,11 +271,16 @@ def export(name: str, output: Path, *, format: str = "app", python: str = "auto"
         if prefix is not None:
             _copy_python(prefix, root / "python")
             interpreter = root / "python" / _interpreter(prefix)
-            launcher_python = '"$here/' + os.path.relpath(interpreter, target / "Contents" / "MacOS" if format == "app" else target) + '"'
-            cmd_python = '"%here%python\\python.exe"'
+            relative = os.path.relpath(interpreter, target / "Contents" / "MacOS" if format == "app" else target)
+            launcher_python = f'"$here/{Path(relative).as_posix()}"'
+            cmd_python = {"folder": "%here%python"}
         else:
-            launcher_python = f'"{Path(sys.executable).as_posix()}"'
-            cmd_python = f'"{sys.executable}"'
+            # The packaged Windows worker runs on pythonw.exe; python.exe is beside it.
+            folder, name = ntpath.split(sys.executable)
+            console = ntpath.join(folder, "python.exe") if name.lower() == "pythonw.exe" else sys.executable
+            launcher_python = f'"{Path(console).as_posix()}"'
+            # A percent sign in a batch file is written twice.
+            cmd_python = {"folder": folder.replace("%", "%%"), "python": ntpath.basename(console).replace("%", "%%")}
         from openprogram.state.paths import get_state_dir
         settings = _home_relative(get_state_dir())
         if format == "app":
@@ -276,9 +309,11 @@ def export(name: str, output: Path, *, format: str = "app", python: str = "auto"
         else:
             run = target / "run.sh"
             run.write_text(_shell_launcher(python=launcher_python, package='"$here/app"',
-                                           app_id=definition["id"], settings=settings), encoding="utf-8")
+                                           app_id=definition["id"], settings=settings),
+                           encoding="utf-8", newline="\n")
             run.chmod(run.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-            (target / "run.cmd").write_text(_cmd_launcher(python=cmd_python, app_id=definition["id"]),
+            (target / "run.cmd").write_text(_cmd_launcher(**cmd_python, app_id=definition["id"],
+                                                          settings=_batch_path(get_state_dir())),
                                             encoding="utf-8", newline="\r\n")
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)

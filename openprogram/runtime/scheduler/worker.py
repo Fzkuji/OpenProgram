@@ -63,7 +63,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host._platform.process_ownership import no_window_creation_flags, run_with_deadline
 from openprogram.host._platform.processes import kill_process_tree, process_start_token, same_start
 
 from openprogram.host.backend.local import _invocation
@@ -1131,9 +1131,9 @@ def _run_watch(spec: dict[str, Any]) -> tuple[bool, str]:
     """Run the frozen check command under the conversation's Sandbox switch: (succeeded, output)."""
     try:
         args, use_shell, env, _sandboxed = _task_invocation(spec, spec["watch"])
-        done = subprocess.run(
+        done = run_with_deadline(
             args, shell=use_shell, cwd=spec["cwd"], env=env,
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=WATCH_TIMEOUT_S,
+            stdin=subprocess.DEVNULL, timeout=WATCH_TIMEOUT_S,
             creationflags=no_window_creation_flags(),
         )
     except subprocess.TimeoutExpired:

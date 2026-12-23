@@ -398,7 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"{BASELINE_FROM_ROOT}, with the reason in the commit.", file=sys.stderr)
     if lowered:
         if arguments.lower:
-            BASELINE.write_text(format_baseline(lower(baseline, counts, scope)), encoding="utf-8")
+            BASELINE.write_text(format_baseline(lower(baseline, counts, scope)), encoding="utf-8", newline="\n")
             print(f"lowered {len(lowered)} entries in {BASELINE_FROM_ROOT}")
         else:
             print(f"{len(lowered)} baseline entries fell; lower them so they cannot come back:")

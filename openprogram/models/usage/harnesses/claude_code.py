@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from .common import cut_prompt, parse_ts, real_homes
+from .common import cut_prompt, in_folder, parse_ts, real_homes
 from .store import Batch, Call
 
 AGENT = "claude_code"
@@ -94,7 +94,7 @@ def _scandir(path: str) -> list[os.DirEntry]:
 
 def resume_command(session_id: str, cwd: str | None) -> str:
     cmd = f"claude --resume {shlex.quote(session_id)}"
-    return f"cd {shlex.quote(cwd)} && {cmd}" if cwd else cmd
+    return in_folder(cwd, cmd)
 
 
 def _prompt_text(message: dict) -> str:

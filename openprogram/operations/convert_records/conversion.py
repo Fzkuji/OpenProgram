@@ -23,13 +23,14 @@ import sqlite3
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Iterator, NamedTuple
 
 from openprogram.host._platform import locking
 from openprogram.host._platform.filesystem import (
-    read_json_or_none, remove_tree, retry_sharing_violation, sync_directory, write_json_atomic)
+    copy_tree, deep_directory, is_directory_link, plain_path, read_json_or_none, remove_tree, retry_sharing_violation,
+    sync_directory, walk, write_json_atomic)
 from openprogram.state.store.catalog import open_catalog
 from openprogram.state.store.record import old_form
 from openprogram.state.store.record.database import Damaged, Deleted, NeedsNewer, StoreError
@@ -85,11 +86,11 @@ def convert_some(state: str | os.PathLike[str], *, first: Iterable[str] = (), se
                  starting: Callable[[Path | None], bool] | None = None) -> Step:
     """Convert what waits, the newest first and before those the ids ``first``, for about so many seconds.
 
-    With 0 seconds it is one conversation. ``starting`` is asked before the logs of each are read: False when a
+    With 0 seconds it is one conversation. The time counts from the first one: to find what waits takes longer than a
+    step where there are thousands. ``starting`` is asked before the logs of each are read: False when a
     program that read them ended by it.
     """
-    state = Path(state)
-    end = None if seconds is None else time.monotonic() + seconds
+    state = deep_directory(state)       # what an old conversation holds passes Windows' 260 characters
     done: list[Converted] = []
     with _alone(state):
         known = places.sources(state)
@@ -115,8 +116,10 @@ def convert_some(state: str | os.PathLike[str], *, first: Iterable[str] = (), se
         order = list(dict.fromkeys((*opened, *(id for id in waiting if failed.get(id, {}).get("again", 0) <= time.time()))))
         # What only has to be put away is in use as a record already.
         in_use = {id for id in waiting if (state / places.CONVERSATIONS / folder_name(id) / RECORD).exists()}
-        _write_list(state, found, waiting.keys() - in_use, refused, failed)
+        about = places.listed(state, found)
+        _write_list(state, about, waiting.keys() - in_use, refused, failed)
         left = set(order)
+        end = None if seconds is None else time.monotonic() + seconds
         for id in order:
             if done and end is not None and time.monotonic() >= end:
                 break
@@ -132,7 +135,7 @@ def convert_some(state: str | os.PathLike[str], *, first: Iterable[str] = (), se
                 failed[id] = {"times": times, "again": time.time() + min(_AGAIN * 2 ** (times - 1), _AGAIN_AT_MOST), "reason": result.reason}
             else:
                 failed.pop(id, None)
-            _write_list(state, found, waiting.keys() - in_use, refused, failed)
+            _write_list(state, about, waiting.keys() - in_use, refused, failed)
         places.forget_deleted_messages(state)
     return Step(done, bool(left))
 
@@ -161,9 +164,11 @@ def _one(state: Path, id: str, folder: Path, followed: dict[str, Any],
 
 def _is_full(error: BaseException) -> bool:
     seen: BaseException | None = error
-    while seen is not None:     # the store may have named it otherwise
+    met: set[int] = set()
+    while seen is not None and id(seen) not in met:     # the store may have named it otherwise
         if getattr(seen, "errno", None) in _FULL or getattr(seen, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_FULL:
             return True
+        met.add(id(seen))
         seen = seen.__cause__ or seen.__context__
     return False
 
@@ -179,10 +184,16 @@ def waiting(state: str | os.PathLike[str]) -> list[dict[str, Any]]:
             for about in noted["conversations"]]
 
 
-def _write_list(state: Path, found: dict[str, Path], waits: Collection[str], refused: dict[str, Any], failed: dict[str, Any]) -> None:
-    shown = {id: folder for id, folder in found.items() if id in waits or id in refused}
+def any_left(state: str | os.PathLike[str]) -> bool:
+    """Whether a conversation may still need what an old one names outside its folder. Also true while old folders
+    stand and no list tells of them: before the first step, or when the list cannot be read."""
+    return bool(waiting(state)) or old_form.any_waits(Path(state) / places.CONVERSATIONS)
+
+
+def _write_list(state: Path, found: list[dict[str, Any]], waits: Collection[str], refused: dict[str, Any], failed: dict[str, Any]) -> None:
     write_json_atomic(state / places.CONVERSATIONS / WORK / _LIST,
-                      {"conversations": places.listed(state, shown), "refused": refused, "failed": failed})
+                      {"conversations": [about for about in found if about["id"] in waits or about["id"] in refused],
+                       "refused": refused, "failed": failed}, indent=None)     # written after each: thousands of rows
 
 
 @contextmanager
@@ -192,7 +203,7 @@ def _alone(state: Path) -> Iterator[None]:
     with locking.advisory_lock(work / "lock"):
         for left in work.iterdir():
             if left.is_dir():
-                remove_tree(left)
+                remove_tree(left, ignore_errors=True)       # one with an open file is dealt with when its turn comes
         yield
 
 
@@ -218,12 +229,12 @@ def convert(state: Path, id: str, folder: Path, followed: dict[str, Any] | None 
         logs = logs_of(folder)
         work = root / WORK / target.name
         try:
-            unusual = make(work, id, folder, followed or {}, project)
+            unusual = make(work, id, folder, followed or {}, project, target)
             if logs_of(folder) != logs:
                 return Converted(id, "busy", "it was written meanwhile")
-            _take_place(work, target, {"from": str(folder), "logs": logs})
+            _take_place(work, target, {"from": plain_path(folder), "logs": logs})
         except BaseException:
-            shutil.rmtree(work, ignore_errors=True)
+            remove_tree(work, ignore_errors=True)
             raise
         return Converted(id, "converted", _end(state, id, folder), unusual=dict(unusual))
 
@@ -253,9 +264,14 @@ def _follow_up(state: Path, id: str, folder: Path) -> None:
     _put_away(state, id, folder)
 
 
-def make(work: Path, id: str, folder: Path, followed: dict[str, Any], project: str | None = None) -> Counter[str]:
-    """Write the conversation in ``folder`` as a record in ``work`` and compare them. Nothing in ``folder`` is changed."""
-    remove_tree(work, ignore_errors=True)
+def make(work: Path, id: str, folder: Path, followed: dict[str, Any], project: str | None = None,
+         target: Path | None = None) -> Counter[str]:
+    """Write the conversation in ``folder`` as a record in ``work`` and compare them. Nothing in ``folder`` is changed.
+
+    ``target`` is where the caller moves ``work`` to.
+    """
+    if work.exists():
+        remove_tree(work)       # one that cannot go would be written into: this conversation is tried again later
     view = OldView(old_log.read(folder), id)
     settle(view)
     files = OldFiles(folder)
@@ -282,24 +298,24 @@ def make(work: Path, id: str, folder: Path, followed: dict[str, Any], project: s
             plan.seen["file that is not there"] += files.missing
     finally:
         record.close()
-    _copy_beside(folder, work)
+    _copy_beside(folder, work, target or work)
     return plan.seen
 
 
-def _copy_beside(folder: Path, work: Path) -> None:
+def _copy_beside(folder: Path, work: Path, target: Path) -> None:
     """The working folder, what files were before a turn changed them, and whatever else is kept beside a conversation."""
     if (folder / "workdir").is_dir():
-        _copy_folder(folder / "workdir", work / "work")
+        _copy_folder(folder / "workdir", work / "work", target / "work")
     for path in sorted(folder.iterdir()):
-        if path.name in _TAKEN or path.suffix == ".lock" or path.name[0] == "." or path.is_symlink():
+        if path.name in _TAKEN or path.suffix == ".lock" or path.name[0] == "." or is_directory_link(path):
             continue
         if path.is_dir():
-            _copy_folder(path, work / path.name)
+            _copy_folder(path, work / path.name, target / path.name)
         else:
             _copy(path, work / path.name)
-    for source in places.recovery_of(folder):
-        for directory, _folders, names in os.walk(source):
-            into = work / "file-undo" / os.path.relpath(directory, source)
+    for source in map(deep_directory, places.recovery_of(folder)):
+        for directory, _folders, names in walk(source):
+            into = deep_directory(work / "file-undo") / os.path.relpath(directory, source)
             into.mkdir(parents=True, exist_ok=True)
             for name in names:
                 if not name.endswith(".lock"):
@@ -318,13 +334,25 @@ def _link(source: Path, target: Path) -> None:
     _copy(source, target)
 
 
-def _copy_folder(source: Path, target: Path) -> None:
-    shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True, copy_function=_copy)
+def _copy_folder(source: Path, target: Path, moved_to: Path) -> None:
+    """A copy with its links. A junction of Windows that leads into ``source`` leads into the copy, once it is at ``moved_to``."""
+    source, target = deep_directory(source), deep_directory(target)     # a working folder passes Windows' 260 characters
+    if os.name != "nt" or target.exists():
+        shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True, copy_function=_copy)
+        return
+    copy_tree(source, target, moved_to=moved_to)
+    for directory, _folders, names in walk(target):
+        for name in names:
+            _flush(Path(directory, name))
 
 
 def _copy(source: Any, target: Any) -> None:
     """A copy that is with the drive before the old folder moves: the flush of the record that follows covers its cache."""
     shutil.copy2(source, target, follow_symlinks=False)
+    _flush(target)
+
+
+def _flush(target: Any) -> None:
     if os.path.islink(target):
         return
     try:
@@ -343,6 +371,9 @@ def _take_place(work: Path, target: Path, note: dict[str, Any]) -> None:
         raise Refused("its new form is in use")
     record.close()
     sync_directory(work)
+    if os.name == "nt":
+        with suppress(OSError):
+            os.rmdir(target)        # an empty folder, which a rename replaces on every other system
     try:
         retry_sharing_violation(lambda: os.rename(work, target))
     except OSError as error:
@@ -448,4 +479,4 @@ def _name_fork(folder: Path, copy: str, node: Any) -> None:
         record.rest()
 
 
-__all__ = ["Converted", "Refused", "Step", "WORK", "convert", "convert_some", "logs_of", "make", "waiting"]
+__all__ = ["Converted", "Refused", "Step", "WORK", "any_left", "convert", "convert_some", "logs_of", "make", "waiting"]

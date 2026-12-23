@@ -18,6 +18,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.filesystem import deep_directory, filesystem_path, plain_path
+
 from .old_view import Node, extra_of, facts
 
 RESULTS = "tool_results"
@@ -29,7 +31,7 @@ class OldFiles:
     """Answers for one conversation. ``unread`` counts the files a message names and that are not there."""
 
     def __init__(self, folder: Path) -> None:
-        self.folder = folder
+        self.folder = folder = deep_directory(folder)
         self._media = {path.stem: path for path in _inside(folder / "media")}
         self._large = {path.name: path for path in _inside(folder / "large_nodes")}
         #: Named inside a text only.
@@ -44,7 +46,7 @@ class OldFiles:
             if isinstance(record, dict) and record.get("sha"):
                 path = self._media.get(str(record["sha"])) or _elsewhere(record.get("path"))
                 if path is not None:
-                    yield path, path.name, {"use": "media", "path": record.get("path") or str(path)}
+                    yield path, path.name, {"use": "media", "path": record.get("path") or plain_path(path)}
                 else:
                     self.missing += 1
         spilled = about.get("spilled")
@@ -58,7 +60,7 @@ class OldFiles:
             texts = "\n".join(_texts(node))
             for name, (path, use) in self._mentioned.items():
                 if name in texts:
-                    yield path, name, {"use": use, "path": str(path)}
+                    yield path, name, {"use": use, "path": plain_path(path)}
         # Results made before a conversation kept its own lie in the folder the profile shares.
         for text in _texts(node):
             for named in dict.fromkeys(_SAVED.findall(text)) if RESULTS in text else ():
@@ -84,7 +86,7 @@ def _inside(folder: Path) -> list[Path]:
 
 def _elsewhere(path: Any) -> Path | None:
     """A file the metadata names outside this folder: the conversation was moved since."""
-    found = Path(path) if isinstance(path, str) and path else None
+    found = Path(filesystem_path(path)) if isinstance(path, str) and path else None
     return found if found is not None and found.is_file() else None
 
 

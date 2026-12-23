@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+
+import pytest
 
 from openprogram.operations.worker.services import windows
 
@@ -38,7 +41,17 @@ def test_windows_service_install_writes_and_registers_launcher(
     assert "worker run" in launcher.read_text(encoding="utf-8")
     assert "Register-ScheduledTask" in calls[0]
     assert "RestartCount 3" in calls[0]
-    assert "Start-ScheduledTask" in calls[0]
+    assert "Start-ScheduledTask" in calls[-1]
+
+
+def test_the_task_is_the_users_own_and_runs_at_normal_priority_without_a_window(tmp_path: Path) -> None:
+    script = windows._register_script(tmp_path / "worker-service.cmd")
+
+    # A logon trigger without a user is for every user, which needs an administrator.
+    assert "-AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)" in script
+    assert "-Priority 4 " in script
+    assert r"-Execute '%SystemRoot%\System32\conhost.exe' -Argument '--headless cmd.exe" in script
+    assert f'"{tmp_path / "worker-service.cmd"} "' in script
 
 
 def test_windows_service_uninstall_removes_launcher(
@@ -53,6 +66,27 @@ def test_windows_service_uninstall_removes_launcher(
     assert windows.uninstall() == 0
     assert not launcher.exists()
     assert "Unregister-ScheduledTask" in calls[0]
+
+
+def test_windows_service_uninstall_without_a_task_removes_the_launcher(tmp_path: Path, monkeypatch, capsys) -> None:
+    launcher = tmp_path / windows.SCRIPT_NAME
+    launcher.write_text("stale", encoding="utf-8")
+    monkeypatch.setattr(windows, "_script_path", lambda: launcher)
+    monkeypatch.setattr("openprogram.operations.worker.lifecycle.current_worker_pid", lambda: None)
+    monkeypatch.setattr(windows, "_powershell", lambda _script: (windows._NO_TASK, ""))
+
+    assert windows.uninstall() == 0
+    assert not launcher.exists()
+    assert "not installed" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows PowerShell")
+def test_the_removal_of_a_missing_task_answers_that_there_is_none() -> None:
+    # The cmdlet that would look at the scheduled tasks of this computer is replaced.
+    no_task = "function Get-ScheduledTask{Get-Item 'Env:OPENPROGRAM_NOT_SET' -ErrorAction SilentlyContinue};"
+    assert windows._powershell(no_task + windows._remove_script()) == (windows._NO_TASK, "")
+    assert windows._powershell("$ErrorActionPreference='Stop';"
+                               "$x=Get-Item 'Env:OPENPROGRAM_NOT_SET' -ErrorAction SilentlyContinue") == (0, "")
 
 
 def test_windows_service_status_skips_powershell_without_launcher(
@@ -138,7 +172,154 @@ def test_windows_restart_stops_the_running_worker_before_it_registers(
     assert windows.restart_if_installed() == 0
     assert calls[0] == "stop_worker"
     assert "Stop-ScheduledTask" in calls[1]
-    assert "Register-ScheduledTask" in calls[2]
+    assert calls[2].index("Register-ScheduledTask") < calls[2].index("Start-ScheduledTask")
+
+
+def _scheduler(monkeypatch, *, registered: bool, refuses: bool):
+    """Task Scheduler reduced to whether it has the task and whether it takes one."""
+    state = {"registered": registered, "started": 0}
+
+    def powershell(script: str):
+        if "Register-ScheduledTask" in script.replace("Unregister-ScheduledTask", ""):
+            if not refuses:
+                state["registered"] = True
+            elif "catch{" not in script:
+                return 1, "Access is denied."
+            elif not state["registered"]:
+                return windows._NO_TASK, "Access is denied."
+        if "Unregister-ScheduledTask" in script:
+            state["registered"] = False
+        if "Start-ScheduledTask" in script:
+            state["started"] += 1
+        return 0, ""
+
+    monkeypatch.setattr(windows, "_powershell", powershell)
+    return state
+
+
+def test_a_refused_registration_leaves_the_running_worker_and_the_ordinary_start(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    launcher, calls = _installed(tmp_path, monkeypatch, worker_pid=4242)
+    launcher.unlink()
+    _scheduler(monkeypatch, registered=False, refuses=True)
+
+    assert windows.install() == 1
+    assert calls == [], "the running worker was stopped"
+    assert not windows.is_installed()
+    assert windows.start_if_installed() is None
+    assert "Access is denied." in capsys.readouterr().out
+
+
+def test_a_launcher_without_a_task_gives_way_to_the_ordinary_start(tmp_path: Path, monkeypatch) -> None:
+    launcher, _calls = _installed(tmp_path, monkeypatch)
+    _scheduler(monkeypatch, registered=False, refuses=True)
+
+    assert windows.start_if_installed() is None
+    assert not launcher.exists()
+
+
+def test_install_over_a_launcher_without_a_task_brings_the_stopped_worker_back(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _launcher, calls = _installed(tmp_path, monkeypatch, worker_pid=4242)
+    _scheduler(monkeypatch, registered=False, refuses=True)
+    monkeypatch.setattr("openprogram.operations.worker.lifecycle.spawn_detached",
+                        lambda **options: calls.append(("spawn", options)) or 0)
+
+    assert windows.install() != 0
+    assert calls == ["stop_worker", ("spawn", {"prefer_service": False})]
+
+
+def _tasks_do_not_start(monkeypatch, calls, *, worker_starts_anyway=False):
+    """Registration works; starting the task runs out of time. Records ordinary starts."""
+    from openprogram.operations.worker import lifecycle
+
+    def powershell(script: str):
+        if "Start-ScheduledTask" not in script:
+            return 0, ""
+        if worker_starts_anyway:
+            monkeypatch.setattr(lifecycle, "current_worker_pid", lambda: 77)
+        return 1, "timed out after 30 seconds"
+
+    monkeypatch.setattr(windows, "_powershell", powershell)
+    monkeypatch.setattr(lifecycle, "spawn_detached",
+                        lambda **options: calls.append(("spawn", options)) or 0)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_install_brings_the_worker_back_when_the_task_does_not_start(
+    tmp_path: Path, monkeypatch, installed, capsys
+) -> None:
+    launcher, calls = _installed(tmp_path, monkeypatch, worker_pid=4242)
+    if not installed:
+        launcher.unlink()
+    _tasks_do_not_start(monkeypatch, calls)
+
+    assert windows.install() == 1
+    assert calls == ["stop_worker", ("spawn", {"prefer_service": False})]
+    assert "timed out after 30 seconds" in capsys.readouterr().out
+
+
+def test_a_start_the_task_does_not_make_is_an_ordinary_start(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker import lifecycle
+
+    _launcher, calls = _installed(tmp_path, monkeypatch)
+    ordinary_start = lifecycle.spawn_detached
+    _tasks_do_not_start(monkeypatch, calls)
+    monkeypatch.setattr("openprogram.host._platform.environment.worker_service_backend", lambda: "windows")
+
+    def launch(*_args):
+        calls.append("detached")
+        raise OSError("a test starts no worker")
+
+    monkeypatch.setattr(lifecycle, "_launch_detached", launch)
+
+    assert windows.start_if_installed() is None
+    ordinary_start()
+    assert calls == ["detached"]
+
+
+def test_a_start_that_runs_out_of_time_after_the_worker_started_has_succeeded(tmp_path: Path, monkeypatch) -> None:
+    _launcher, calls = _installed(tmp_path, monkeypatch, worker_pid=4242)
+    _tasks_do_not_start(monkeypatch, calls, worker_starts_anyway=True)
+
+    assert windows.install() == 0
+    assert calls == ["stop_worker"]
+
+
+def test_a_task_that_cannot_be_updated_still_starts_the_worker(tmp_path: Path, monkeypatch) -> None:
+    launcher, _calls = _installed(tmp_path, monkeypatch)
+    state = _scheduler(monkeypatch, registered=True, refuses=True)
+
+    assert windows.start_if_installed() == 0
+    assert state == {"registered": True, "started": 1}
+    assert "worker run" in launcher.read_text(encoding="utf-8")
+
+
+def test_a_stop_ends_the_launcher_that_would_start_the_worker_again(tmp_path: Path, monkeypatch) -> None:
+    launcher, calls = _installed(tmp_path, monkeypatch)
+
+    assert windows.stop_if_installed() == 0
+    assert calls[-1].index("Stop-ScheduledTask") < calls[-1].index("Stop-Process")
+    assert f"$launcher='{launcher}'" in calls[-1]
+
+
+def test_the_launcher_moves_a_large_log_away_itself(monkeypatch) -> None:
+    # cmd holds the log without write sharing, so the worker cannot shorten it.
+    from openprogram.operations.worker import lifecycle
+
+    lines = _launcher_for(monkeypatch)
+    moved = next(i for i, line in enumerate(lines) if f"geq {lifecycle.WORKER_LOG_LIMIT_BYTES}" in line)
+
+    assert moved < next(i for i, line in enumerate(lines) if "worker run" in line)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs PowerShell")
+def test_powershell_answers_with_the_message_of_a_failure() -> None:
+    assert windows._powershell("exit 3") == (3, "")
+    assert windows._powershell("$ErrorActionPreference='Stop';Get-Item -LiteralPath 'q:\\none'; 'on'")[0] == 1
+    assert windows._powershell("throw 'refused'") == (1, "refused")
 
 
 def test_lifecycle_stop_goes_through_the_installed_windows_task(

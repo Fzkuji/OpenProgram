@@ -18,6 +18,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Callable, Mapping
 import uuid
 
+from openprogram.host._platform.processes import parent_ended
 from openprogram.runtime.execution.attempts import AttemptStore, AttemptStatus
 from openprogram.runtime.execution.recovery.effects import EffectClassification, EffectConflict, EffectStatus, EffectStore
 from openprogram.runtime.execution.model import ExecutionStatus
@@ -105,7 +106,7 @@ class SubprocessGuiSteps:
         self._parent = os.getppid()
 
     def admission_open(self, execution_id: str, attempt_id: str, generation: int) -> bool:
-        if os.getppid() != self._parent:
+        if parent_ended(self._parent):
             return False
         try:
             from openprogram.runtime.conversation.run_control import check_cancelled

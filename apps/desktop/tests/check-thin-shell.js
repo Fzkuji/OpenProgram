@@ -24,6 +24,8 @@ function temporaryDirectory(prefix) {
   return fs.mkdtempSync(path.join(scratch, prefix));
 }
 
+// Windows keeps no permission bits for a program: its name says that it is one.
+const POSIX_MODES = process.platform !== "win32";
 const COMPAT = { min: 1, max: 1 };
 const BASE = "py3.12-0123456789abcdef";
 
@@ -300,11 +302,13 @@ async function checkExtraction() {
   let bytes = 0;
   await seedModule.extractArchive(file, destination, { builtRoot: "/build/root", onBytes: (count) => { bytes += count; } });
   assert.equal(fs.readFileSync(path.join(destination, "top", "hello.txt"), "utf8"), "hello");
-  assert.equal(fs.statSync(path.join(destination, "top", "hello.txt")).mode & 0o777, 0o755);
+  if (POSIX_MODES) assert.equal(fs.statSync(path.join(destination, "top", "hello.txt")).mode & 0o777, 0o755);
   assert.equal(Math.floor(fs.statSync(path.join(destination, "top", "hello.txt")).mtimeMs / 1000), 1_700_000_000);
   assert.equal(fs.statSync(path.join(destination, "top", "empty")).size, 0);
-  assert.equal(fs.readlinkSync(path.join(destination, "top", "link")), "hello.txt");
-  assert.equal(fs.readlinkSync(path.join(destination, "top", "venv-python")), "/build/root/bases/x/python");
+  if (process.platform !== "win32") { // There they are made last: checkWindowsLinks.
+    assert.equal(fs.readlinkSync(path.join(destination, "top", "link")), "hello.txt");
+    assert.equal(fs.readlinkSync(path.join(destination, "top", "venv-python")), "/build/root/bases/x/python");
+  }
   assert.equal(fs.readFileSync(path.join(destination, "top", "hard"), "utf8"), "hello");
   assert.equal(fs.readFileSync(path.join(destination, long), "utf8"), "long body", "pax long names work");
   assert.equal(bytes, fs.statSync(file).size);
@@ -615,7 +619,7 @@ function checkIdentityRefresh() {
   assert.equal(fs.readFileSync(path.join(identity, "shell-compat.json"), "utf8"), '{"min":1,"max":2}\n');
   assert.equal(fs.readFileSync(path.join(identity, "python-minor"), "ascii"), "3.13");
   assert.equal(fs.readFileSync(path.join(identity, "openprogram-launcher"), "utf8"), "new launcher");
-  assert.equal(fs.statSync(path.join(identity, "openprogram-launcher")).mode & 0o111, 0o111, "still runnable");
+  if (POSIX_MODES) assert.equal(fs.statSync(path.join(identity, "openprogram-launcher")).mode & 0o111, 0o111, "still runnable");
   assert.equal(fs.readFileSync(installedHelper, "utf8"), "new helper", "the helper keeps its path");
   assert.deepEqual(fs.readdirSync(identity).filter((name) => /\.(new|old)$/.test(name)), [], "nothing left behind");
 
@@ -851,8 +855,9 @@ async function checkLoader() {
   assert.equal(lockCalls, 3);
 
   const home = temporaryDirectory("thin-home-");
-  const previousHome = process.env.HOME;
-  process.env.HOME = home;
+  const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME"; // What os.homedir() reads.
+  const previousHome = process.env[homeVariable];
+  process.env[homeVariable] = home;
   const root = path.join(home, ".openprogram", "runtime");
   const resources = temporaryDirectory("thin-resources-");
   const previousResources = process.resourcesPath;
@@ -1002,7 +1007,7 @@ async function checkLoader() {
     assert.equal(seedModule.adoptableSeed(root, seedDirectory, "1.0.0"), null, "not tried again within hours");
     fs.rmSync(seedDirectory, { recursive: true, force: true });
   } finally {
-    process.env.HOME = previousHome;
+    process.env[homeVariable] = previousHome;
     process.resourcesPath = previousResources;
   }
 
@@ -1247,17 +1252,19 @@ function checkFullUpdatePieces() {
   const realImage = path.join(realImageDir, "OpenProgram.AppImage");
   const linkImage = path.join(probeDir, "OpenProgram-link.AppImage");
   fs.mkdirSync(realImageDir, { recursive: true });
-  fs.writeFileSync(realImage, "elf");
-  fs.symlinkSync(realImage, linkImage);
-  assert.deepEqual(appTarget({ platform: "linux", execPath: "/tmp/.mount/app", appImage: linkImage }), {
-    kind: "appimage",
-    target: fs.realpathSync(realImage),
-  });
+  if (process.platform !== "win32") { // Not every Windows account may link a file, and no AppImage runs there.
+    fs.writeFileSync(realImage, "elf");
+    fs.symlinkSync(realImage, linkImage);
+    assert.deepEqual(appTarget({ platform: "linux", execPath: "/tmp/.mount/app", appImage: linkImage }), {
+      kind: "appimage",
+      target: fs.realpathSync(realImage),
+    });
+  }
   const realMacBundle = path.join(probeDir, "RealOpenProgram.app");
   const linkMacBundle = path.join(probeDir, "LinkOpenProgram.app");
   fs.mkdirSync(path.join(realMacBundle, "Contents", "MacOS"), { recursive: true });
   fs.writeFileSync(path.join(realMacBundle, "Contents", "MacOS", "OpenProgram"), "bin");
-  fs.symlinkSync(realMacBundle, linkMacBundle);
+  fs.symlinkSync(realMacBundle, linkMacBundle, "junction"); // On Windows a junction, which any account may make.
   assert.equal(appTarget({ platform: "darwin", execPath: path.join(linkMacBundle, "Contents", "MacOS", "OpenProgram") }), null);
   assert.deepEqual(appTarget({ platform: "darwin", execPath: path.join(realMacBundle, "Contents", "MacOS", "OpenProgram") }), {
     kind: "mac",
@@ -1515,7 +1522,7 @@ async function checkFullUpdate() {
   assert.deepEqual(update.api.ready(), { version: "1.8.0", installsInPlace: true });
   const placed = path.join(fullUpdateModule.stagingRoot(appImage), "OpenProgram.AppImage");
   assert.deepEqual(fs.readFileSync(placed), next, "assembled beside the App, byte for byte");
-  assert.equal(fs.statSync(placed).mode & 0o111, 0o111);
+  if (POSIX_MODES) assert.equal(fs.statSync(placed).mode & 0o111, 0o111);
   assert.deepEqual(fs.readFileSync(appImage), old, "nothing replaced while this App runs");
 
   // The next start puts it in place and opens it instead of starting this App.
@@ -1578,6 +1585,7 @@ async function checkFullUpdate() {
 
 /** A macOS App: a tree with links and empty folders, its unchanged files and pieces taken from the running App. */
 async function checkMacAssembly() {
+  if (process.platform === "win32") return; // A macOS App holds symbolic links with "/" in them.
   const crypto = require("node:crypto");
   const home = temporaryDirectory("thin-mac-");
   const bundle = path.join(home, "Applications", "OpenProgram.app");

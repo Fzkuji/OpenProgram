@@ -51,6 +51,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Optional, Union
 
+from openprogram.host._platform.filesystem import (
+    copy_tree, deep_directory, filesystem_path, remove_file, remove_tree, retry_sharing_violation,
+)
+
 _log = logging.getLogger(__name__)
 
 #: The agents whose sessions can be moved to the trash.
@@ -75,7 +79,9 @@ class ManageError(Exception):
 
 def trash_dir() -> Path:
     from openprogram.state.store.session.external_import.app_removals import trash_root
-    return trash_root()
+    # A name in the trash holds a time stamp, the session's id and the file's own name,
+    # which together can go past Windows' MAX_PATH.
+    return deep_directory(trash_root())
 
 
 # -- where a session's files are -------------------------------------------------
@@ -98,8 +104,13 @@ class Found:
         return self.reason is None
 
 
+def _there(path: Union[Path, str]) -> bool:
+    return os.path.lexists(filesystem_path(path))
+
+
 def _walk(path: Path) -> tuple[int, int, float]:
     """Files, bytes and the newest write time under ``path`` (itself, for a file)."""
+    path = deep_directory(path)
     files = size = 0
     newest = 0.0
     try:
@@ -122,13 +133,10 @@ def _walk(path: Path) -> tuple[int, int, float]:
 
 
 def _held_lock(path: Path) -> bool:
-    """Whether a running agent holds ``path`` (an ``flock``): no file is not held; one that
-    can't be opened or tried counts as held (magpie ``agyHeld``). Where there is no
-    ``flock`` the minute since the files were written decides alone."""
-    try:
-        import fcntl
-    except ImportError:
-        return False
+    """Whether a running agent holds ``path`` (an ``flock``, on Windows a lock on any
+    part of it): no file is not held; one that can't be opened or tried counts as held
+    (magpie ``agyHeld``)."""
+    from openprogram.host._platform import locking
     try:
         fd = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
@@ -137,10 +145,10 @@ def _held_lock(path: Path) -> bool:
         return True
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locking.whole_file_flock(fd, locking.LOCK_EX | locking.LOCK_NB)
         except OSError:
             return True
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        locking.whole_file_flock(fd, locking.LOCK_UN)
         return False
     finally:
         os.close(fd)
@@ -202,13 +210,13 @@ class Finder:
         for home, path, _ in where:
             found.paths.append(path)
             beside = path.with_suffix("")
-            if beside.is_dir():
+            if deep_directory(beside).is_dir():
                 found.paths.append(beside)
             if home not in homes:
                 homes.append(home)
         for home in homes:
             for extra in (home / "file-history" / sid, home / "session-env" / sid):
-                if os.path.lexists(extra):
+                if _there(extra):
                     found.paths.append(extra)
             found.paths += sorted((home / "todos").glob(f"{sid}-*.json"))
         if found.paths:
@@ -288,7 +296,7 @@ class Finder:
                 db = home / "conversations" / f"{c}.db"
                 for path in (home / "brain" / c, db, Path(f"{db}-wal"), Path(f"{db}-shm"), Path(f"{db}-journal"),
                              home / "annotations" / f"{c}.pbtxt"):
-                    if os.path.lexists(path):
+                    if _there(path):
                         found.paths.append(path)
             # agy holds a conversation's presence lock while it has it open, idle too
             if any(_held_lock(home / "presence" / f"{c}.lock") for c in ids):
@@ -322,18 +330,19 @@ def _scandir(path: Path) -> list[os.DirEntry]:
 def _move(src: Path, dst: Path) -> None:
     """Rename a file or folder, or copy it and remove the original when the two are on
     different volumes (magpie ``move``). Never over something already there."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if os.path.lexists(dst):
+    if _there(dst):
         raise ManageError(f"{dst} is already there")
+    src, dst = deep_directory(src), deep_directory(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.rename(src, dst)
+        retry_sharing_violation(lambda: os.rename(src, dst))
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
     try:
         if os.path.isdir(src) and not os.path.islink(src):
-            shutil.copytree(src, dst, symlinks=True, copy_function=shutil.copy2)
+            copy_tree(src, dst)
         else:
             shutil.copy2(src, dst, follow_symlinks=False)
     except BaseException:
@@ -344,10 +353,10 @@ def _move(src: Path, dst: Path) -> None:
 
 def _remove(path: Path) -> None:
     if os.path.isdir(path) and not os.path.islink(path):
-        shutil.rmtree(path, ignore_errors=True)
+        remove_tree(path, ignore_errors=True)
     else:
         try:
-            os.unlink(path)
+            remove_file(path)
         except OSError:
             pass
 
@@ -426,14 +435,25 @@ def _move_to_trash(agent: str, sid: str, found: Found, store) -> dict[str, Any]:
             note["items"].append(item)
             # kept as it grows: a crash leaves it naming every file moved so far
             _write_manifest(folder, note)
-    except BaseException:
+    except BaseException as exc:
+        kept = []
         for item in reversed(note["items"]):
             try:
                 _move(folder / "files" / item["name"], Path(item["from"]))
             except Exception:  # noqa: BLE001
                 _log.warning("%s not put back from the trash", item["from"], exc_info=True)
-        shutil.rmtree(folder, ignore_errors=True)
-        raise
+                kept.insert(0, item)
+        if not kept:
+            remove_tree(folder, ignore_errors=True)
+            raise
+        # The trash has the only copy of these: the entry stays, naming them alone, to be restored.
+        sizes = [_walk(folder / "files" / item["name"]) for item in kept]
+        note.update(items=kept, files=sum(s[0] for s in sizes), size=sum(s[1] for s in sizes))
+        _write_manifest(folder, note)
+        if not isinstance(exc, Exception):
+            raise
+        raise ManageError(f"{exc}; {len(kept)} of its files or folders could not be put back "
+                          "and can be restored from the trash") from exc
     if agent == "codex" and found.home is not None:
         try:
             note["codex_catalog"] = forget_codex_catalog(found.home, found.ids)
@@ -512,14 +532,17 @@ def restore(key: str, *, store=None) -> dict[str, Any]:
     places is taken again."""
     folder = _folder(key)
     note = _read_note(folder)
-    items = note["items"]
-    for item in items:
+    items = []
+    for item in note["items"]:
         name, origin = item.get("name") if isinstance(item, dict) else None, item.get("from") if isinstance(item, dict) else None
         if not isinstance(name, str) or not name or name != os.path.basename(name) or not isinstance(origin, str) \
                 or not os.path.isabs(origin):
             raise ManageError("the trash note is damaged")
-        if os.path.lexists(origin):
+        if _there(origin):
+            if not _there(folder / "files" / name):
+                continue  # back where it was already: an earlier restore or delete stopped part way
             raise ManageError(f"{origin} is there again; nothing was restored")
+        items.append(item)
     done: list[dict[str, str]] = []
     try:
         for item in items:
@@ -539,19 +562,19 @@ def restore(key: str, *, store=None) -> dict[str, Any]:
             _log.warning("Codex app catalog rows of %s not put back", note.get("id"), exc_info=True)
     _unarchive_conversation(note.get("conversation"), store)
     listed = _listed(note, folder)
-    shutil.rmtree(folder, ignore_errors=True)
+    remove_tree(folder, ignore_errors=True)
     return listed
 
 
 def purge(key: Optional[str] = None) -> int:
     """Erase a trashed session for good (every one with no key); how many were erased."""
     if key is not None:
-        shutil.rmtree(_folder(key))
+        remove_tree(_folder(key))
         return 1
     count = 0
     for entry in trash():
         try:
-            shutil.rmtree(_folder(entry["key"]))
+            remove_tree(_folder(entry["key"]))
             count += 1
         except (ManageError, OSError):
             _log.warning("trash entry %s not erased", entry["key"], exc_info=True)

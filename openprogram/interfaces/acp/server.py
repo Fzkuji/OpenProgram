@@ -62,6 +62,7 @@ authority would auto-deny every gated tool.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -71,6 +72,8 @@ import time
 import uuid
 from typing import Any
 
+from openprogram.host._platform.environment import ensure_utf8_stdio, private_stdin
+from openprogram.host._platform.filesystem import written_file_uri_parts
 from openprogram.interfaces.acp.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -120,6 +123,15 @@ def _tool_kind(name: str) -> str:
     return _TOOL_KINDS.get((name or "").lower(), "other")
 
 
+def _shown_path(uri: str) -> str:
+    """The path a ``file://`` URI names, as the file tools take it; any other URI as it is.
+
+    Editors escape the path or not, and name the lines of a selection behind
+    ``#``, which stay behind the path.
+    """
+    return "".join(written_file_uri_parts(uri)) or uri
+
+
 def _blocks_to_text(blocks: list) -> str:
     """Flatten ACP prompt content blocks into the turn's user text.
 
@@ -141,11 +153,11 @@ def _blocks_to_text(blocks: list) -> str:
             if text is None:  # blob: binary, not usable as prompt text
                 parts.append(f"[attached resource: {uri}]")
                 continue
-            path = uri[7:] if uri.startswith("file://") else uri
+            path = _shown_path(uri)
             parts.append(f"Context from {path}:\n```\n{text}\n```")
         elif btype == "resource_link":
             uri = str(b.get("uri") or "")
-            path = uri[7:] if uri.startswith("file://") else uri
+            path = _shown_path(uri)
             parts.append(f"@{path}")
         elif btype == "image":
             parts.append("[image attached]")
@@ -902,5 +914,9 @@ def serve_stdio(*, agent_id: str = "main", permission_mode: str | None = None) -
     from openprogram.host.process_logging import configure_process_logging
 
     configure_process_logging(os.environ.get("OPENPROGRAM_ACP_LOG", "WARNING"))
-    ACPServer(agent_id=agent_id, permission_mode=permission_mode).serve()
+    # The protocol is UTF-8 whatever the system's code page, and the programs a
+    # turn starts must not inherit the pipe it arrives on.
+    ensure_utf8_stdio()
+    reader = io.TextIOWrapper(private_stdin(), encoding="utf-8", errors="replace")
+    ACPServer(reader, agent_id=agent_id, permission_mode=permission_mode).serve()
     return 0

@@ -17,6 +17,7 @@
 <thead class="sr"><tr><th scope="col">Limit</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">32 KB per turn, global and project files together</th><td>Over it, the deepest files are cut and the cut is marked in the prompt</td></tr>
+<tr><th scope="row">File encoding</th><td>UTF-8, or UTF-16 with a byte order mark; on Windows also the system code page. A file that holds no text is left out and named in the worker log</td></tr>
 <tr><th scope="row">Text that looks like prompt injection</th><td>Still included, with a warning in front</td></tr>
 </tbody>
 </table>

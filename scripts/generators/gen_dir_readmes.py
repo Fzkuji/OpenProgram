@@ -182,7 +182,7 @@ def main() -> int:
             # Auto-generated previously — refresh in place.
             new_body = _readme_for(d)
             if new_body != existing:
-                readme.write_text(new_body, encoding="utf-8")
+                readme.write_text(new_body, encoding="utf-8", newline="\n")
                 refreshed += 1
                 print(f"  refreshed {readme}")
             continue
@@ -191,7 +191,7 @@ def main() -> int:
         if "## Overview" not in body and "## Files in this directory" not in body:
             skipped_nodoc += 1
             continue
-        readme.write_text(body, encoding="utf-8")
+        readme.write_text(body, encoding="utf-8", newline="\n")
         written += 1
         print(f"  wrote {readme}")
     print(

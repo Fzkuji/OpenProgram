@@ -38,6 +38,7 @@
 <tr><th scope="row">Live main exists</th><td>Restore, show, focus</td></tr>
 <tr><th scope="row">Main was destroyed</th><td>Create one</td></tr>
 <tr><th scope="row">Second OS process</th><td>Quit; the first handles the click</td></tr>
+<tr><th scope="row">Only hidden helper windows left</th><td>Counts as no window: create a main. Off macOS they are destroyed when the last App window closes, so the App quits</td></tr>
 <tr><th scope="row">Torn-off window</th><td>Not a main: own id, no persisted bounds</td></tr>
 </tbody>
 </table>
@@ -46,7 +47,8 @@
 <dl class="pairs">
 <dt><code translate="no">windows.get("main")</code></dt><dd>The live main</dd>
 <dt><code translate="no">createMainWindowGate({ windows, createWindow })</code></dt><dd>Returns <code translate="no">ensureMainWindow</code>, the only entry that creates or reuses it</dd>
-<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, onReady })</code></dt><dd>Takes the single-instance lock (not with <code translate="no">singleInstance: false</code>, an update trial's separate instance) and wires the events. <code translate="no">onReady</code> (IPC, menu, theme) runs once, before the first <code translate="no">ensureMainWindow()</code>.</dd>
+<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, appWindows, onReady })</code></dt><dd>Takes the single-instance lock (not with <code translate="no">singleInstance: false</code>, an update trial's separate instance) and wires the events. <code translate="no">onReady</code> (IPC, menu, theme) runs once, before the first <code translate="no">ensureMainWindow()</code>. <code translate="no">appWindows</code> lists the main and torn-off windows; <code translate="no">getAllWindows()</code> also holds Quick Entry and the screenshot overlays, which hide after use and stay loaded.</dd>
+<dt><code translate="no">closeHiddenWindows(BrowserWindow, appWindows)</code></dt><dd>Destroys those hidden windows once no App window is open, on Windows and Linux; a pinned screenshot is visible and keeps the App running</dd>
 <dt><code translate="no">createWindow({ detached: true })</code></dt><dd>The tear-off path</dd>
 </dl>
 <p class="note"><code translate="no">apps/desktop/main/windows/window-lifecycle.js</code>, <code translate="no">apps/desktop/main.js</code>. Harness: <code translate="no">apps/desktop/tests/windows/check-window-lifecycle.js</code>.</p>

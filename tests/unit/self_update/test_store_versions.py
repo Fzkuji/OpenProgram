@@ -17,7 +17,7 @@ from openprogram.operations.self_update.types import ActiveUpdateError, InvalidT
 def _request(update_id: str = "su_one", **overrides) -> UpdateRequest:
     return UpdateRequest(
         update_id=update_id, session_id="session", origin_turn_id="turn", origin_assistant_id="turn_reply",
-        agent_id="main", repo="/tmp/repo", worktree_id="wt", base_sha="1" * 40, candidate_sha="2" * 40,
+        agent_id="main", repo=os.path.abspath("/tmp/repo"), worktree_id="wt", base_sha="1" * 40, candidate_sha="2" * 40,
         changed_paths=("a.py",), pre_update_evidence=("git-status:clean",), goal="goal", assertions=("works",),
         **overrides,
     )

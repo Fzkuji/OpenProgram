@@ -1,8 +1,9 @@
 """Git machine output is UTF-8 regardless of the Windows console code page."""
 import locale
-import subprocess
 
-from openprogram.host._platform.process_ownership import no_window_creation_flags
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.operations.self_update import candidate_source
+from openprogram.state.worktree import manager
 from openprogram.state.worktree.manager import _run_git
 from openprogram.operations.self_update.candidate_source import git as _git
 
@@ -11,14 +12,13 @@ def test_worktree_and_update_git_preserve_unicode_paths(tmp_path, monkeypatch):
     root = tmp_path / "中文 project"
     root.mkdir()
     monkeypatch.setattr(locale, "getencoding", lambda: "cp1252")
-    original_run = subprocess.run
 
     def checked_run(*args, **kwargs):
         assert kwargs.get("encoding") == "utf-8"
-        assert kwargs.get("creationflags") == no_window_creation_flags()
-        return original_run(*args, **kwargs)
+        return run_with_deadline(*args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", checked_run)
+    monkeypatch.setattr(manager, "run_with_deadline", checked_run)
+    monkeypatch.setattr(candidate_source, "run_with_deadline", checked_run)
 
     def run(*args):
         code, output, error = _run_git(*args, cwd=str(root))

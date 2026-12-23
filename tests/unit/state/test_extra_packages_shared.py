@@ -376,3 +376,82 @@ def test_a_progress_that_raises_ends_the_reports_and_not_the_download(tmp_path):
         pass
     with following_huggingface_download(folder, 100, None):
         pass
+
+
+@pytest.fixture
+def loaded_library():
+    """Loads a copy of a library in a folder, as a worker does; frees it when the test ends or says so."""
+    import _ctypes
+    import _queue
+    import ctypes
+    import shutil
+
+    held = []
+
+    def load(folder: Path) -> Path:
+        copy = folder / "loaded.pyd"
+        shutil.copyfile(_queue.__file__, copy)
+        held.append(ctypes.WinDLL(str(copy))._handle)
+        return copy
+
+    def free():
+        while held:
+            _ctypes.FreeLibrary(held.pop())
+
+    load.free = free
+    yield load
+    free()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps the file of a loaded library")
+def test_a_group_with_a_loaded_library_is_removed_and_replaced(state, monkeypatch, loaded_library):
+    monkeypatch.setattr(extra_packages, "runtime_constraints", lambda: [])
+    monkeypatch.setattr(extra_packages, "_runtime_versions", lambda: {})
+    monkeypatch.setattr(extra_packages.subprocess, "run", _pip_with(("gamma", "2.0")))
+    monkeypatch.setattr(extra_packages.importlib.util, "find_spec", _importable_from(state))
+    earlier = ExtraPackages("group", ("alpha==1.0",), ("alpha",))
+    earlier.install()
+    loaded_library(earlier.folder() / "alpha")
+    now = ExtraPackages("group", ("alpha==1.1",), ("alpha",))
+    now.install()
+    assert now.current() and not (now.folder() / "alpha" / "loaded.pyd").exists()
+
+    loaded_library(now.folder() / "alpha")
+    now.remove()
+    assert not now.folder().exists() and not now.available()
+    removed = state / "extras" / ".removed"
+    assert {path.name for path in removed.rglob("*") if path.is_file()} == {"loaded.pyd"}
+    # The next start: nothing holds the libraries any more.
+    loaded_library.free()
+    extra_packages.delete_removed()
+    assert not removed.exists()
+
+
+def test_a_shared_group_in_use_does_not_fail_the_removal_of_the_group(state, monkeypatch):
+    shared = ExtraPackages("shared", ("beta==1.0",), ("beta",))
+    group = ExtraPackages("group", ("alpha==1.0",), ("alpha",), needs=(shared,))
+    _distribution(shared.folder(), "beta", "1.0")
+    _distribution(group.folder(), "alpha", "1.0")
+    remove = ExtraPackages.remove
+
+    def refused(self):
+        if self is shared:
+            raise PermissionError(13, "a file of it is open")
+        remove(self)
+
+    monkeypatch.setattr(ExtraPackages, "remove", refused)
+    group.remove()
+    assert not group.folder().exists() and shared.folder().is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows does not move a folder with an open file")
+def test_a_group_with_an_open_file_stays_whole_when_it_cannot_be_removed(state, monkeypatch):
+    group = ExtraPackages("group", ("alpha==1.0",), ("alpha",))
+    _distribution(group.folder(), "alpha", "1.0")
+    (group.folder() / "alpha" / "A.py").touch()
+    before = sorted(group.folder().rglob("*"))
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))
+    with open(group.folder() / "alpha" / "__init__.py", encoding="utf-8"), pytest.raises(PermissionError):
+        group.remove()
+    assert sorted(group.folder().rglob("*")) == before

@@ -51,7 +51,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Setting</th><td><code translate="no">providers.&lt;id&gt;.server</code>: <code translate="no">autostart</code> (bool, default off) and <code translate="no">command</code> (an argument list, or one string split like a shell). Only local providers accept it. Changing it clears a remembered failure</td></tr>
+<tr><th scope="row">Setting</th><td><code translate="no">providers.&lt;id&gt;.server</code>: <code translate="no">autostart</code> (bool, default off) and <code translate="no">command</code> (an argument list, or one string split like a shell; on Windows by the rules its programs read a command line by, so a path with spaces goes in double quotes). Only local providers accept it. Changing it clears a remembered failure</td></tr>
 <tr><th scope="row">Default command</th><td>Ollama <code translate="no">ollama serve</code>, LM Studio <code translate="no">lms server start</code>, when <code translate="no">shutil.which</code> finds the program. vLLM, llama.cpp and custom servers have none: their command names the model</td></tr>
 <tr><th scope="row">When it runs</th><td>Only with autostart on, only for a loopback address, only when the cached probe (at most 2 s old) says down. A remote address is never started. The cheap check reads the provider config before anything else, so a provider without the setting pays nothing</td></tr>
 <tr><th scope="row">Concurrency</th><td>One lock per base URL; a call that waited probes again before starting, so parallel calls start the server once</td></tr>

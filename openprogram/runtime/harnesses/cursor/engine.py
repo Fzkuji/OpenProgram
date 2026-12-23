@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref
+from openprogram.runtime.harnesses import handoff, launch, split_ref
 from openprogram.runtime.harnesses.cursor import client
 
 _log = logging.getLogger(__name__)
@@ -209,12 +209,19 @@ class CursorTurn:
                 cwd = str(folder)
             chat_id, missed, created = str(plan.thread_id), plan.missed, False
         else:
-            missed = list(self.history) if plan.action == "fork" else plan.missed
+            chat_id, missed, created = None, list(self.history) if plan.action == "fork" else plan.missed, True
+        try:
+            # Before the chat is made: a message that cannot be sent leaves none behind.
+            text = handoff.argument_text(missed, self._text, lambda text: self._argv(
+                binary, text, chat_id or "00000000-0000-0000-0000-000000000000"))
+        except launch.CommandLineError as exc:
+            from openprogram.models.providers.failures.errors import ErrorReason
+            raise _failure(str(exc), ErrorReason.INVALID_REQUEST, self.model_id) from exc
+        if chat_id is None:
             try:
                 chat_id = client.create_chat(binary, cwd)
             except client.CursorError as exc:
                 raise (_signed_out(self.model_id) if exc.signed_out else _failure(str(exc), model=self.model_id)) from exc
-            created = True
         self.chat_id, self.cwd = chat_id, cwd
         record: dict = {"thread_id": chat_id, "cwd": cwd}
         if (records.get(key) or {}).get("thread_id") != chat_id:
@@ -222,7 +229,10 @@ class CursorTurn:
                           own_turns=[], shared=False)
         handoff.write_record(db, self.req.session_id, PROVIDER, key, record)
         self.before = self._turn_ids()
-        return self._text(handoff.handoff_text(missed) if missed else None)
+        return text
+
+    def _argv(self, binary: str, text: str, chat_id: Optional[str]) -> list[str]:
+        return client.turn_args(binary, text, chat_id=chat_id, model=self._model(), force=self.force)
 
     def _model(self) -> Optional[str]:
         """The ``--model`` asked for: a listed one; Auto, or a synced chat's own model, which
@@ -280,9 +290,9 @@ class CursorTurn:
 
     def _follow(self, binary: str, text: str, *, retry: bool = True) -> bool:
         """Run the turn and show what it writes; True once it ended or was stopped."""
-        argv = client.turn_args(binary, text, chat_id=self.chat_id, model=self._model(), force=self.force)
         try:
-            run = self.run_ = client.Run(argv, cwd=str(self.cwd))
+            run = self.run_ = client.Run(self._argv(binary, text, self.chat_id), binary=binary,
+                                         cwd=str(self.cwd))
         except client.CursorError as exc:
             raise _failure(str(exc), model=self.model_id) from exc
         started = time.monotonic()

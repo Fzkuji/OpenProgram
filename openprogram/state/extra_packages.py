@@ -30,6 +30,7 @@ import importlib
 import importlib.metadata
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -226,6 +227,20 @@ def _requirement_name(requirement: str) -> str:
 def _normalized(name: str) -> str:
     """A distribution name as PEP 503 compares it."""
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _removed_folder() -> Path:
+    """Where a group's folder goes when it is taken out of use, until its files can be deleted."""
+    from openprogram.state.paths import get_state_dir
+
+    return get_state_dir() / "extras" / ".removed"
+
+
+def delete_removed() -> None:
+    """Delete the files of removed groups that a process still had loaded when they were removed."""
+    from openprogram.host._platform.filesystem import delete_discarded
+
+    delete_discarded(_removed_folder())
 
 
 def _delete_distribution(staging: Path, info: Path) -> None:
@@ -465,6 +480,8 @@ class ExtraPackages:
             self._install(target)
 
     def _install(self, target: Path) -> None:
+        from openprogram.host._platform.filesystem import discard_folder, inherit_access, move_folder
+
         staging = target.with_name(f"{target.name}.installing")
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
@@ -508,21 +525,31 @@ class ExtraPackages:
             (staging / RECEIPT_FILE).write_text(
                 json.dumps({**self._wanted(), "borrowed": borrowed}, indent=1, sort_keys=True) + "\n",
                 encoding="utf-8")
-            shutil.rmtree(target, ignore_errors=True)
-            staging.rename(target)
+            inherit_access(staging)
+            # Libraries the worker loaded from the group it replaces stay in
+            # use on Windows, so that folder is moved away before it is deleted.
+            if target.exists():
+                discard_folder(target, _removed_folder())
+            move_folder(staging, target)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
             constraints.unlink(missing_ok=True)
         self.activate()
 
     def remove(self) -> None:
-        """Delete the installed packages; modules already imported stay until the process restarts."""
+        """Delete the installed packages; modules already imported stay until the process restarts.
+
+        The files of a loaded library do too on Windows: they are out of the
+        group's folder at once, and :func:`delete_removed` deletes them later.
+        """
+        from openprogram.host._platform.filesystem import discard_folder, is_directory_link
+
         target = self.folder()
         for folder in (target, target.with_name(f"{target.name}.installing")):
-            if folder.is_symlink():
-                folder.unlink()
+            if is_directory_link(folder):
+                os.unlink(folder)
             elif folder.exists():
-                shutil.rmtree(folder)
+                discard_folder(folder, _removed_folder())
         try:
             # The group's folder, once no interpreter's packages are left in it.
             target.parent.rmdir()
@@ -536,7 +563,11 @@ class ExtraPackages:
             # said so already or installs it again once this is done.
             with need._installing():
                 if not need.needed():
-                    need.remove()
+                    try:
+                        need.remove()
+                    except OSError as exc:
+                        # This group is gone; the next removal of one that needs the shared group tries again.
+                        logging.getLogger(__name__).warning("the shared packages %s stay: %s", need.name, exc)
 
     def needed(self) -> bool:
         """Whether a group installed or being installed names this one in its ``needs``."""

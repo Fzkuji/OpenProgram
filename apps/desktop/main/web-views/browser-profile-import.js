@@ -17,6 +17,18 @@ function importError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+// Windows refuses to copy a file its owner holds without sharing, which a
+// running browser does with its Cookies database.
+function isHeldFile(error) {
+  return process.platform === "win32" && ["EBUSY", "EPERM", "EACCES"].includes(error?.code);
+}
+
+function readError(error, code, message) {
+  return isHeldFile(error)
+    ? importError("source_browser_running", "The source browser holds the file open")
+    : importError(code, message);
+}
+
 function throwIfCancelled(signal) {
   if (signal?.aborted) throw importError("import_cancelled", "Browser import cancelled");
 }
@@ -283,7 +295,7 @@ async function readHistory(profilePath, limit = MAX_HISTORY_IMPORT) {
     });
   } catch (error) {
     if (error?.code === "history_missing") throw error;
-    throw importError("history_read_failed", "History database could not be read");
+    throw readError(error, "history_read_failed", "History database could not be read");
   }
 }
 
@@ -445,6 +457,35 @@ async function terminateChild(child, timeoutMs = 1_500) {
   }
 }
 
+/** How many cookies of this copied database outlive a browser restart. */
+function storedCookieCount(cookieFile) {
+  try {
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(cookieFile, { readOnly: true });
+    try {
+      // Chromium counts microseconds from the year 1601.
+      const now = (BigInt(Date.now()) + 11644473600000n) * 1000n;
+      return Number(db.prepare(
+        "SELECT COUNT(*) AS stored FROM cookies WHERE is_persistent = 1 AND expires_utc > ?",
+      ).get(now).stored);
+    } finally {
+      db.close();
+    }
+  } catch (_error) {
+    return 0;
+  }
+}
+
+/** Refuse an empty answer for a database that holds cookies: the browser
+ * left out every cookie it could not decrypt. Chrome on Windows ties the key
+ * to its own data folder, so the copy it is started on cannot be decrypted. */
+function readableCookies(cookies, stored) {
+  if (cookies.length === 0 && stored > 0) {
+    throw importError("cookies_protected", "The source browser does not let its cookies be read");
+  }
+  return cookies;
+}
+
 // The one browser OpenProgram starts with the person's real key: the cookies are
 // encrypted with it, so it gets none of the switches of own_browser.py. It runs
 // only when the person asks to import cookies, after the dialog has said that
@@ -465,6 +506,7 @@ async function readCookies(source, signal) {
       await copyFileIfPresent(`${cookieSource}${suffix}`, `${cookieCopy}${suffix}`);
     }
     if (!fs.existsSync(cookieCopy)) throw importError("cookies_missing", "Cookies file disappeared");
+    const stored = storedCookieCount(cookieCopy);
     child = spawn(source.browser.executable, [
       `--user-data-dir=${root}`,
       `--profile-directory=${source.profile.id}`,
@@ -495,15 +537,16 @@ async function readCookies(source, signal) {
       signal,
     );
     throwIfCancelled(signal);
-    return Array.isArray(result.cookies) ? result.cookies : [];
+    return readableCookies(Array.isArray(result.cookies) ? result.cookies : [], stored);
   } catch (error) {
-    if (["import_cancelled", "cookies_missing", "browser_start_failed", "browser_start_timeout", "cdp_timeout", "cdp_failed"].includes(error?.code)) {
+    if (["import_cancelled", "cookies_missing", "cookies_protected", "browser_start_failed", "browser_start_timeout", "cdp_timeout", "cdp_failed"].includes(error?.code)) {
       throw error;
     }
-    throw importError("cookies_read_failed", "Cookies could not be read");
+    throw readError(error, "cookies_read_failed", "Cookies could not be read");
   } finally {
     await terminateChild(child);
-    await fs.promises.rm(root, { recursive: true, force: true });
+    // On Windows the browser's helper processes hold files here for a moment longer.
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -561,9 +604,12 @@ async function importCookies(source, targetSession, read = readCookies, signal) 
   return { imported, failed };
 }
 
+/** Import the selected items, each on its own: what one item's failure leaves
+ * out is named in `failed` ({ item: error code }). Throws only when no item
+ * could be imported, or on cancellation. */
 async function runBrowserImport(
   { browserId, profileId, items },
-  { targetSession, options, signal } = {},
+  { targetSession, options, signal, read = readCookies } = {},
 ) {
   throwIfCancelled(signal);
   const selected = new Set(Array.isArray(items) ? items : []);
@@ -572,29 +618,33 @@ async function runBrowserImport(
   }
   const source = resolveSource(browserId, profileId, options);
   throwIfCancelled(signal);
-  for (const item of selected) {
-    if (!source.profile.available[item]) {
-      throw importError(`${item}_unavailable`, `${item} is unavailable in the selected profile`);
-    }
-  }
   const result = {
     source: { browserId, profileId, label: `${source.browser.name} · ${source.profile.name}` },
     history: [],
     bookmarks: [],
     cookies: { imported: 0, failed: 0 },
+    failed: {},
   };
-  if (selected.has("history")) {
-    result.history = await readHistory(source.profilePath);
+  const readers = {
+    history: () => readHistory(source.profilePath),
+    bookmarks: () => readBookmarks(source.profilePath),
+    cookies: () => importCookies(source, targetSession, read, signal),
+  };
+  let firstError = null;
+  for (const item of Object.keys(readers).filter((name) => selected.has(name))) {
+    try {
+      if (!source.profile.available[item]) {
+        throw importError(`${item}_unavailable`, `${item} is unavailable in the selected profile`);
+      }
+      result[item] = await readers[item]();
+    } catch (error) {
+      if (error?.code === "import_cancelled") throw error;
+      result.failed[item] = error?.code || "import_failed";
+      firstError ??= error;
+    }
     await cancellationPoint(signal);
   }
-  if (selected.has("bookmarks")) {
-    result.bookmarks = await readBookmarks(source.profilePath);
-    await cancellationPoint(signal);
-  }
-  if (selected.has("cookies")) {
-    result.cookies = await importCookies(source, targetSession, readCookies, signal);
-    await cancellationPoint(signal);
-  }
+  if (Object.keys(result.failed).length === selected.size) throw firstError;
   return result;
 }
 
@@ -609,6 +659,8 @@ module.exports = {
   readBookmarks,
   electronCookie,
   importCookies,
+  readableCookies,
+  storedCookieCount,
   runBrowserImport,
   terminateChild,
 };

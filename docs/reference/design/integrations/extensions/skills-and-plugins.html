@@ -138,7 +138,7 @@ author: ...
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>Merged list with source, enabled, category, optional, <code translate="no">trusted</code>. <code translate="no">project_id</code> or <code translate="no">session_id</code> adds the skills of that project, here and on the routes of one skill</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/_search</code></td><td>Search for the Skills page</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>Full text, frontmatter, resource tree, <code translate="no">sha256</code>; the raw text of one that is not trusted</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file</code></td><td>One resource file</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file?path=</code></td><td>One resource file</td></tr>
 <tr><th scope="row">POST, PUT</th><td><code translate="no">/api/skills</code>, <code translate="no">/api/skills/{name}</code></td><td>Create among the user's own; edit</td></tr>
 <tr><th scope="row">DELETE</th><td><code translate="no">/api/skills/{name}</code></td><td>Project, user or remote cache only</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/toggle</code></td><td>Enable or disable</td></tr>

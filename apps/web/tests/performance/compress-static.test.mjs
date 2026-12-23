@@ -48,3 +48,16 @@ test("the next build compresses only the scripts that changed, and gives the sam
   assert.deepEqual(brotliDecompressSync(readFileSync(join(chunks, "main.js.br"))), readFileSync(join(chunks, "main.js")));
   assert.equal(readdirSync(cache).length, 4, "what the export no longer holds is not kept");
 });
+
+test("files of one content are compressed side by side, also where a file in use cannot be replaced", async () => {
+  const out = join(scratch, "same"), files = join(out, "_next/static"), kept = join(scratch, "same-cache");
+  mkdirSync(files, { recursive: true });
+  const names = Array.from({ length: 60 }, (_, at) => join(files, `part-${at}.js`));
+  for (const name of names) writeFileSync(name, "var run = 1;".repeat(3000));
+  await compressStatic(out, kept, { jobs: 32 });
+  for (const name of names) {
+    assert.deepEqual(brotliDecompressSync(readFileSync(`${name}.br`)), readFileSync(name));
+    assert.deepEqual(gunzipSync(readFileSync(`${name}.gz`)), readFileSync(name));
+  }
+  assert.equal(readdirSync(kept).length, 2);
+});

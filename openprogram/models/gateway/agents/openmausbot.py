@@ -50,8 +50,7 @@ as written is taken out).
 
 OpenMausBot reads the file when it starts, and writes its whole map of
 engines, as it holds it, when the user changes one in its Settings. So every
-change, Disconnect too, is refused while it runs, where OpenProgram can tell
-(not on Windows, where the notice says to quit it first); a sync writes
+change, Disconnect too, is refused while it runs; a sync writes
 anyway, and one OpenMausBot writes over is written again by the keeper
 (:func:`keep`). One running on an older list than the file's offers a
 Restart on its row.
@@ -65,6 +64,8 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from openprogram.state.files.text_encoding import read_text
 
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
@@ -129,6 +130,7 @@ KEPT_ACROSS = ("displayName", "accentColor", "icon", "enabled", "hidden")
 
 #: OpenMausBot's app as ps lists it: the Mac bundle's executable, the Linux one.
 PROCESSES = (r"OpenMausBot\.app/Contents/MacOS/OpenMausBot( |$)", r"^([^ ]*/)?openmausbot( |$)")
+WIN_EXE = "OpenMausBot.exe"
 
 #: A change refused while OpenMausBot runs.
 RUNNING = "OpenMausBot writes its engines back over what OpenProgram writes now: quit OpenMausBot, then try again"
@@ -154,17 +156,15 @@ def windows_app() -> bool:
 
 
 def running() -> bool:
-    """OpenMausBot is open where OpenProgram can tell; on Windows, no, and
-    the notice asks to quit it first (magpie ``ombRunning``)."""
-    if sys.platform == "win32":
-        return False
-    from .running import any_running
-    return any_running(*PROCESSES)
+    """OpenMausBot is open (magpie ``ombRunning``). On Windows one that can't
+    be read isn't seen, and the notice asks to quit it first."""
+    from .running import any_running, win_pids
+    return bool(win_pids(WIN_EXE)) if sys.platform == "win32" else any_running(*PROCESSES)
 
 
 def bots_held() -> bool:
     """OpenMausBot may be running, so its bots' files are left alone: yes on
-    Windows, where that can't be told (magpie ``ombBotsHeld``)."""
+    Windows, where :func:`running` can miss it (magpie ``ombBotsHeld``)."""
     if sys.platform == "win32":
         return True
     from .running import any_running
@@ -421,8 +421,8 @@ def _unwire(record: dict[str, Any]) -> None:
 
 
 def _notice() -> str:
-    """Said while OpenMausBot may be running: Windows can't be asked what
-    runs (magpie ``Running``)."""
+    """Said while OpenMausBot may be running; on Windows always, as
+    :func:`running` can miss it (magpie ``Running``)."""
     from .running import any_running
     if sys.platform == "win32" or any_running(*PROCESSES):
         return ("OpenMausBot reads its engines when it starts and writes back the ones it holds when you change "
@@ -659,7 +659,7 @@ def bots_wanted(doc: dict[str, Any], folder: Path, rows: list[dict[str, Any]]) -
     for name in BOT_FILES:
         path = folder / name
         try:
-            text = path.read_text(encoding="utf-8")
+            text = read_text(path)
         except (OSError, UnicodeDecodeError):
             continue
         if f'"{ENGINE_ID}"' not in text:

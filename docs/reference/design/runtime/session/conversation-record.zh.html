@@ -144,7 +144,7 @@
 <h2 id="copies">复制与恢复</h2>
 <ul>
 <li><strong><code translate="no">copy(record, target)</code></strong> 把记录写成一个文件，内容是同一时刻的状态。它只占用一次读取，不持有锁，写入方可以继续。加上 <code translate="no">files=True</code> 时，在同一次读取里把记录引用的每个文件链接到副本旁边。期间有清除操作删除了其中的文件，就重新开始，所以副本不会引用缺少的文件。</li>
-<li><strong><code translate="no">put_in_place(copy, path)</code></strong> 恢复副本。它在锁内先删除原有记录的日志，再替换记录，否则 SQLite 会把旧日志写进新文件。已经打开这个对话的进程从下一次读取起读到恢复的记录。</li>
+<li><strong><code translate="no">put_in_place(copy, path)</code></strong> 恢复副本。它在锁内先删除原有记录的日志，再替换记录，否则 SQLite 会把旧日志写进新文件。已经打开它的进程从此读到恢复的记录；在 Windows 上这时恢复失败，不改变任何内容。</li>
 <li><strong><code translate="no">openprogram backup</code></strong> 使用这两个函数。</li>
 </ul>
 

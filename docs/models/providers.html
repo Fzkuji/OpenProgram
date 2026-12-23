@@ -67,6 +67,7 @@
 <p>For a model that is rate limited, overloaded, down or unreachable. Set under Settings → Model Services → Behavior, or:</p>
 <pre translate="no"><code>openprogram config set model_fallback.mode same-provider
 openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"]'</code></pre>
+<p class="note">In PowerShell write each double quote as <code translate="no">\"</code> and leave out the space: <code translate="no">'[\"anthropic/claude-sonnet-5-5\",\"openai/gpt-5.5\"]'</code>.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"><code translate="no">model_fallback.mode</code></th><th scope="col">On such a failure</th></tr></thead>
 <tbody>

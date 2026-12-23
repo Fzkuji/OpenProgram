@@ -50,6 +50,7 @@ import sys
 from typing import Any
 
 from openprogram.host import runtime_facts as host_runtime_facts
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state import event_sink
 from openprogram.state.facts import execution as execution_facts
 from openprogram.state.store.current import register_current_store_resolver
@@ -406,6 +407,12 @@ def _claude_command(exe: str) -> list[str]:
     return client.command(exe)
 
 
+def _claude_start_argv(argv, env):
+    from openprogram.runtime.harnesses import launch
+
+    return launch.start_argv(argv, env)
+
+
 def _claude_process(argv, *, cwd, env):
     from openprogram.runtime.harnesses.claude_code import client
 
@@ -484,7 +491,15 @@ def _make_speculative_repair_executor(paths: list[str], prior_reason: str):
     from openprogram.runtime.execution.speculative_agent_executor import (
         SpeculativeAgentExecutor,
         build_sandbox_winner_promoter,
+        git_apply,
     )
+    from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
+
+    def _git(folder: Path, *args: str, timeout: float = 5.0, check: bool = False) -> subprocess.CompletedProcess[bytes]:
+        return run_with_deadline(
+            ["git", *LONG_PATH_OPTIONS, *args],
+            cwd=str(folder), timeout=timeout, check=check,
+        )
 
     del prior_reason
     pair = background_model()
@@ -495,16 +510,9 @@ def _make_speculative_repair_executor(paths: list[str], prior_reason: str):
     ws_root = Path(os.getcwd()).resolve()
     is_git = False
     try:
-        top = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=str(ws_root),
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
+        top = _git(ws_root, "rev-parse", "--show-toplevel", timeout=2.0)
         if top.returncode == 0 and top.stdout.strip():
-            ws_root = Path(top.stdout.strip()).resolve()
+            ws_root = Path(os.fsdecode(top.stdout.strip())).resolve()
             is_git = True
     except Exception:
         is_git = False
@@ -544,26 +552,34 @@ def _make_speculative_repair_executor(paths: list[str], prior_reason: str):
             raise ValueError(f"speculative worktree escapes base dir: {sandbox_id!r}")
         return wt
 
+    def _worktree(sandbox_id: str) -> Path:
+        wt_dir = _safe_worktree_dir(sandbox_id)
+        if not wt_dir.exists():
+            wt_dir.parent.mkdir(parents=True, exist_ok=True)
+            _git(ws_root, "worktree", "add", "--detach", str(wt_dir), "HEAD", check=True)
+        return wt_dir
+
+    def _sandbox_patch(sandbox_id: str, patch: str, check: bool, workspace_id: str) -> dict[str, Any] | None:
+        del workspace_id
+        if os.name != "nt":
+            return None
+        try:
+            return git_apply(_worktree(sandbox_id), patch, check)
+        except Exception as exc:
+            return {"exit_code": 1, "stdout": "", "stderr": f"{type(exc).__name__}: {exc}"}
+
+    def _workspace_patch(_sandbox_id: str, patch: str, check: bool, _ws: str) -> dict[str, Any] | None:
+        return git_apply(ws_root, patch, check) if os.name == "nt" else None
+
     def _sandbox_exec(sandbox_id: str, cmd: str, workspace_id: str) -> dict[str, Any]:
         del workspace_id
         try:
-            wt_dir = _safe_worktree_dir(sandbox_id)
-            if not wt_dir.exists():
-                wt_dir.parent.mkdir(parents=True, exist_ok=True)
-                subprocess.run(
-                    ["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"],
-                    cwd=str(ws_root),
-                    capture_output=True,
-                    timeout=5.0,
-                    check=True,
-                )
-            proc = subprocess.run(
+            proc = run_with_deadline(
                 _shell_cmd(cmd),
-                cwd=str(wt_dir),
-                capture_output=True,
+                cwd=str(_worktree(sandbox_id)),
+                encoding="utf-8", errors="replace",
                 text=True,
                 timeout=10.0,
-                check=False,
             )
             return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
         except Exception as exc:
@@ -577,15 +593,9 @@ def _make_speculative_repair_executor(paths: list[str], prior_reason: str):
             return {"diff_text": "", "lines_changed": 0, "files_changed": 0}
         if not wt_dir.exists():
             return {"diff_text": "", "lines_changed": 0, "files_changed": 0}
-        diff = subprocess.run(
-            ["git", "diff"],
-            cwd=str(wt_dir),
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-            check=False,
-        )
-        dtxt = diff.stdout or ""
+        # The files' own bytes, CRLF and other encodings included: ``git_apply``
+        # turns the text back into the same bytes.
+        dtxt = _git(wt_dir, "diff").stdout.decode("utf-8", "surrogateescape")
         return {
             "diff_text": dtxt,
             "lines_changed": len([ln for ln in dtxt.splitlines() if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))]),
@@ -599,31 +609,21 @@ def _make_speculative_repair_executor(paths: list[str], prior_reason: str):
         allow_patch_apply=True,
         model_caller=_model_caller,
         sandbox_exec_fn=_sandbox_exec,
+        sandbox_patch_fn=_sandbox_patch,
         sandbox_diff_fn=_sandbox_diff,
         test_command=test_cmd,
         workspace_root=ws_root,
     )
     base_promoter = build_sandbox_winner_promoter(
         sandbox_exec_fn=lambda _sbx, cmd, _ws: _local_exec(ws_root, cmd),
+        sandbox_patch_fn=_workspace_patch,
     )
 
     def _cleanup_worktree_sync(sbx_id: str) -> None:
         wt_dir = _safe_worktree_dir(sbx_id)
         if wt_dir.exists():
-            subprocess.run(
-                ["git", "worktree", "remove", "--force", str(wt_dir)],
-                cwd=str(ws_root),
-                capture_output=True,
-                timeout=5.0,
-                check=False,
-            )
-        subprocess.run(
-            ["git", "worktree", "prune"],
-            cwd=str(ws_root),
-            capture_output=True,
-            timeout=5.0,
-            check=False,
-        )
+            _git(ws_root, "worktree", "remove", "--force", str(wt_dir))
+        _git(ws_root, "worktree", "prune")
 
     async def _cleanup_sandbox(sbx_id: str) -> None:
         if not sbx_id:
@@ -650,9 +650,9 @@ def _shell_cmd(cmd: str) -> list[str]:
 
 
 def _local_exec(root: Any, cmd: str) -> dict[str, Any]:
-    import subprocess
 
-    proc = subprocess.run(_shell_cmd(cmd), cwd=str(root), capture_output=True, text=True, timeout=10.0, check=False)
+
+    proc = run_with_deadline(_shell_cmd(cmd), cwd=str(root), encoding="utf-8", errors="replace", text=True, timeout=10.0)
     return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
 
 
@@ -715,6 +715,7 @@ def register() -> None:
         command=_claude_command,
         process=_claude_process,
         process_error=_claude_process_error,
+        start_argv=_claude_start_argv,
     )
     register_current_store_resolver(_current_store)
     execution_facts.register(

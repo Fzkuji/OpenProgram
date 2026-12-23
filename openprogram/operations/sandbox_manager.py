@@ -11,7 +11,19 @@ import logging
 import math
 import os
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import (
+    PRIVATE_DIRECTORY_MODE,
+    O_BINARY,
+    directory_close,
+    directory_handle,
+    directory_read_file,
+    filesystem_path,
+    is_directory_link,
+    is_link_metadata,
+    remove_tree,
+    replace_file,
+    walk,
+)
 from pathlib import Path
 import re
 import secrets
@@ -23,6 +35,8 @@ import threading
 import time
 from typing import Any, AsyncIterator, Callable, Sequence
 
+from openprogram.host._platform.command_shell import host_shell
+from openprogram.host._platform.process_ownership import ProcessTreeOwner
 from openprogram.host.backend.sandbox_snapshots import (
     LocalCowSandboxDriver,
     PtySessionStream,
@@ -81,6 +95,9 @@ def _validate_rel_parts(rel_path: str, *, allow_root: bool = False) -> tuple[lis
         return [], "."
     if raw.startswith("/") or raw.startswith("\\") or "\\" in raw:
         raise PermissionError("absolute or backslash paths are forbidden inside sandbox")
+    if os.name == "nt" and ":" in raw:
+        # ``C:name`` leaves the sandbox and ``name:stream`` hides data beside a file.
+        raise PermissionError("drive letters and alternate data streams are forbidden inside sandbox")
     candidate_rel = Path(raw)
     if candidate_rel.is_absolute():
         raise PermissionError("absolute paths are forbidden inside sandbox")
@@ -98,10 +115,32 @@ def _validate_rel_parts(rel_path: str, *, allow_root: bool = False) -> tuple[lis
     return parts, "/".join(parts)
 
 
-def _open_sandbox_dir_fd(workdir: str, dir_parts: Sequence[str], *, create_dirs: bool = False) -> int:
-    """Walk ``dir_parts`` beneath ``workdir`` using ``O_NOFOLLOW | O_DIRECTORY`` to block symlink races."""
-    no_follow_dir = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+def _open_sandbox_dir(workdir: str, dir_parts: Sequence[str], *, create_dirs: bool = False) -> int | str:
+    """Walk ``dir_parts`` beneath ``workdir`` using ``O_NOFOLLOW | O_DIRECTORY`` to block symlink races.
+
+    The result names the directory for :func:`_entry` and is closed with
+    ``directory_close``. Windows opens no directory by descriptor: there it is
+    the directory's path, every part of which is checked to be a directory and
+    no link or junction (``filesystem.directory_handle``).
+    """
     root = Path(workdir).resolve()
+    if os.open not in os.supports_dir_fd:
+        current = directory_handle(filesystem_path(root))
+        for seg in dir_parts:
+            path = filesystem_path(os.path.join(current, seg))
+            if create_dirs:
+                try:
+                    os.mkdir(path)
+                except FileExistsError:
+                    pass
+            try:
+                current = directory_handle(path)
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                raise PermissionError(f"path segment {seg!r} is a link or not a directory") from exc
+        return current
+    no_follow_dir = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
     cur_fd = os.open(str(root), no_follow_dir)
     try:
         for seg in dir_parts:
@@ -128,6 +167,24 @@ def _open_sandbox_dir_fd(workdir: str, dir_parts: Sequence[str], *, create_dirs:
         raise
 
 
+def _entry(directory: int | str, name: str) -> tuple[str, dict[str, int]]:
+    """``(path, options)`` that name an entry of an open sandbox directory in an ``os`` call."""
+    if isinstance(directory, str):
+        return filesystem_path(os.path.join(directory, name)), {}
+    return name, {"dir_fd": directory}
+
+
+def _patch_target_beyond_link(workdir: str, names: Sequence[str]) -> str | None:
+    """The first of a patch's file names that a link or junction below ``workdir`` leads to."""
+    for name in names:
+        parent = workdir
+        for part in name.replace("\\", "/").split("/")[:-1]:
+            parent = os.path.join(parent, part)
+            if is_directory_link(filesystem_path(parent)):
+                return name
+    return None
+
+
 def _resolve_sandbox_path(workdir: str, rel_path: str, *, allow_root: bool = False) -> tuple[Path, str]:
     """Validate and resolve a sandbox-relative path preventing traversal or symlink escapes."""
     parts, clean_rel = _validate_rel_parts(rel_path, allow_root=allow_root)
@@ -143,6 +200,26 @@ def _resolve_sandbox_path(workdir: str, rel_path: str, *, allow_root: bool = Fal
     if not resolved.is_relative_to(root):
         raise PermissionError("resolved path escapes sandbox workdir")
     return resolved, clean_rel
+
+
+#: What a Windows program needs to start, load its libraries and open a
+#: socket. None of it names the user.
+_WINDOWS_SYSTEM_VARIABLES = (
+    "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "OS",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+)
+
+
+def _interactive_shell() -> list[str]:
+    """The shell an interactive session opens when the caller names no command."""
+    if os.name != "nt":
+        return [os.environ.get("SHELL") or "/bin/sh"]
+    # SHELL is an MSYS path there (``/usr/bin/bash``) when it is set at all.
+    return host_shell().interactive_argv()
+
+
 def _os_sandbox_runnable() -> bool:
     """Best-effort cached check whether local OS network confinement can run."""
     if sys.platform == "darwin":
@@ -310,8 +387,8 @@ class SandboxManager:
         self._root_dir = base
         self._workspaces_dir = base / "workspaces"
         self._snapshots_dir = base / "snapshots"
-        self._workspaces_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._snapshots_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._workspaces_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+        self._snapshots_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
 
         resolved_db = Path(db_path) if db_path is not None else (base / "sandboxes.sqlite")
         self._clock = clock or time.time
@@ -350,7 +427,7 @@ class SandboxManager:
                 except OSError:
                     pass
             key_bytes = secrets.token_bytes(32)
-            key_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            key_path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             o_flags = (
                 os.O_WRONLY
                 | os.O_CREAT
@@ -612,6 +689,10 @@ class SandboxManager:
             env["HOME"] = safe_wd
             env["TMPDIR"] = safe_wd
             env["PWD"] = safe_wd
+        if os.name == "nt":
+            env.update((name, os.environ[name]) for name in _WINDOWS_SYSTEM_VARIABLES if os.environ.get(name))
+            if safe_wd:
+                env.update({"USERPROFILE": safe_wd, "TEMP": safe_wd, "TMP": safe_wd})
         return env
 
     def create_sandbox(
@@ -694,7 +775,7 @@ class SandboxManager:
         workdir: str | None = None
         if clean_driver == "local_cow":
             ws_dir = self._workspaces_dir / sandbox_id
-            ws_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            ws_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             workdir = str(ws_dir)
 
         eff_meta = dict(metadata or {})
@@ -728,7 +809,7 @@ class SandboxManager:
             from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
             vol_store = get_sandbox_volume_store()
-            o_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            o_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | O_BINARY
             try:
                 for raw_v in volumes:
                     if not isinstance(raw_v, dict):
@@ -753,7 +834,7 @@ class SandboxManager:
                         dst_root.mkdir(parents=True, exist_ok=True, mode=0o750)
                         vdir_resolved = vdir.resolve()
                         dst_resolved = dst_root.resolve()
-                        for root_dir, _dirs, files in os.walk(vdir, followlinks=False):
+                        for root_dir, _dirs, files in walk(vdir):
                             for fname in files:
                                 sp = Path(root_dir) / fname
                                 if sp.is_symlink():
@@ -784,7 +865,7 @@ class SandboxManager:
             except Exception:
                 vol_store.detach_all_for_sandbox(sandbox_id)
                 if workdir:
-                    shutil.rmtree(workdir, ignore_errors=True)
+                    remove_tree(workdir, ignore_errors=True)
                 raise
 
         sanitized_opts = _sanitize_driver_options(driver_options)
@@ -813,7 +894,7 @@ class SandboxManager:
 
                 get_sandbox_volume_store().detach_all_for_sandbox(sandbox_id)
             if workdir:
-                shutil.rmtree(workdir, ignore_errors=True)
+                remove_tree(workdir, ignore_errors=True)
             raise
         backend_ref = str(
             getattr(drv, "sandbox_id", None)
@@ -1196,15 +1277,32 @@ class SandboxManager:
                 rec, clean_cmd, eff_cwd
             )
             try:
-                proc = subprocess.run(
-                    cmd_arg,
-                    shell=use_shell,
-                    cwd=eff_cwd,
-                    env=exec_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=eff_timeout,
-                )
+                if os.name == "nt":
+                    # The host shell of ``command_shell``, never cmd.exe, and the
+                    # whole process tree ends at the timeout.
+                    from openprogram.host.backend.local import host_shell_invocation
+                    from openprogram.host.backend.process import run_command
+
+                    cmd_arg, use_shell, exec_env = host_shell_invocation(clean_cmd, exec_env)
+                    proc = run_command(
+                        cmd_arg,
+                        tree=ProcessTreeOwner(),
+                        shell=use_shell,
+                        cwd=eff_cwd,
+                        env=exec_env,
+                        timeout=eff_timeout,
+                    )
+                else:
+                    proc = subprocess.run(
+                        cmd_arg,
+                        shell=use_shell,
+                        cwd=eff_cwd,
+                        env=exec_env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8", errors="replace",
+                        timeout=eff_timeout,
+                    )
                 exit_code = int(proc.returncode)
                 stdout = proc.stdout
                 stderr = proc.stderr
@@ -1212,7 +1310,7 @@ class SandboxManager:
             except subprocess.TimeoutExpired as exc:
                 exit_code = -1
                 stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout or "")
-                stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else "command timed out"
+                stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "command timed out")
                 timed_out = True
         else:
             if drv is None:
@@ -1265,6 +1363,46 @@ class SandboxManager:
             "egress_enforcement": egress_enforcement,
         }
 
+    def apply_patch(
+        self,
+        sandbox_id: str,
+        patch: str,
+        check: bool,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """``git apply`` a patch in a local sandbox on Windows; ``check`` only tests it.
+
+        ``None`` where the patch is applied by a command inside the sandbox
+        instead: on every other system and with every other driver.
+        """
+        if os.name != "nt":
+            return None
+        rec = self._require_active_sandbox(sandbox_id, workspace_id=workspace_id)
+        if rec["driver"] != "local_cow" or not isinstance(
+            self._get_or_rehydrate_driver(rec), (LocalCowSandboxDriver, type(None))
+        ):
+            return None
+        if rec.get("status") == "hibernated":
+            self.resume_sandbox(sandbox_id, workspace_id=workspace_id)
+            rec = self._require_active_sandbox(sandbox_id, workspace_id=workspace_id)
+        from openprogram.runtime.execution.speculative_agent_executor import git_apply, run_git_apply
+
+        workdir = self._resolve_local_cwd(rec, None)
+        # Names in the patch are relative to the sandbox, also below another repository.
+        env = {**self._scrubbed_local_env(workdir), "GIT_CEILING_DIRECTORIES": os.path.dirname(workdir)}
+        self.touch_activity(sandbox_id)
+        # Git takes a junction for a plain directory. The reversed patch lists
+        # the old name of a renamed file.
+        for direction in ([], ["-R"]):
+            listed = run_git_apply(workdir, patch, ["--numstat", "-z", *direction], env=env)
+            if listed["exit_code"] != 0:
+                return listed
+            names = [entry.split("\t", 2)[-1] for entry in listed["stdout"].split("\0") if entry]
+            beyond = _patch_target_beyond_link(workdir, names)
+            if beyond is not None:
+                return {"exit_code": 1, "stdout": "", "stderr": f"error: {beyond}: beyond a link or junction"}
+        return git_apply(workdir, patch, check, env=env)
+
     def write_file(
         self,
         sandbox_id: str,
@@ -1286,22 +1424,22 @@ class SandboxManager:
             workdir = str(rec.get("workdir") or "").strip()
             if not workdir:
                 raise RuntimeError(f"sandbox {sandbox_id!r} missing workdir")
-            parent_fd = _open_sandbox_dir_fd(workdir, parts[:-1], create_dirs=True)
-            leaf = parts[-1]
-            tmp_name = f".{leaf}.{secrets.token_hex(4)}.tmp"
+            parent = _open_sandbox_dir(workdir, parts[:-1], create_dirs=True)
+            leaf, at = _entry(parent, parts[-1])
+            tmp_name, _ = _entry(parent, f".{parts[-1]}.{secrets.token_hex(4)}.tmp")
             out_fd: int | None = None
             tmp_created = False
             try:
                 try:
-                    leaf_st = os.lstat(leaf, dir_fd=parent_fd)
-                    if stat.S_ISLNK(leaf_st.st_mode):
+                    leaf_st = os.lstat(leaf, **at)
+                    if is_link_metadata(leaf_st):
                         raise PermissionError("refusing to overwrite symlink in sandbox")
                     if stat.S_ISDIR(leaf_st.st_mode):
                         raise PermissionError("target path is a directory")
                 except FileNotFoundError:
                     pass
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-                out_fd = os.open(tmp_name, flags, 0o600, dir_fd=parent_fd)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | O_BINARY
+                out_fd = os.open(tmp_name, flags, 0o600, **at)
                 tmp_created = True
                 view = memoryview(data)
                 written = 0
@@ -1309,17 +1447,17 @@ class SandboxManager:
                     written += os.write(out_fd, view[written:])
                 os.close(out_fd)
                 out_fd = None
-                replace_file(tmp_name, leaf, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                replace_file(tmp_name, leaf, src_dir_fd=at.get("dir_fd"), dst_dir_fd=at.get("dir_fd"))
                 tmp_created = False
             finally:
                 if out_fd is not None:
                     os.close(out_fd)
                 if tmp_created:
                     try:
-                        os.unlink(tmp_name, dir_fd=parent_fd)
+                        os.unlink(tmp_name, **at)
                     except OSError:
                         pass
-                os.close(parent_fd)
+                directory_close(parent)
         else:
             if drv is None or not hasattr(drv, "write_file"):
                 raise NotImplementedError(f"driver {rec['driver']} does not support file writes")
@@ -1348,12 +1486,13 @@ class SandboxManager:
             workdir = str(rec.get("workdir") or "").strip()
             if not workdir:
                 raise RuntimeError(f"sandbox {sandbox_id!r} missing workdir")
-            parent_fd = _open_sandbox_dir_fd(workdir, parts[:-1], create_dirs=False)
+            parent = _open_sandbox_dir(workdir, parts[:-1], create_dirs=False)
             in_fd: int | None = None
             try:
                 open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
                 try:
-                    in_fd = os.open(parts[-1], open_flags, dir_fd=parent_fd)
+                    in_fd = (directory_read_file(parent, parts[-1]) if isinstance(parent, str)
+                             else os.open(parts[-1], open_flags, dir_fd=parent))
                 except FileNotFoundError as exc:
                     raise FileNotFoundError(f"file {clean_rel!r} not found in sandbox {sandbox_id!r}") from exc
                 except OSError as exc:
@@ -1377,7 +1516,7 @@ class SandboxManager:
             finally:
                 if in_fd is not None:
                     os.close(in_fd)
-                os.close(parent_fd)
+                directory_close(parent)
         else:
             if drv is None or not hasattr(drv, "read_file"):
                 raise NotImplementedError(f"driver {rec['driver']} does not support file reads")
@@ -1446,19 +1585,20 @@ class SandboxManager:
                 return list(drv.list_files(rel_path))[: max(1, int(max_entries))]
             raise NotImplementedError(f"driver {rec['driver']} does not support directory listing")
 
-        dir_fd = _open_sandbox_dir_fd(str(rec["workdir"]), parts, create_dirs=False)
+        directory = _open_sandbox_dir(str(rec["workdir"]), parts, create_dirs=False)
         limit = max(1, min(2000, int(max_entries)))
         entries: list[dict[str, Any]] = []
         prefix = "/".join(parts)
         try:
-            for name in sorted(os.listdir(dir_fd)):
+            for name in sorted(os.listdir(directory)):
                 if len(entries) >= limit:
                     break
+                entry, at = _entry(directory, name)
                 try:
-                    st = os.lstat(name, dir_fd=dir_fd)
+                    st = os.lstat(entry, **at)
                 except OSError:
                     continue
-                if stat.S_ISLNK(st.st_mode):
+                if is_link_metadata(st):
                     continue
                 rel = f"{prefix}/{name}" if prefix else name
                 is_dir = stat.S_ISDIR(st.st_mode)
@@ -1469,7 +1609,7 @@ class SandboxManager:
                     "mtime": float(st.st_mtime),
                 })
         finally:
-            os.close(dir_fd)
+            directory_close(directory)
         return entries
 
     def get_warm_pool_status(self) -> dict[str, Any]:
@@ -1685,7 +1825,7 @@ class SandboxManager:
         rec = self._require_active_sandbox(sandbox_id, workspace_id=workspace_id)
         if rec["driver"] != "local_cow" or not rec.get("workdir"):
             raise ValueError(f"interactive local PTY requires local_cow sandbox, got {rec['driver']}")
-        cmd_argv = list(argv) if argv else [os.environ.get("SHELL") or "/bin/sh"]
+        cmd_argv = list(argv) if argv else _interactive_shell()
         try:
             _cmd_arg, _use_shell, pty_env, _enf, _red = self._prepare_local_exec(
                 rec, "true", rec["workdir"]
@@ -1747,10 +1887,10 @@ class SandboxManager:
         if existing.get("workdir"):
             ws_path = Path(str(existing["workdir"])).resolve()
             if ws_path.is_relative_to(self._workspaces_dir.resolve()):
-                shutil.rmtree(ws_path, ignore_errors=True)
+                remove_tree(ws_path, ignore_errors=True)
         snap_dir = self._snapshots_dir / sandbox_id
         if snap_dir.is_dir():
-            shutil.rmtree(snap_dir, ignore_errors=True)
+            remove_tree(snap_dir, ignore_errors=True)
 
         now = float(self._clock())
         with self._lock, self._store.transaction():
@@ -1773,7 +1913,7 @@ class SandboxManager:
         vol_store = get_sandbox_volume_store()
         workdir = str(rec["workdir"])
         synced = 0
-        o_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        o_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | O_BINARY
         for vatt in vols:
             if not isinstance(vatt, dict) or bool(vatt.get("read_only")):
                 continue
@@ -1784,17 +1924,17 @@ class SandboxManager:
                 continue
             src_root, _ = _resolve_sandbox_path(workdir, mpath, allow_root=True)
             vdir = vol_store.volume_dir(vid)
-            vdir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            vdir.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             limit_bytes = int(vol.max_size_mb) * 1024 * 1024
             staging = vdir.parent / f".{vid}.sync.{secrets.token_hex(6)}"
             backup_dir = vdir.parent / f".{vid}.sync_old.{secrets.token_hex(6)}"
-            staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+            staging.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             staging_resolved = staging.resolve()
             total_bytes = 0
             try:
                 if src_root.is_dir():
                     src_resolved = src_root.resolve()
-                    for root_dir, _dirs, files in os.walk(src_root, followlinks=False):
+                    for root_dir, _dirs, files in walk(src_root):
                         for fname in files:
                             fp = Path(root_dir) / fname
                             if fp.is_symlink():
@@ -1814,7 +1954,7 @@ class SandboxManager:
                                 dst = (staging / rel).resolve()
                                 if not dst.is_relative_to(staging_resolved):
                                     continue
-                                dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                                dst.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
                                 with os.fdopen(fd, "rb") as src_f, dst.open("wb") as dst_f:
                                     fd = -1
                                     while True:
@@ -1834,9 +1974,9 @@ class SandboxManager:
                     replace_file(vdir, backup_dir)
                 replace_file(staging, vdir)
                 if backup_dir.exists():
-                    shutil.rmtree(backup_dir, ignore_errors=True)
+                    remove_tree(backup_dir, ignore_errors=True)
             except Exception:
-                shutil.rmtree(staging, ignore_errors=True)
+                remove_tree(staging, ignore_errors=True)
                 if not vdir.exists() and backup_dir.exists():
                     replace_file(backup_dir, vdir)
                 raise
@@ -2058,7 +2198,7 @@ class SandboxManager:
             snap: dict[str, tuple[int, int]] = {}
             if not root_resolved.exists():
                 return snap
-            for root_dir, _dirs, files in os.walk(root_resolved, followlinks=False):
+            for root_dir, _dirs, files in walk(root_resolved):
                 for fname in files:
                     fp = Path(root_dir) / fname
                     if fp.is_symlink():
@@ -2334,10 +2474,10 @@ class SandboxManager:
                                 if not dst_dir.exists() and backup_dir.exists():
                                     backup_dir.rename(dst_dir)
                                 raise
-                            shutil.rmtree(backup_dir, ignore_errors=True)
+                            remove_tree(backup_dir, ignore_errors=True)
                         except Exception:
                             if tmp_dir.exists():
-                                shutil.rmtree(tmp_dir, ignore_errors=True)
+                                remove_tree(tmp_dir, ignore_errors=True)
                             raise
 
             cur_meta = dict(rec.get("metadata") or {})

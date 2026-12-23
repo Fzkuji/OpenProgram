@@ -167,7 +167,7 @@ def test_local_line_is_cached_until_local_ref_changes(layout, monkeypatch):
         sha = local_ref.read_text(encoding="utf-8").strip()
         return SimpleNamespace(returncode=0, stdout=f"{sha}\n{A[-12:] * 3}\n")
 
-    monkeypatch.setattr(overview.subprocess, "run", fake_run)
+    monkeypatch.setattr(overview, "run_with_deadline", fake_run)
     overview._local_line_cache.clear()
 
     first = overview.read(layout)

@@ -107,19 +107,22 @@ def rules_for_tool(rules, tool_name: str) -> tuple[tuple[str, str], ...]:
                  for raw in ruleset if _tool_name_matches(parse_rule(raw).tool_name, tool_name))
 
 
-def match_rule(rules, tool_name: str, args: dict) -> tuple[str | None, str | None]:
+def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None) -> tuple[str | None, str | None]:
     """The owner's rule that decides this call, as (verdict, rule text), or (None, None).
 
     deny > ask > allow; within each, rules run in the order they were merged.
+    ``shell`` is ``"powershell"`` or ``"cmd"`` when an outside agent runs the
+    command there, whatever shell OpenProgram's own commands run in.
     """
     if rules is None:
         return None, None
     from openprogram.runtime.permissions.rule import (
-        parse_command, parse_rule, pattern_matches, unread_powershell_targets,
+        parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
     )
     cmd = None  # 惰性求值：只在遇到 per-pattern 规则时解析命令
-    # A deny rule for rm, mv or cp meets a PowerShell command it cannot read
-    # but that may run one of them: asked about, not refused (as Codex does).
+    aliases: tuple[str, ...] = ()
+    # A deny or ask rule for rm, mv or cp meets a PowerShell command it cannot
+    # read but that may run one of them: asked about, not refused (as Codex does).
     unread = None
     for behavior, ruleset in (("deny", rules.deny), ("ask", rules.ask), ("allow", rules.allow)):
         if behavior == "ask" and unread is not None:
@@ -131,13 +134,18 @@ def match_rule(rules, tool_name: str, args: dict) -> tuple[str | None, str | Non
             if rv.pattern is None:
                 return behavior, raw
             if cmd is None:
-                cmd = parse_command(tool_name, args)
+                cmd = parse_command(tool_name, args, shell=shell)
+                aliases = rule_aliases(tool_name, args) if cmd is not None else ()
+            if behavior != "allow" and any(pattern_matches(rv.pattern, alias) for alias in aliases):
+                return behavior, raw
             if cmd is not None and pattern_matches(
                 rv.pattern, cmd, allow=(behavior == "allow"),
             ):
                 return behavior, raw
-            if behavior == "deny" and unread is None and cmd is not None \
+            if behavior != "allow" and unread is None and cmd is not None \
                     and unread_powershell_targets(rv.pattern, cmd):
+                if behavior == "ask":
+                    return behavior, raw
                 unread = raw
     return None, None
 
@@ -159,6 +167,15 @@ def explain_rules(rules, tool_name: str, args: dict) -> dict:
         "decision": winning or "unmatched",
         "matches": matches,
     }
+
+
+def _files_are_remote() -> bool:
+    """Whether the call's file tools act on another machine, whose paths mean nothing on this one."""
+    from openprogram.host.machines import current_environment
+    try:
+        return bool(getattr(current_environment(), "remote_files", False))
+    except Exception:  # noqa: BLE001 - no file is opened on a machine that cannot be used
+        return False
 
 
 def _audit_delegated_risky(tool_name: str, req: "TurnRequest") -> None:
@@ -530,6 +547,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
                 context={
                     "permission_mode": _effective_mode,
                     "session_id": _req_sid,
+                    "remote_files": _files_are_remote(),
                     "taint": {
                         "tier": _taint_summary.tier,
                         "tainted": _taint_summary.tainted,

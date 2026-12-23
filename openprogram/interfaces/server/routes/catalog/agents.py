@@ -300,7 +300,10 @@ def register(app: FastAPI) -> None:
 
         if _agents.get(agent_id) is None:
             return JSONResponse(content={"error": "agent not found"}, status_code=404)
-        agent = _agents.set_default(agent_id)
+        try:
+            agent = _agents.set_default(agent_id)
+        except _agents.AgentNotFound:
+            return JSONResponse(content={"error": "agent not found"}, status_code=404)
         return JSONResponse(content={"agent": agent.to_dict()})
 
     @app.post("/api/agents/{agent_id}/duplicate")

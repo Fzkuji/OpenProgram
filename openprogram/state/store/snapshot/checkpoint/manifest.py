@@ -177,6 +177,8 @@ def commit(
     diff_state: str,
     mutation_sequence: int,
     recoverability: str | None = None,
+    workspace_root: str | None = None,
+    moved_from: str | None = None,
 ) -> None:
     value = load(manifest_path)
     entry = value.get("files", {}).get(backup_basename)
@@ -194,6 +196,10 @@ def commit(
     })
     if recoverability:
         entry["recoverability"] = recoverability
+    if workspace_root:
+        entry["workspace_root"] = workspace_root
+    if moved_from:
+        entry["moved_from"] = moved_from
     value["version"] = 2
     save(manifest_path, value)
 

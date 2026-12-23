@@ -12,13 +12,15 @@ from pathlib import Path
 import subprocess
 import sys
 
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from ..store import SelfUpdateStore
 from ..types import _validate_update_id
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host.security import http_proxy
 
 MODULE = "openprogram.operations.self_update.control.supervisor"
-_PASSED = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP",
+_PASSED = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
+           "TMPDIR", "TEMP", "TMP",
            "LANG", "LC_ALL", "OPENPROGRAM_PROFILE", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", *http_proxy.PROXY_ENV_KEYS)
 _DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 # Saved beside the update records with the same private permissions. The
@@ -26,6 +28,10 @@ _DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 # definition can be read by other programs; only a worker started directly gets this.
 WORKER_ENVIRONMENT = "worker-environment.json"
 _NOT_A_WORKER_SETTING = ("PYTHON", "VIRTUAL_ENV", "OPENPROGRAM_TRIAL", "__", "XPC_")
+
+
+# How long a loaded computer may take to start the process that starts the controller.
+STARTER_SECONDS = 60
 
 
 class ControllerLaunchError(RuntimeError):
@@ -64,7 +70,7 @@ def _encodable(value: str) -> bool:
 def save_worker_environment(*, store: SelfUpdateStore | None = None) -> None:
     """Remember what this worker was started with: API keys, PATH entries and the like."""
     target = store or SelfUpdateStore()
-    target.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target.root.mkdir(mode=PRIVATE_DIRECTORY_MODE, parents=True, exist_ok=True)
     values = {name: value for name, value in os.environ.items()
               if not name.startswith(_NOT_A_WORKER_SETTING) and _encodable(value)}
     target._write_json(target.root / WORKER_ENVIRONMENT, {"schema": 1, "environment": values})
@@ -82,24 +88,51 @@ def worker_environment(*, store: SelfUpdateStore | None = None) -> dict[str, str
     return {**os.environ, **{str(name): str(value) for name, value in values.items()}}
 
 
-def spawn_detached(argv: list[str], env: dict[str, str], log: Path) -> None:
-    """Last resort where no service manager exists: nothing restarts it."""
-    from openprogram.host._platform.process_ownership import no_window_creation_flags
+# Started with the creation flags and the controller's command; ends once the controller runs.
+_STARTER = ("import subprocess, sys; subprocess.Popen(sys.argv[2:], creationflags=int(sys.argv[1]), "
+            "stdin=subprocess.DEVNULL, stdout=1, stderr=1)")
 
-    creationflags = no_window_creation_flags()
-    if os.name == "nt":
-        creationflags |= getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+def spawn_detached(argv: list[str], env: dict[str, str], log: Path) -> None:
+    """Last resort where no service manager exists: nothing restarts it.
+
+    On Windows the controller gets a console without a window. With no console
+    at all (``DETACHED_PROCESS``) Windows would open a window for each console
+    program it starts, the base interpreter behind a virtual environment's
+    ``python.exe`` first of all.
+
+    The controller must also outlive the worker that starts it. Windows ends a
+    process tree by parent PID (``taskkill /T``), so a process that ends at
+    once starts the controller there, and no tree of the worker leads to it.
+    On POSIX its own session does that.
+    """
+    from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
+
     with open(log, "a", encoding="utf-8") as stream:
+        if sys.platform == "win32":
+            flags = process_tree_popen_kwargs()["creationflags"]
+            # The base interpreter: a virtual environment's python.exe is one more process.
+            python = getattr(sys, "_base_executable", None) or sys.executable
+            try:
+                started = subprocess.run(
+                    [python, "-I", "-S", "-c", _STARTER, str(flags), *argv],
+                    stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, env=env,
+                    cwd=str(Path.home()), creationflags=flags, timeout=STARTER_SECONDS,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ControllerLaunchError(f"the update controller was not started: {exc}") from exc
+            if started.returncode != 0:
+                raise ControllerLaunchError(f"the update controller was not started; see {log}")
+            return
         subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
             stdout=stream,
             stderr=subprocess.STDOUT,
             env=env,
-            start_new_session=os.name != "nt",
             close_fds=True,
-            creationflags=creationflags,
             cwd=str(Path.home()),
+            **process_tree_popen_kwargs(),
         )
 
 

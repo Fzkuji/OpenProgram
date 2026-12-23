@@ -364,7 +364,6 @@ def test_the_file_may_be_deleted_while_it_is_open(root: Path, catalog: Catalog, 
     assert _titles(catalog) == ["t"]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows deletes no file that another object has open")
 def test_a_damaged_file_is_made_again_once(root: Path, catalog: Catalog) -> None:
     catalog.update(conversation(root, "c", title="t"))
     catalog.rest()
@@ -373,10 +372,12 @@ def test_a_damaged_file_is_made_again_once(root: Path, catalog: Catalog) -> None
         file.seek(catalog.PAGE)
         file.write(os.urandom(size - catalog.PAGE))
     before = os.stat(catalog.path).st_ino
-    others = [Catalog(root), Catalog(root)]
-    assert [other.conversations() for other in others] == [[], []]
+    with open(catalog.path, "rb"):
+        others = [Catalog(root), Catalog(root)]
+        assert [other.conversations() for other in others] == [[], []]
     inode = os.stat(catalog.path).st_ino
-    assert inode != before
+    # Windows deletes no file that is open: it is emptied where it is.
+    assert (inode == before) == (os.name == "nt")
     catalog.compare()
     assert _titles(others[0]) == _titles(others[1]) == ["t"] and os.stat(catalog.path).st_ino == inode
     for other in others:

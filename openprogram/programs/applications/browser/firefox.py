@@ -244,12 +244,8 @@ def running() -> bool:
     """Whether a Firefox is open on this computer."""
     try:
         if sys.platform == "win32":
-            for exe in ("firefox.exe", "firefox-esr.exe"):
-                done = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/NH"], capture_output=True,
-                                      text=True, timeout=10)
-                if exe in done.stdout.lower():
-                    return True
-            return False
+            from openprogram.host._platform.processes import windows_processes
+            return bool(windows_processes("firefox.exe", "firefox-esr.exe"))
         for proc in ("firefox", "firefox-bin", "firefox-esr"):
             done = subprocess.run(["pgrep", "-x", proc], capture_output=True, text=True, timeout=10)
             if done.returncode == 0 and bool(done.stdout.strip()):

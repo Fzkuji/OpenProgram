@@ -1009,7 +1009,7 @@ class ClaudeTurn:
             owner, tool=shown_tool, arguments=shown_arguments, prompt=prompt, detail=detail,
             reason=detail if tool != "ExitPlanMode" else "",
             allowed_scopes=("once", "session") if suggestions else ("once",),
-            risk_level="high" if tool == "Bash" else "medium",
+            risk_level="high" if tool in ("Bash", "PowerShell") else "medium",
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
             allowed_now=mode_allows,
         )

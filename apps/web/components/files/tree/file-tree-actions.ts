@@ -2,6 +2,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import { hasDocumentDraftsForPath } from "@/lib/files/drafts/file-drafts";
 import { clearFileDraftsForPath, loadFileDraftsForPath, runServerRenameWithDrafts, type ServerRenameResult } from "@/lib/files/files-shared";
+import { absolutePathIn } from "@/lib/files/prose-file-paths";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { treeClipboard } from "../explorer/tree-context-menu";
 import { copyText } from "../explorer/explorer-header";
@@ -89,7 +90,7 @@ export function createFileTreeActions({
   async function copyPathTo(rel: string, absolute: boolean) {
     if (!absolute) return copyText(rel);
     const root = await projectAbsPath(projectId);
-    if (root) copyText(`${root}/${rel}`);
+    if (root) copyText(absolutePathIn(root, rel));
   }
 
   /** Move one entry on the server, carrying unsaved drafts and open tabs. */

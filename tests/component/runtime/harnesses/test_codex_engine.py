@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_codex_app_server.py")
 
@@ -20,9 +21,7 @@ def codex(tmp_path, monkeypatch):
     import openprogram.state.store.session.session_store as session_store_module
     from openprogram.state.store.session.session_store import SessionStore
 
-    binary = tmp_path / "codex"
-    binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
-    binary.chmod(0o755)
+    binary = install(tmp_path / "codex", FAKE)
     log = tmp_path / "codex.log"
     scenario = tmp_path / "scenario.json"
     monkeypatch.setenv("OPENPROGRAM_CODEX_BINARY", str(binary))

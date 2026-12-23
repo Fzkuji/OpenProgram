@@ -200,7 +200,7 @@ def count_pages(pdf: Path) -> tuple[int | None, str]:
         except Exception:  # noqa: S110  a broken PDF falls back to pdfinfo
             pass
     if shutil.which("pdfinfo"):
-        done = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True)
+        done = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, encoding="utf-8", errors="replace")
         m = re.search(r"^Pages:\s+(\d+)", done.stdout, re.M)
         if m:
             return int(m.group(1)), "pdfinfo"
@@ -247,7 +247,7 @@ def font_findings(pdf: Path) -> list[dict]:
     if not shutil.which("pdffonts"):
         return [_f("fonts", "note", pdf.name, "pdffonts 不可用，没有检查字体是否嵌入。",
                    "安装 poppler（brew install poppler）后重跑。")]
-    done = subprocess.run(["pdffonts", str(pdf)], capture_output=True, text=True)
+    done = subprocess.run(["pdffonts", str(pdf)], capture_output=True, encoding="utf-8", errors="replace")
     rows = done.stdout.splitlines()
     start = next((i + 1 for i, r in enumerate(rows) if r.startswith("----")), len(rows))
     bad = []

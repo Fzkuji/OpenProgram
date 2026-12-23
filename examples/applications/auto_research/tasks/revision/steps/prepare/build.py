@@ -13,7 +13,7 @@ SKIP = shutil.ignore_patterns(".git", "drafts", "*.aux", "*.log", "*.fls", "*.fd
 
 
 def run(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
 def export_baseline(paper: Path, ref: str, target: Path) -> None:
@@ -35,7 +35,7 @@ def compile_pdf(root: Path, main: str) -> tuple[bool, str]:
     """Build with latexmk; return success and the LaTeX log."""
     result = run(["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error", main], root)
     log = root / Path(main).with_suffix(".log").name
-    text = log.read_text(errors="replace") if log.exists() else result.stdout + result.stderr
+    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else result.stdout + result.stderr
     return result.returncode == 0 and (root / Path(main).with_suffix(".pdf").name).exists(), text
 
 
@@ -47,7 +47,7 @@ def render_diff(base: Path, draft: Path, main: str, target: Path) -> tuple[bool,
                   str(base / main), str(draft / main)], draft)
     if result.returncode:
         return False, "latexdiff failed: " + result.stderr.strip()[-500:]
-    flat.write_text(keep_new_tabular(result.stdout))
+    flat.write_text(keep_new_tabular(result.stdout), encoding="utf-8")
     for _ in range(3):
         compiled = run(["lualatex", "-interaction=nonstopmode", flat.name], draft)
     pdf = draft / "_diff.pdf"

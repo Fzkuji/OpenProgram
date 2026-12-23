@@ -314,13 +314,15 @@ def set_agent_model(agent_id: str, key: str, value: str) -> str:
     before = str(values.get(field.key) or "")
     values[field.key] = value
     try:
-        after = engine.connect(agent.id, values)
+        # an agent's call, not the user's own pick: an app they took off the gateway stays off
+        after = engine.connect(agent.id, values, options={"automatic": True})
     except Exception as exc:  # noqa: BLE001 - said as the picker says it
         raise mcp_serve.ToolFailed(f"{exc}: nothing was changed") from None
     out: dict[str, Any] = {"agent": agent.id, "field": field.key, "was": before,
                            "now": str((after.get("values") or {}).get(field.key) or value)}
-    if after.get("notice"):
-        out["notice"] = after["notice"]
+    notice = " ".join(filter(None, (after.get("notice"), after.get("startNotice"))))
+    if notice:
+        out["notice"] = notice
     if after.get("restart"):
         out["restart"] = f"{agent.name} reads it once it is restarted"
     return _json(out)

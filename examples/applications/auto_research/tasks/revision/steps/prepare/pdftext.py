@@ -10,19 +10,19 @@ PAGE = re.compile(r'<page width="([\d.]+)" height="([\d.]+)">(.*?)</page>', re.S
 
 
 def run(args: list[str]) -> str:
-    result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
     if result.returncode:
         raise RuntimeError(f"{args[0]} failed: {result.stderr.strip()}")
     return result.stdout
 
 
 def page_texts(pdf: Path) -> list[str]:
-    return run(["pdftotext", "-layout", str(pdf), "-"]).split("\f")
+    return run(["pdftotext", "-enc", "UTF-8", "-layout", str(pdf), "-"]).split("\f")
 
 
 def bbox(pdf: Path, first: int = 0, last: int = 0) -> list[dict]:
     """Pages with their lines and words, sorted top to bottom."""
-    args = ["pdftotext", "-bbox-layout"]
+    args = ["pdftotext", "-enc", "UTF-8", "-bbox-layout"]
     if first:
         args += ["-f", str(first), "-l", str(last or first)]
     pages = []

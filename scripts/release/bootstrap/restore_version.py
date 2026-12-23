@@ -23,14 +23,37 @@ from pathlib import Path
 import shutil
 import stat
 import sys
+import time
 import zipfile
 
 SEAL_FILES = {"version.json", "files.tsv", "pristine.zip"}
 _FRONTEND = "openprogram/interfaces/server/_frontend/"
+# How long Windows may refuse a file that a scanner or a reader has open.
+BUSY_SECONDS = 1.0
 
 
 class CaptureError(RuntimeError):
     pass
+
+
+def _when_free(operation):
+    """Run ``operation``; on Windows, again for a moment while another program has the file open."""
+    deadline = time.monotonic() + BUSY_SECONDS
+    while True:
+        try:
+            return operation()
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _long(path: Path) -> Path:
+    """``path`` spelled so that Windows opens files at any depth below it."""
+    absolute = os.path.abspath(path)
+    if os.name != "nt" or absolute.startswith("\\\\"):
+        return Path(path)
+    return Path("\\\\?\\" + absolute)
 
 
 def _site_prefix(manifest: dict) -> str:
@@ -82,7 +105,7 @@ class _Pristine:
 def _current_bytes(path: Path) -> bytes:
     if path.is_symlink():
         return os.readlink(path).encode("utf-8")
-    return path.read_bytes()
+    return _when_free(path.read_bytes)
 
 
 def _is_bytecode(name: str) -> bool:
@@ -124,14 +147,14 @@ def _write_tsv(version_dir: Path) -> None:
         lines.append(f"{name}\t{info.st_size}\t{info.st_mtime_ns}\n")
     temporary = version_dir / f"files.tsv.{os.getpid()}.tmp"
     temporary.write_text("".join(lines), encoding="utf-8", newline="\n")
-    os.replace(temporary, version_dir / "files.tsv")
+    _when_free(lambda: os.replace(temporary, version_dir / "files.tsv"))
 
 
 def _restore_file(pristine: _Pristine, version_dir: Path, name: str) -> None:
     target = version_dir / name
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_symlink() or target.is_file():
-        target.unlink()
+        _when_free(target.unlink)
     elif target.is_dir():
         shutil.rmtree(target)
     mode = pristine.mode(name)
@@ -146,11 +169,11 @@ def _restore_file(pristine: _Pristine, version_dir: Path, name: str) -> None:
         os.fsync(stream.fileno())
     if stat.S_IMODE(mode):
         os.chmod(temporary, stat.S_IMODE(mode))
-    os.replace(temporary, target)
+    _when_free(lambda: os.replace(temporary, target))
 
 
 def capture(root: Path, version: str) -> dict:
-    version_dir = root / "versions" / version
+    version_dir = _long(root / "versions" / version)
     manifest = json.loads((version_dir / "version.json").read_text(encoding="utf-8"))
     if manifest.get("id") != version:
         raise CaptureError("version.json does not name this version")
@@ -177,7 +200,8 @@ def capture(root: Path, version: str) -> dict:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         saved = None
         if added or removed or changed:
-            saved = root / "unapplied" / stamp
+            shown = root / "unapplied" / stamp
+            saved = _long(shown)
             (saved / "files").mkdir(parents=True)
             patch_parts: list[str] = []
             for name in [*changed, *added]:
@@ -204,13 +228,13 @@ def capture(root: Path, version: str) -> dict:
             }, indent=2) + "\n", encoding="utf-8")
 
         for name in added:
-            (version_dir / name).unlink()
+            _when_free((version_dir / name).unlink)
         for name in [*changed, *removed, *restored_bytecode]:
             _restore_file(pristine, version_dir, name)
         _write_tsv(version_dir)
         return {
             "applied": saved is not None,
-            "saved": None if saved is None else str(saved),
+            "saved": None if saved is None else str(shown),
             "changed": changed, "added": added, "removed": removed,
         }
     finally:

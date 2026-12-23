@@ -114,6 +114,9 @@ def decide(command: str, *, deny=(), ask=(), allow=()):
     "ri -r -fo .",
     "Microsoft.PowerShell.Management\\Remove-Item -LiteralPath . -Recurse -Force",
     "git status; del -Recurse -Force .",
+    "Remove-Item -Path:. -Recurse -Force",
+    "Remove-Item -Filter:*.tmp -Recurse -Force .",
+    "Remove-Item -Path: . -Recurse -Force",
 ])
 def test_a_bash_delete_rule_stops_the_powershell_delete(monkeypatch, command):
     use_shell(monkeypatch, POWERSHELL)
@@ -130,6 +133,7 @@ def test_move_and_copy_read_as_mv_and_cp(monkeypatch):
     use_shell(monkeypatch, POWERSHELL)
     assert decide("Move-Item -Path a -Destination b", deny=["bash(mv a b)"])[0] == "deny"
     assert decide("Copy-Item -Recurse a b", deny=["bash(cp -r *)"])[0] == "deny"
+    assert decide("Move-Item -PassThru a b", deny=["bash(mv a b)"])[0] == "deny"
 
 
 def test_an_unreadable_delete_is_asked_about_when_a_delete_rule_exists(monkeypatch):
@@ -177,3 +181,106 @@ def test_lowering_reads_literal_strings_and_pipelines():
     assert powershell_words.lower("Remove-Item 'it''s here' -Force | Out-Null; git status") == [
         ["Remove-Item", "it's here", "-Force"], ["Out-Null"], ["git", "status"]]
     assert powershell_words.posix_readings('del "a b" -Recurse') == [["rm", "-r", "a b"]]
+
+
+# -- a backslash quotes nothing in PowerShell and cmd.exe
+
+@pytest.mark.parametrize("command", [
+    r"echo a\; Remove-Item -Recurse -Force C:\x", r"echo C:\x\| iex", r"echo C:\x\&whoami",
+    'echo "C:\\" ; Remove-Item x ; echo "\\"', "echo \"a\u201d ; Remove-Item x ; echo \u201cb\"",
+])
+def test_a_backslash_or_a_typographic_quote_hides_no_second_command(monkeypatch, command):
+    use_shell(monkeypatch, POWERSHELL)
+    assert allowed("echo:*", command) is False
+    assert allowed("echo:*", r"echo C:\x\y") is True
+
+
+def outside(tool: str, command: str, mode: str = "ask", kind: str = "", **rules) -> tuple[str, str]:
+    from types import SimpleNamespace
+
+    from openprogram.runtime.harnesses.permissions import evaluate_harness_permission
+
+    request = SimpleNamespace(permission_mode=mode, permission_rules=PermissionRules(**rules), session_id="s")
+    return evaluate_harness_permission(request, tool=tool, arguments={"command": command}, kind=kind)
+
+
+@pytest.mark.parametrize("tool", ["PowerShell", "pwsh", "cmd"])
+def test_an_outside_agents_shell_is_read_as_that_shell_on_a_bash_host(monkeypatch, tool):
+    use_shell(monkeypatch, BASH)
+    for command in (r"echo a\; Remove-Item -Recurse -Force C:\x", r"echo C:\x\| iex", "echo {x}", "echo a,b"):
+        assert outside(tool, command, allow=["bash(echo:*)"]) == ("ask", "MODE_APPROVAL"), command
+    assert outside(tool, r"echo C:\x\y", allow=["bash(echo:*)"])[0] == "allow"
+    assert outside(tool, "echo hi", allow=[f"{tool}(echo:*)"])[0] == "allow"
+    for command in ("Remove-Item -Recurse -Force x", "rm -r -fo x", "rd -Recurse -Force x"):
+        assert outside(tool, command, "bypass", deny=["bash(rm -rf *)"]) == ("deny", "RULE_DENY"), command
+    assert outside(tool, "iex $x", "bypass", deny=["bash(rm -rf *)"]) == ("ask", "RULE_ASK")
+    assert outside(tool, "Get-Date", "bypass", deny=["bash(rm -rf *)"])[0] == "allow"
+    # The agent's own bash tool keeps the reading of the host shell.
+    assert outside("bash", "echo a,b", allow=["bash(echo:*)"])[0] == "allow"
+
+
+def test_an_outside_agents_cmd_command_is_read_as_cmd_reads_it(monkeypatch):
+    use_shell(monkeypatch, BASH)
+    for command in ("echo 'a & del x'", 'echo "a\\" & del x & rem "', 'echo ^" & del x & rem "', "echo %PATH%"):
+        assert outside("cmd", command, allow=["bash(echo:*)"])[0] == "ask", command
+    for command in ("rd /s /q x", "cd y && rd /s/q x", "del /f /s x", "r^d /s /q x"):
+        assert outside("cmd", command, "bypass", deny=["bash(rm -rf *)"])[0] == "deny", command
+    assert outside("cmd", "rd x", "bypass", deny=["bash(rm -rf *)"])[0] == "allow"
+    assert outside("cmd", "rd x", "bypass", deny=["bash(rm:*)"])[0] == "deny"
+
+
+CMD_DELETES = [
+    "if exist x rd /s /q x", 'if not exist "a b" rd /s /q x', "if /i %A%==b rd /s /q x", 'if "%A%" == "b" rd /s /q x',
+    "if 1 equ 1 rd /s /q x", "if errorlevel 1 rd /s /q x", "if exist x (rd /s /q x)", "if exist x (echo a) else rd /s /q x",
+    "cd /d x && if exist b rd /s /q b", "call rd /s /q x", "@call rd /s /q x", "for %i in (a b) do rd /s /q %i",
+    "for %i in (a b) do @if exist %i rd /s /q %i", "for /f %i in ('rd /s /q x') do echo %i", 'start "" /b rd /s /q x',
+    "start /wait /d C:\\ rd /s /q x", "rd x/s/q", "rd /s /q ^\n x", 'cmd /c "if exist x rd /s /q x"',
+]
+
+
+@pytest.mark.parametrize("command", [*CMD_DELETES, "echo don't & rd /s /q x & echo won't", 'echo 5" a\nrd /s /q x\necho 6" a'])
+def test_a_delete_rule_holds_for_a_cmd_delete_behind_another_word(monkeypatch, command):
+    use_shell(monkeypatch, BASH)
+    assert outside("cmd", command, "bypass", deny=["bash(rm -rf *)"]) == ("deny", "RULE_DENY")
+    assert outside("cmd", command, "bypass", deny=["bash(rm:*)"]) == ("deny", "RULE_DENY")
+
+
+def test_a_rule_holds_for_every_command_of_a_cmd_line(monkeypatch):
+    use_shell(monkeypatch, BASH)
+    for command in ("if exist .git git push", "echo don't & git push & echo won't", "(git push)"):
+        assert outside("cmd", command, "bypass", deny=["bash(git push:*)"])[0] == "deny", command
+    for command in ("if exist x rd x", "echo a (rd /s /q x)", 'echo "a & rd /s /q x"', "dir /s x", "if exist x dir /s /q x"):
+        assert outside("cmd", command, "bypass", deny=["bash(rm -rf *)"])[0] != "deny", command
+    # A program named by a variable may be a delete.
+    assert outside("cmd", "set r=rd & %r% /s /q x", "bypass", deny=["bash(rm -rf *)"]) == ("ask", "RULE_ASK")
+    assert outside("cmd", "if exist x dir x", "bypass", deny=["bash(rm -rf *)"])[0] == "allow"
+
+
+@pytest.mark.parametrize("command", CMD_DELETES[:3] + CMD_DELETES[9:10])
+def test_a_delete_rule_holds_for_cmd_started_from_git_bash(monkeypatch, command):
+    import os
+
+    if os.name != "nt":
+        pytest.skip("cmd.exe is read as a shell on Windows")
+    use_shell(monkeypatch, BASH)
+    assert decide("cmd //c '" + command + "'", deny=["bash(rm -rf *)"])[0] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "# don't stop\nrm -rf x\n# it's done", "echo a # it's\nrm -rf x\necho 'b'", "# don't\necho $(rm -rf x)\n# it's",
+    "cat > a <<'EOF'\nIt's\nEOF\nrm -rf x\necho 'b'", "cat <<A <<B\nit's\nA\nb\nB\nrm -rf x\necho 'b'",
+])
+def test_an_apostrophe_in_a_comment_or_a_here_document_hides_no_command(monkeypatch, command):
+    use_shell(monkeypatch, BASH)
+    assert decide(command, deny=["bash(rm -rf *)"])[0] == "deny"
+    assert decide(command.replace("rm -rf", "ls"), deny=["bash(rm -rf *)"]) == (None, None)
+
+
+@pytest.mark.parametrize("tool,kind", [("run_command", ""), ("List the folder", "execute")])
+def test_a_tool_that_names_no_shell_is_read_as_powershell_on_windows(monkeypatch, tool, kind):
+    import os
+
+    use_shell(monkeypatch, BASH)
+    answer = outside(tool, r"echo a\; Remove-Item x", kind=kind, allow=["bash(echo:*)"])[0]
+    assert answer == ("ask" if os.name == "nt" else "allow")
+    assert outside(tool, "git status", kind=kind, allow=["bash(git:*)"])[0] == "allow"

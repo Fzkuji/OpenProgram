@@ -249,6 +249,17 @@ print("BROWSER_PROBE_OK")
 """
 
 
+def browser_environment(browsers: Path | None) -> dict[str, str]:
+    """The variables a process that only drives a browser gets."""
+    from openprogram.host._platform.environment import windows_system_environment
+
+    kept = ("HOME", "PATH", "TMPDIR", *(("TEMP", "TMP") if os.name == "nt" else ()))
+    environment = {**windows_system_environment(), **{key: os.environ[key] for key in kept if key in os.environ}}
+    if browsers is not None:
+        environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
+    return environment
+
+
 def probe_browser(target: ProbeTarget, *, python: str, browsers: Path | None, timeout: float = 70) -> str:
     """Load the signed-in Web app in Chromium until the message box appears.
 
@@ -270,18 +281,10 @@ def probe_browser(target: ProbeTarget, *, python: str, browsers: Path | None, ti
         url = build_owner_auth_url(origin, token=token, effective_origins=access.effective_origins)
     except Exception:
         raise SystemProbeError("browser probe failed: owner_auth") from None
-    kept = (
-        "HOME",
-        "PATH",
-        "TMPDIR",
-        *(("SYSTEMROOT", "COMSPEC", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP") if os.name == "nt" else ()),
-    )
-    environment = {key: os.environ[key] for key in kept if key in os.environ}
-    if browsers is not None:
-        environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
+    environment = browser_environment(browsers)
     try:
         result = subprocess.run([python, "-I", "-B", "-c", _BROWSER_PROBE], input=url, capture_output=True,
-                                text=True, timeout=timeout, env=environment)
+                                text=True, encoding="utf-8", errors="replace", timeout=timeout, env=environment)
     except subprocess.TimeoutExpired:
         raise SystemProbeError("browser probe failed: timeout") from None
     if result.returncode == 3:

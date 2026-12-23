@@ -2,7 +2,7 @@
 
 import threading
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE
 
 import pytest
 
@@ -33,7 +33,7 @@ def originals(tmp_path, monkeypatch):
                     "predecessor": previous,
                     "content": f"完成实验 {sid} {index} " + "实" * size,
                     "timestamp": datetime(
-                        2026, 9, 30, tzinfo=ZoneInfo("Asia/Shanghai")
+                        2026, 9, 30, tzinfo=REPORT_TIMEZONE
                     ).timestamp(),
                     **owner,
                 },

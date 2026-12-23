@@ -335,10 +335,10 @@ def load_roots() -> list[dict[str, str]]:
     if not path.is_file():
         return []
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
+        raw = _document(path, path.read_bytes())
+    except OSError:
         return []
-    items = raw.get("roots") if isinstance(raw, dict) else None
+    items = raw.get("roots")
     if not isinstance(items, list):
         return []
     out: list[dict[str, str]] = []
@@ -371,7 +371,7 @@ def save_roots(
         cleaned.append({"uri": uri, "name": str(name)})
 
     def update(raw: bytes | None) -> bytes:
-        payload = _decode_raw_bytes(raw)
+        payload = _document(path, raw)
         payload["roots"] = cleaned
         return json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
 
@@ -414,8 +414,9 @@ def load_configs(*, include_disabled: bool = False) -> list[MCPServerConfig]:
     management endpoints pass ``include_disabled=True`` so disabled
     entries still appear in the management list.
 
-    Missing file → empty list. Malformed file → empty list + log to
-    stderr (don't crash worker startup over a typo).
+    Missing file → empty list. Malformed file → the servers of its last
+    good copy, else an empty list, and a line in the log (don't crash
+    worker startup over a typo).
     """
     configs, _revision_value = load_configs_with_revision(
         include_disabled=include_disabled
@@ -435,15 +436,9 @@ def load_configs_with_revision(
     with _private_file_lock(path, root=root):
         raw_bytes = _read_private_bytes(path, root=root)
         revision = _revision(raw_bytes)
-    if raw_bytes is None:
-        return [], revision
-    try:
-        raw = json.loads(raw_bytes.decode("utf-8"))
-    except Exception as e:  # noqa: BLE001
-        _log.warning("failed to parse %s: %s", path, e)
-        return [], revision
+        raw = _document(path, raw_bytes)
 
-    servers_obj = raw.get("servers") if isinstance(raw, dict) else None
+    servers_obj = raw.get("servers")
     if not isinstance(servers_obj, dict):
         return [], revision
 
@@ -483,7 +478,7 @@ def save_configs_revision(
     servers = {cfg.name: cfg.to_storage_dict() for cfg in configs}
 
     def update(raw: bytes | None) -> bytes:
-        payload = _decode_raw_bytes(raw)
+        payload = _document(path, raw)
         payload["servers"] = servers
         return json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
 
@@ -497,14 +492,31 @@ def save_configs_revision(
     return result.revision
 
 
-def _decode_raw_bytes(raw: bytes | None) -> dict:
-    if raw is None:
-        return {}
+def _document(path: Path, raw: bytes | None) -> dict:
+    """The object in ``raw``, the bytes of the file at ``path``.
+
+    A person edits this file, so it may be in the Windows ANSI code page.
+    Bytes that are no JSON are kept beside the file and answered by its last
+    good copy: a change starts from this object and replaces the file.
+    """
+    from openprogram.state.files.last_good import load_json
+    from openprogram.state.files.text_encoding import decoded
+
+    document = None
     try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
+        document = json.loads(raw) if raw is not None else {}
+    except UnicodeDecodeError:
+        text = decoded(raw)
+        if "\ufffd" not in text:  # Every byte has a character.
+            try:
+                document = json.loads(text)
+            except ValueError:
+                pass
+    except ValueError:
+        pass
+    if document is None:
+        document = load_json(path, raw)
+    return document if isinstance(document, dict) else {}
 
 
 def _write_private_json(path: Path, payload: dict) -> None:

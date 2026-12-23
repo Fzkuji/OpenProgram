@@ -92,7 +92,7 @@ class Worker:
         self.port = responsiveness.free_port()
         environment = seeding.worker_environment(home, world.PROFILE, base={
             name: value for name, value in os.environ.items()
-            if name in {"PATH", "LANG", "USER", "LOGNAME", "SHELL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR"}})
+            if name in {"PATH", "LANG", "USER", "LOGNAME", "SHELL", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR"}})
         scratch = home / "tmp"
         scratch.mkdir()
         environment.update({

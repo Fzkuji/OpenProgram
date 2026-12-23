@@ -47,9 +47,9 @@ def _questionary_usable() -> bool:
     """
     if not _HAS_QUESTIONARY:
         return False
-    if not sys.stdin.isatty():
+    from openprogram.host._platform.terminal import is_terminal, prompt_toolkit_usable
+    if not is_terminal(sys.stdin):
         return False
-    from openprogram.host._platform.terminal import prompt_toolkit_usable
     return prompt_toolkit_usable()
 
 

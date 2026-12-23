@@ -6,6 +6,7 @@ import os
 import stat
 
 from openprogram.programs._host.runtime import function
+from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows
 from openprogram.state.store.snapshot.checkpoint.helpers import (
     checkpoint_abort_edit,
     checkpoint_after_edit,
@@ -36,12 +37,12 @@ def _read_staged_source(source_path: str, target_path: str) -> tuple[bytes, dict
     from openprogram.runtime.permissions.approvals.file_state import check_current, fingerprint
     from openprogram.host.sandbox import validate_read_path
 
-    violation = validate_read_path(source_path)
+    violation = validate_read_path(past_max_path(source_path))
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("write", violation)
     check_current(source_path)
-    info = os.lstat(source_path)
+    info = os.lstat(filesystem_path(source_path))
     if not stat.S_ISREG(info.st_mode) or is_link_metadata(info) or info.st_nlink != 1:
         raise ValueError("source_path must be an ordinary non-linked file")
     if os.path.realpath(source_path) == os.path.realpath(target_path):
@@ -49,7 +50,7 @@ def _read_staged_source(source_path: str, target_path: str) -> tuple[bytes, dict
     if info.st_size > _MAX_SOURCE_BYTES:
         raise ValueError("source_path exceeds the 64 MiB limit")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(source_path, flags)
+    fd = os.open(filesystem_path(source_path), flags)
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
         if (before.st_dev, before.st_ino) != (info.st_dev, info.st_ino):
@@ -105,10 +106,14 @@ def execute(file_path: str, content: str | None = None,
     if not os.path.isabs(file_path):
         return f"Error: file_path must be absolute, got {file_path!r}"
     from openprogram.host.sandbox import validate_write_path
-    violation = validate_write_path(file_path)
+    violation = validate_write_path(past_max_path(file_path))
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("write", violation)
+    renamed = renamed_by_windows(file_path)
+    if renamed:
+        return f"Error: {renamed}"
+    native = filesystem_path(file_path)
     payload: str | bytes
     source_state: dict[str, dict] = {}
     target_state = None
@@ -132,7 +137,7 @@ def execute(file_path: str, content: str | None = None,
     # but overwriting one the agent never read / that changed on disk is
     # refused so a concurrent user change isn't clobbered). No-op outside
     # a turn.
-    if os.path.exists(file_path) and not os.path.isdir(file_path):
+    if os.path.exists(native) and not os.path.isdir(native):
         try:
             from openprogram.state.store.snapshot import read_tracking as _rt
             _fresh = _rt.check_fresh(file_path)
@@ -143,9 +148,9 @@ def execute(file_path: str, content: str | None = None,
             _log.debug("freshness check unavailable for %s", file_path, exc_info=True)
 
     parent = os.path.dirname(file_path)
-    if parent and not os.path.exists(parent):
+    if parent and not os.path.exists(filesystem_path(parent)):
         try:
-            os.makedirs(parent, exist_ok=True)
+            os.makedirs(filesystem_path(parent), exist_ok=True)
         except OSError as e:
             return f"Error creating directory {parent}: {e}"
     # Back up pre-edit state for turn-scoped revert. Safe to call

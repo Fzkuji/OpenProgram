@@ -1,7 +1,6 @@
-"""Pure helpers, tested on any host: PNG encoding, key chords, CF_HTML and the Start menu's app list."""
+"""Pure helpers, tested on any host: PNG encoding, key chords and CF_HTML."""
 from __future__ import annotations
 
-import json
 import struct
 import zlib
 
@@ -80,17 +79,3 @@ def cf_html(fragment: str) -> bytes:
     end_fragment = start_fragment + len(fragment.encode())
     end_html = end_fragment + len(suffix.encode())
     return (head.format(start_html, end_html, start_fragment, end_fragment) + prefix + fragment + suffix).encode()
-
-
-def parse_start_apps(text: str) -> list[dict[str, str]]:
-    """``Get-StartApps | ConvertTo-Json`` rows as ``{name, app_id}``."""
-    try:
-        data = json.loads(text or "[]")
-    except json.JSONDecodeError:
-        return []
-    rows = data if isinstance(data, list) else [data]
-    out = []
-    for row in rows:
-        if isinstance(row, dict) and row.get("Name") and row.get("AppID"):
-            out.append({"name": str(row["Name"]), "app_id": str(row["AppID"])})
-    return sorted(out, key=lambda r: r["name"].lower())

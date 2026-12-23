@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import json
 import os
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, replace_file
 from pathlib import Path, PurePosixPath
 import re
 import secrets
@@ -178,12 +178,12 @@ class SandboxVolumeStore:
         self.db_path = resolved
         self.volumes_dir = volumes_dir or (root / "volumes")
         self.snapshots_dir = snapshots_dir or (root / "volume_snapshots")
-        self.volumes_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.snapshots_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.volumes_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+        self.snapshots_dir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         if store is not None:
             self._store = store
         else:
-            resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             self._store = open_relational_store("sandbox_volumes", resolved)
         self._store.apply_migrations("sandbox_volumes", _MIGRATIONS)
 
@@ -283,7 +283,7 @@ class SandboxVolumeStore:
         now = time.time()
         meta_json = json.dumps(dict(metadata or {}), ensure_ascii=False, separators=(",", ":"))
         vdir = self.volume_dir(vid)
-        vdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        vdir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
 
         with self._lock:
             with self._store.transaction():
@@ -498,7 +498,7 @@ class SandboxVolumeStore:
                 raise KeyError(f"unknown volume: {vid}")
             vol = self._row_to_vol(vol_row)
             vdir = self.volume_dir(vid)
-            vdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            vdir.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             snap_id = f"vsnap-{secrets.token_hex(8)}"
             arch = self.snapshots_dir / f"{vid}_{snap_id}.tar.gz"
             vdir_resolved = vdir.resolve()
@@ -584,11 +584,11 @@ class SandboxVolumeStore:
             if not arch.is_file():
                 raise FileNotFoundError(f"snapshot archive missing: {snap.snapshot_id}")
             vdir = self.volume_dir(vid)
-            vdir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            vdir.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             limit_bytes = int(vol.max_size_mb) * 1024 * 1024
             staging = vdir.parent / f".{vid}.restore.{secrets.token_hex(6)}"
             backup_dir = vdir.parent / f".{vid}.old.{secrets.token_hex(6)}"
-            staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+            staging.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             staging_resolved = staging.resolve()
             total_extracted = 0
             try:
@@ -604,7 +604,7 @@ class SandboxVolumeStore:
                         if not member.isfile():
                             continue
                         target = (staging / member.name).resolve()
-                        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        target.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
                         src = tf.extractfile(member)
                         if src is None:
                             continue

@@ -130,6 +130,7 @@ export async function requestRewind(sessionId: string, msgId: string, text: stri
     plan,
     preview: outcome.preview,
     visible: true,
+    observed: selectedWith(plan, []),
     mode: outcome.preview.kind === "files" ? "code_and_conversation" : "conversation",
   });
 }
@@ -185,13 +186,26 @@ export function setRewindMode(mode: RewindMode): void {
   patchFlow({ mode, error: null, blocking: null });
 }
 
+/** The files to put back: those asked for, and those the server adds because
+ *  the plan deletes the only other copy of them. */
+function selectedWith(plan: RewindPlan, asked: readonly string[]): string[] {
+  const added = (plan.observed ?? []).filter(row => row.selected).map(row => row.path);
+  return [...new Set([...asked, ...added])];
+}
+
 /** Choose whether a file that changed while a command ran goes back too. The
- *  server plans the new choice, so what is applied is what the dialog shows. */
+ *  server plans the new choice, so what is applied is what the dialog shows.
+ *  A moved file leaves its new path only while its old path is selected. */
 export async function setObservedSelected(path: string, selected: boolean): Promise<void> {
   const flow = useRewindStore.getState().flow;
   if (!flow || flow.phase !== "ready") return;
   const token = flowToken;
-  const observed = [...flow.observed.filter(item => item !== path), ...(selected ? [path] : [])];
+  const dropped = new Set([path]);
+  // A Set also visits what is added while it is walked: files moved in a chain.
+  if (!selected) for (const gone of dropped) for (const row of flow.plan?.observed ?? []) {
+    if (row.restores === gone) dropped.add(row.path);
+  }
+  const observed = [...flow.observed.filter(item => !dropped.has(item)), ...(selected ? [path] : [])];
   patchFlow({ observed, replanning: true, error: null, blocking: null });
   const plan = await fetchPlan(flow.sessionId, flow.msgId, observed);
   if (token !== flowToken || useRewindStore.getState().flow?.observed !== observed) return;
@@ -204,7 +218,7 @@ export async function setObservedSelected(path: string, selected: boolean): Prom
     });
     return;
   }
-  patchFlow({ plan, preview: outcome.preview, replanning: false });
+  patchFlow({ plan, preview: outcome.preview, observed: selectedWith(plan, observed), replanning: false });
 }
 
 export function cancelRewind(): void {

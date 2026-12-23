@@ -72,8 +72,12 @@ export async function compressStatic(out, cache, { jobs = Math.max(1, availableP
       writeFileSync(target, encoded);
       report.compressed += 1;
       // Under its name only when whole: an interrupted build leaves no half of one.
-      writeFileSync(`${kept}.tmp`, encoded);
-      renameSync(`${kept}.tmp`, kept);
+      // Another file with the same content may have kept it meanwhile, and Windows
+      // replaces no file that a third one is copied from.
+      if (!existsSync(kept)) {
+        writeFileSync(`${kept}.tmp`, encoded);
+        renameSync(`${kept}.tmp`, kept);
+      }
     }
     report[suffix.slice(1)] += statSync(target).size;
   };

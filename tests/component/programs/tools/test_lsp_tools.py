@@ -259,12 +259,50 @@ def test_unsupported_language_degrades(tmp_path):
 
 
 def test_missing_binary_names_the_install(tmp_path, monkeypatch):
-    monkeypatch.setattr(lsp_client.shutil, "which", lambda _: None)
+    monkeypatch.setattr(lsp_client.shutil, "which", lambda *_, **__: None)
     source = tmp_path / "mod.py"
     source.write_text("x = 1\n")
     result = lsp_diagnostics(str(source))
     assert "unavailable: install pyright-langserver" in result
     assert "npm install -g pyright" in result
+
+
+@pytest.mark.parametrize(("name", "elsewhere", "windows"), [
+    ("mod.cpp", "brew install llvm", "winget install LLVM.LLVM"),
+    ("Mod.java", "brew install jdtls", "https://github.com/eclipse-jdtls/eclipse.jdt.ls"),
+])
+def test_a_missing_server_names_an_install_this_system_has(tmp_path, monkeypatch, name, elsewhere, windows):
+    monkeypatch.setattr(lsp_client.shutil, "which", lambda *_, **__: None)
+    source = tmp_path / name
+    source.write_text("\n")
+    monkeypatch.setattr(lsp_client.sys, "platform", "win32")
+    result = lsp_diagnostics(str(source))
+    assert windows in result and "brew" not in result and "apt " not in result
+    monkeypatch.setattr(lsp_client.sys, "platform", "darwin")
+    assert elsewhere in lsp_diagnostics(str(source))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="batch files and the registry's PATH are Windows'")
+def test_a_batch_file_installed_while_the_worker_runs_starts(tmp_path, monkeypatch):
+    """The folder is only on the registry's PATH, and the batch file starts a
+    program of that folder by name, as jdtls.bat starts python."""
+    from openprogram.host._platform import tool_folders
+
+    folder = tmp_path / "Program Files (x86)" / "server"
+    folder.mkdir(parents=True)
+    (folder / "server.py").write_text(FAKE_SERVER, encoding="utf-8")
+    (folder / "op-test-run.cmd").write_text(f'@"{sys.executable}" %*\n', encoding="utf-8")
+    (folder / "op-test-ls.bat").write_text('@echo off\ncall op-test-run "%~dp0server.py" %*\n', encoding="utf-8")
+    monkeypatch.setattr(tool_folders, "registry_path", lambda: [str(folder)])
+    lsp_client.register_server_spec(ServerSpec("batch", "op-test-ls", ("--log=a b",), "none", (".batchlang",)))
+    source = tmp_path / "a.batchlang"
+    source.write_text("x\n", encoding="utf-8")
+    try:
+        server = lsp_client.get_server(str(source))
+        uri = server.open_file(str(source))
+        assert server.wait_for_diagnostics(uri, timeout=20)[0]["source"] == "fake"
+    finally:
+        lsp_client.unregister_server_spec("batch")
 
 
 def test_relative_path_rejected():

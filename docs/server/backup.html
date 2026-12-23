@@ -72,7 +72,7 @@
 <details>
 <summary>Archive and restore safety</summary>
 <ul>
-<li>POSIX applies mode <code translate="no">0600</code>. Windows source checkouts keep the state directory's inherited NTFS ACL.</li>
+<li>POSIX applies mode <code translate="no">0600</code>. Windows keeps the state directory's inherited NTFS ACL.</li>
 <li>An archive is written to a unique temporary file, flushed and published atomically; POSIX also flushes the directory.</li>
 <li>The whole archive is validated before any of it is visible: containment, member type, JSON shape of every registered secret file. Symlink, hardlink and traversal members are refused, and a rejected archive changes nothing.</li>
 <li>Files publish through the owner-only atomic writer and each publish is journalled. A restore stopped by a crash or full disk is reversed at the start of the next restore.</li>

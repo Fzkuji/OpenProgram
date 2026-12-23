@@ -12,6 +12,8 @@ import subprocess
 import threading
 from typing import Any, Callable, Mapping, Sequence
 
+from openprogram.host._platform.environment import windows_system_environment
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.runtime.execution.speculative_agent_executor import (
     _count_secret_taints,
     _extract_patch,
@@ -19,6 +21,8 @@ from openprogram.runtime.execution.speculative_agent_executor import (
 from openprogram.runtime.execution.speculative_search import SpeculativeSearchOrchestrator
 from openprogram.runtime.execution.trajectory import redact_secrets
 from openprogram.runtime.verification.gates import verify_repo_for_pr
+from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
+from openprogram.state.files.patch_line_endings import with_crlf_of_files
 
 _log = logging.getLogger(__name__)
 _PYTEST_NODE_RE = re.compile(r"([A-Za-z0-9_./-]+::[A-Za-z0-9_.\[\]-]+)")
@@ -312,6 +316,21 @@ class DefaultForgeRepairRunner:
         self._git_author_email = str(git_author_email or "forge@openprogram.local").strip()
 
     @staticmethod
+    def _line_ending_options(repo_dir: Path) -> list[str]:
+        """The user's ``core.autocrlf`` as options, on Windows.
+
+        The other commands ignore the user's and the system's configuration,
+        where Git for Windows sets it. Without it git would commit the CRLF
+        lines it wrote into the checkout itself.
+        """
+        if os.name != "nt":
+            return []
+        found = run_with_deadline(["git", "config", "--get", "core.autocrlf"], cwd=str(repo_dir),
+                                  text=True, encoding="utf-8", errors="replace", timeout=30.0)
+        value = found.stdout.strip().lower()
+        return ["-c", f"core.autocrlf={value}"] if value in ("true", "false", "input") else []
+
+    @staticmethod
     def _git(repo_dir: Path, *args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/local/bin"),
@@ -320,10 +339,12 @@ class DefaultForgeRepairRunner:
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_TERMINAL_PROMPT": "0",
             "LC_ALL": "C",
+            **windows_system_environment(),
         }
-        return subprocess.run(
+        return run_with_deadline(
             [
                 "git",
+                *LONG_PATH_OPTIONS,
                 "-c",
                 "core.hooksPath=/dev/null",
                 "-c",
@@ -336,12 +357,13 @@ class DefaultForgeRepairRunner:
                 "protocol.allow=never",
                 "-c",
                 "protocol.https.allow=always",
+                *DefaultForgeRepairRunner._line_ending_options(repo_dir),
                 *args,
             ],
             cwd=str(repo_dir),
             env=env,
             input=input_text,
-            capture_output=True,
+            encoding="utf-8", errors="replace",
             text=True,
             timeout=30.0,
         )
@@ -443,7 +465,12 @@ class DefaultForgeRepairRunner:
                     verification_passed=False,
                 )
             newly_created = {p for p in changed_files if not (repo_dir / p).exists()}
-            chk = self._git(repo_dir, "apply", "--check", "--whitespace=nowarn", "-", input_text=diff_text)
+            patch = diff_text
+            chk = self._git(repo_dir, "apply", "--check", "--whitespace=nowarn", "-", input_text=patch)
+            if chk.returncode != 0 and (adapted := with_crlf_of_files(patch, repo_dir)) is not None:
+                again = self._git(repo_dir, "apply", "--check", "--whitespace=nowarn", "-", input_text=adapted)
+                if again.returncode == 0:
+                    chk, patch = again, adapted
             if chk.returncode != 0:
                 err_txt = redact_secrets(chk.stderr.strip() or chk.stdout.strip() or "git apply --check failed")
                 return ForgeRepairResult(
@@ -452,10 +479,10 @@ class DefaultForgeRepairRunner:
                     cost_usd=cost_usd,
                     verification_passed=False,
                 )
-            app = self._git(repo_dir, "apply", "--whitespace=nowarn", "-", input_text=diff_text)
+            app = self._git(repo_dir, "apply", "--whitespace=nowarn", "-", input_text=patch)
             if app.returncode != 0:
                 err_txt = redact_secrets(app.stderr.strip() or app.stdout.strip() or "git apply failed")
-                self._rollback_patch(repo_dir, diff_text, changed_files, newly_created)
+                self._rollback_patch(repo_dir, patch, changed_files, newly_created)
                 return ForgeRepairResult(
                     healed=False,
                     summary=f"patch apply failed: {err_txt[:512]}",
@@ -475,7 +502,7 @@ class DefaultForgeRepairRunner:
                 v_rep = verify_repo_for_pr(req.repo_path, base_branch=req.base_branch)
             ver_passed = bool(v_rep.get("passed", False))
             if not ver_passed:
-                self._rollback_patch(repo_dir, diff_text, changed_files, newly_created)
+                self._rollback_patch(repo_dir, patch, changed_files, newly_created)
                 return ForgeRepairResult(
                     healed=False,
                     summary="Repair patch reverted after failed verification",
@@ -490,7 +517,7 @@ class DefaultForgeRepairRunner:
             if self._auto_commit:
                 staged = self._git(repo_dir, "add", "--", *changed_files)
                 if staged.returncode != 0:
-                    self._rollback_patch(repo_dir, diff_text, changed_files, newly_created)
+                    self._rollback_patch(repo_dir, patch, changed_files, newly_created)
                     return ForgeRepairResult(
                         healed=False,
                         summary="Repair patch reverted after git add failure",
@@ -509,7 +536,7 @@ class DefaultForgeRepairRunner:
                     eff_msg,
                 )
                 if committed.returncode != 0:
-                    self._rollback_patch(repo_dir, diff_text, changed_files, newly_created)
+                    self._rollback_patch(repo_dir, patch, changed_files, newly_created)
                     return ForgeRepairResult(
                         healed=False,
                         summary="Repair patch reverted after git commit failure",

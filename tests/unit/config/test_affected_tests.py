@@ -20,6 +20,10 @@ from scripts.testing.affected_tests import (
 )
 
 
+# The gate locks with fcntl and lowers its priority with nice.
+gate_runs_here = pytest.mark.skipif(os.name == "nt", reason="the gate runs on macOS and Linux")
+
+
 def _write(root: Path, files: dict[str, str]) -> list[str]:
     for relative, text in files.items():
         path = root / relative
@@ -389,7 +393,8 @@ def test_commands_cover_each_selected_kind(tmp_path: Path, monkeypatch: pytest.M
     ]
     assert planned[1][0] == "apps/web" and planned[1][1][-1] == "tests/a.test.mjs"
     assert "--test-concurrency=2" in planned[1][1]
-    assert planned[2] == ("apps/web", ["npx", "tsc", "--noEmit", "-p", "."])
+    assert planned[2] == ("apps/web", ["node", "../../node_modules/typescript/bin/tsc", "--noEmit", "-p", "."])
+    assert affected_tests._label(planned[2][1]) == "tsc" and affected_tests._label(CLI_TYPES[1]) == "CLI tsc"
     assert planned[3][1][1:] == ["-m", "scripts.docs_site.check", "docs/a.html"]
 
 
@@ -567,7 +572,7 @@ test at tests/a.test.mjs:2:1
 \x1b[31m✖ one (0.826709ms)\x1b[39m
   AssertionError [ERR_ASSERTION]: 1 == 2
 """, ["tests/a.test.mjs: one"], ["tests/a.test.mjs"]),
-    ("apps/web", ["npx", "tsc", "--noEmit"], """\
+    ("apps/web", affected_tests.WEB_TYPECHECK, """\
 lib/a.ts(3,1): error TS2322: Type 'string'.
 lib/a.ts(9,1): error TS2322: Type 'string'.
 """, ["lib/a.ts: error TS2322: Type 'string'.", "lib/a.ts: error TS2322: Type 'string'. (2)"], []),
@@ -589,7 +594,7 @@ def test_failures_are_named_without_their_position(directory, command, output, f
 
 def test_a_command_that_stopped_early_is_not_complete() -> None:
     interrupted = judge(".", PYTEST, 2, ["ERROR tests/a/test_a.py\n", "Interrupted: 1 error during collection\n"])
-    unnamed = judge("apps/web", ["npx", "tsc"], 1, ["Segmentation fault\n"])
+    unnamed = judge("apps/web", affected_tests.WEB_TYPECHECK, 1, ["Segmentation fault\n"])
     # One file cannot be loaded, and pytest-xdist therefore ran none of the others.
     mismatch = judge(".", PYTEST, 1, [
         "ERROR tests/a/test_a.py - ImportError while importing test module\n",
@@ -609,7 +614,7 @@ def test_a_command_that_stopped_early_is_not_complete() -> None:
 
 
 def test_type_errors_are_a_finished_run_although_tsc_exits_2() -> None:
-    failed = judge("apps/web", ["npx", "tsc", "--noEmit"], 2, ["lib/a.ts(3,1): error TS2322: Type 'string'.\n"])
+    failed = judge("apps/web", affected_tests.WEB_TYPECHECK, 2, ["lib/a.ts(3,1): error TS2322: Type 'string'.\n"])
 
     assert failed is not None and failed.complete
 
@@ -650,6 +655,7 @@ def test_a_web_test_that_never_ends_is_ended(tmp_path: Path) -> None:
     assert f"--test-timeout={affected_tests.WEB_FILE_LIMIT_MS}" in command
 
 
+@gate_runs_here
 def test_a_gate_retry_cannot_run_the_terminal_with_the_callers_profile(tmp_path, monkeypatch):
     from dataclasses import asdict
     from types import SimpleNamespace
@@ -802,6 +808,7 @@ def test_the_two_parts_of_a_run_hold_the_whole_selection_once() -> None:
     assert sorted(pieces(first) + pieces(rest)) == sorted(pieces(selection))
 
 
+@gate_runs_here
 def test_the_gate_takes_more_processes_only_from_an_idle_machine(monkeypatch) -> None:
     from scripts.testing import gate
 
@@ -812,8 +819,14 @@ def test_the_gate_takes_more_processes_only_from_an_idle_machine(monkeypatch) ->
     assert "--maxprocesses=6" in command
 
 
-def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path) -> None:
+def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from types import SimpleNamespace
+
     from scripts.testing import gate
+
+    # Runs kept within one tick of the clock, which is up to 16 ms on Windows, keep their order.
+    monkeypatch.setattr(gate, "time", SimpleNamespace(time=time.time, time_ns=lambda tick=time.time_ns(): tick))
 
     def keep(branch: str, failed: list[str], environment: str = "here", files: tuple[str, ...] = ()) -> None:
         gate._keep_run(tmp_path, {"commit": branch, "environment": environment, "failed": failed,

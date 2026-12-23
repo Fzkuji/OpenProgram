@@ -67,3 +67,31 @@ def test_atomic_state_does_not_overwrite_or_remove_an_existing_temp(tmp_path, mo
         atomic_file.atomic_write_text(target, 'new state')
     assert collision.read_text() == 'other writer'
     assert not target.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='only Windows refuses to open a file that is being replaced')
+def test_a_file_that_is_being_replaced_is_read_and_not_missing(tmp_path, monkeypatch):
+    import builtins
+
+    from openprogram.host._platform.filesystem import read_json_or_none, write_json_atomic
+    from openprogram.state.store.project import registry
+
+    target = tmp_path / 'p1' / 'project.json'
+    write_json_atomic(target, {'name': 'Notes'})
+    monkeypatch.setattr(registry, 'folder', lambda: tmp_path)
+    refused = []
+
+    def refuse_once(original):
+        def call(path, *args, **kwargs):
+            if Path(path) == target and original not in refused:
+                refused.append(original)
+                raise PermissionError(13, 'Access is denied')
+            return original(path, *args, **kwargs)
+        return call
+
+    monkeypatch.setattr(builtins, 'open', refuse_once(open))
+    monkeypatch.setattr(Path, 'read_bytes', refuse_once(Path.read_bytes))
+    assert read_json_or_none(target) == {'name': 'Notes'}
+    assert registry.row('p1') == {'name': 'Notes', 'id': 'p1'}
+    assert len(refused) == 2
+    assert read_json_or_none(tmp_path / 'none.json') is None

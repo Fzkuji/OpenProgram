@@ -26,3 +26,12 @@ def test_probe_keeps_child_alive_then_detects_exit():
         child.communicate(timeout=10)
         assert child.returncode == 0
         assert not process_alive(child.pid)
+
+
+def test_an_ended_process_has_no_identity_while_its_handle_is_open():
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                          stdin=subprocess.PIPE) as child:
+        assert process_start_token(child.pid)
+        child.communicate(timeout=10)
+        # Popen keeps the Windows process handle, so the PID still opens.
+        assert process_start_token(child.pid) is None

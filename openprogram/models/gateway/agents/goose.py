@@ -40,6 +40,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.files.text_encoding import read_text
+
 from . import model_rows, telemetry
 from .base import ROOT, Agent, Field, Pick, Wiring, Write
 
@@ -96,7 +98,7 @@ def provider_kept(at: Wiring) -> dict[str, Any]:
     and the user sets timeout_seconds, toolshim, a header or a name there."""
     want = provider_json(at)
     try:
-        have = json.loads(provider_path().read_text(encoding="utf-8"))
+        have = json.loads(read_text(provider_path()))
     except (OSError, ValueError):
         return want
     if not isinstance(have, dict):

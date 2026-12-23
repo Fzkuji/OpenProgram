@@ -487,3 +487,32 @@ def test_a_missing_grant_is_said_with_its_code_and_where_to_grant_it(monkeypatch
 def test_recovery_knows_the_screen_tool_by_its_one_name():
     from openprogram.runtime.permissions import recovery
     assert recovery.SCREEN_TOOLS == {NAME}
+
+
+def test_deny_and_ask_rules_hold_for_every_name_of_an_application(decide, monkeypatch):
+    """A Store app is Paint in the Start menu and mspaint as a process; an allow rule holds for the name asked about."""
+    from openprogram.programs.tools.computer_use.computer_use.contract import Approval
+    from openprogram.programs.tools.computer_use.computer_use.providers import paired
+    from openprogram.state.user import config as user_config
+
+    names = {"paint": "mspaint", "mspaint": "paint"}
+
+    def approval(subject, steps):
+        app = str(subject.get("app") or steps[0][1].get("app")).lower()
+        return Approval(f"computer_use controls {app}", f"window {app}",
+                        (f"window {names[app]}",) if app in names else ())
+
+    screen_targets.install(monkeypatch, screen_targets.FakeProvider("window", approval=approval))
+    for app, other in names.items():
+        call = {"type": "window", "action": "click", "args": {"app": app, "element": 1}}
+        for name in (app, other):
+            for mode in ("default", "bypass"):
+                assert decide(call, mode, deny=[f"computer_use(window {name})"]) == ("deny", "RULE_DENY")
+            assert decide(call, "default", ask=[f"computer_use(window {name})"],
+                          allow=[f"computer_use(window {app})"]) == ("ask", "RULE_ASK")
+        assert decide(call, "default", allow=[f"computer_use(window {app})"])[0] == "allow"
+        assert decide(call, "default", allow=[f"computer_use(window {other})"]) == ("ask", "MODE_APPROVAL")
+        assert exact_rule_for_call(NAME, call).pattern == f"window {app}"
+        monkeypatch.setattr(user_config, "read_config", lambda other=other: {
+            "tools": {"permission_rules": {"deny": [f"computer_use(window {other})"]}}})
+        assert "permission rules deny" in paired._ruled_out(call)

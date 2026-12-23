@@ -13,6 +13,7 @@ from typing import Any
 from openprogram.host._platform.processes import process_alive
 
 from ..markdown import TopicFormatError, read_checked_tree, read_topic_tree
+from ..markdown.parser import read_topic_text
 from ..runtime import memory_guide
 from .block_views import BlockViewsMixin
 from .config import MemoryConfig
@@ -673,7 +674,7 @@ class MemoryWorkspace(
             if relative.as_posix() == memory_guide.GUIDE_FILE:
                 # The map's budget, where the agents keeping it look.
                 map_text, _core = memory_guide.split(
-                    path.read_text(encoding="utf-8", errors="replace"))
+                    read_topic_text(path, lossy=True))
                 lines.append(relative.as_posix() + memory_guide.map_size_note(
                     self.memory_dir, len(map_text.encode("utf-8"))))
                 continue
@@ -683,7 +684,7 @@ class MemoryWorkspace(
             if path.suffix != ".md" or topics not in path.parents:
                 lines.append(relative.as_posix())
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = read_topic_text(path, lossy=True)
             if self.is_outside(path.relative_to(topics).as_posix()):
                 # Read it for what it says; it is not ours to change.
                 lines.append(

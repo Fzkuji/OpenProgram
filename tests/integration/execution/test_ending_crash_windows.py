@@ -18,11 +18,15 @@ from pathlib import Path
 import pytest
 
 _PROGRAM = r'''
-import itertools, json, os, signal, sys, traceback
+import itertools, json, os, signal, subprocess, sys, traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# Windows knows no SIGKILL: os.kill ends a process there at once with any other signal.
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
 SESSION, USER, REPLY = "crash-session", "msg-1", "msg-1_reply"
-# Loaded once here; every process below is a fork.
+# Loaded once here; every process below is a fork, or on Windows this program again.
 import openprogram.runtime.conversation
 from openprogram.runtime.conversation import turn_hooks
 from openprogram.interfaces.server import server
@@ -38,7 +42,7 @@ turn_hooks.handlers("execution_terminal")
 
 
 def killed():
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), KILL)
 
 
 def killed_after(owner, name):
@@ -138,13 +142,21 @@ def restart(root):
     return found
 
 
-def in_a_process(work, out):
+def in_a_process(name, *case):
+    """Run ``STAGES[name]`` in a process of its own; return its exit code, negative for a signal."""
+    if sys.platform == "win32":
+        code = subprocess.run([sys.executable, __file__, ending, str(folder), name, *case]).returncode
+        return -code if code == KILL else code
     pid = os.fork()
     if pid:
-        return os.waitpid(pid, 0)[1]
-    code = 1
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    in_this_process(name, *case)
+
+
+def in_this_process(name, root, *case):
+    code, out = 1, Path(root, name + ".json")
     try:
-        found = work()
+        found = STAGES[name](root, *case)
         Path(out).write_text(json.dumps(found))
         code = 0
     except BaseException:
@@ -154,23 +166,34 @@ def in_a_process(work, out):
         os._exit(code)
 
 
+STAGES = {"first": end_a_turn, "second": restart}
 ending, folder = sys.argv[1], Path(sys.argv[2])
-results = []
-for reply, branch, stage in itertools.product(
-        ("open", "missing"), ("own", "other"), ("commit", "row", "reply", "status", "engines", "cleared")):
+if sys.argv[3:]:
+    in_this_process(*sys.argv[3:])
+
+
+def cut_off(case):
+    reply, branch, stage = case
     root = folder / f"{reply}-{branch}-{stage}"
     root.mkdir()
-    status = in_a_process(lambda: end_a_turn(str(root), ending, reply, branch, stage), root / "first.json")
-    result = {"reply": reply, "branch": branch, "stage": stage,
-              "killed": os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL}
-    assert in_a_process(lambda: restart(str(root)), root / "second.json") == 0, result
+    status = in_a_process("first", str(root), ending, reply, branch, stage)
+    result = {"reply": reply, "branch": branch, "stage": stage, "killed": status == -KILL}
+    assert in_a_process("second", str(root)) == 0, result
     result.update(json.loads((root / "second.json").read_text()))
-    results.append(result)
+    return result
+
+
+cases = list(itertools.product(
+    ("open", "missing"), ("own", "other"), ("commit", "row", "reply", "status", "engines", "cleared")))
+if sys.platform == "win32":  # Every process loads the runtime anew there.
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(cut_off, cases))
+else:
+    results = list(map(cut_off, cases))
 print(json.dumps(results))
 '''
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="kills forked processes with SIGKILL")
 @pytest.mark.parametrize("ending, row_status, session_status", [
     ("failed", "error", "failed"),
     ("cancelled", "cancelled", "idle"),

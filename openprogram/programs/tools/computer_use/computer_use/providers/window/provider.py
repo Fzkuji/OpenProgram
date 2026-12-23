@@ -31,6 +31,7 @@ from ... import errors, trace
 from ...routing import locks, registry
 from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
+from ...desktop.cross_platform.protected_bundles import WINDOWS_CREDENTIAL_PROGRAMS
 from ..screen import local as local_screen
 from .platforms import _LINES, _NOTES, _backends, _base, normalized_app
 from . import agents
@@ -55,8 +56,8 @@ _CAPABILITIES = frozenset({"pixels", "tree", "windows", "pointer", "hover", "key
 
 # How long a rule name is kept: one permission decision asks for it several times, some on the event loop.
 _RULE_SECONDS = 5.0
-# the application as the model named it -> (when it was read, the name rules give it)
-_rule_names: dict[str, tuple[float, str]] = {}
+# the application as the model named it -> (when it was read, the name rules give it and its further names)
+_rule_names: dict[str, tuple[float, tuple[str, ...]]] = {}
 _MAX_RULE_NAMES = 256
 
 _BROWSER_APPS = frozenset(registry.BROWSER_APPS)
@@ -124,6 +125,8 @@ def _is_refused_app(*values: str) -> bool:
     candidates = _app_candidates(*values)
     if candidates & _ALWAYS_REFUSED_NAMES:
         return True
+    if platform.system() == "Windows" and candidates & WINDOWS_CREDENTIAL_PROGRAMS:
+        return True
     try:
         guard = _base().RefusedApps(_OWN_APP_NAMES)
         return guard.hits(*candidates)
@@ -187,17 +190,27 @@ class AppProvider(Provider):
         """The application as rules name it: its own display name however the model named it (a bundle id, a
         path, a pid), else the name given. The backend's ``app_name`` matches exactly and does no slow or
         launching work, so approval, the saved rule and every later call get the same name."""
+        return self._names(app)[0]
+
+    def _names(self, app: str) -> tuple[str, ...]:
+        """The name rules give the application, then its further names (the backend's ``app_names``), which deny
+        and ask rules hold for as well."""
         given = normalized_app(app)
         now = time.monotonic()
         kept = _rule_names.get(given)
         if kept is not None and now - kept[0] < _RULE_SECONDS:
             return kept[1]
+        name, further = "", ()
         try:
-            resolve = getattr(self._computer(), "app_name", None)
+            computer = self._computer()
+            resolve = getattr(computer, "app_name", None)
             name = str(resolve(str(app).strip()) or "") if resolve is not None else ""
+            every = getattr(computer, "app_names", None)
+            further = tuple(every(str(app).strip())) if every is not None else ()
         except Exception:
-            name = ""
-        out = normalized_app(name) or given
+            _log.debug("the names of %r could not be read", app, exc_info=True)
+        first = normalized_app(name) or given
+        out = tuple(dict.fromkeys((first, *(also for also in map(normalized_app, further) if also))))
         if len(_rule_names) >= _MAX_RULE_NAMES:
             _rule_names.clear()
         _rule_names[given] = (now, out)
@@ -586,10 +599,11 @@ class AppProvider(Provider):
         if steps and all(action == "list_apps" for action, _ in steps):
             return None
         app = _application(subject, steps, strict=False)
-        name = self._rule_name(app) if app else ""
-        asked = Approval(f"computer_use controls {name or 'an application'}", f"window {name}" if name else None)
+        name, *others = self._names(app) if app else ("",)
+        asked = Approval(f"computer_use controls {name or 'an application'}", f"window {name}" if name else None,
+                         tuple(f"window {other}" for other in others) if name else ())
         if name and self._any_app_allowed(app, name):
-            return Approval(shown=None, rule=asked.rule)
+            return Approval(shown=None, rule=asked.rule, also=asked.also)
         return asked
 
     def authority(self, steps: Steps, code: bool) -> str:

@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from openprogram.programs._authoring.helpers import read_string_param
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import ToolReturn, function
 from . import providers as _  # registers builtins  # noqa: F401
 from .registry import ImageInput, registry
@@ -89,7 +90,8 @@ def _execute_result(
     prompt = prompt or read_string_param(kw, "prompt", "question", "text")
     provider = provider or read_string_param(kw, "provider", "backend")
     model = model or read_string_param(kw, "model")
-    paths = _coerce_list(image_paths) + _coerce_list(kw.get("imagePaths") or kw.get("imagepaths"))
+    paths = [drive_path(path) for path in
+             _coerce_list(image_paths) + _coerce_list(kw.get("imagePaths") or kw.get("imagepaths"))]
     urls = _coerce_list(image_urls) + _coerce_list(kw.get("imageUrls") or kw.get("imageurls"))
 
     if not prompt:

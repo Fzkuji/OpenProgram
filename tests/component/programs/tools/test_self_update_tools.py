@@ -539,6 +539,7 @@ def _in_development_instance(monkeypatch, worktree, base_sha=None):
     from openprogram.operations.self_update.control import backend
 
     monkeypatch.setattr(backend, "_development_instance", lambda: True)
+    monkeypatch.setattr(backend, "_can_deploy", lambda: True)
     if base_sha is not None:
         _git(Path(worktree.source_repo), "branch", "-f", "dev", base_sha)
 

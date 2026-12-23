@@ -1,6 +1,7 @@
 """The Programs watcher takes a fingerprint when a file event says so, not every few seconds."""
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 from openprogram.host._platform import changes
@@ -25,6 +26,27 @@ def test_a_notice_of_a_file_in_a_package_wakes_the_watcher(tmp_path, monkeypatch
         changes.unwatch(programs, watcher.TOPIC)
 
 
+def test_a_users_source_folder_can_be_renamed_with_the_folders_above_it(tmp_path, monkeypatch):
+    source = tmp_path / "above" / "code" / "program"
+    source.mkdir(parents=True)
+    monkeypatch.setattr(watcher, "_watch_targets", lambda base: {(str(source.parent), False, None), (str(source), True, None)})
+    monkeypatch.setattr(watcher, "_catalog_fingerprint", lambda base: ("same",))
+    pass_ = watcher._Watcher(str(tmp_path / "programs"))
+    try:
+        with changes.listen(watcher.TOPIC) as listener:
+            pass_.begin()
+            changes.start_watching()
+            time.sleep(1.5)  # the watcher has started on the folders
+            (source / "tool.py").write_text("x = 1\n", encoding="utf-8")
+            assert listener.wait(10.0) == {watcher.TOPIC}
+            (tmp_path / "above").rename(tmp_path / "renamed")
+            assert listener.wait(10.0) == {watcher.TOPIC}
+    finally:
+        changes.stop_watching()
+        for path in (source, source.parent):
+            changes.unwatch(path, watcher.TOPIC)
+
+
 def test_an_event_that_changes_no_fingerprint_does_not_rescan(monkeypatch):
     from openprogram.programs._host import registry
 
@@ -46,7 +68,7 @@ def test_an_event_that_changes_no_fingerprint_does_not_rescan(monkeypatch):
 def test_the_watched_directories_follow_the_sources(monkeypatch):
     calls = []
 
-    def watch(path, topic, *, recursive, names):
+    def watch(path, topic, *, recursive, names, movable):
         calls.append(("+", path, recursive))
         return SimpleNamespace(close=lambda: calls.append(("-", path)))
 

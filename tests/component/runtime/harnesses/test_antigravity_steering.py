@@ -2,6 +2,7 @@
 conversation, agy in another run of the same turn."""
 from __future__ import annotations
 
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -309,3 +310,16 @@ def test_a_message_agy_failed_before_reading_is_told_with_the_next_turn(agy_cli,
     with pytest.raises(LLMError):
         _turn(steering, _agy._request("start"))
     assert len(agy_cli.runs()) == 2 and _record(agy_cli)["seen"] == "m1"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the length of a Windows command line")
+def test_a_message_too_long_for_agys_command_line_is_told_with_the_next_turn(agy_cli, steering):
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+
+    agy_cli.script([{"steps": [{"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Done."}],
+                     "envelope": {"response": "Done."}}])
+    steering.script = [steering.say("y" * 33_000)]
+    with pytest.raises(LLMError, match="the message is too long: Windows starts") as caught:
+        _turn(steering, _agy._request("start"))
+    assert caught.value.reason is ErrorReason.INVALID_REQUEST
+    assert len(agy_cli.runs()) == 1 and _record(agy_cli)["seen"] == "m1"

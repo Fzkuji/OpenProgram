@@ -351,7 +351,7 @@ def _run_local(audio: bytes, *, model: str, language: str, timed: bool) -> str:
             if prompt:
                 argv.append(prompt)
         try:
-            done = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+            done = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
         except subprocess.TimeoutExpired as exc:
             raise VoiceError("Local transcription took longer than 5 minutes.") from exc
     if done.returncode != 0:

@@ -178,7 +178,7 @@ def reseat(served: list[str]) -> list[Move]:
         if not field_moves:
             continue
         try:
-            connect(agent.id, changed, options=options_for(agent.id))
+            connect(agent.id, changed, options=automatic_options(agent.id))
             _follow_settings(agent.id, changed)
         except AgentConfigError as exc:
             for move in field_moves:
@@ -244,6 +244,13 @@ def options_for(agent_id: str) -> dict[str, Any]:
         return source()
     except Exception:  # noqa: BLE001 - offline: the catalog stays as it is
         return {}
+
+
+def automatic_options(agent_id: str) -> dict[str, Any]:
+    """:func:`options_for`, for a connect again the user didn't ask for (a
+    moved port, a model that left): what they went to in the agent's own app
+    since stays (Claude Desktop's Anthropic sign-in)."""
+    return {**options_for(agent_id), "automatic": True}
 
 
 def take_out() -> list[str]:
@@ -327,9 +334,11 @@ def restore_on_quit() -> list[str]:
     (magpie ``RestoreOnQuit``). Each is recorded with its picks for the next
     start to connect again (:func:`rewire_after_quit`), and none is marked
     disconnected, which would keep it off. One another OpenProgram owns now
-    is left to it; one that can't be put back is logged and left as it is.
+    is left to it; one that can't be put back is logged and left as it is. A
+    Claude Desktop the user took off the gateway in its own window (back to
+    the Anthropic sign-in) is put back and not connected again.
     The ids put back."""
-    from . import marks
+    from . import claude_desktop, cli_follow, marks
     from .engine import AgentConfigError, disconnect, owned
     if not marks.restore_on_quit():
         return []
@@ -339,9 +348,13 @@ def restore_on_quit() -> list[str]:
             if not owned(agent_id):
                 continue
             values = {str(k): str(v) for k, v in (record.get("values") or {}).items()}
+            left = agent_id == claude_desktop.AGENT_ID and bool(claude_desktop._check())
             disconnect(agent_id, mark=False)
         except AgentConfigError as exc:
             _log.warning("%s not put back on quit: %s", agent_id, exc)
+            continue
+        if left:
+            cli_follow.leave(agent_id)
             continue
         restored[agent_id] = values
         marks.keep_quit_restored(restored)
@@ -411,15 +424,16 @@ def rewire() -> list[str]:
         if agent.field("model") is not None and not (record.get("values") or {}).get("model"):
             continue
         try:
-            connect(agent_id, dict(record["values"]), options=options_for(agent_id))
+            connect(agent_id, dict(record["values"]), options=automatic_options(agent_id))
             moved.append(agent.name)
         except AgentConfigError as exc:
             _log.info("%s not moved to %s: %s", agent.name, now, exc)
-    from .codex_cli import restore_function
-    try:
-        restore_function()
-    except (AgentConfigError, OSError) as exc:
-        _log.info("the codex function not put in a shell profile: %s", exc)
+    from . import agy, codex_cli
+    for name, put in (("codex", codex_cli.restore_function), ("agy", agy.move_function)):
+        try:
+            put()
+        except (AgentConfigError, OSError) as exc:
+            _log.info("the %s function not put in a shell profile: %s", name, exc)
     return moved
 
 

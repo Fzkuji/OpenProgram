@@ -32,6 +32,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import read_text
+
 from ..types import (
     Credential,
     CredentialData,
@@ -79,8 +81,8 @@ class CodexCliSource:
         if not path.exists():
             return []
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            data = json.loads(read_text(path))
+        except (OSError, ValueError):
             # Corrupt or unreadable file isn't a fatal error for import —
             # just means we can't adopt it. Leave the user's Codex CLI
             # alone; they'll see it work the next time they re-login there.

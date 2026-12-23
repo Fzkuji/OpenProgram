@@ -241,7 +241,7 @@ def _write_text(path: Path, text: str) -> None:
 
 def _read(path: Path) -> Optional[str]:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return None
 

@@ -302,6 +302,13 @@ BOUNDARY_MANIFEST = (
         call_counts=(("socket.connect", 1),),
     ),
     BoundaryExclusion(
+        path="host/_platform/filesystem.py",
+        boundary_owner="owner-control-plane",
+        reason="on Windows, a UDP socket is pointed at the numeric address in a \\\\server\\share path to read whether it is one of this computer's own; nothing is sent",
+        kinds=frozenset({"socket.connect"}),
+        call_counts=(("socket.connect", 1),),
+    ),
+    BoundaryExclusion(
         path="interfaces/cli/ink.py",
         boundary_owner="owner-control-plane",
         reason="loopback worker liveness probe does not fetch a URL",

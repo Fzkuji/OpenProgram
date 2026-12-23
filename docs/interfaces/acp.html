@@ -3,7 +3,7 @@
 <h1>Editor (ACP)</h1>
 <p><code translate="no">openprogram acp</code> is the agent side of <a href="https://agentclientprotocol.com">ACP</a>, the Agent Client Protocol. Zed speaks it natively, so no extension is needed. The editor launches the command; it speaks JSON-RPC on stdin and stdout and exits when the editor disconnects.</p>
 <h2 id="configuring-zed">Zed</h2>
-<p>Add this under <code translate="no">agent_servers</code> in <code translate="no">settings.json</code> (<code translate="no">cmd-shift-p</code> → <code translate="no">zed: open settings file</code>), then pick <strong>OpenProgram</strong> from the Agent Panel's new-thread menu. If <code translate="no">openprogram</code> is not on Zed's <code translate="no">PATH</code>, use <code translate="no">which openprogram</code> as <code translate="no">command</code>.</p>
+<p>Add this under <code translate="no">agent_servers</code> in <code translate="no">settings.json</code> (<code translate="no">cmd-shift-p</code>, or <code translate="no">ctrl-shift-p</code> on Windows and Linux → <code translate="no">zed: open settings file</code>), then pick <strong>OpenProgram</strong> from the Agent Panel's new-thread menu. If <code translate="no">openprogram</code> is not on Zed's <code translate="no">PATH</code>, put its full path in <code translate="no">command</code>: <code translate="no">which openprogram</code> prints it, in PowerShell <code translate="no">(Get-Command openprogram).Source</code>. In JSON, write each <code translate="no">\</code> of a Windows path as <code translate="no">\\</code>.</p>
 <pre translate="no" tabindex="0"><code>{
   "agent_servers": {
     "OpenProgram": {

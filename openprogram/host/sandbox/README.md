@@ -46,5 +46,6 @@ What the boundary is for every available platform backend:
 - **`recoverable_delete.py`** — Recoverable deletion for agent commands, kept per run
 - **`remote_delete.py`** — Recoverable deletion on a machine reached over SSH or in a Docker container
 - **`trash_retention.py`** — How long recoverable deletions are kept, and how much of them
+- **`windows_entries.py`** — Folder entries only Windows has, as the trash names, recognises and copies them
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

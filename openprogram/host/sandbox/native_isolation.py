@@ -751,7 +751,7 @@ def run_windows_native_sandbox(payload: dict[str, Any]) -> int:
             if k in _PROXY_ENV_KEYS and isinstance(v, str):
                 env[k] = v
     if profile.kind == "git-bash":
-        args, child_env = git_bash_invocation(profile.path, command, env)
+        args, child_env = git_bash_invocation(profile.path, command, env, utf8_console=True)
         use_shell = False
     elif profile.is_powershell:
         args, child_env = powershell_invocation(profile.path, command, env)
@@ -766,6 +766,10 @@ def run_windows_native_sandbox(payload: dict[str, Any]) -> int:
         cwd=cwd,
         env=child_env,
         creationflags=creationflags,
+        # Named, because Windows gives a process with no window none of this one's.
+        stdin=0,
+        stdout=1,
+        stderr=2,
     )
     job = 0
     kernel32 = _configured_kernel32()

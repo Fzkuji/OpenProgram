@@ -355,6 +355,22 @@ assert.equal(linuxBar.toggle({ trusted: true }), false);
   assert.ok(asyncMainOps.includes("opacity:0.00"), "main window restores at opacity 0 underneath floating Composer");
   assert.ok(asyncMainOps.indexOf("showInactive") < asyncMainOps.indexOf("focus"), "main window fades in underneath before focusing");
 
+  // With no App window, the conversation opens in the window the main-window
+  // gate makes, which it returns inside a context.
+  const gateHandlers = new Map();
+  const createdWin = { isDestroyed: () => false };
+  const delivered = [];
+  createLiveControlBar({
+    BrowserWindow: FakeWindow, path, platform: "darwin", screen: {}, uiOrigin: () => "http://127.0.0.1:18200",
+    ipcMain: { handle: (ch, fn) => gateHandlers.set(ch, fn), on: () => {} },
+    ownsPage: () => true, targetWindow: () => null,
+    ensureMainWindow: async () => ({ id: "main", win: createdWin }),
+    deliver: async (...message) => { delivered.push(message); return true; },
+  });
+  assert.equal(await gateHandlers.get("live-control:open-session")({ sender: {} }, "conv_7"), true);
+  assert.equal(delivered[0][0], createdWin);
+  assert.deepEqual(delivered[0].slice(1), ["live-control:open-session", { sessionId: "conv_7" }]);
+
   console.log("live control bar: continuous morph, 1:1 geometry, ready handshake, crossfade, draft sync, zoom/viewport guard, and platform gate OK");
 })().catch((err) => {
   console.error(err);

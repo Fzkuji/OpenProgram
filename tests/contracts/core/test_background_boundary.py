@@ -34,6 +34,7 @@ SERVER = {
     "call start_following": "follows shown windows of other applications; begins with the first one",
     # Once after the start, then over.
     "thread openprogram-legacy-dag-recovery": "writes conversations, which only the Worker does",
+    "thread openprogram-document-recovery": "puts back documents that an interrupted save left moved aside",
     "thread openprogram-channel-alias-restore": "fills the Worker's own routing table",
     "thread gateway-rewire": "writes this Worker's address into other agents' settings",
     "thread openprogram-tokenizer-load": "loads the encoding into this process, where turns count tokens",

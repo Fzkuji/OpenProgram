@@ -23,6 +23,11 @@ Windows semantics:
 * The lock is per process and per fd. Re-acquiring the same byte on the same
   fd is an error on Windows, matching POSIX exclusive semantics; no call site
   relies on re-entrant locking.
+
+``whole_file_flock`` takes the same modes for a lock file that another
+program locks (Codex, agy, DeepSeek Harness). On POSIX it is ``flock`` too. On
+Windows it locks every byte of the file with ``LockFileEx``, as Rust's
+``File::lock`` does, so it conflicts with a lock on any part of the file.
 """
 from __future__ import annotations
 
@@ -36,6 +41,8 @@ try:  # POSIX (macOS, Linux)
 
     def flock(fd: int, mode: int) -> None:
         _fcntl.flock(fd, mode)
+
+    whole_file_flock = flock
 
 except ImportError:  # Windows
     import errno as _errno
@@ -98,8 +105,36 @@ except ImportError:  # Windows
                     raise
                 _time.sleep(_RETRY_INTERVAL)
 
+    def whole_file_flock(fd: int, mode: int) -> None:
+        import ctypes
+        from ctypes import wintypes
 
-__all__ = ["KeyedLocks", "LOCK_EX", "LOCK_NB", "LOCK_UN", "advisory_lock", "flock"]
+        class _Overlapped(ctypes.Structure):  # its offset: the start of the file
+            _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                        ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+                        ("hEvent", wintypes.HANDLE)]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        size = [wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(_Overlapped)]
+        kernel.LockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, *size]
+        kernel.LockFileEx.restype = wintypes.BOOL
+        kernel.UnlockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, *size]
+        kernel.UnlockFileEx.restype = wintypes.BOOL
+        handle = _msvcrt.get_osfhandle(fd)
+        every = 0xFFFFFFFF
+        if mode & LOCK_UN:
+            # Releasing a lock that is not held is a no-op, as in ``flock``.
+            kernel.UnlockFileEx(handle, 0, every, every, ctypes.byref(_Overlapped()))
+            return
+        flags = 0x2 | (0x1 if mode & LOCK_NB else 0)  # EXCLUSIVE_LOCK, FAIL_IMMEDIATELY
+        if not kernel.LockFileEx(handle, flags, 0, every, every, ctypes.byref(_Overlapped())):
+            error = ctypes.get_last_error()
+            if error in (33, 997):  # ERROR_LOCK_VIOLATION, ERROR_IO_PENDING
+                raise BlockingIOError(_errno.EACCES, "the file is locked")
+            raise ctypes.WinError(error)
+
+
+__all__ = ["KeyedLocks", "LOCK_EX", "LOCK_NB", "LOCK_UN", "advisory_lock", "flock", "whole_file_flock"]
 
 
 def _advisory_local():

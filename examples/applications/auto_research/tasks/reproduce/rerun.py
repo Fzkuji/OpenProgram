@@ -58,7 +58,7 @@ def clean_rerun(paper_dir: str, runs: str = "best", tolerance: str = "", timeout
     try:
         clone = work / "repo"
         done = subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", str(paper), str(clone)],
-                              capture_output=True, text=True)
+                              capture_output=True, encoding="utf-8", errors="replace")
         if done.returncode != 0:
             raise ValueError(f"cannot clone {paper}: {done.stderr.strip()}")
         trail.step("clone", head=common.head(paper), dirty=common.dirty(paper))
@@ -215,7 +215,7 @@ def rerun_one(clone: Path, row: dict, values: dict, tol: tuple[str, float], limi
     result = {"commit": commit, "description": row.get("description", ""), "recorded": _num(row.get("metric", "")),
               "rerun": None, "diff": None, "seconds": None, "status": "crash", "note": "", "log": str(log)}
     checkout = subprocess.run(["git", "-C", str(clone), "checkout", "--quiet", "--force", commit],
-                              capture_output=True, text=True)
+                              capture_output=True, encoding="utf-8", errors="replace")
     if checkout.returncode != 0:
         result["note"] = f"克隆里检出不了 {commit}：{checkout.stderr.strip()}"
         log.write_text(result["note"] + "\n", encoding="utf-8")

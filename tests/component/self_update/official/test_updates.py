@@ -1171,10 +1171,10 @@ def test_github_proxy_connect_header_is_ignored_on_probe_failure(monkeypatch):
 def test_authenticode_passes_path_via_env_for_spaces_and_unicode(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_run(command, capture_output, text, timeout, env=None):
+    def fake_run(command, capture_output, timeout, env=None):
         seen["command"] = command
         seen["env"] = env
-        return subprocess.CompletedProcess(command, 0, '{"status":"Valid","subject":"CN=OpenProgram"}', "")
+        return subprocess.CompletedProcess(command, 0, b'{"status":"Valid","subject":"CN=OpenProgram"}', b"")
 
     monkeypatch.setattr(shells.subprocess, "run", fake_run)
     exe = tmp_path / "Program Files (Test)" / "OpenProgram 测试.exe"

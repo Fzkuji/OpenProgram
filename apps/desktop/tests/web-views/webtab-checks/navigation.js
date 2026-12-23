@@ -596,6 +596,8 @@ async function checkSenderOwnership() {
     "webtab:find-result",
     { id: "fresh-b", activeMatchOrdinal: 2, matches: 5, finalUpdate: true },
   ]);
+  // The modifier of page shortcuts: Command on macOS, Ctrl elsewhere.
+  const shortcut = testContext.process.platform === "darwin" ? { meta: true } : { control: true };
   // Keys an Agent sends to a page nobody is looking at stay in the page: they
   // open no App UI and do not focus the App's window.
   let shortcutPrevented = false;
@@ -603,7 +605,7 @@ async function checkSenderOwnership() {
   for (const key of ["f", "l", "k", "p"]) {
     fresh.emit("before-input-event", {
       preventDefault() { shortcutPrevented = true; },
-    }, { type: "keyDown", meta: true, key });
+    }, { type: "keyDown", ...shortcut, key });
   }
   testContext.assert.equal(shortcutPrevented, false);
   testContext.assert.equal(winB.sent.length, sentBeforeAgentKey);
@@ -614,7 +616,7 @@ async function checkSenderOwnership() {
   fresh.isFocused = () => true;
   fresh.emit("before-input-event", {
     preventDefault() { shortcutPrevented = true; },
-  }, { type: "keyDown", meta: true, key: "f" });
+  }, { type: "keyDown", ...shortcut, key: "f" });
   testContext.assert.equal(shortcutPrevented, true);
   testContext.assert.deepEqual(testContext.plain(winB.sent.at(-1)), [
     "webtab:command",
@@ -635,7 +637,7 @@ async function checkSenderOwnership() {
     let prevented = false;
     fresh.emit("before-input-event", {
       preventDefault() { prevented = true; },
-    }, { type: "keyDown", meta: true, key, ...extra });
+    }, { type: "keyDown", ...shortcut, key, ...extra });
     return prevented;
   };
   testContext.assert.equal(press("r"), true);

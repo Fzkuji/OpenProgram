@@ -701,7 +701,11 @@ def _read_agent(agent_id: str) -> Optional[AgentSpec]:
     key = str(path)
     try:
         st = path.stat()
-    except FileNotFoundError:
+    except OSError as error:
+        # ERROR_INVALID_NAME: Windows can name no folder after the id, as after
+        # ``md:<name>``, so there is no saved record of it.
+        if not isinstance(error, FileNotFoundError) and getattr(error, "winerror", None) != 123:
+            raise
         with _lock:
             _agent_cache.pop(key, None)
         return None

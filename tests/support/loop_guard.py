@@ -242,10 +242,10 @@ def main() -> int:
                 print(f"{path}: {name} at {where}")
     baseline = load_baseline()
     if arguments.record:
-        BASELINE.write_text(async_blocking.format_baseline(reached), encoding="utf-8")
+        BASELINE.write_text(async_blocking.format_baseline(reached), encoding="utf-8", newline="\n")
     elif arguments.lower:
         kept = async_blocking.lower(baseline, reached, baseline)
-        BASELINE.write_text(async_blocking.format_baseline(kept), encoding="utf-8")
+        BASELINE.write_text(async_blocking.format_baseline(kept), encoding="utf-8", newline="\n")
     raised, lowered = async_blocking.compare(reached, baseline, {*reached, *baseline})
     print(f"{len(raised)} not in the baseline, {len(lowered)} of the baseline not reached")
     return 1 if raised and not arguments.record else 0

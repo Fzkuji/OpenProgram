@@ -55,7 +55,7 @@
 <tr><th scope="row"><code translate="no">GET /files/raw</code></th><td><code translate="no">?project_id=&amp;path=</code> Images, PDF inline, everything else a download. <code translate="no">nosniff</code>; <code translate="no">CSP: sandbox</code> except PDF.</td></tr>
 </tbody>
 </table>
-<p class="note">Every path passes <code translate="no">_resolve</code>: known project, location check, no absolute paths, <code translate="no">realpath</code> inside the project root. Reads cap at 1 MB. Binary: NUL in the first 8 KiB. Dotfiles are listed; <code translate="no">.git/</code>, <code translate="no">node_modules/</code>, <code translate="no">.venv/</code>, <code translate="no">__pycache__/</code> are not prefetched. Code: <code translate="no">openprogram/interfaces/server/websocket_actions/files/</code>.</p>
+<p class="note">Every path passes <code translate="no">_resolve</code>: known project, location check, no absolute paths, <code translate="no">realpath</code> inside the project root, and on Windows no name it would change (a colon, a dot or space at the end, a device name), which would reach another entry. Reads cap at 1 MB. Binary: NUL in the first 8 KiB. Dotfiles are listed; <code translate="no">.git/</code>, <code translate="no">node_modules/</code>, <code translate="no">.venv/</code>, <code translate="no">__pycache__/</code> are not prefetched. Code: <code translate="no">openprogram/interfaces/server/websocket_actions/files/</code>.</p>
 
 <h2>Reused pieces</h2>
 <table class="stack fixed">

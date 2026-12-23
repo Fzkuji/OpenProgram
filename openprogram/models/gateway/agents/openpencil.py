@@ -28,8 +28,7 @@ there are two or more, the first again as ``model``); v0.8.4 knows only
 OpenPencil reads the file once, when it starts, and writes the whole of it
 back from what it holds when a setting changes and when it quits. A change
 made while it runs is written over when it quits, so connecting and
-disconnecting are refused then, where that can be told (not on Windows,
-where the notice says so instead). A sync of the model list is written even
+disconnecting are refused then. A sync of the model list is written even
 then: a quit puts back what OpenPencil read, and the next sync puts
 OpenProgram's models back again.
 
@@ -55,6 +54,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.state.files.text_encoding import read_text
+
 from .base import Agent, App, Members, Wiring, Write
 from .model_rows import listed, listed_field
 
@@ -65,6 +66,7 @@ MAX_MODELS = 64
 APP = App("com.zseven-w.openpencil", ("OpenPencil.app",))
 #: Its process, its binary's name on every system.
 PROCESS = r"(^|/)openpencil-desktop( |$)"
+WIN_EXE = "openpencil-desktop.exe"
 
 
 def home(platform: str | None = None) -> Path:
@@ -103,9 +105,10 @@ def entry(models: list[dict[str, Any]], key: str, v1: str) -> dict[str, Any]:
 
 
 def running() -> bool:
-    """Open where that can be told; on Windows, no, and the notice asks to quit it first."""
-    from .running import any_running
-    return sys.platform != "win32" and any_running(PROCESS)
+    """OpenPencil is open. On Windows one that can't be read isn't seen, and
+    the notice asks to quit it first."""
+    from .running import any_running, win_pids
+    return bool(win_pids(WIN_EXE)) if sys.platform == "win32" else any_running(PROCESS)
 
 
 #: A change refused while OpenPencil runs.
@@ -121,7 +124,7 @@ def _wire(at: Wiring) -> list[Write]:
         # read, and the next sync puts OpenProgram's models back again
         raise AgentConfigError(RUNNING)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
     except OSError:
         text = ""
     want = entry(listed(at.values, at.models), at.key, at.base("openai-chat"))
@@ -167,7 +170,7 @@ def _unwired(record: dict[str, Any]) -> None:
     ``builtin_agents`` is left in it (magpie ``openPencilUnwire``)."""
     path = config_path()
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_text(path))
     except (OSError, ValueError):
         return
     if not isinstance(doc, dict) or doc.get("builtin_agents") not in (None, []):

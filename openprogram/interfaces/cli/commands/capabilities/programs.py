@@ -8,11 +8,12 @@ built-in tools and applications, and the user's Programs in
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
 from pathlib import Path
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import remove_tree, replace_file
 
 
 def _get_runtime(provider=None, model=None):
@@ -247,6 +248,24 @@ def _cmd_list(*, as_json: bool = False) -> int:
 # run / status / cancel
 # ---------------------------------------------------------------------------
 
+@contextlib.contextmanager
+def _one_line_refusal():
+    """End the command with the worker's reason when it refuses a request, or with
+    the way to start it when there is no worker."""
+    from openprogram.host.security.backend_endpoint import OwnerAuthError
+    from openprogram.programs._authoring.application_client import RequestRefused
+    try:
+        yield
+    except RequestRefused as exc:
+        raise SystemExit(f"error: {exc}") from None
+    except OwnerAuthError as exc:
+        raise SystemExit(f"error: {_no_worker(exc)}") from None
+
+
+def _no_worker(exc: Exception) -> str:
+    return f"no OpenProgram worker answers ({exc}). Start it with `openprogram worker start`."
+
+
 def _cmd_run_operation(app_id: str, operation: str, input_json: str, *, project: str = "",
                        request_key: str | None = None) -> None:
     from openprogram.programs._authoring import application_client as applications
@@ -254,13 +273,15 @@ def _cmd_run_operation(app_id: str, operation: str, input_json: str, *, project:
         value = json.loads(input_json)
     except ValueError as exc:
         raise SystemExit(f"--input is not JSON: {exc}") from None
-    result = applications.run(app_id, operation, value, project_id=project, request_key=request_key)
+    with _one_line_refusal():
+        result = applications.run(app_id, operation, value, project_id=project, request_key=request_key)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def _cmd_run_status(run_id: str, *, cancel: bool = False) -> None:
     from openprogram.programs._authoring import application_client as applications
-    result = applications.cancel(run_id) if cancel else applications.status(run_id)
+    with _one_line_refusal():
+        result = applications.cancel(run_id) if cancel else applications.status(run_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
@@ -354,9 +375,13 @@ def _install_dependencies(dest: str, label: str) -> None:
 def _record_application(directory: str, *, replace: bool = False, trust: bool = False) -> dict:
     """Record an application directory in the catalog through the worker."""
     from openprogram.programs._authoring import application_client as applications
-    return applications.request("/api/applications/install", method="POST", body={
-        "path": os.path.abspath(os.path.expanduser(directory)), "replace": replace, "trust": trust,
-    })
+    try:
+        return applications.request("/api/applications/install", method="POST", body={
+            "path": os.path.abspath(os.path.expanduser(directory)), "replace": replace, "trust": trust,
+        })
+    except applications.RequestRefused as exc:
+        # The worker names its request field; the command has an option for it.
+        raise applications.RequestRefused(str(exc).replace("trust=true", "--trust")) from None
 
 
 def _clone_name(url: str, clone: str) -> str:
@@ -364,7 +389,8 @@ def _clone_name(url: str, clone: str) -> str:
     import re
     from openprogram.state.program_directory import program_kinds
     from pathlib import Path
-    name = url.rstrip("/").split("/")[-1].split(":")[-1]
+    # A local repository is a path of this system, with its own separators.
+    name = Path(url).name if os.path.isdir(url) else url.rstrip("/").split("/")[-1].split(":")[-1]
     name = name[:-4] if name.endswith(".git") else name
     if "package" in program_kinds(Path(clone)):
         # A package imports under its directory name.
@@ -383,27 +409,29 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
     harness (``<package>/agentics/__init__.py``) is recorded as an
     owner-approved source and gets its declared dependencies installed.
     """
-    import shutil
     import subprocess
     import uuid
     from openprogram.state.program_directory import program_kinds, programs_root
     from openprogram.programs._host.sources import record_program_source
     from openprogram.programs._host.registry import _find_python_package
+    from openprogram.host.security.backend_endpoint import OwnerAuthError
+    from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 
+    git = ["git", *LONG_PATH_OPTIONS]
     root = programs_root()
     root.mkdir(parents=True, exist_ok=True)
     url = _normalize_git_ref(ref)
     staging = root / f".install-{uuid.uuid4().hex}"
     print(f"[install] {url}")
-    if subprocess.call(["git", "clone", "--depth", "1", url, str(staging)]) != 0:
-        shutil.rmtree(staging, ignore_errors=True)
+    if subprocess.call([*git, "clone", "--depth", "1", url, str(staging)]) != 0:
+        remove_tree(staging, ignore_errors=True)
         print(f"[x] git clone of {url} failed.")
         sys.exit(1)
     name = _clone_name(url, str(staging))
     dest = root / name
     if dest.is_symlink():
         # A development link: verify and record it, never touch its target.
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, ignore_errors=True)
         if not _find_python_package(str(dest)):
             print(f"[x] {name}: the link at {dest} has no package with agentics/__init__.py; not recorded.")
             sys.exit(1)
@@ -411,18 +439,25 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
         print(f"[ok] {name}: recorded the development link at {dest}; its target is unchanged.")
         return
     if dest.exists():
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging, ignore_errors=True)
         if not (dest / ".git").exists():
             print(f"[x] {name}: {dest} exists but is not a git clone; refusing to touch it.")
             sys.exit(1)
         if not upgrade:
             print(f"[ok] {name}: already in {dest} (re-run with --upgrade to pull the latest).")
-        elif subprocess.call(["git", "-C", str(dest), "pull", "--ff-only"]) != 0:
+        elif subprocess.call([*git, "-C", str(dest), "pull", "--ff-only"]) != 0:
             print(f"[x] {name}: git pull failed.")
             sys.exit(1)
     else:
         replace_file(staging, dest)
         print(f"[ok] cloned into {dest}")
+
+    def answer(*args: str) -> tuple[int, str]:
+        done = subprocess.run([*git, "-C", str(dest), *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
+        return done.returncode, done.stdout
+
+    keep_long_paths(str(dest), answer)
     kinds = program_kinds(dest)
     harness = _find_python_package(str(dest))
     if harness and "package" not in kinds:
@@ -439,6 +474,10 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
             result = _record_application(str(dest), replace=replace or upgrade, trust=trust)
         except (OSError, ValueError) as exc:
             print(f"[!] {name}: application not recorded: {exc}")
+        except OwnerAuthError as exc:
+            # The checkout stays; the same command records it.
+            print(f"[!] {name}: application not recorded: {_no_worker(exc)} Then repeat this command.")
+            sys.exit(1)
         else:
             print(f"[ok] application {result['id']} recorded from {dest}")
     if not kinds and not harness:
@@ -455,7 +494,8 @@ def _cmd_install(source: str, *, upgrade: bool = False, replace: bool = False, t
     if local.is_dir():
         kinds = program_kinds(local)
         if "application" in kinds:
-            result = _record_application(str(local), replace=replace, trust=trust)
+            with _one_line_refusal():
+                result = _record_application(str(local), replace=replace, trust=trust)
             print(f"[ok] application {result['id']} recorded; it loads from {local.resolve()}")
             return
         if "package" in kinds:
@@ -505,7 +545,8 @@ def _cmd_uninstall(name: str) -> None:
 
     row = catalog.record(name)
     if row is not None:
-        applications.request("/api/applications/" + quote(name, safe=""), method="DELETE")
+        with _one_line_refusal():
+            applications.request("/api/applications/" + quote(name, safe=""), method="DELETE")
         print(f"[ok] application {name} unregistered; its data is kept.")
         return
     directory = programs_root() / name
@@ -514,7 +555,8 @@ def _cmd_uninstall(name: str) -> None:
             source = record.get("source") or record["application"].get("source", "")
             if not record.get("uninstalled") and os.path.realpath(source) == os.path.realpath(directory):
                 app_id = record["application"]["id"]
-                applications.request("/api/applications/" + quote(app_id, safe=""), method="DELETE")
+                with _one_line_refusal():
+                    applications.request("/api/applications/" + quote(app_id, safe=""), method="DELETE")
                 print(f"[ok] application {app_id} unregistered; its data is kept.")
         remove_program_source(str(directory))
         print(f"[ok] {name} moved to {_set_aside(str(directory))}")
@@ -542,8 +584,9 @@ def _cmd_enable(app_id: str, enabled: bool) -> None:
                              "cannot be enabled or disabled.")
         raise SystemExit(f"No application {app_id!r}. Only applications can be enabled "
                          "and disabled; a package loads whenever its checkout is clean.")
-    result = applications.request("/api/applications/" + quote(app_id, safe=""), method="PATCH",
-                                  body={"enabled": enabled})
+    with _one_line_refusal():
+        result = applications.request("/api/applications/" + quote(app_id, safe=""), method="PATCH",
+                                      body={"enabled": enabled})
     print(f"[ok] {app_id} {'enabled' if result.get('enabled') else 'disabled'}.")
 
 

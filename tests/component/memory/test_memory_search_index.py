@@ -1,9 +1,13 @@
 """The index of the memory search: it says what the files say, and a search reads only what it needs."""
 from __future__ import annotations
 
+import json
 import os
 import random
 import shutil
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -97,7 +101,8 @@ def test_an_unchanged_search_costs_little(tmp_path: Path) -> None:
     """About 5 ms for 280 files, most of it for listing them; it was 45 ms before the index."""
     _memory(tmp_path, 280)
     inspect.search(tmp_path, "atlas")
-    assert _cpu(lambda: inspect.search(tmp_path, "atlas retry 数据库怎么备份")) <= 0.03
+    assert _cpu(lambda: inspect.search(tmp_path, "atlas retry 数据库怎么备份")) <= (
+        0.05 if os.name == "nt" else 0.03)    # Windows counts CPU time in steps of 16 ms.
 
 
 def test_a_long_message_reads_a_limited_number_of_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,6 +226,55 @@ def test_a_lost_or_damaged_index_is_made_again(tmp_path: Path, damage: str) -> N
     assert inspect.search(tmp_path, "atlas retry") == first
 
 
+def test_a_damaged_index_that_another_process_has_open_is_made_again(tmp_path: Path) -> None:
+    """Windows deletes no file that is open. The other process goes on with the new index too."""
+    _memory(tmp_path, 20)
+    first = inspect.search(tmp_path, "atlas retry")
+    close_all()
+    place = TopicIndex.place(tmp_path)
+    with subprocess.Popen([sys.executable, "-c", _OTHER, str(tmp_path), str(place)], text=True, encoding="utf-8",
+                          env={**os.environ, "PYTHONUTF8": "1"},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+        assert json.loads(other.stdout.readline()) == first
+        place.write_bytes(b"no database " * 1000)
+        assert inspect.search(tmp_path, "atlas retry") == first
+        # Both write to it and see what the other wrote.
+        _file(tmp_path / "topics/new/one.md", ["unheardofword here."])
+        added = inspect.search(tmp_path, "unheardofword")
+        assert len(added["results"]) == 1
+        for query, expected in (("unheardofword", added), ("atlas retry", inspect.search(tmp_path, "atlas retry"))):
+            other.stdin.write(query + "\n")
+            other.stdin.flush()
+            assert json.loads(other.stdout.readline()) == expected
+        (tmp_path / "topics/new/one.md").unlink()
+        other.stdin.write("unheardofword\n")
+        other.stdin.flush()
+        assert json.loads(other.stdout.readline())["results"] == []
+        assert inspect.search(tmp_path, "atlas retry") == first
+        with sqlite3.connect(place) as db:
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        db.close()
+        other.stdin.close()
+        assert other.wait(30) == 0
+
+
+#: Searches, keeps a read of the index open, and searches again for each line it gets.
+_OTHER = """
+import json, sqlite3, sys
+from openprogram.state.memory.retrieval import inspect
+root, place = sys.argv[1:]
+found = json.dumps(inspect.search(root, "atlas retry"))
+held = sqlite3.connect(place, isolation_level=None)
+held.execute("BEGIN")
+held.execute("SELECT count(*) FROM event").fetchone()
+print(found, flush=True)
+for query in sys.stdin:
+    if held.in_transaction:
+        held.rollback()
+    print(json.dumps(inspect.search(root, query.strip())), flush=True)
+"""
+
+
 def test_another_rule_for_words_makes_the_index_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted) -> None:
     _memory(tmp_path, 5)
     inspect.search(tmp_path, "atlas")
@@ -239,6 +293,8 @@ def test_a_removed_workspace_is_not_brought_back_by_a_search(tmp_path: Path) -> 
     root = tmp_path / "memory"
     _memory(root, 2)
     assert inspect.search(root, "atlas")["results"]
+    if os.name == "nt":     # Windows removes no folder whose index a process has open.
+        close_all()
     shutil.rmtree(root)
     assert inspect.search(root, "atlas")["results"] == []
     assert not root.exists()
@@ -414,7 +470,7 @@ def test_the_wait_is_for_all_layers_and_both_methods_together(tmp_path: Path, mo
     LayeredMemory([Layer("project", tmp_path / "a"), Layer("personal", tmp_path / "b")]).search(
         "atlas", method="hybrid", hybrid_weighting="balanced", file_boost=False, wait=0.05)
     assert len(waits) == 4
-    assert waits == sorted(waits, reverse=True) and waits[0] <= 0.05 and waits[1] <= 0.02 and waits[2:] == [0.0, 0.0]
+    assert waits == sorted(waits, reverse=True) and waits[0] <= 0.0501 and waits[1] <= 0.0201 and waits[2:] == [0.0, 0.0]
 
 
 def test_a_search_does_not_wait_for_the_thread_that_encodes_the_rest(tmp_path: Path) -> None:

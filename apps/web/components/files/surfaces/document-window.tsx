@@ -9,12 +9,14 @@ import { platformKeys } from "@/lib/shortcut-keys";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { EditorArea, FileViewer, NumberedCode } from "../file-viewer";
 import { getOrCreateDocumentController } from "@/lib/files/document/document-controller";
+import { documentText, utf16Encoding } from "@/lib/files/document/text-encoding";
 import type { DocumentHistoryEntry, DocumentHistoryPage } from "@/lib/files/document/document-types";
 import styles from "./document-window.module.css";
 
 import { describeFileFormat, isKnownBinaryExtension, isMarkdownPath, isUtf8TextBytes, officeCapability } from "@/lib/documents/file-formats";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-page";
+import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
 import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -248,7 +250,11 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const office = officeCapability(path);
   const officeAlwaysEdit = !readOnly && format.visualEditor === "office" && !!office?.editable;
   const restingMode = officeAlwaysEdit ? "edit" : "preview";
-  const [mode, setMode] = useState<"preview" | "split" | "edit" | "source" | "html-preview">(restingMode);
+  const [chosenMode, setMode] = useState<"preview" | "split" | "edit" | "source" | "html-preview">(restingMode);
+  // Saving writes UTF-8, so text in another encoding has no editor.
+  const otherEncoding = state.snapshot?.encoding;
+  const fixedText = readOnly || Boolean(otherEncoding);
+  const mode = otherEncoding && (chosenMode === "edit" || chosenMode === "split") ? restingMode : chosenMode;
   const [converting, setConverting] = useState(false);
   const conversion = useRef<{ path: string; key: string; bytes: File } | null>(null);
   const imageConversion = useRef<{ source: Blob; path: string; key: string; bytes: File } | null>(null);
@@ -314,14 +320,14 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const isMedia = format.preview === "audio" || format.preview === "video";
   const isRaster = format.visualEditor === "raster";
   const isHtml = format.richFormat === "html";
-  const canSplit = !readOnly && format.supportsSplit && isText;
+  const canSplit = !fixedText && format.supportsSplit && isText;
   const isSplit = canSplit && mode === "split" && !selected;
 
   useEffect(() => {
     let active = true;
     if (!canSniffText || !currentBytes || currentBytes.size > 2 * 1024 * 1024) return;
     void currentBytes.slice(0, 8192).arrayBuffer().then((buffer) => {
-      if (active) setSniffed({ bytes: currentBytes, ok: isUtf8TextBytes(new Uint8Array(buffer)) });
+      if (active) setSniffed({ bytes: currentBytes, ok: isUtf8TextBytes(new Uint8Array(buffer)) || utf16Encoding(new Uint8Array(buffer)) !== null });
     }).catch(() => { if (active) setSniffed({ bytes: currentBytes, ok: false }); });
     return () => { active = false; };
   }, [canSniffText, currentBytes]);
@@ -360,7 +366,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   useEffect(() => {
     let active = true;
     if (currentBytes && currentBytes !== editedBytes.current && (isText || isSvg)) {
-      void currentBytes.text().then((value) => { if (active) { setContent(value); setDecodedBytes(currentBytes); } });
+      void documentText(currentBytes).then((value) => { if (active) { setContent(value); setDecodedBytes(currentBytes); } });
     }
     return () => { active = false; };
   }, [currentBytes, isText, isSvg]);
@@ -411,7 +417,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     await perform(async () => {
       if (!readOnly && controller.hasLocalChanges()) await controller.flush();
       const absolute = readOnly ? path : await projectFileAbsolutePath(projectId, path);
-      if (!absolute?.startsWith("/")) throw new Error(text("This file has no local disk path to open.", "这个文件没有可打开的本地路径。"));
+      if (!absolute || !isAbsolutePath(absolute)) throw new Error(text("This file has no local disk path to open.", "这个文件没有可打开的本地路径。"));
       openHtmlPage(absolute, previewSessionId);
       onPageOpened?.();
     });
@@ -437,7 +443,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     const request = ++selectionRequest.current;
     await perform(async () => {
       const blob = await controller.historyContent(version, side);
-      const value = isText ? await blob.text() : undefined;
+      const value = isText ? await documentText(blob) : undefined;
       if (request === selectionRequest.current) setSelected({ blob, content: value, version, side });
     });
   }
@@ -447,7 +453,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     const abort = new AbortController(); conversionAbort.current = abort;
     try {
       if (!conversion.current || conversion.current.path !== target) {
-        const bytes = await convertOfficeDocument(controller, currentBytes, path.split("/").pop()!, office.format, abort.signal);
+        const bytes = await convertOfficeDocument(controller, currentBytes, fileName(path), office.format, abort.signal);
         conversion.current = { path: target, bytes, key: crypto.randomUUID() };
       }
       abort.signal.throwIfAborted();
@@ -487,7 +493,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       const bytes = controller.getState().draft ?? controller.getState().snapshot?.bytes;
       if (!bytes) throw new Error("Image content is unavailable.");
       if (!imageConversion.current || imageConversion.current.path !== target || imageConversion.current.source !== bytes) {
-        const output = await convertRasterToPng(bytes, target.split("/").pop()!, abort.signal);
+        const output = await convertRasterToPng(bytes, fileName(target), abort.signal);
         imageConversion.current = { source: bytes, path: target, key: crypto.randomUUID(), bytes: output };
       }
       abort.signal.throwIfAborted();
@@ -539,14 +545,14 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   async function showDisk() {
     await perform(async () => {
       const disk = await controller.readDisk();
-      setSelected({ blob: disk.bytes, content: isText ? await disk.bytes.text() : undefined, disk: true });
+      setSelected({ blob: disk.bytes, content: isText ? await documentText(disk.bytes) : undefined, disk: true });
     });
   }
   function exportDraft() {
     if (!state.draft) return;
     const url = URL.createObjectURL(state.draft);
     const link = document.createElement("a");
-    link.href = url; link.download = path.split("/").pop() ?? "document";
+    link.href = url; link.download = fileName(path);
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
@@ -562,7 +568,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const snapshot = state.snapshot ? { project_id: projectId, path,
     content: isText ? content : undefined, binary: !isText,
     size: currentBytes?.size ?? 0, mtime: state.snapshot.mtime ?? 0, revision: state.snapshot.revision } : null;
-  const showModeSwitch = !isOffice && (isHtml || isSvg || (!readOnly && (isText || isRaster)));
+  const showModeSwitch = !isOffice && (isHtml || isSvg || (!fixedText && (isText || isRaster)));
   const canConvertPng = !readOnly && isRaster && ext !== "png" && !selected;
   const canDownload = Boolean(state.snapshot || isMedia);
   const dirtyOrSaving = !readOnly && !isPdf && (state.status === "saving" || state.status === "dirty");
@@ -574,7 +580,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     }
   }}>
     <PreviewToolbar label={text("Document", "文档")} className="gap-1.5 px-2.5">
-      <span className={`${styles.title} max-[760px]:hidden`} data-tip={path}><FileTextIcon size={16} aria-hidden />{path.split("/").pop()}</span>
+      <span className={`${styles.title} max-[760px]:hidden`} data-tip={path}><FileTextIcon size={16} aria-hidden />{fileName(path)}</span>
       {dirtyOrSaving && (state.status === "dirty" ? (
         <Button type="button" variant="default" size="sm" aria-label={text("Save document", "保存文档")}
           data-tip={text(`Save changes (${platformKeys("⌘")}S)`, `保存修改 (${platformKeys("⌘")}S)`)} onClick={() => void perform(() => controller.flush())}>
@@ -583,6 +589,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       ) : (
         <span className={styles.statusPill} role="status">{text("Saving…", "保存中…")}</span>
       ))}
+      {!readOnly && otherEncoding && <span className={styles.statusPill}
+        data-tip={text("OpenProgram saves text as UTF-8, so this file is not edited here.", "OpenProgram 以 UTF-8 保存文本，因此此文件不在这里编辑。")}>
+        {text("UTF-16, read-only", "UTF-16，只读")}
+      </span>}
       {/* The modes are icon buttons like Refresh and Download beside them,
           the chosen one held pressed: one size with the rest of the row. */}
       {showModeSwitch && <div className="flex shrink-0 items-center gap-1" role="group" aria-label={text("View", "视图")}>
@@ -598,7 +608,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         {canSplit && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
           aria-pressed={mode === "split" && !selected} aria-label={text("Split", "分屏")} data-tip={text("Split", "分屏")}
           onClick={() => void switchMode("split")}><Columns2 size={14} aria-hidden /><span className="sr-only">{text("Split", "分屏")}</span></button>}
-        {!readOnly && (isText || isRaster || isSvg) && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
+        {!fixedText && (isText || isRaster || isSvg) && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
           aria-pressed={mode === "edit" && !selected} aria-label={text("Edit", "编辑")} data-tip={text("Edit", "编辑")}
           onClick={() => void switchMode("edit")}><PencilLine size={14} aria-hidden /><span className="sr-only">{text("Edit", "编辑")}</span></button>}
         {isSvg && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
@@ -622,7 +632,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         onOpenPage={() => void openPage()}
         canDownload={canDownload}
         downloadHref={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}
-        downloadName={path.split("/").pop() ?? "document"}
+        downloadName={fileName(path)}
         showHistory={!readOnly}
         historyOpen={historyOpen}
         onToggleHistory={() => { if (historyOpen) setHistoryOpen(false); else void openHistory(); }}
@@ -710,7 +720,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       {isRaster && currentBytes && editorOpened && <div className="h-full min-h-0 overflow-auto" hidden={mode !== "edit" || Boolean(selected)}>
         <RasterSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} mode={mode === "edit" ? "edit" : "preview"} onReady={(value) => { rasterEditor.current = value; setRasterReady(Boolean(value)); }} />
       </div>}
-      {isSvg && currentBytes && editorOpened && !readOnly && <div className="h-full min-h-0 overflow-auto" hidden={mode !== "edit" || Boolean(selected)}>
+      {isSvg && currentBytes && editorOpened && !fixedText && <div className="h-full min-h-0 overflow-auto" hidden={mode !== "edit" || Boolean(selected)}>
         <Suspense fallback={null}>
           <SvgSurface
             key={state.editorRevision}
@@ -726,8 +736,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
 
       {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
         snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
-      {!isRaster && editorOpened && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
-        {readOnly && isSvg ? (
+      {!isRaster && editorOpened && (!otherEncoding || isSvg) && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
+        {fixedText && isSvg ? (
           <NumberedCode content={content} path={path} />
         ) : (
           <fieldset disabled={state.restoring || state.renaming} style={{ border: 0, margin: 0, padding: 0, height: "100%" }}>
@@ -749,7 +759,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       <div hidden={(mode === "edit" && (isRaster || isSvg || editorOpened)) || (isSvg && mode === "source") || (isHtml && (mode === "html-preview" || isSplit)) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
         {(snapshot || isMedia) ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId}
           sectionNavigation={(mode === "preview" || mode === "split") && (decodedBytes === currentBytes || editedBytes.current === currentBytes) ? sectionNavigation : undefined}
-          onDraftChange={!readOnly ? (value) => {
+          onDraftChange={!fixedText ? (value) => {
             setContent(value);
             controller.update(value);
             editedBytes.current = controller.currentDraft();

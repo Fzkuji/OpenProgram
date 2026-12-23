@@ -227,4 +227,4 @@ def test_no_sandbox_tool_outside_macos_does_not_stop_a_required_test(tmp_path, m
 
     code, output = repair_candidate._test(f"{shlex.quote(sys.executable)} -c \"print('ran')\"", tmp_path / "candidate", tmp_path / "scratch", 30, lambda: 30)
 
-    assert code == 0 and "ran" in output and (tmp_path / "scratch" / "test.log").read_text() == output
+    assert code == 0 and "ran" in output and (tmp_path / "scratch" / "test.log").read_bytes().decode() == output

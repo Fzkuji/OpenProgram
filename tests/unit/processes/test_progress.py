@@ -110,3 +110,52 @@ def test_names_the_command_a_chain_runs(command, name):
 
 def test_heredoc_is_a_snippet():
     assert command_display("python3 - <<'EOF'\nimport os; print(1)\nEOF") == {"name": "python3", "kind": "snippet"}
+
+
+@pytest.mark.parametrize("pieces", [
+    [b"a", b"b", b"c\n"],
+    # A Windows program ends its lines with CRLF; that redraws nothing.
+    [b"1", b"2", b"3\r\n", b"4\r\n"],
+    [b"abc\r", b"\n", b"def\n"],
+])
+def test_a_line_that_arrives_in_pieces_is_read_once(store, pieces):
+    record = _record(store)
+    read = b""
+    for piece in pieces:
+        store.append_output(record["id"], piece)
+        read += store.take(record["id"])[0]
+    assert read.replace(b"\r", b"") == b"".join(pieces).replace(b"\r", b"")
+
+
+def test_collapse_maps_what_was_read_into_the_same_line():
+    assert progress.collapse(b"abcdef", 3) == (b"abcdef", 3)
+    assert progress.collapse(b"x\nabcdef\r\n", 5) == (b"x\nabcdef\n", 5)
+    # Redrawn since: the whole new frame is due.
+    assert progress.collapse(b"x\n10%\r20%\n", 5) == (b"x\n20%\n", 2)
+
+
+@pytest.mark.parametrize("character", ["\u00e9", "\u4e2d", "\U0001f600"])
+def test_a_character_that_arrives_in_pieces_is_read_whole(store, character):
+    encoded = character.encode()
+    for cut in range(1, len(encoded)):
+        record = _record(store)
+        store.append_output(record["id"], b"a" + encoded[:cut])
+        assert store.take(record["id"]) == (b"a", 0)
+        assert store.output(record["id"], poll=True) == ""
+        store.append_output(record["id"], encoded[cut:] + b" ok\n")
+        assert store.output(record["id"], poll=True) == character + " ok\n"
+
+
+def test_an_ended_command_hands_out_a_character_it_cut(store):
+    record = _record(store)
+    store.append_output(record["id"], b"a\xe4\xb8")
+    assert store.take(record["id"])[0] == b"a"
+    store.update(record["id"], status="exited", exit_code=0)
+    assert store.take(record["id"])[0] == b"\xe4\xb8"
+    assert store.take(record["id"])[0] == b""
+
+
+def test_bytes_that_are_not_utf8_are_not_held_back(store):
+    record = _record(store)
+    store.append_output(record["id"], b"\xff\x80")
+    assert store.take(record["id"])[0] == b"\xff\x80"
