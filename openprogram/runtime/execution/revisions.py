@@ -226,16 +226,16 @@ class RevisionControlService:
     def _agent_snapshot_hash(self, checkpoint: CheckpointManifest) -> str:
         """Identify the model, prompt and tools the checkpoint's turn resolved."""
         import hashlib
-        from .agent_journal import load_journal
+        from .turn_record import TURN_REF, load_turn
         from .admission_input.runtime_contract import canonical_json_bytes
 
-        pointer = checkpoint.state_refs.get("agent_journal")
+        place = checkpoint.state_refs.get(TURN_REF)
         execution = self.executions.get_execution(checkpoint.execution_id)
-        if not isinstance(pointer, Mapping) or execution is None or not execution.session_id:
-            raise ExecutionConflict("checkpoint_schema_invalid", "checkpoint names no journal position")
-        state = load_journal(execution.session_id, pointer)
+        if not isinstance(place, Mapping) or execution is None or not execution.session_id:
+            raise ExecutionConflict("checkpoint_schema_invalid", "checkpoint names no place in its turn")
+        state = load_turn(execution.session_id, place)
         if not state.snapshot:
-            raise ExecutionConflict("checkpoint_schema_invalid", "journal has no resolved snapshot")
+            raise ExecutionConflict("checkpoint_schema_invalid", "the turn has no resolved snapshot")
         return hashlib.sha256(canonical_json_bytes(state.snapshot)).hexdigest()
 
     def instruction_editor(self, changes: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
@@ -674,7 +674,7 @@ class RevisionControlService:
         raise ExecutionConflict("compatible_checkpoint_required", "no checkpoint has a proven compatible prefix")
 
     def _agent_instruction_proof(self, connection, draft, checkpoint) -> list[dict[str, Any]]:
-        """Prove the runtime is unchanged and the checkpoint's journal is complete."""
+        """Prove the runtime is unchanged and the checkpoint's turn is complete."""
         program = next(item for item in draft.changes if item["target"] == "agent.program")
         prompt = next(item for item in draft.changes if item["target"] == "agent.additional_instructions")
         content = self._agent_program_content(checkpoint)

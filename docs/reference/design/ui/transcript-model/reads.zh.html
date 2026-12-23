@@ -70,6 +70,22 @@
 </table>
 <h2 id="reconnect">重连</h2>
 <p>在锚点读取会话记录，然后恢复执行，只用快照。本地行和覆盖层保留。</p>
+<h3 id="since">上次之后的变化</h3>
+<p>每个窗口和每次更新都带 <code translate="no">stamp</code>：属于哪份记录，以及包含到哪次变化。这个标记存在磁盘上，Worker 重启后仍然有效。断线的客户端重连时用 <code translate="no">load_session</code> 带上最后收到的标记。终端和网页都这样做，网页是在新连接上第一次读每个对话时。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">since</code></th><td><code translate="no">stamp</code>；<code translate="no">first</code> 和 <code translate="no">last</code>，即客户端持有的首尾两轮；<code translate="no">replies</code>，对持有的每条未完成回复给出块数、最后一块的 id，以及该块文字、<code translate="no">content</code> 和 <code translate="no">thinking</code> 的长度。长度按 UTF-16 单位计</td></tr>
+<tr><th scope="row">回答</th><td>一个 <code translate="no">session_loaded</code>，从第一个有变化的轮次开始；没有变化时从持有的最后一轮开始。这些轮次的每一行都会列出，客户端由此知道自己是否都有</td></tr>
+<tr><th scope="row">没有变化的行</th><td><code translate="no">same</code>，加上由周围各行决定的字段：顺序、版本箭头、被什么覆盖或接续</td></tr>
+<tr><th scope="row">继续写了的回复</th><td><code translate="no">kept</code> 说明客户端保留多少。<code translate="no">blocks</code>、<code translate="no">tools</code> 和文字是其后的部分，<code translate="no">kept.changed</code> 是前面有变化的调用。这期间已经结束的回复也这样发送</td></tr>
+<tr><th scope="row">改为第一页</th><td>记录换了一份、持有的轮次不在分支上、有行被撤回、写入了摘要、新增超过 6 轮，或者回答超过 128 KiB 且大于第一页</td></tr>
+<tr><th scope="row">重叠</th><td>标记之前 5 秒内的变化也会一并检查：变化写入后稍晚才发送。同一变化应用两次没有影响</td></tr>
+<tr><th scope="row"><code translate="no">window.joins</code></th><td>只出现在这种回答里，首次读取没有：表示它之前的各轮与客户端持有的一致。断过线或漏过更新的客户端，只有收到带它的回答才保留更早的各轮，否则整体替换</td></tr>
+<tr><th scope="row">没能放上去的变化</th><td>从这时起到下一次读取最新各轮为止，客户端保留这个变化之前的标记，即使之后的更新都放上了</td></tr>
+<tr><th scope="row">客户端</th><td><code translate="no">model/resume.ts</code>：<code translate="no">positionOf</code> 生成 <code translate="no">since</code>，<code translate="no">wholeTurns</code> 给出每行都完整的轮次。如果没有持有被列出的行，或者答案属于另一个分支而不是正在显示的分支，客户端不带 <code translate="no">since</code> 再读一次</td></tr>
+</tbody>
+</table>
 <h2 id="split-pane">分屏</h2>
 <p>帧交付给持有该视图的每个 socket，并不管焦点地应用。窗格在其视图没有窗口时读取。两个窗格通过同一个 <code translate="no">TranscriptRows</code> 绘制，会话范围取自行列表，而不是聚焦的会话。</p>
 <h2 id="view-lifecycle">视图生命周期</h2>
@@ -86,7 +102,7 @@
 <thead><tr><th scope="col">消费方</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">事件路径</th><td>CLI、ACP、频道、<code translate="no">worker_turn</code> 和 <code translate="no">bound_reply</code> 的 <code translate="no">on_event</code> 和 <code translate="no">stream_event</code> 不变。</td></tr>
-<tr><th scope="row">CLI 和 rehearsal</th><td>CLI（<code translate="no">history_version</code> 缺失）和 <code translate="no">rehearsal</code> 读取由 <code translate="no">flat_rows.py</code> 构建的 <code translate="no">session_loaded.messages</code>：<code translate="no">id</code>、<code translate="no">role</code>、<code translate="no">content</code>，整条分支，不分页。</td></tr>
+<tr><th scope="row">不带 <code translate="no">history_version</code> 的客户端</th><td><code translate="no">worker_turn</code>、上一版本的终端和 <code translate="no">rehearsal</code> 读取由 <code translate="no">flat_rows.py</code> 构建的 <code translate="no">session_loaded.messages</code>：<code translate="no">id</code>、<code translate="no">role</code>、<code translate="no">content</code>，整条分支，不分页。</td></tr>
 <tr><th scope="row">HTTP 路由</th><td>HTTP 命令路由（<code translate="no">CommandReply</code>，协议 1）得到相同字段，上限为最新 6 轮或 128 KiB，仍接受 <code translate="no">history_before</code> 和 <code translate="no">history_after</code>，因为 <code translate="no">CommandReply</code> 拒绝超过 4 MiB 的回复。</td></tr>
 </tbody>
 </table>

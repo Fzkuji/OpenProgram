@@ -47,6 +47,7 @@ export function TabContextMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: tabMenu.left, top: tabMenu.top });
 
+  // layout-read: the menu is moved inside the window before it is painted.
   useLayoutEffect(() => {
     const el = menuRef.current;
     if (!el) {

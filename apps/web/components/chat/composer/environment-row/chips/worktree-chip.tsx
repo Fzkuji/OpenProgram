@@ -19,7 +19,6 @@ import {
 } from "@/components/ui/menu/menu-styles";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
 import { useSessionStore } from "@/lib/session-store";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
@@ -81,7 +80,6 @@ export function WorktreeChip() {
   function onOpenChange(next: boolean) {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
     }
     setOpen(next);
   }

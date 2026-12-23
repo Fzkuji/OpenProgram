@@ -18,8 +18,7 @@ async function loadBundle() {
     stdin: {
       contents: [
         "export { useSessionStore } from '@/lib/session-store';",
-        "export { runtimeState } from '@/lib/runtime-bridge/state';",
-        "export { handleSessionsList, handleSessionUpdated, handleSessionsBatchUpdated, handleSessionsBatchDeleted } from '@/lib/runtime-bridge/session/chat-handlers';",
+        "export { handleSessionsList, handleSessionUpdated, handleSessionsBatchUpdated, handleSessionsBatchDeleted } from '@/lib/net/ws/frames/session-list';",
         "export { recentConversations } from '@/lib/session-store/conversation-views';",
         "export { cacheSessionList, cachedSessionList, MAX_CACHED_SESSIONS } from '@/lib/mobile/session-list-cache';",
       ].join('\n'),
@@ -56,7 +55,6 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
 
   const {
     useSessionStore,
-    runtimeState,
     handleSessionsList,
     handleSessionUpdated,
     handleSessionsBatchUpdated,
@@ -125,8 +123,7 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
   assert.equal(state.archivedCount, 14);
 
   handleSessionsBatchDeleted({ session_ids: ['s1'] });
-  // forgetSessionAndRefocus runs via dynamic import microtask; runtimeState is updated synchronously
-  assert.equal(runtimeState.conversations.s1, undefined);
+  assert.equal(useSessionStore.getState().conversations.s1, undefined);
   assert.equal(useSessionStore.getState().archivedCount, 13);
 
   // 6. Desktop/Web cache takes the newest active conversations (recentConversations), strips volatile/heavy

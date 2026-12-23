@@ -202,6 +202,14 @@ def _create_session_for_load(_s, session_id, *, hydrate_messages: bool):
         return _s._get_or_create_session(session_id)
 
 
+def _is_there(db, session_id: str) -> bool:
+    """Whether the conversation is there; one of an older form is converted first."""
+    from openprogram.operations.utility_host import conversations
+
+    return db.get_session(session_id) is not None or (
+        conversations.convert_now(session_id) and db.get_session(session_id) is not None)
+
+
 async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = True):
     """The in-memory session, hydrated from SessionDB on a cold load; None when it does not exist."""
     with _s._sessions_lock:
@@ -219,9 +227,7 @@ async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = T
             trace.cold = True
         from openprogram.runtime.context.session_database import default_db as _db_probe
         try:
-            _exists = await _session_io(
-                lambda: _db_probe().get_session(session_id) is not None
-            )
+            _exists = await _session_io(_is_there, _db_probe(), session_id)
         except Exception:
             _exists = False
         if _exists:
@@ -239,13 +245,14 @@ def _read_failed(session_id, exc: Exception):
 
 
 def _context_stats_for_load(conv: dict, head_id=None):
-    """Current-version context stats with the cached breakdown folded in: ``(stats, refresh_after_load)``.
+    """Current-version context stats, the numbers of the ring: ``(stats, refresh_after_load)``.
 
     A breakdown not in memory is read from the count stored for ``head_id``
     (``token_accounting.context_record``), so opening a conversation counts
     nothing; only a conversation with no usable stored count is counted
     after the load, once, and stored."""
-    _stats = conv.get("_last_context_stats") or {}
+    # A record saved by an older version carries what the count is made of.
+    _stats = {key: value for key, value in (conv.get("_last_context_stats") or {}).items() if key != "breakdown"}
     # The window belongs to the model, not to the saved record: resolve it
     # now, so a record saved with a wrong window (the old 128k default)
     # shows the model's real one, or none when the model is unknown.
@@ -267,22 +274,15 @@ def _context_stats_for_load(conv: dict, head_id=None):
         stored = context_record.at_head(conv["id"], head_id)
         if stored is not None:
             conv["_last_context_breakdown"] = stored
-            if not _stats:
-                used = int(stored.get("input_used") or 0)
-                _stats = {"type": "context_stats", "context_usage_version": 2, "total_used": used,
-                          "basis": "estimated", "estimated": used}
-    refresh_context_after_load = not conv.get("_last_context_breakdown")
     _bd = conv.get("_last_context_breakdown")
-    if _stats:
-        _stats = with_window(_stats, window)
-        if isinstance(_stats.get("breakdown"), dict):
-            _stats["breakdown"] = with_window(_stats["breakdown"], window)
-        conv["_last_context_stats"] = _stats
+    refresh_context_after_load = not _bd
     if _bd:
-        _bd = conv["_last_context_breakdown"] = with_window(_bd, window)
-    if _bd and "breakdown" not in _stats:
-        _stats = {**_stats, "type": "context_stats", "breakdown": _bd}
-        conv["_last_context_stats"] = _stats
+        conv["_last_context_breakdown"] = with_window(_bd, window)
+        if not _stats:
+            used = int(_bd.get("input_used") or 0)
+            _stats = {"context_usage_version": 2, "total_used": used, "basis": "estimated", "estimated": used}
+    if _stats:
+        _stats = conv["_last_context_stats"] = {**with_window(_stats, window), "type": "context_stats"}
     return _stats, refresh_context_after_load
 
 
@@ -643,11 +643,11 @@ def _page_direction(cmd: dict) -> str | None:
 
 async def _read_transcript_page(db, view, cmd: dict, *, fast_continuation: bool):
     """The turns a page request names: ``(turns, window)``."""
-    from openprogram.interfaces.server.transcript import reader
+    from openprogram.interfaces.server.transcript import publisher, reader
     if "history_turn" in cmd:
-        return await _session_io(reader.one_turn, db, view, cmd["history_turn"])
+        return await _session_io(publisher.read_for_holder, db, view.session_id, view, reader.one_turn, cmd["history_turn"])
     return await _session_io(
-        reader.page, db, view, fast_continuation=fast_continuation,
+        publisher.read_for_holder, db, view.session_id, view, reader.page, fast_continuation=fast_continuation,
         before=cmd.get("history_before"), after=cmd.get("history_after"), around=cmd.get("history_around"),
     )
 
@@ -679,11 +679,15 @@ async def _mirror_branch(_s, db, conv: dict, session_id, head, load_started_head
 
 async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_history_page: bool, load_started_head, end_parking, _attempt=0) -> None:
     """Answer a protocol 3 read: turns and window straight from the store."""
-    from openprogram.interfaces.server.transcript import publisher, reader
+    from openprogram.interfaces.server.transcript import publisher, reader, resume
     from openprogram.interfaces.server.transcript.turn_index import get_view
     from openprogram.interfaces.server.ws_errors import OperationError
     from openprogram.runtime.context.session_database import default_db
     trace = _active_trace.get()
+    try:
+        since = resume.position_of(cmd["since"]) if cmd.get("since") is not None else None
+    except ValueError as exc:
+        raise OperationError("invalid_request", scope="session") from exc
     db = default_db()
     t_sel = time.monotonic()
     selection = await _session_io(_load_selection, db, session_id)
@@ -695,7 +699,6 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
         view = await _session_io(get_view, db, session_id, load_started_head)
         if trace is not None:
             trace.add_stage("view_ms", time.monotonic() - t_view)
-        publisher.read_view(session_id, view)
         t_read = time.monotonic()
         # Retain a single cursor hint per socket, never a page or its text.
         # Consume it once. Only a quick, contiguous scroll earns a larger page.
@@ -707,8 +710,10 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
             fast = bool(direction and previous and previous[0] > time.monotonic()
                         and previous[1:] == (session_id, view.revision, direction, cmd["history_" + direction]))
             turns, window = await _read_transcript_page(db, view, cmd, fast_continuation=fast)
+        elif since is not None:
+            _, window, turns = await _session_io(publisher.read_for_holder, db, session_id, view, resume.read_since, since)
         else:
-            turns, window = await _session_io(reader.first_read, db, view)
+            turns, window = await _session_io(publisher.read_for_holder, db, session_id, view, reader.first_read)
         if trace is not None:
             trace.add_stage("read_ms", time.monotonic() - t_read)
     except reader.CursorNotOnBranch as exc:
@@ -769,7 +774,7 @@ def _flat_read_snapshot(db, view, byte_limit):
 
 
 async def _serve_flat_rows(ws, _s, cmd: dict, conv: dict, session_id, load_started_head, _attempt=0) -> None:
-    """Answer a client that is not the web: the branch as plain rows.
+    """Answer a client that reads no turns: the branch as plain rows.
 
     A reply sink with ``flat_row_byte_limit`` (the HTTP command route) gets
     the newest rows that fit; sockets get the whole branch.

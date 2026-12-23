@@ -4,7 +4,7 @@ import { useSessionStore } from '@/lib/session-store';
 import { useSessionHistory } from '@/lib/chat/history/session-history';
 import { retrySessionHistory } from '@/lib/runtime-bridge/session/session-history-loader';
 import { requestSessionLoad } from '@/lib/runtime-bridge/session/session-load';
-import { getSocket } from '@/lib/runtime-bridge/state';
+import { getSocket } from "@/lib/net/ws/socket";
 
 /** How long to wait before asking again after the n-th failed read. */
 export function transcriptRetryDelay(attempt: number): number {

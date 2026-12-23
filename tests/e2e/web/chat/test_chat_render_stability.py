@@ -19,14 +19,14 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {AssistantBubble} from './components/chat/messages/bubbles/assistant-bubble';
 import {useSessionStore,selectRow} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/turn-rows';
-import {wsHandleChatResponse} from './lib/runtime-bridge/session/chat-handlers';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
+import { wsHandleChatResponse } from './lib/net/ws/frames/chat';
+import { setSocket } from './lib/net/ws/socket';
 import {publishedTurn} from './tests/_support/published-turn.mjs';
 const sid='fixture-chat',uid='turn',rid='turn_reply';
 window.requests=[];
 class Socket extends EventTarget {readyState=1;send(s){window.requests.push(JSON.parse(s));}}
-setSocket(new Socket());runtimeState.currentSessionId=sid;runtimeState.conversations[sid]={id:sid,messages:[]};
+setSocket(new Socket());useSessionStore.setState({ currentSessionId: sid });
 useSessionStore.setState({currentSessionId:sid,activeChatKey:sid});
 const turn=publishedTurn(sid,{id:uid,role:'user',rowKind:'user',content:'Use the web twice',status:'done'});
 turn.startReply();

@@ -8,10 +8,12 @@ import pytest
 from openprogram.state.store import current
 from openprogram.state.store.session.nodes import Call
 from openprogram.state.store.snapshot.read_tracking import _line_of
+from tests.support.conversations import graph_of
 
 
 def _store(monkeypatch, chain, nodes=()):
-    store = SimpleNamespace(get_branch=lambda _sid, _anchor: chain, get_nodes=lambda _sid: list(nodes))
+    store = SimpleNamespace(get_branch_ids=lambda _sid, _anchor: [row["id"] for row in chain], graph=lambda _sid: graph_of(nodes),
+                            get_node=lambda _sid, id: next(row for row in chain if row["id"] == id))
     monkeypatch.setattr(current, "current_store", lambda: store)
 
 

@@ -115,7 +115,8 @@ ROLES = {
             "state.standalone", "state.store", "state.trace_context", "state.user", "state.work",
             "state.worktree",
         }),
-        third_party=frozenset({"anyio", "fastapi", "orjson", "pydantic", "starlette"}),
+        # zstandard: the texts of a conversation's record are packed with it.
+        third_party=frozenset({"anyio", "fastapi", "orjson", "pydantic", "starlette", "zstandard"}),
     ),
     # The Utility host's child: each job's module loads when the job first runs.
     "utility host": Role(

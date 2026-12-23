@@ -6,7 +6,6 @@
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { sharedRead } from "@/lib/net/shared-get";
 import type { FunctionsMeta } from "@/lib/types";
-import { runtimeState } from "../state";
 
 export async function loadProgramsMeta(): Promise<void> {
   const { useFunctions } = await import("@/lib/abilities/functions-store");
@@ -17,11 +16,10 @@ export async function loadProgramsMeta(): Promise<void> {
   try {
     meta = (await sharedRead("/api/programs/meta", () => jsonFetch<FunctionsMeta>("/api/programs/meta"))) || { favorites: [], folders: {} };
   } catch {
-    // A failed read changes nothing: the store and runtimeState keep the
-    // same last-known meta, so the sidebar's pins do not blink away.
+    // A failed read changes nothing: the store keeps the
+    // last-known meta, so the sidebar's pins do not blink away.
     return;
   }
   if (useFunctions.getState().meta !== before) return;
-  runtimeState.programsMeta = { ...meta };
   useFunctions.getState().setMeta(meta);
 }

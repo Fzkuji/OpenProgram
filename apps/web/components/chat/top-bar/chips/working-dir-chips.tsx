@@ -31,7 +31,6 @@ import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useBoundChat } from "../bound-chat";
 import { GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { activateOnKey, cn } from "@/lib/utils";
@@ -248,7 +247,6 @@ export function WorkingDirChips({ mainFolder: MainFolder }: { mainFolder?: typeo
   const onOpenChange = useCallback((next: boolean) => {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
     }
     setOpen(next);
   }, []);

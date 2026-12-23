@@ -4,6 +4,7 @@ import subprocess
 import pytest
 from openprogram.state.store.project import project_store as store
 from openprogram.interfaces.server.websocket_actions import project as actions
+from tests.support.conversations import put_in_project, use_state
 from .test_project_metadata import WS
 
 
@@ -14,12 +15,12 @@ def invoke(action, project_id, **payload):
 
 
 def test_hide_restore_preserves_files_and_bindings(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "registry.json")
+    use_state(monkeypatch, tmp_path / "state")
     source = tmp_path / "project"
     source.mkdir()
     (source / "file").write_text("keep")
     p = store.resolve_project(source)
-    store.bind_session("chat", p.id)
+    put_in_project("chat", p.id)
     assert invoke("remove_project", p.id)["ok"]
     assert store.get_project(p.id).hidden
     assert store.project_for_session("chat").id == p.id
@@ -34,13 +35,15 @@ def test_hide_restore_preserves_files_and_bindings(tmp_path, monkeypatch):
 
 def test_archive_persists_only_project_sessions_and_reports_partial_failure(tmp_path, monkeypatch):
     from openprogram.runtime.context import session_database
-    monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "registry.json")
+    kept = use_state(monkeypatch, tmp_path / "state")
     p = store.resolve_project(tmp_path)
-    for sid in ("a", "b", "gone"):
-        store.bind_session(sid, p.id)
+    for updated_at, sid in enumerate(("gone", "b", "a"), 1):    # the newest is archived first
+        put_in_project(sid, p.id)
+        kept.update_session(sid, updated_at=updated_at)
     rows = {sid:{"id":sid} for sid in ("a", "b", "outside")}
     class DB:
         fail = False
+        conversations_path = tmp_path / "state" / "conversations"
         def get_session(self, sid): return rows.get(sid)
         def update_session(self, sid, **fields):
             if self.fail and sid == "b": raise OSError("disk failure")
@@ -58,7 +61,7 @@ def test_archive_persists_only_project_sessions_and_reports_partial_failure(tmp_
 
 
 def test_worktree_real_git_and_retry(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "_registry_path", lambda:tmp_path / "registry.json")
+    use_state(monkeypatch, tmp_path / "state")
     source=tmp_path / "source"; source.mkdir()
     def git(*args):
         return subprocess.run(["git", "-C", str(source), *args],check=True,capture_output=True,text=True).stdout.strip()
@@ -80,14 +83,16 @@ def test_worktree_real_git_and_retry(tmp_path, monkeypatch):
     assert store.get_project(p.id).path==str(source)
 
 
-def test_default_archive_includes_legacy_unbound_chats(tmp_path, monkeypatch):
+def test_archiving_the_home_project_includes_chats_without_a_project(tmp_path, monkeypatch):
     from openprogram.runtime.context import session_database
-    monkeypatch.setattr(store, "_registry_path", lambda:tmp_path / "registry.json")
+    use_state(monkeypatch, tmp_path / "state")
     home=store.get_default_project()
     project=store.resolve_project(tmp_path)
-    store.bind_session("other", project.id)
+    put_in_project("other", project.id)
+    put_in_project("unbound", "a-project-that-is-gone")
     rows={sid:{"id":sid} for sid in ("unbound", "other")}
     class DB:
+        conversations_path = tmp_path / "state" / "conversations"
         def list_sessions(self, **kw): return list(rows.values())
         def get_session(self, sid): return rows.get(sid)
         def update_session(self, sid, **fields): rows[sid].update(fields)
@@ -102,10 +107,12 @@ def test_default_archive_includes_legacy_unbound_chats(tmp_path, monkeypatch):
 
 def test_archiving_a_project_again_does_not_stop_a_goal_someone_resumed(tmp_path, monkeypatch):
     from openprogram.runtime.context import session_database
-    monkeypatch.setattr(store, "_registry_path", lambda:tmp_path / "registry.json")
+    use_state(monkeypatch, tmp_path / "state")
     home=store.get_default_project()
+    put_in_project("done", home.id)
     rows={"done":{"id":"done","archived":True}}
     class DB:
+        conversations_path = tmp_path / "state" / "conversations"
         def list_sessions(self, **kw): return list(rows.values())
         def get_session(self, sid): return rows.get(sid)
         def update_session(self, sid, **fields): rows[sid].update(fields)
@@ -117,7 +124,7 @@ def test_archiving_a_project_again_does_not_stop_a_goal_someone_resumed(tmp_path
 
 
 def test_subfolder_project_worktree_cannot_modify_containing_checkout(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "_registry_path", lambda:tmp_path / "registry.json")
+    use_state(monkeypatch, tmp_path / "state")
     repo=tmp_path / "repo";repo.mkdir()
     def git(*args):
         return subprocess.run(["git","-C",str(repo),*args],check=True,capture_output=True,text=True).stdout.strip()
@@ -145,7 +152,7 @@ def _repo_with_files(root):
 
 
 def test_worktree_reports_its_stages(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "registry.json")
+    use_state(monkeypatch, tmp_path / "state")
     _repo_with_files(tmp_path / "source")
     p = store.resolve_project(tmp_path / "source")
     seen = []
@@ -157,7 +164,7 @@ def test_worktree_reports_its_stages(tmp_path, monkeypatch):
 
 def test_stopping_a_worktree_removes_the_folder_and_branch(tmp_path, monkeypatch):
     import threading
-    monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "registry.json")
+    use_state(monkeypatch, tmp_path / "state")
     git = _repo_with_files(tmp_path / "source")
     p = store.resolve_project(tmp_path / "source")
     cancel = threading.Event()

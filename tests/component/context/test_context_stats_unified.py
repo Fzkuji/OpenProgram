@@ -20,9 +20,10 @@ from tests.support.owner_client import owner_client
 
 from openprogram.runtime.context.token_accounting import session_stats as cs
 from openprogram.interfaces.server import server as srv
+from tests.support.conversations import HeldStore
 
 
-class _FakeDB:
+class _FakeDB(HeldStore):
     """Two-message branch carrying recorded tools + system prompt."""
 
     def get_branch(self, session_id, head_id=None):
@@ -243,8 +244,9 @@ def test_refresh_broadcasts_a_fresh_estimate(session):
     # A stale calibration must not survive into an estimated reading.
     assert "calibration" not in out
     assert conv["_last_context_stats"] is out
-    assert out.get("breakdown")
-    assert out["breakdown"]["messages"] >= 0
+    # The ring's numbers go out; what they are made of stays for the panel to read.
+    assert "breakdown" not in out and len(json.dumps(out)) <= 1_024
+    assert conv["_last_context_breakdown"]["messages"] >= 0
 
 
 def test_refresh_tracks_a_model_switch_window(monkeypatch, session):
@@ -476,7 +478,6 @@ def test_a_chat_following_its_agent_broadcasts_the_turn_model_window(monkeypatch
     )
     conv, sent = session
     monkeypatch.setattr(srv, "_save_session", lambda _sid: None)
-    monkeypatch.setattr(srv, "_hydrate_messages_from_db", lambda _sid: None)
     _record_context_usage("ctx-test", "msg", conv, {"input_tokens": 134_300},
                           model="openai-codex/gpt-6.1-sol", context_window=_real_window())
     assert sent[-1]["window"] == sent[-1]["context_window"] == 500_000
@@ -527,7 +528,7 @@ def test_a_stored_128k_window_is_replaced_by_the_real_one(monkeypatch, registry,
 
     stats, _refresh = _context_stats_for_load(conv)
     assert stats["window"] == stats["context_window"] == 500_000
-    assert stats["breakdown"]["window"] == 500_000
+    assert conv["_last_context_breakdown"]["window"] == 500_000
 
 
 @pytest.mark.parametrize("record", [
@@ -703,7 +704,6 @@ def test_a_branch_switch_drops_the_left_branchs_turn_model(monkeypatch, tmp_path
                 "_turn_model_ref": "openai-codex/gpt-6.1-sol", "_turn_context_window": 500_000}
         monkeypatch.setattr(srv, "_sessions", {sid: conv})
         monkeypatch.setattr(srv, "_sessions_lock", threading.Lock())
-        monkeypatch.setattr(srv, "_invalidate_messages", lambda _sid: None)
 
         assert srv._set_active_head(sid, "u1")
         assert conv["head_id"] == "u1"

@@ -48,7 +48,7 @@ globalThis.localStorage = {
 };
 globalThis.WebSocket = { OPEN: 1 };
 
-const { setSocket } = await import("../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
 const { installDesktopMenuHandlers } = await import("../../lib/desktop/desktop-bridge.ts");
 
 function transferStub() {

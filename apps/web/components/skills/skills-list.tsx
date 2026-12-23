@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSkills, type Skill } from "@/lib/abilities/skills-store";
+import { skillHref, skillQuery, useSkills, type Skill } from "@/lib/abilities/skills-store";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Switch } from "@/components/ui/switch";
@@ -45,7 +46,8 @@ function buildTree(skills: Skill[]): TreeNode {
         child = { segment: seg, path: pathSoFar, skill: null, children: new Map() };
         cur.children.set(seg, child);
       }
-      if (i === segments.length - 1) {
+      // One that is not trusted hides no other of its name.
+      if (i === segments.length - 1 && !(child.skill && s.trusted === false)) {
         child.skill = s;
       }
       cur = child;
@@ -69,18 +71,26 @@ function sortedChildren(node: TreeNode): TreeNode[] {
 // --- rendering -----------------------------------------------------------
 
 function SkillLeaf({ skill, depth }: { skill: Skill; depth: number }) {
-  const { toggleSkill } = useSkills();
+  const { toggleSkill, projectId } = useSkills();
   const { text } = useTranslation();
+  const open = () => pushPath(skillHref(skill.name, skill.source === "project" || skill.trusted === false
+    ? { projectId, source: skill.source }
+    : {}));
   return (
     <div style={{ paddingLeft: depth * 16 }}>
       <ManageRow
         icon={<FileTextIcon size={16} />}
-        name={skill.leaf || skill.name}
+        name={skill.source === "project" ? skill.name : skill.leaf || skill.name}
         description={skill.description}
-        onClick={() =>
-          pushPath(`/skills/${skill.name.split("/").map(encodeURIComponent).join("/")}`)
-        }
-        actions={
+        onClick={open}
+        actions={skill.trusted === false ? (
+          <>
+            <Badge variant="warning" dot>{text("Not trusted", "未信任")}</Badge>
+            <Button type="button" variant="elevated" size="sm" onClick={open}>
+              {text("Read and trust", "阅读并信任")}
+            </Button>
+          </>
+        ) : (
           <Switch
             checked={skill.enabled}
             onCheckedChange={(v) => toggleSkill(skill.name, v)}
@@ -88,7 +98,7 @@ function SkillLeaf({ skill, depth }: { skill: Skill; depth: number }) {
               ? text(`Disable ${skill.name}`, `禁用 ${skill.name}`)
               : text(`Enable ${skill.name}`, `启用 ${skill.name}`)}
           />
-        }
+        )}
       />
     </div>
   );
@@ -111,7 +121,7 @@ function TreeBranch({
   const children = sortedChildren(node);
   const subSkills: Skill[] = [];
   const walk = (n: TreeNode) => {
-    if (n.skill) subSkills.push(n.skill);
+    if (n.skill && n.skill.trusted !== false) subSkills.push(n.skill);
     n.children.forEach(walk);
   };
   walk(node);
@@ -204,15 +214,17 @@ export function SkillsList({
   onSearchBodyChange,
   onAddSkill,
   onOpenDiscover,
+  projectName,
 }: {
   externalFilter?: string;
   searchBody?: boolean;
   onSearchBodyChange?: (next: boolean) => void;
   onAddSkill?: () => void;
   onOpenDiscover?: () => void;
+  projectName?: string;
 } = {}) {
   const { text } = useTranslation();
-  const { skills, toggleSkill } = useSkills();
+  const { skills, toggleSkill, projectId } = useSkills();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set<string>());
   const [filter, setFilter] = useState("");
   const filterValue = externalFilter !== undefined ? externalFilter : filter;
@@ -237,7 +249,7 @@ export function SkillsList({
     (async () => {
       try {
         const r = await fetch(
-          `/api/skills/_search?body=true&q=${encodeURIComponent(filterValue)}&limit=200`,
+          `/api/skills/_search?body=true&q=${encodeURIComponent(filterValue)}&limit=200${skillQuery({ projectId }).replace("?", "&")}`,
         );
         if (!r.ok) return;
         const data = await r.json() as { name: string }[];
@@ -245,7 +257,7 @@ export function SkillsList({
       } catch { /* ignore */ }
     })();
     return () => { cancelled = true; };
-  }, [filterValue, searchBody]);
+  }, [filterValue, searchBody, projectId]);
 
   const filtered = useMemo(() => {
     if (!filterValue.trim()) return skills;
@@ -260,14 +272,20 @@ export function SkillsList({
     });
   }, [skills, filterValue, searchBody, bodyHits]);
 
+  // The project's own skills are listed apart: only its chats have them.
+  const projectSkills = useMemo(
+    () => filtered.filter((s) => s.source === "project").sort((a, b) => a.name.localeCompare(b.name)),
+    [filtered],
+  );
+
   // Split optional skills off so they live in a collapsible section
   // at the bottom — mirrors hermes' optional-skills/ idea.
   const requiredSkills = useMemo(
-    () => filtered.filter((s) => !s.optional),
+    () => filtered.filter((s) => s.source !== "project" && !s.optional),
     [filtered],
   );
   const optionalSkills = useMemo(
-    () => filtered.filter((s) => s.optional),
+    () => filtered.filter((s) => s.source !== "project" && s.optional),
     [filtered],
   );
   const [showOptional, setShowOptional] = useState(false);
@@ -367,6 +385,24 @@ export function SkillsList({
           </HoverTip>
         </div>
       </div>
+      )}
+      {projectSkills.length > 0 && (
+        <section className="mb-5" aria-label={text("Skills of this project", "这个项目的技能")}>
+          <h2 className="mb-1 text-fs-xs font-medium text-text-secondary">
+            {projectName
+              ? text(`Skills of ${projectName}`, `${projectName} 的技能`)
+              : text("Skills of this project", "这个项目的技能")}
+          </h2>
+          <p className="mb-2 text-fs-xs text-text-muted">
+            {text(
+              "Only this project's chats have these. Each is offered once you have read and trusted it.",
+              "只有这个项目的对话可以使用。阅读并信任之后才会提供给对话。",
+            )}
+          </p>
+          <div className="space-y-1">
+            {projectSkills.map((s) => <SkillLeaf key={`${s.source}:${s.path}`} skill={s} depth={0} />)}
+          </div>
+        </section>
       )}
       <div className="space-y-1">
         {rootChildren.map((c) =>

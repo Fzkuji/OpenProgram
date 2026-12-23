@@ -1,3 +1,4 @@
+import type { OutputAnswer } from "@/lib/execution/program-output";
 import { jsonFetch } from "../fetch-client";
 
 export type ActiveToolCall = {
@@ -55,7 +56,8 @@ export const processIsActive = (process: ManagedProcess) =>
 /** The programs going now and the calls not returned yet. */
 export const getSessionProcesses = (sessionId: string, signal?: AbortSignal) =>
   jsonFetch<{ items: ManagedProcess[]; calls?: ActiveToolCall[]; now: number }>(`/api/session/${encodeURIComponent(sessionId)}/processes`, { signal, cache: "no-store" });
-export const getProcess = (id: string, signal?: AbortSignal, sessionId?: string | null) =>
-  jsonFetch<{ process: ManagedProcess; output: string }>(`/api/process/${encodeURIComponent(id)}${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`, { signal, cache: "no-store" });
+/** A program's record, and its output from byte `from` on. */
+export const getProcess = (id: string, from: number, signal?: AbortSignal, sessionId?: string | null) =>
+  jsonFetch<{ process: ManagedProcess } & OutputAnswer>(`/api/process/${encodeURIComponent(id)}?from=${from}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ""}`, { signal, cache: "no-store" });
 export const stopProcess = (id: string, sessionId?: string | null) =>
   jsonFetch<{ process: ManagedProcess }>(`/api/process/${encodeURIComponent(id)}/stop${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`, { method: "POST", body: JSON.stringify({}), headers: { "Content-Type": "application/json" } });

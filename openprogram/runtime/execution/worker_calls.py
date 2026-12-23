@@ -1,13 +1,11 @@
-"""Work a subprocess hands to the process that owns the run tables.
+"""Work a subprocess hands to the Worker.
 
-A function subprocess only reads the run tables. Starting a sub-agent or
-recording an Auto verdict changes them, so the subprocess asks its parent to do
-it and waits for the answer. The two sides meet on the subprocess's own queues:
-a call goes up the event queue, its answer comes down the answer queue.
-
-A scheduled run writes its own turn's rows, but its sub-agents go the same way:
-only the process holding the Worker lock can claim a queued Job, and it cannot
-see a Job that lives in another process's memory.
+A function subprocess and a scheduled run write the rows of their own runs
+themselves. The sub-agents they start run in the Worker, because only the
+process holding the Worker lock can claim a queued Job: the subprocess asks its
+parent to start one and waits for the answer. The two sides meet on the
+subprocess's own queues: a call goes up the event queue, its answer comes down
+the answer queue.
 
 Only the functions named in ``_WORKER_FUNCTIONS`` can be called this way. They
 are named by module path because this package sits below the ones that hold them.
@@ -32,7 +30,6 @@ _CALLBACK_DONE = "__op_worker_callback_done__"
 
 _WORKER_FUNCTIONS = frozenset({
     "openprogram.runtime.jobs.runner.worker_runner:call_runner",
-    "openprogram.runtime.permissions.auto_mode.auto_history:record_in_worker",
 })
 
 _PROCESS_CHECK_SECONDS = 1.0
@@ -189,30 +186,26 @@ def _encoded(result: tuple[bool, Any]) -> bytes:
 
 
 _calls: SubprocessWorkerCalls | None = None
+_function_subprocess = False
 
 
-def use_worker_calls(calls: SubprocessWorkerCalls | None) -> None:
-    """Called once at the start of a function subprocess or a scheduled run."""
-    global _calls
-    _calls = calls
+def use_worker_calls(calls: SubprocessWorkerCalls | None, *, of_function: bool = False) -> None:
+    """Called once at the start of a function subprocess (``of_function``) or a scheduled run."""
+    global _calls, _function_subprocess
+    _calls, _function_subprocess = calls, of_function
 
 
 def worker_calls() -> SubprocessWorkerCalls | None:
-    """The channel to the parent, or None in the process that owns the run tables."""
+    """The channel to the parent, or None in a process that starts its own sub-agents."""
     return _calls
 
 
-def run_table_calls() -> SubprocessWorkerCalls | None:
-    """The channel, when this process must also hand its turn's run-table changes over.
-
-    A scheduled run has the channel for its sub-agents, but keeps its own turn's rows.
-    """
-    from openprogram.runtime.execution.store.run_tables import process_only_reads_run_tables
-
-    return _calls if process_only_reads_run_tables() else None
+def in_function_subprocess() -> bool:
+    """Whether this process runs one function of a turn that belongs to its parent."""
+    return _function_subprocess
 
 
 __all__ = [
     "SubprocessWorkerCalls", "WorkerCallServer", "WorkerUnavailable",
-    "run_table_calls", "use_worker_calls", "worker_calls",
+    "in_function_subprocess", "use_worker_calls", "worker_calls",
 ]

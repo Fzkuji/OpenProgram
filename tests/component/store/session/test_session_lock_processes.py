@@ -1,11 +1,11 @@
-"""The conversation lock across processes, and a revert that misses the cache.
+"""The conversation lock across processes, and a revert that opens its conversation again.
 
 Two spawned processes and two threads of this one append to one
 conversation at once and every message lands; a process killed while it
 holds the conversation's flock frees it for a writer already waiting; and a
-revert whose conversation drops out of the store cache inside the journal's
-workspace lock finishes instead of replaying its own intent (which took the
-workspace lock a second time and hung the conversation for good). Every
+revert that opens its conversation inside the journal's workspace lock
+finishes instead of replaying its own intent (which took the workspace lock
+a second time and hung the conversation for good). Every
 wait has a watchdog, so a regression fails instead of hanging the suite.
 """
 from __future__ import annotations
@@ -110,9 +110,7 @@ def test_two_processes_and_two_threads_append_to_one_conversation(store):
                 proc.kill()
     assert results == ["ok", "ok"], results
     assert not errors, errors[0]
-    from openprogram.state.store.session.files.session_log import SessionLog
-    ids = {node.get("id") if isinstance(node, dict) else getattr(node, "id", None)
-           for node in SessionLog(store._session_dir(sid)).list_history()}
+    ids = {node.id for node in store.get_nodes(sid)}
     missing = [f"{tag}-{i}" for tag in ("p0", "p1", "t0", "t1") for i in range(WRITES)
                if f"{tag}-{i}" not in ids]
     assert not missing
@@ -146,7 +144,7 @@ def test_a_killed_holder_frees_the_conversation(store):
         proc.join(10)
 
 
-def test_revert_finishes_when_its_conversation_leaves_the_cache(tmp_path, monkeypatch):
+def test_revert_finishes_when_its_conversation_is_opened_inside(tmp_path, monkeypatch):
     from openprogram.runtime.conversation.rewinds.revert import revert_turn
     from openprogram.runtime.jobs.store import save_job
     from openprogram.runtime.jobs.types import Job, JobStatus
@@ -178,14 +176,12 @@ def test_revert_finishes_when_its_conversation_leaves_the_cache(tmp_path, monkey
     workspace_lock = CheckpointStore._workspace_lock
 
     @contextmanager
-    def evicting(self, paths):
+    def opened_inside(self, paths):
         with workspace_lock(self, paths):
-            # Other conversations' opens push this one out of the cache.
-            with store._lock:
-                store._sessions.pop("s", None)
+            store._open("s")        # finds the operation that is under way, and leaves it alone
             yield
 
-    monkeypatch.setattr(CheckpointStore, "_workspace_lock", evicting)
+    monkeypatch.setattr(CheckpointStore, "_workspace_lock", opened_inside)
     out: list[dict] = []
     worker = threading.Thread(target=lambda: out.append(revert_turn("s", "a1", idempotency_key="k")),
                               daemon=True)

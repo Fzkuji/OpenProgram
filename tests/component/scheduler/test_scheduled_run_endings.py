@@ -38,6 +38,7 @@ from openprogram.runtime.execution.admission_input.runtime_contract import Runti
 from openprogram.runtime.execution.store import ExecutionStore
 from openprogram.runtime.execution.store import run_tables
 from openprogram.runtime.scheduler import run_finish, service as scheduler_service, task_branch, task_runs, time_limits
+from tests.support.run_rows import read_at_a_start, read_run_rows
 
 TASK = {"id": "t1", "title": "VPS stock"}
 CHECK_IN = "runtime/always_on"
@@ -485,7 +486,7 @@ def test_what_a_scheduled_run_started_does_not_supersede_a_paused_chat(world, tm
 
 
 def _new_process(tmp_path, monkeypatch):
-    """Everything held in memory is gone; only the log is left."""
+    """Everything held in memory is gone; only the records are left."""
     monkeypatch.setattr(run_tables, "_tables_by_root", weakref.WeakValueDictionary())
     store = ExecutionStore(tmp_path / "execution.sqlite3")
     attempts = AttemptStore(store)
@@ -522,9 +523,8 @@ def test_a_restart_intent_survives_the_process_and_the_turn_continues(world, tmp
     driver, active, store = _ran_turn(tmp_path, scheduled_task=None)
     _lose_owner(driver, active, store)
     sequence = _intents(store, active.execution_id)[0].sequence
-    logged = [line["r"]["kind"] for rows in store.tables.log.read(SESSION) for line in rows
-              if line.get("t") == "execution_events"]
-    assert logged == [restart._REQUEST]  # The live feed stays out of the log.
+    logged = [row["kind"] for row in read_run_rows(store.tables.records.sessions, SESSION, "execution_events")]
+    assert logged == [restart._REQUEST]  # The live feed stays out of the record.
     driver, store = _new_process(tmp_path, monkeypatch)
     assert _intents(store, active.execution_id)[0].sequence == sequence
     continued = _record_continues(driver, monkeypatch)
@@ -652,7 +652,7 @@ def test_a_new_turn_a_restart_owes_is_read_at_the_next_start(world, tmp_path, mo
     restart.reconcile(_restart_runner(driver, store, monkeypatch))
     assert started == [active.execution_id]
     _settled_by_events(store)
-    assert store.tables.log.active_sessions() == []  # Answered: nothing to read at the next start.
+    assert not read_at_a_start(store.tables.records, SESSION)  # Answered: nothing to read at the next start.
 
 
 def test_a_conversation_owed_an_answer_stays_in_memory_until_it_gets_one(world, tmp_path, monkeypatch):
@@ -1299,13 +1299,11 @@ def test_a_run_whose_own_process_exited_ends_at_the_next_tick(world, tmp_path, m
     """Killed with its process, well inside its limit: it ends as a failed run, its
     pages close, and nothing is left paused for a restart to continue."""
     from openprogram.runtime.execution import process_owner
-    from openprogram.state.store.session.files import session_log
 
     driver, active, store = _ran_turn(tmp_path, speaker=SCHEDULER)
     _limits_see(driver, store, monkeypatch)
     closed = []
     monkeypatch.setattr(run_finish, "close_run_tabs", lambda execution_id, **_: closed.append(execution_id))
-    monkeypatch.setattr(session_log, "is_main_writer", lambda: True)
     monkeypatch.setattr(process_owner, "owned_by_another_process", lambda _lease: True)
     monkeypatch.setattr(process_owner, "process_owner_may_be_alive", lambda _lease: alive)
     ended = time_limits.stop_overdue(store.get_execution(active.execution_id).created_at + 60)
@@ -1354,12 +1352,10 @@ def test_a_run_whose_own_process_exited_stops_the_command_it_was_waiting_on(worl
     the one the run was waiting on stops with the ending, one it had left in the
     background goes on, and another run's command is not touched."""
     from openprogram.runtime.execution import process_owner
-    from openprogram.state.store.session.files import session_log
 
     driver, active, store = _ran_turn(tmp_path, speaker=SCHEDULER)
     _limits_see(driver, store, monkeypatch)
     monkeypatch.setattr(run_finish, "close_run_tabs", lambda execution_id, **_: None)
-    monkeypatch.setattr(session_log, "is_main_writer", lambda: True)
     monkeypatch.setattr(process_owner, "owned_by_another_process", lambda _lease: True)
     monkeypatch.setattr(process_owner, "process_owner_may_be_alive", lambda _lease: False)
     commands = _commands_of(store, active, tmp_path, monkeypatch)
@@ -1370,14 +1366,12 @@ def test_a_run_whose_own_process_exited_stops_the_command_it_was_waiting_on(worl
 
 def test_a_run_stopped_by_the_user_whose_process_then_died_ends_stopped(world, tmp_path, monkeypatch):
     from openprogram.runtime.execution import process_owner
-    from openprogram.state.store.session.files import session_log
 
     driver, active, store = _ran_turn(tmp_path, speaker=SCHEDULER)
     _limits_see(driver, store, monkeypatch)
     _cancel(driver, active, store)
     closed = []
     monkeypatch.setattr(run_finish, "close_run_tabs", lambda execution_id, **_: closed.append(execution_id))
-    monkeypatch.setattr(session_log, "is_main_writer", lambda: True)
     monkeypatch.setattr(process_owner, "owned_by_another_process", lambda _lease: True)
     monkeypatch.setattr(process_owner, "process_owner_may_be_alive", lambda _lease: False)
     assert time_limits.end_runs_of_exited_processes() == [active.execution_id]
@@ -1388,11 +1382,9 @@ def test_a_run_stopped_by_the_user_whose_process_then_died_ends_stopped(world, t
 def test_a_worker_that_is_stopping_leaves_an_exited_run_to_the_next_one(world, tmp_path, monkeypatch):
     from openprogram.runtime.conversation import run_control
     from openprogram.runtime.execution import process_owner
-    from openprogram.state.store.session.files import session_log
 
     driver, active, store = _ran_turn(tmp_path, speaker=SCHEDULER)
     _limits_see(driver, store, monkeypatch)
-    monkeypatch.setattr(session_log, "is_main_writer", lambda: True)
     monkeypatch.setattr(run_control, "is_worker_stopping", lambda: True)
     monkeypatch.setattr(process_owner, "owned_by_another_process", lambda _lease: True)
     monkeypatch.setattr(process_owner, "process_owner_may_be_alive", lambda _lease: False)

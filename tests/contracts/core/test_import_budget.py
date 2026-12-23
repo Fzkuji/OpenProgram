@@ -30,7 +30,6 @@ import openprogram.models.providers.catalog.initialization  # noqa: F401
 import openprogram.runtime.jobs  # noqa: F401
 import openprogram.interfaces.channels  # noqa: F401
 import openprogram.interfaces.speech  # noqa: F401
-import openprogram.state.store.session.files.migration  # noqa: F401
 from openprogram.interfaces.server.server import create_app
 create_app(port=1)
 import uvicorn  # noqa: F401  (start_web)

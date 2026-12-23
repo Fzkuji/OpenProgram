@@ -9,6 +9,7 @@ import { terminalResourceApi,
   type TerminalResource, type TerminalReply } from "@/lib/desktop/terminal-resources";
 import { followTerminalOutput, outputFor, type OutputFollower, type OutputRead } from "@/lib/desktop/terminal-output";
 import { processIsActive, type ManagedProcess } from "@/lib/net/execution/process-client";
+import { terminalText, terminalUpdate, type ProgramOutputText, type ShownOutput } from "@/lib/execution/program-output";
 import styles from "./terminal-resources.module.css";
 import { Button } from "@/components/ui/button";
 import { confirmAction } from "@/components/ui/confirm-dialog";
@@ -369,14 +370,14 @@ export function TerminalMirror({ resource, interactive = false }: { resource: Te
  *  terminal: its retained output, and a Stop that ends it. The agent types
  *  into it with write_stdin, never through this view. */
 export function BackgroundTerminalView({ process, output, onStop, onHide }: {
-  process: ManagedProcess; output: string; onStop: () => void; onHide: () => void;
+  process: ManagedProcess; output: ProgramOutputText; onStop: () => void; onHide: () => void;
 }) {
   const { text } = useTranslation();
   const host = useRef<HTMLDivElement>(null);
-  const view = useRef<{ terminal: Terminal; written: string } | null>(null);
+  const view = useRef<{ terminal: Terminal; shown: ShownOutput | null } | null>(null);
   // Bumped once the view is drawn, so the output is written into it at once,
   // and to draw it again after it could not be drawn.
-  const [, setDrawn] = useState(0);
+  const [drawn, setDrawn] = useState(0);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -390,7 +391,7 @@ export function BackgroundTerminalView({ process, output, onStop, onHide }: {
       const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.current); fit.fit();
       resize = new ResizeObserver(() => { if (!disposed) fit.fit(); }); resize.observe(host.current);
       theme = observeTerminalTheme(() => view.current?.terminal, () => disposed);
-      view.current = { terminal, written: "" };
+      view.current = { terminal, shown: null };
       setDrawn(value => value + 1);
     })().catch(reason => {
       if (disposed) return;
@@ -398,18 +399,19 @@ export function BackgroundTerminalView({ process, output, onStop, onHide }: {
       timer = setTimeout(() => setAttempt(value => value + 1), RECONNECT_MS);
     });
     return () => { disposed = true; clearTimeout(timer); resize?.disconnect(); theme?.disconnect(); view.current?.terminal.dispose(); view.current = null; };
-    // One view per command; output updates are appended below.
+    // One view per command; the output is written into it below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [process.id, attempt]);
 
   useEffect(() => {
     const current = view.current;
-    if (!current || output === current.written) return;
-    // Retained output only grows, except when its oldest part is dropped.
-    if (output.startsWith(current.written)) current.terminal.write(output.slice(current.written.length));
-    else { current.terminal.reset(); current.terminal.write(output); }
-    current.written = output;
-  });
+    if (!current) return;
+    const { terminal, shown } = current;
+    let update = shown && terminalUpdate(shown, output, terminal.cols * terminal.rows);
+    if (update === null) { terminal.reset(); update = terminalText(output); }
+    if (update) terminal.write(update);
+    current.shown = { reading: output.reading, length: output.length, open: output.open };
+  }, [output, drawn]);
 
   const active = processIsActive(process);
   const state = active ? text("Running", "运行中")

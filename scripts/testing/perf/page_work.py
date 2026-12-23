@@ -11,7 +11,8 @@ holds those in a real browser before a deployment.
 
 ==========================  ==================================================
 ``page_code_root``          code of the root layout, which every window loads
-``page_code_shell``         code of the app shell
+``page_code_shell``         code of the desktop window
+``page_code_phone``         code of the phone's window, in place of the desktop's
 ``page_code_on_demand``     code of everything opened later, together
 ``page_open``               a cold start on a conversation of 40 turns, with
                             60 conversations and 30 tabs
@@ -23,6 +24,8 @@ holds those in a real browser before a deployment.
 ``page_switch``             another conversation, never opened before
 ``page_switch_back``        the one before it again
 ``page_idle``               a minute in which nothing happens
+``page_run_moves``          Activity shows: ten steps of the run going on
+``page_other_run_moves``    the same steps, of another conversation's run
 ==========================  ==================================================
 """
 from __future__ import annotations
@@ -39,9 +42,13 @@ from .world import SCALES, World
 
 ROOT = Path(__file__).resolve().parents[3]
 WEB = ROOT / "apps/web"
+# Steps of a run that reach Activity while it shows, and the time between two.
+RUN_MOVES = 10
+RUN_MOVE_MS = 1200
 COMPOSER = ".cm-content[id^=composer-chat-input]"
-PATHS = ("page_code_root", "page_code_shell", "page_code_on_demand", "page_open", "page_open_10n", "page_reply",
-         "page_tool_step", "page_type", "page_conversation_moves", "page_switch", "page_switch_back", "page_idle")
+PATHS = ("page_code_root", "page_code_shell", "page_code_phone", "page_code_on_demand", "page_open", "page_open_10n", "page_reply",
+         "page_tool_step", "page_type", "page_conversation_moves", "page_switch", "page_switch_back", "page_idle",
+         "page_run_moves", "page_other_run_moves")
 
 
 class Shell:
@@ -133,6 +140,12 @@ def _steps() -> list[tuple[str, dict]]:
         found.append(("page_switch_back", shell.click(0)))
         shell.step("wait", ahead=5000)
         found.append(("page_idle", shell.step("wait", ahead=60_000)))
+        shell.step("click", ahead=5000, selector="#rightSidebar [role=button][data-view=running]", index=0)
+        activity = world.activity
+        found.append(("page_run_moves", shell.step(
+            "push", ahead=RUN_MOVE_MS, frames=[activity.moved() for _ in range(RUN_MOVES)])))
+        found.append(("page_other_run_moves", shell.step(
+            "push", ahead=RUN_MOVE_MS, frames=[activity.moved("local_other") for _ in range(RUN_MOVES)])))
     return found
 
 

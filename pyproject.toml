@@ -108,6 +108,9 @@ dependencies = [
     # Built-in `pdf` and `read` tools extract text with pypdf. This is a
     # complete-product capability, so release runtimes must always carry it.
     "pypdf>=6.19.0",
+    # Scales a large image to what a model sees; imported by the first image
+    # that needs it (models/providers/shared/image_scaling.py).
+    "pillow>=13.0.0,<14",
     # Window-scoped GUI capture and Accessibility actions; no ML perception required.
     "pyobjc-framework-ScreenCaptureKit>=10; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=10; sys_platform == 'darwin'",
@@ -354,8 +357,10 @@ xfail_strict = true
 filterwarnings = [
     "error::pytest.PytestUnhandledThreadExceptionWarning",
 ]
-# Any single test that runs 120 s is hung, not slow — fail it instead of
+# Any single test that could run for 120 s is hung, not slow: end it instead of
 # freezing the whole suite (a blind ws receive_text did exactly that once).
+# Time spent waiting for a processor does not count, and a test whose processes
+# do nothing for a minute ends earlier (tests/support/patient_tests.py).
 timeout = 120
 timeout_method = "thread"
 

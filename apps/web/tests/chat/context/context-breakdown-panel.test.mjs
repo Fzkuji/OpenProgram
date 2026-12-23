@@ -1,6 +1,6 @@
-// The /context panel paints its cached snapshot on the first frame, never
-// fetches or shows a loading state itself, and offers Compact only for a
-// session that has something new to compact.
+// The /context panel paints its cached snapshot on the first frame, reads what
+// it lacks without a loading state, and offers Compact only for a session that
+// has something new to compact.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { installLoader } from "../../_support/load.mjs";
@@ -29,10 +29,10 @@ const cache = await import("../../../lib/chat/context-breakdown-cache.ts");
 const {
   acceptSessionLoad, cancelViewReads, disposeSessionLoads, failSessionLoad, requestSessionLoad,
 } = await import("../../../lib/runtime-bridge/session/session-load.ts");
-const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../lib/net/ws/socket.ts");
 const { SessionScopeProvider } = await import("../../../lib/session-store/session-scope.tsx");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-const { handleChatResponse } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { handleChatResponse } = await import("../../../lib/net/ws/frames/chat.ts");
 const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
 const { applyChatWsMessage } = await import("../../../lib/net/ws/chat-stream.ts");
 const { setPendingUserText, clearPendingUserText } = await import("../../../lib/chat/send/pending-user-text.ts");
@@ -78,7 +78,7 @@ describe("ContextBreakdownPanel", () => {
   });
 
   test("a snapshot written while open replaces the shown value", async () => {
-    cache.writeContextBreakdownCache("panel-b", null, { total_used: 1_000, window: 10_000 });
+    cache.writeContextBreakdownCache("panel-b", null, { total_used: 1_000, window: 10_000, tools: [] });
     view = await render(h(ContextBreakdownPanel, { sessionId: "panel-b", headId: null }));
     assert.match(view.container.textContent, /1\.0k \/ 10\.0k/);
     await view.act(() => cache.writeContextBreakdownCache("panel-b", null, { total_used: 2_000, window: 10_000 }));
@@ -101,7 +101,7 @@ describe("ContextBreakdownPanel", () => {
 
   test("the running turn's growth is a Conversation row", async () => {
     cache.writeContextBreakdownCache("panel-t", null, {
-      total_used: 1_000, window: 2_000, messages: 800,
+      total_used: 1_000, window: 2_000, messages: 800, tools: [],
       messages_detail: { groups: [{ kind: "turn", tokens: 600, count: 0 }], top: [] },
     });
     view = await render(h(ContextBreakdownPanel, { sessionId: "panel-t", headId: null }));
@@ -217,7 +217,7 @@ describe("ContextBadge", () => {
       assert.deepEqual(fetches, []);
       globalThis.fetch = async (url) => { fetches.push(url); throw new Error("offline"); };
       await view.act(() => failSessionLoad(socket, { request_id: commands.at(-1).request_id }));
-      assert.deepEqual(fetches, ["/api/sessions/badge-reread/context?head_id=next"]);
+      assert.deepEqual(fetches, ["/api/sessions/badge-reread/context?head_id=next&figures=1"]);
       const offset = Number(view.container.querySelectorAll(".context-ring-badge circle")[1].getAttribute("stroke-dashoffset"));
       assert.ok(Math.abs(offset - 5 * Math.PI) < 1e-9, "a failed refresh preserves the existing estimate");
       await view.act(load);
@@ -253,10 +253,24 @@ describe("ContextBadge", () => {
   });
 
 
-  test("focusing a session warms its snapshot in the background", async () => {
+  test("a session without numbers reads those alone; the panel reads its parts when it opens", async () => {
+    const figures = "/api/sessions/badge-a/context?head_id=head-1&figures=1", parts = "/api/sessions/badge-a/context?head_id=head-1";
     useSessionStore.setState({ currentSessionId: "badge-a", heads: { "badge-a": "head-1" } });
     view = await render(h(SessionScopeProvider, { sid: "badge-a" }, h(ContextBadge, { sessionId: "badge-a" })));
-    assert.deepEqual(fetches, ["/api/sessions/badge-a/context?head_id=head-1"]);
+    assert.deepEqual(fetches, [figures]);
+    await view.act(() => view.container.querySelector(".context-ring-badge").click());
+    assert.deepEqual(fetches, [figures, parts]);
+  });
+
+  test("the numbers that came with the conversation or a turn need no read", async () => {
+    const stats = { type: "context_stats", session_id: "badge-s", total_used: 5_000, window: 10_000, basis: "measured" };
+    useSessionStore.setState({ currentSessionId: "badge-s", heads: { "badge-s": "h1" } });
+    handleChatResponse(stats);
+    view = await render(h(SessionScopeProvider, { sid: "badge-s" }, h(ContextBadge, { sessionId: "badge-s" })));
+    await view.act(() => handleChatResponse({ ...stats, total_used: 6_000 }));
+    assert.deepEqual(fetches, []);
+    await view.act(() => view.container.querySelector(".context-ring-badge").click());
+    assert.deepEqual(fetches, ["/api/sessions/badge-s/context?head_id=h1"]);
   });
 
   test("switching the branch head under an open panel shows that head's snapshot at once", async () => {

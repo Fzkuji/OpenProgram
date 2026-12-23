@@ -17,7 +17,7 @@ import {MessageList} from './components/chat/messages/list/message-list';
 import {useSessionStore} from './lib/session-store';
 import {registerSessionHistory,useSessionHistory} from './lib/chat/history/session-history';
 import {seedHistoryWindow,loadSessionHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {heightsFor} from './lib/chat/history/message-window';
 import {captureHistoryAnchor} from './lib/chat/history/history-viewport';
 const total=300000;
@@ -33,14 +33,14 @@ class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){const req
  else setTimeout(reply,120);
 }}
 window.WebSocket=Socket;window.latestRequests=0;window.requests=0;window.pending=0;window.maxPending=0;setSocket(new Socket());
-runtimeState.currentSessionId='large';const initial=result(total-50);runtimeState.conversations.large={id:'large',messages:initial.messages};
+useSessionStore.setState({ currentSessionId: 'large' });const initial=result(total-50);
 useSessionStore.setState({currentSessionId:'large',activeChatKey:'large'});useSessionStore.getState().applyRead('large',initial.messages);
 seedWire('large',initial);
 window.seek=id=>loadSessionHistoryWindow('large','around',id);
 window.stats=()=>({count:useSessionStore.getState().messageOrder.large.length,heights:heightsFor('large').size,...useSessionHistory.getState().pages.large});
 window.live=()=>{useSessionStore.getState().applyRead('large',[...useSessionStore.getState().messageOrder.large.map(id=>useSessionStore.getState().rowsByView.large[id]),{id:'live',role:'assistant',rowKind:'assistant',status:'streaming',content:'Still generating'}]);};
 window.anchor=()=>captureHistoryAnchor(document.getElementById('chatArea'));
-window.reopen=()=>{const initial=result(total-50);runtimeState.conversations.large.messages=initial.messages;seedWire('large',initial);useSessionStore.getState().applyRead('large',initial.messages);};
+window.reopen=()=>{const initial=result(total-50);seedWire('large',initial);useSessionStore.getState().applyRead('large',initial.messages);};
 window.remount=()=>{root.unmount();root=createRoot(document.getElementById('messages-mount'));root.render(<QueryClientProvider client={qc}><MessageList/></QueryClientProvider>);};
 let root=createRoot(document.getElementById('messages-mount'));root.render(<QueryClientProvider client={qc}><MessageList/></QueryClientProvider>);
 '''

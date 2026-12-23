@@ -22,12 +22,12 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .ledger import LedgerUnreadable, known
+from .followed import Followed
 from .model import ANTIGRAVITY, CLAUDE_CODE, CODEX
 
 _log = logging.getLogger(__name__)
 
-#: A conversation, by its source id and ledger entry: True gone from its app, False
+#: A conversation, by its source id and entry (``followed``): True gone from its app, False
 #: shown there, None not known.
 Verdict = Callable[[str, dict], Optional[bool]]
 
@@ -47,13 +47,18 @@ def trash_root() -> Path:
 
 
 def in_trash() -> set[str]:
-    """The ledger keys (``<agent>:<source id>``) of the sessions in OpenProgram's trash, from
+    """The keys (``<agent>:<source id>``) of the sessions in OpenProgram's trash, from
     the folders' names alone."""
     found: set[str] = set()
-    root = trash_root()
-    for harness, agent in TRASHED_AGENTS.items():
+    root = os.fspath(trash_root())
+    try:
+        harnesses = os.listdir(root)
+    except OSError:
+        return found        # asked at every step of a followed reply, and mostly there is none
+    for harness in harnesses:
+        agent = TRASHED_AGENTS.get(harness)
         try:
-            names = os.listdir(root / harness)
+            names = os.listdir(os.path.join(root, harness)) if agent else ()
         except OSError:
             continue
         for name in names:
@@ -76,7 +81,7 @@ def marked(ids: set[str], archived: set[str]) -> Verdict:
     def verdict(source_id: str, entry: dict) -> Optional[bool]:
         if source_id in archived:
             return True
-        # A live listing resolves the current file. The ledger can still name
+        # A live listing resolves the current file. The entry can still name
         # yesterday's path, for example after Codex compressed a rollout.
         if source_id in ids:
             return False
@@ -107,19 +112,12 @@ def flush_pending_outbound(**kwargs: Any) -> int:
     return int(_outbound_flusher(**kwargs) or 0) if _outbound_flusher is not None else 0
 
 
-def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verdict]]) -> set[str]:
+def follow(store, verdicts: dict[str, Optional[Verdict]]) -> set[str]:
     """Archive here what the apps archived or deleted, and bring back what they show again;
     the conversations here that changed."""
-    verdicts = {agent: v for agent, v in verdicts.items() if v is not None}
     changed: set[str] = set()
-    if not verdicts:
-        return changed
     held = in_trash()
-    read_meta = getattr(store, "get_session_meta", store.get_session)
-    try:
-        entries = known(ledger_root)
-    except LedgerUnreadable:
-        return changed  # nothing is known of what was synced: nothing is archived on a guess
+    followed = Followed(store)
     # A conversation can hold several of its apps' threads (a branch run in another thread,
     # a turn on another engine). It is gone once every one of them is: judged thread by
     # thread, one archived and one still shown would archive and restore it on every pass.
@@ -128,13 +126,12 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
     # an engine started here (a turn of OpenProgram's own conversation run on Hermes) is
     # OpenProgram's: that thread going from the app's list archives nothing here.
     from_app: set[str] = set()
-    for key, entry in entries.items():
-        if key in held:
+    for agent, verdict, source_id, entry in (
+            (agent, verdict, *known) for agent, verdict in verdicts.items() if verdict is not None for known in followed.all(agent).items()):
+        if f"{agent}:{source_id}" in held:
             continue  # archived by its move to the trash, taken out by its restore
-        agent, _, source_id = key.partition(":")
-        verdict = verdicts.get(agent)
-        session_id = entry.get("session_id") if isinstance(entry, dict) else None
-        if verdict is None or not session_id or entry.get("deleted"):
+        session_id = entry.get("session_id")
+        if not session_id or entry.get("deleted"):
             continue
         gone = verdict(source_id, entry)
         if gone is None:
@@ -144,7 +141,7 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
             from_app.add(session_id)
     for session_id, still_shown in shown.items():
         gone = not still_shown
-        row = read_meta(session_id)
+        row = store.get_session_meta(session_id)
         if not row or has_pending_outbound(row):
             continue
         imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}

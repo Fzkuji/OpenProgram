@@ -64,8 +64,6 @@ export function BuiltinAgentLanguage(): null {
  *  read is not asked for again until the Worker says an Agent changed
  *  (lib/query-client.ts). A failure only warns. */
 export function prefetchAgents(): Promise<void> {
-  const client = getQueryClient();
-  if (!client) return Promise.resolve();
-  return client.prefetchQuery({ queryKey: AGENTS_KEY, queryFn: readAgents })
+  return getQueryClient().prefetchQuery({ queryKey: AGENTS_KEY, queryFn: readAgents })
     .catch((cause) => { console.warn("[prefetch] agents", cause); });
 }

@@ -1,16 +1,16 @@
 /** Tiny coloured pill rendering an item or count badge by state. */
 import { useTranslation } from "@/lib/i18n";
-import { STATE_COLOR, type StateName } from "./types";
+import { STATE_COLOR, type CommitItem, type StateName } from "./types";
 
-export function StateBadge(props: { state: StateName; count?: number }) {
+export function StateBadge(props: { state: CommitItem["state"]; count?: number }) {
   const { text } = useTranslation();
   const { state, count } = props;
-  const c = STATE_COLOR[state];
+  const known = state in STATE_COLOR ? (state as StateName) : null;
+  const c = STATE_COLOR[known ?? "full"];
   const labels: Record<StateName, string> = {
     full: text("full", "完整"),
     aged: text("aged", "衰减"),
     cleared: text("cleared", "已清理"),
-    summarized: text("summarized", "已摘要"),
     summary: text("summary", "摘要"),
   };
   return (
@@ -24,7 +24,7 @@ export function StateBadge(props: { state: StateName; count?: number }) {
         whiteSpace: "nowrap",
       }}
     >
-      {labels[state] ?? state}{count !== undefined ? ` ${count}` : ""}
+      {known ? labels[known] : state}{count !== undefined ? ` ${count}` : ""}
     </span>
   );
 }

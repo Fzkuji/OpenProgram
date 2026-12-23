@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from openprogram.state.store.record import Busy, Deleted, NotSaved, Record, open_record, visit, watch
+from openprogram.state.store.record import Busy, Deleted, NotSaved, Record, close_all, open_record, visit, watch
 from openprogram.state.store.record import database as database_module
 from openprogram.state.store.record.database import flush_file
 from tests.support.conversation_record import content, raw, reply, texts, user
@@ -554,6 +554,42 @@ def test_an_unused_one_is_closed(record: Record, monkeypatch: pytest.MonkeyPatch
         time.sleep(0.01)
     assert sorted(os.listdir(record.folder)) == ["record.lock", "record.sqlite"]
     assert record._gate is None and record._writer_connection is None
+
+
+def test_closing_all_ends_the_thread_and_the_next_use_starts_it_again(root: Path) -> None:
+    record = open_record("c", create=True, root=root)
+    user(record, "a", "x")
+    close_all()
+    assert "record-upkeep" not in {thread.name for thread in threading.enumerate()}
+    user(record, "b", "y")
+    assert "record-upkeep" in {thread.name for thread in threading.enumerate()}
+
+
+def test_a_look_at_one_in_use_waits_for_no_writer(record: Record) -> None:
+    user(record, "a", "x")
+    held, release = threading.Event(), threading.Event()
+
+    def write() -> None:
+        with record.write() as w:
+            w.node("b", "user")
+            held.set()
+            assert release.wait(30)
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        assert held.wait(10)
+        began = time.monotonic()
+        assert record.visit(lambda db: db.execute("SELECT count(*) FROM node").fetchone()[0]) == 1
+        assert time.monotonic() - began < 5
+    finally:
+        release.set()
+        writer.join()
+
+
+def test_what_was_withdrawn_is_found_without_a_walk(record: Record) -> None:
+    """Every read of a chain asks for it."""
+    plan = record.read(lambda db: db.execute("EXPLAIN QUERY PLAN SELECT n FROM node WHERE hidden IS NOT NULL").fetchall())
+    assert "node_hidden" in str(plan)
 
 
 def test_one_conversation_is_one_object(root: Path) -> None:

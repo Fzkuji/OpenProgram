@@ -92,11 +92,12 @@ async function client({ samples, warmup, gap, index }) {
   const { loadSessionData } = await import("@/lib/runtime-bridge/session/conversations");
   const { loadOlderSessionHistory } = await import("@/lib/runtime-bridge/session/session-history-loader");
   const { requestSessionLoad, acceptSessionLoad, disposeSessionLoads } = await import("@/lib/runtime-bridge/session/session-load");
-  const { createHistoryFragmentDecoder } = await import("@/lib/net/ws/history-fragments");
-  const { HISTORY_PAGE_TURNS } = await import("@/lib/chat/history/history-window");
+  const { createHistoryFragmentDecoder } = await import("@/lib/chat/transcript/model/history-fragments");
+  const { HISTORY_PAGE_TURNS } = await import("@/lib/chat/transcript/model/history-window");
   const { applyChatWsMessage } = await import("@/lib/net/ws/chat-stream");
   const { flushTextFrames } = await import("@/lib/net/ws/text-frames");
-  const { runtimeState, setSocket } = await import("@/lib/runtime-bridge/state");
+  const { setSocket } = await import("@/lib/net/ws/socket");
+  const { forgetConversationDetails } = await import("@/lib/chat/conversation-details");
   const { useSessionStore } = await import("@/lib/session-store");
 
   const host = document.querySelector("#root");
@@ -124,7 +125,6 @@ async function client({ samples, warmup, gap, index }) {
   flushSync(() => root.render(h(QueryClientProvider, { client: queries }, h(MessageList))));
   const store = () => useSessionStore.getState();
   const focus = id => {
-    runtimeState.currentSessionId = id;
     store().setCurrentConv(id);
   };
   async function deliver(id, page, first) {
@@ -205,7 +205,7 @@ async function client({ samples, warmup, gap, index }) {
     const notifications = now();
     assert.equal(observed(), text);
     flushSync(() => { focus("other"); store().removeConversation(id); });
-    delete runtimeState.conversations[id];
+    forgetConversationDetails(id);
     return { first: first - start, full: full - start, settled: settled - start, return: returned - back,
       firstUpdate, updates: end - stream, notifications: notifications - end };
   }

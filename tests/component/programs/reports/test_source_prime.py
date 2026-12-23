@@ -66,7 +66,6 @@ def originals(tmp_path, monkeypatch):
         reset_turn_request(request_token)
         _current_runtime.reset(token)
         runtime.close()
-        db._save_index()
 
 
 def tracked_gate(monkeypatch):

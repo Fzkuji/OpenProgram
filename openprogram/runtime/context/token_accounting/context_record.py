@@ -12,11 +12,10 @@ bounded by :data:`SINCE_LIMIT`). Anything else (no record, another branch, a
 longer gap) is not counted on a read: the writer's next count, or a backfill
 (:func:`backfill`), stores the record.
 
-The fields are those the conversation's index row carries
-(``context_head_id``, ``context_tokens``, ``context_window``, and the
-breakdown the ``/context`` panel shows, without ``_context_rev``, which counts
-graph changes in one server process), kept in ``context-count.json`` beside the
-log until that index exists. The file is replaced whole, never appended.
+It is ``context-count.json`` beside the conversation's record:
+``context_head_id``, ``context_tokens``, ``context_window``, and the breakdown
+the ``/context`` panel shows, without ``_context_rev``, which counts graph
+changes in one server process. It is derived and replaced whole.
 """
 from __future__ import annotations
 

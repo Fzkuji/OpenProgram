@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import atexit
 import subprocess
 import sys
 import threading
@@ -26,6 +25,7 @@ from openprogram.runtime.execution.control import RuntimeControlService
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.waits import DurableWaitStore
 from openprogram.state.store import SessionNodeWriter
+from tests.support.conversations import HeldStore
 from openprogram.state.store.session.session_store import SessionStore
 
 
@@ -40,13 +40,6 @@ def store(tmp_path, monkeypatch) -> SessionStore:
         yield value
     finally:
         _drain_runtime_control()
-        timer = value._index_timer
-        try:
-            value._flush_index()
-        finally:
-            if timer is not None:
-                timer.join(timeout=1.0)
-            atexit.unregister(value._flush_index)
 
 
 def _drain_runtime_control() -> None:
@@ -568,7 +561,7 @@ def test_known_owner_registration_does_not_scan_unrelated_sessions(monkeypatch):
     release = threading.Event()
     calls: list[str] = []
 
-    class _Store:
+    class _Store(HeldStore):
         def list_sessions(self, **_kwargs):
             return [{"id": "unrelated-owner"}, {"id": "target-owner"}]
 
@@ -632,7 +625,7 @@ def test_a_finished_turn_retires_its_owner_without_scanning_other_sessions(monke
     0.9 s of a real profile's turn end."""
     calls: list[str] = []
 
-    class _Store:
+    class _Store(HeldStore):
         def list_sessions(self, **_kwargs):
             calls.append("list_sessions")
             return [{"id": "unrelated-owner"}, {"id": "target-owner"}]
@@ -678,7 +671,7 @@ def test_known_owner_registration_skips_job_runner_cache_miss_scan(monkeypatch):
             release.wait(2)
             return iter(())
 
-    class _Store:
+    class _Store(HeldStore):
         root_path = _Root()
 
         def get_nodes(self, session_id):
@@ -785,7 +778,7 @@ def test_forced_tool_passes_canonical_execution_id(monkeypatch):
     )
     records: dict[str, dict] = {}
 
-    class _DB:
+    class _DB(HeldStore):
         @staticmethod
         def invalidate_cache(session_id):
             return None
@@ -870,7 +863,7 @@ def test_forced_tool_exit_does_not_retire_successor_token(monkeypatch):
         name = "wc"
         _is_agent_method = True
 
-    class _DB:
+    class _DB(HeldStore):
         @staticmethod
         def invalidate_cache(_session_id):
             return None

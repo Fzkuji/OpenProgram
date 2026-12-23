@@ -29,7 +29,7 @@
 <tr><th scope="row"><code translate="no">_message_adapter.py</code> <code translate="no">_msg_to_node</code></th><td>Message keys to fields; <code translate="no">predecessor</code> is popped from metadata so no mirror survives</td></tr>
 <tr><th scope="row"><code translate="no">_message_adapter.py</code> <code translate="no">_node_to_msg</code></th><td>Fields to two explicit keys</td></tr>
 <tr><th scope="row"><code translate="no">session_store/shared.py</code></th><td><code translate="no">_node_conv_predecessor</code>, <code translate="no">_node_caller</code></td></tr>
-<tr><th scope="row"><code translate="no">memory_index.py</code> <code translate="no">append</code></th><td>Indexes <code translate="no">children_by_predecessor</code>, <code translate="no">children_by_caller</code></td></tr>
+<tr><th scope="row"><code translate="no">conversation.py</code> <code translate="no">Conversation</code></th><td>Read by the two indexes of the record: <code translate="no">children_by_predecessor</code>, <code translate="no">children_by_caller</code></td></tr>
 <tr><th scope="row"><code translate="no">graph/builder.py</code> <code translate="no">build_session_graph</code></th><td>Graph dict with both keys</td></tr>
 <tr><th scope="row"><code translate="no">graph/layout/_common.py</code></th><td><code translate="no">predecessor_of</code>, <code translate="no">caller_of</code></td></tr>
 <tr><th scope="row"><code translate="no">graph/layout/tier.py</code></th><td>Caller, for sub-call indentation</td></tr>

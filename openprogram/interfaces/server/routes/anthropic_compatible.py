@@ -21,6 +21,7 @@ from openprogram.interfaces.server.routes.openai_compatible import (
     _authorize_v1,
     _decode_b64_payload,
     _enforce_v1_model_policy,
+    _fit_images,
     _new_conversation,
     _start,
     _usage_tokens,
@@ -303,6 +304,8 @@ def anthropic_turn_parts(
             txt = "[Attached media]"
         normalized.append({"role": r, "content": txt})
     try:
+        # As in ``turn_input_parts``: only the last message's images are sent.
+        normalized[-1]["content"] = "\n".join([normalized[-1]["content"], *_fit_images(last_atts, "messages")])
         rendered_text, _ = turn_input_parts(normalized, continuing=continuing, workspace_id=workspace_id)
         return rendered_text, last_atts
     except OpenAIError as err:

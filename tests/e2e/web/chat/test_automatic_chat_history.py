@@ -20,7 +20,7 @@ import {QueryClient,QueryClientProvider} from '@tanstack/react-query';const qc=n
 import {MessageList} from './components/chat/messages/list/message-list';
 import {useSessionStore} from './lib/session-store';
 import {registerSessionHistory} from './lib/chat/history/session-history';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 class Socket extends EventTarget {
   static OPEN=1; readyState=1;
   send(wire) {
@@ -36,8 +36,7 @@ class Socket extends EventTarget {
 window.WebSocket=Socket;window.requests=[];
 const rows=(start,end)=>Array.from({length:end-start},(_,i)=>({id:`m${start+i}`,role:'user',rowKind:'user',content:`Message ${start+i}`,status:'completed'}));
 setSocket(new Socket());
-runtimeState.currentSessionId='history';
-runtimeState.conversations.history={id:'history',messages:rows(40,100)};
+useSessionStore.setState({ currentSessionId: 'history' });
 useSessionStore.setState({currentSessionId:'history',activeChatKey:'history'});
 useSessionStore.getState().applyRead('history',rows(40,100));
 seedWire('history',{messages:rows(40,100),history:{head_id:'m99',before:'m40',after:null,start:40,end:100,total:100}});

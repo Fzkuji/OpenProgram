@@ -11,7 +11,10 @@ import {
   takeLiveSystemAccessWaits,
   type SystemAccessWait,
 } from "@/lib/access/system-access-wait-state";
+import { isLocalConversation } from "@/lib/chat/run/local-running";
 import { useChanged } from "@/lib/net/ws/changes";
+import { answerIsCurrent, getQueryClient } from "@/lib/query-client";
+import { useSessionStore } from "@/lib/session-store";
 
 /** The Worker's topic for a conversation's open system-access waits: a wait
  *  opens and closes with its run's pause and resume (event_effects.py). */
@@ -65,6 +68,8 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
     for (const wait of liveRestored) live.current.add(wait.wait_id);
     if (!sessionId) return;
     const sid = sessionId;
+    // Held while nothing changed: the remembered waits are the Worker's.
+    const waitsRead = ["system-access-waits", sid];
     const controller = new AbortController();
     let version = 0;
     async function refresh() {
@@ -96,6 +101,7 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
             }
           }
           setWaits((prev) => (sameWaits(prev, owned) ? prev : owned));
+          getQueryClient().setQueryData(waitsRead, true);
         }
       } catch { /* Keep the last known wait; a failed read is not resolution. */ }
     }
@@ -129,7 +135,8 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
     reloadWaits.current = reload;
     window.addEventListener("op:system-access", update);
     window.addEventListener("focus", reload);
-    void refresh();
+    // The changes of one on another computer may not be told here.
+    if (!answerIsCurrent(waitsRead) || !isLocalConversation(sid, useSessionStore.getState().conversations)) void refresh();
     return () => {
       controller.abort();
       reloadWaits.current = () => {};

@@ -21,7 +21,7 @@ globalThis.__openedAt = [];
 
 const { createElement: h } = await import("react");
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
-const { runtimeState } = await import("../../../../lib/runtime-bridge/state.ts");
+const { setConversationDetails } = await import("../../../../lib/chat/conversation-details.ts");
 const { BranchedFromBanner } = await import("../../../../components/chat/messages/cards/branched-from-banner.tsx");
 
 let view;
@@ -33,7 +33,7 @@ afterEach(async () => {
 const button = (label) => [...view.container.querySelectorAll("button")].find((b) => b.textContent === label);
 
 test("a whole copy names the source and opens it", async () => {
-  runtimeState.conversations["copy-1"] = { id: "copy-1", branched_from: { session_id: "src", msg_id: null, title: "Trip plan", exists: true } };
+  setConversationDetails("copy-1", { branched_from: { session_id: "src", msg_id: null, title: "Trip plan", exists: true } });
   useSessionStore.setState({ currentSessionId: "copy-1", conversations: {} });
   view = await render(h(BranchedFromBanner));
   assert.match(view.container.textContent, /Copied from Trip plan/);
@@ -44,10 +44,10 @@ test("a whole copy names the source and opens it", async () => {
 });
 
 test("a fork quotes the prompt it branched at and goes back to it", async () => {
-  runtimeState.conversations["fork-1"] = { id: "fork-1", branched_from: {
+  setConversationDetails("fork-1", { branched_from: {
     session_id: "src", msg_id: "r1", title: "Kyoto trip planning", exists: true,
     at_msg_id: "u1", msg_preview: "Check current flight prices…",
-  } };
+  } });
   useSessionStore.setState({ currentSessionId: "fork-1", conversations: {} });
   view = await render(h(BranchedFromBanner));
   assert.equal(view.container.querySelector("strong").textContent, "Kyoto trip planning");
@@ -58,9 +58,9 @@ test("a fork quotes the prompt it branched at and goes back to it", async () => 
 });
 
 test("a fork whose prompt is gone only opens the source", async () => {
-  runtimeState.conversations["fork-2"] = { id: "fork-2", branched_from: {
+  setConversationDetails("fork-2", { branched_from: {
     session_id: "src", msg_id: "r1", title: "Kyoto trip planning", exists: true, at_msg_id: null, msg_preview: null,
-  } };
+  } });
   useSessionStore.setState({ currentSessionId: "fork-2", conversations: {} });
   view = await render(h(BranchedFromBanner));
   assert.match(view.container.textContent, /^Branched from Kyoto trip planningBack to original$/);
@@ -69,7 +69,6 @@ test("a fork whose prompt is gone only opens the source", async () => {
 });
 
 test("a conversation that is not a copy has no banner", async () => {
-  runtimeState.conversations["plain"] = { id: "plain" };
   useSessionStore.setState({ currentSessionId: "plain", conversations: {} });
   view = await render(h(BranchedFromBanner));
   assert.equal(view.container.textContent, "");

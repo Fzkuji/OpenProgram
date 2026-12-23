@@ -85,7 +85,7 @@
 <tbody>
 <tr><th scope="row">Personal sources</th><td>Read-only <code translate="no">list_agents(scope="all")</code> and <code translate="no">read_conversation</code>, alongside memory and original files. Message timestamps count, not session activity.</td></tr>
 <tr><th scope="row">Tencent sources</th><td>Explicit original materials first; else current-week original owner messages and precisely dated memory. Unattributed senders, assistant drafts, derived exports, old weeks and synthetic tests are excluded.</td></tr>
-<tr><th scope="row">Permissions</th><td><code translate="no">deny_read</code> is checked against session directory, <code translate="no">meta.json</code>, history directory and message files before reading; cached messages cannot bypass it</td></tr>
+<tr><th scope="row">Permissions</th><td><code translate="no">deny_read</code> is checked against the conversation's folder and its <code translate="no">record.sqlite</code> before reading; cached messages cannot bypass it</td></tr>
 <tr><th scope="row">Priming</th><td>One <code translate="no">list_agents(scope="all", limit=20)</code>, at most ten branches spread across sessions, serial <code translate="no">read_conversation</code> of the last twenty turns with <code translate="no">max_chars=6000</code>, under normal tool policy. Denied tools have no fallback.</td></tr>
 <tr><th scope="row">Source table</th><td>At most thirty rows and 18000 bytes</td></tr>
 <tr><th scope="row">Output</th><td>Each item cites source rows with exact quotes. Code checks membership, visibility, week, scope, permissions and limits; independent verification checks completion, negation, metrics and attribution.</td></tr>

@@ -87,11 +87,10 @@ test("split panes keep separate model entries", () => {
 
 test("agent_settings_changed leaves every chip on its own model until its read lands", async () => {
   const { agentSettingsChanged } = await import("../../../lib/runtime-bridge/providers.ts");
-  const { runtimeState } = await import("../../../lib/runtime-bridge/state.ts");
   const store = useSessionStore.getState();
   // Split view: the focused pane shows conversation B, the other one A.
   store.setCurrentConv("conv-b");
-  runtimeState.currentSessionId = "conv-b";
+  useSessionStore.setState({ currentSessionId: "conv-b" });
   store.setAgentSettings({ chat: { provider: "p", model: "luna" } });
   store.setSessionAgentSettings("conv-b", { chat: { provider: "p", model: "luna" } });
   store.setSessionAgentSettings("conv-a", { chat: { provider: "p", model: "sol" } });
@@ -121,7 +120,6 @@ test("agent_settings_changed leaves every chip on its own model until its read l
   } finally {
     globalThis.fetch = oldFetch;
     globalThis.document = oldDocument;
-    runtimeState.currentSessionId = null;
     useSessionStore.getState().setCurrentConv(null);
   }
 });

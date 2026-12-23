@@ -55,7 +55,7 @@ def test_the_seed_writes_every_kind_of_load(seeded):
     home, summary = seeded
     state = seeding.state_dir(home, "responsiveness")
     assert summary["largest_session_id"]
-    assert list(state.glob("projects/*/chats/*/main.jsonl"))
+    assert list(state.glob("conversations/*/record.sqlite"))
     assert list((state / "programs").rglob("*.py"))
     databases = list((home / ".gemini" / "antigravity" / "conversations").glob("*.db"))
     assert databases

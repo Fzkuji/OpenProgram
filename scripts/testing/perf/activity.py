@@ -35,7 +35,7 @@ class Activity:
             "project_id": "default", "session_id": self.session, "revision_id": "r1", "status": status,
             "status_version": version, "reason_code": None, "current_attempt_id": f"attempt_{key}", "owner_lease": None,
             "resource": None, "checkpoint_head_id": None, "safe_point": None,
-            "capabilities": {"cancel": live, "fork": False, "pause": False, "retry": False, "safe_point_kinds": [],
+            "capabilities": {"fork": False, "pause": False, "retry": False, "safe_point_kinds": [],
                              "state_schema_version": None, "steer": False, "step": False},
             "pending_command_ids": [], "active_child_ids": [], "effect_summary": {},
             "terminal_at": None if live else started + 30.0, "updated_at": started + 30.0 + version,
@@ -145,9 +145,17 @@ class Activity:
                 f"/api/sessions/{self.session}/work": self.work}.get(path)
         return read(parse_qs(query, keep_blank_values=True)) if read else None
 
-    def moved(self) -> dict:
-        """The frame of the newest run's next step."""
+    def moved(self, session: str | None = None) -> dict:
+        """The frame of the newest run's next step; ``session`` names another conversation as the one it is of."""
         self.moves += 1
         item = self._execution(self.runs - 1, False)
-        return {"type": "execution.updated", "execution": item["snapshot"], "data": item["snapshot"],
-                "event_cursor": item["event_cursor"]}
+        if session is not None:
+            item["snapshot"].update(session_id=session, execution_id="exec_other", job_id="exec_other")
+            item["event_cursor"]["execution_id"] = "exec_other"
+        # The frame holds the record's own order of the capabilities, the list has them sorted.
+        capabilities = item["snapshot"]["capabilities"]
+        item["snapshot"]["capabilities"] = {key: capabilities[key] for key in ("pause", "step", "steer", "fork", "retry", "safe_point_kinds", "state_schema_version")}
+        data = {"execution": item["snapshot"], "event_cursor": item["event_cursor"],
+                "event_sequence": item["snapshot"]["event_sequence"],
+                "conversations": [self.session if session is None else session], "open_calls": ["call_live"]}
+        return {"type": "execution.updated", "execution": item["snapshot"], "event_cursor": item["event_cursor"], "data": data}

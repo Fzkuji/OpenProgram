@@ -4,7 +4,6 @@ It opens no branch and no version: the branch keeps its record, and every
 reader skips the retracted turns, which stay stored. Edit, retry and an
 explicit fork are the operations that open a new branch.
 """
-from types import SimpleNamespace
 
 from tests.unit.dag.test_rewind_modes import Session, store, _append, _apply  # noqa: F401
 from openprogram.runtime.conversation.rewinds.rewind_marks import undo_rewind
@@ -69,25 +68,12 @@ def test_a_summary_of_retracted_turns_is_retracted_and_the_one_before_applies(st
 
     _apply("s", "u2", "conversation")
 
-    hidden = set(store.get_session("s")["rewind_hidden_nodes"])
+    hidden = store.withdrawn("s")
     assert "s2" in hidden and "s1" not in hidden
     graph = SessionNodeWriter(store, "s").load()
     assert graph.retracted == frozenset(hidden)
     assert active_summary_for_chain(graph, ["u1", "a1"]).id == "s1"
 
     assert undo_rewind("s")["status"] == "committed"
-    assert "s2" not in set(store.get_session("s")["rewind_hidden_nodes"])
+    assert not store.withdrawn("s")
     assert active_summary_for_chain(SessionNodeWriter(store, "s").load(), chain).id == "s2"
-
-
-def test_the_context_timeline_offers_no_retracted_attempt():
-    from openprogram.interfaces.server.websocket_actions.context_commits import _find_fork_group
-
-    nodes = {key: SimpleNamespace(predecessor=parent) for key, parent in
-             {"u1": "ROOT", "a1": "u1", "u2": "a1", "a2": "u2", "u3": "a1", "a3": "u3"}.items()}
-    index = SimpleNamespace(nodes_by_id=nodes, children_by_predecessor={
-        "ROOT": ["u1"], "u1": ["a1"], "a1": ["u2", "u3"], "u2": ["a2"], "u3": ["a3"]},
-        meta={"rewind_hidden_nodes": ["u2", "a2"]})
-    assert _find_fork_group(index, "a3") == "single:a3"
-    index.meta = {}
-    assert _find_fork_group(index, "a3") == "fork:a1"

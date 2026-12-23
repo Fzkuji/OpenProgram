@@ -30,16 +30,22 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from anyio import ClosedResourceError
 import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.types import CallToolResult, Tool
+from mcp.types import (
+    CallToolResult,
+    CancelledNotification,
+    CancelledNotificationParams,
+    ClientNotification,
+    InitializeRequest,
+    Tool,
+)
 from pydantic import AnyUrl, ValidationError
 
-from openprogram.host.security.url_policy import URLPolicyError, normalize_origin
 from openprogram.host._platform.changes import signal
 
 _log = logging.getLogger(__name__)
@@ -51,6 +57,7 @@ try:
 except ImportError:  # pragma: no cover - older supported MCP v1
     _modern_streamable_http_client = None
 
+from .apps import CLIENT_SETTINGS, EXTENSION_ID
 from .config import (
     AUTH_BEARER,
     AUTH_OAUTH,
@@ -61,6 +68,7 @@ from .config import (
     SSE,
     MCPServerConfig,
 )
+from .disclosure import failure_text, sign_in_detail, status_detail
 
 _DANGEROUS_MCP_ENV_KEYS = frozenset({
     "LD_PRELOAD",
@@ -127,6 +135,9 @@ class _ConnectionLost(ConnectionError):
 
 class _InvalidAnswer(RuntimeError):
     """The tool ran and its result does not hold what the server declared."""
+
+    #: The text quotes the result, so this is what is shown of it.
+    shown_reason = "the tool ran, and its result does not hold what the tool declares"
 
 
 def _failure_kind(exc: BaseException) -> str:
@@ -201,11 +212,7 @@ def _supervisor_error(config: MCPServerConfig, exc: BaseException) -> str:
     exc = _leaf_exception(exc)
     if config.type == LOCAL:
         return f"{type(exc).__name__}: {exc}"
-    try:
-        target = normalize_origin(config.url)
-    except URLPolicyError as policy_error:
-        target = policy_error.safe_url
-    return f"{type(exc).__name__}: {target}"
+    return failure_text(config, exc)
 
 
 # -- list_roots_callback shared across every session ----------------
@@ -335,8 +342,6 @@ class AppsClientSession(ClientSession):
             self.ended.set()
 
     def _give_up(self, request_id: int) -> None:
-        from mcp.types import CancelledNotification, CancelledNotificationParams, ClientNotification
-
         async def notify() -> None:
             try:
                 await asyncio.wait_for(self.send_notification(ClientNotification(CancelledNotification(
@@ -351,9 +356,6 @@ class AppsClientSession(ClientSession):
         task.add_done_callback(self._cancel_notices.discard)
 
     async def send_request(self, request, *args, **kwargs):  # noqa: ANN001 — SDK types
-        from mcp.types import InitializeRequest
-        from .apps import CLIENT_SETTINGS, EXTENSION_ID
-
         root = getattr(request, "root", None)
         if isinstance(root, InitializeRequest):
             capabilities = root.params.capabilities
@@ -463,6 +465,10 @@ class MCPClient:
         #                      command, etc.)
         self.error_kind: Optional[str] = None
         self._last_error: Optional[str] = None
+        #: Why it is not connected, in words a page may show (``disclosure``).
+        self.error_detail: Optional[str] = None
+        # Set while no session is open and the end of the last one is known.
+        self._end_known = asyncio.Event()
         self._circuit_next_retry_at: float = 0.0
         self._session: Optional[ClientSession] = None
         self._session_generation: int = 0
@@ -575,6 +581,7 @@ class MCPClient:
                 f"server did not become ready within "
                 f"{self.config.timeout_seconds}s"
             )
+            self.error_detail = self.error_detail or self.error
             self.error_kind = self.error_kind or "fatal"
             self._shutdown.set()
             task = self._supervisor_task
@@ -714,13 +721,22 @@ class MCPClient:
                     )
                     continue
                 if kind == _LOST:
+                    why = await self._why_it_ended() if has_supervisor else ""
                     raise MCPCallUnanswered(
-                        "the connection to the server ended before it answered. "
+                        f"the connection to the server ended before it answered{why}. "
                         "The request may have been carried out; it was not sent again.") from None
             if self.config.is_remote:
                 raise RuntimeError(_supervisor_error(self.config, failure)) from None
             raise failure
         raise RuntimeError("unreachable")
+
+    async def _why_it_ended(self) -> str:
+        """``": HTTP 503 Service Unavailable (origin)"``, or nothing when the
+        connection ended without a reason. The supervisor learns it a moment
+        after the request does."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._end_known.wait(), timeout=1.0)
+        return f": {self.error_detail}" if self._end_known.is_set() and self.error_detail else ""
 
     def _check_health(self, session: ClientSession, generation: int) -> None:
         """After a request without an answer: a server that does not answer a
@@ -813,23 +829,25 @@ class MCPClient:
             return {"completion": {"values": [], "total": 0, "hasMore": False}}
         return result.model_dump(mode="json", exclude_none=True)
 
-    async def call_tool(self, tool_name: str,
-                        arguments: Optional[dict]) -> CallToolResult:
+    async def call_tool(self, tool_name: str, arguments: Optional[dict], *,
+                        on_progress: Callable[..., Awaitable[None]] | None = None) -> CallToolResult:
         """Dispatch a ``tools/call``.
 
         The server may take ``tool_timeout_seconds`` between two signs of
         life; a progress notification is one. A call whose connection ended
         is sent again only when the server declares the tool as read-only or
-        idempotent.
+        idempotent. ``on_progress`` hears every notification.
         """
         heard: list[float] = []
 
-        async def on_progress(_progress: float, _total: float | None, _message: str | None) -> None:
+        async def progressed(progress: float, total: float | None, message: str | None) -> None:
             heard[:] = [time.monotonic()]
+            if on_progress is not None:
+                await on_progress(progress, total, message)
 
         return await self._run_with_reconnect(
             lambda session: session.call_tool(
-                tool_name, arguments=arguments or {}, progress_callback=on_progress),
+                tool_name, arguments=arguments or {}, progress_callback=progressed),
             repeatable=self._declared_repeatable(tool_name),
             limit=self.config.call_limit_seconds,
             heard=heard,
@@ -1082,15 +1100,19 @@ class MCPClient:
                 cb_delay = 15.0
                 self.error = None
                 self.error_kind = None
+                self.error_detail = None
+                self._end_known.set()
                 continue
             except asyncio.CancelledError:
                 raise
-            except _REAUTH_ERRORS:
+            except _REAUTH_ERRORS as exc:
                 # refresh_token rejected, dynamic client registration
                 # rejected — the user must clear tokens and walk the
                 # OAuth flow again. Stop retrying.
                 self.error = "mcp_reauthentication_required"
                 self.error_kind = "needs_reauth"
+                self.error_detail = sign_in_detail(exc)
+                self._end_known.set()
                 self._ready.set()
                 return
             except Exception as exc:  # noqa: BLE001
@@ -1099,8 +1121,12 @@ class MCPClient:
                 if _REAUTH_ERRORS and isinstance(exc, _REAUTH_ERRORS):
                     self.error = "mcp_reauthentication_required"
                     self.error_kind = "needs_reauth"
+                    self.error_detail = sign_in_detail(exc)
+                    self._end_known.set()
                     self._ready.set()
                     return
+                self.error_detail = status_detail(self.config, exc)
+                self._end_known.set()
                 if (self._ready.is_set() and self._session is not None) or self._session_generation > 0:
                     ever_healthy = True
                 self._session = None
@@ -1618,6 +1644,8 @@ class MCPClient:
             self.error = None
             self.error_kind = None
             self._last_error = None
+            self.error_detail = None
+            self._end_known.clear()
             if self._tools_changed_callbacks:
                 await self._dispatch_callbacks(
                     self._tools_changed_callbacks,

@@ -6,8 +6,8 @@ line, checked by the bytes before it) and folded onto what was read
 (``claude_code._Fold``). The chain is followed by each record's parent: new
 records that hang off the last one read are fed on; a record that hangs off
 an earlier one (a rewind, a fork) or a file rewritten or cut short reads the
-file whole again. Of the turns read and given, all but the last two keep only
-what tells them apart, so a long session stays small in memory.
+file whole again. Of the turns that are written here only what tells them from
+others is kept, so a long session stays small in memory.
 
 What a session is doing comes first from Claude Code's own registry,
 ``<config folder>/sessions/<pid>.json`` (``status`` ``busy`` or ``idle``, its
@@ -20,7 +20,6 @@ arrives a block at a time, never as tokens.
 """
 from __future__ import annotations
 
-import copy
 import json
 import os
 import threading
@@ -37,17 +36,13 @@ from .claude_code import (
     INTERRUPTED, Transcript, _Fold, _is_user_turn_record, _title_from, _user_message, is_conversation, parent_of, tool_name,
 )
 from .followed_files import FollowedFiles
-from .model import Activity, ExternalSession, Turn
+from .model import Activity
 from .sanitize import identity_text
+from .shown import News, grown
 
-#: Turns kept whole at the end of a session, with those no reading gave yet; the earlier ones
-#: are kept as stubs.
-WHOLE_TURNS = 2
 #: With no registry entry, a turn the transcript leaves open counts as running this long
 #: after the file's last write (a ``claude`` that exited mid-turn leaves it open for good).
 UNREGISTERED_RUNNING_SECONDS = 300.0
-
-_STUB_BLOCK = {"type": "stub"}
 
 
 @dataclass
@@ -111,8 +106,6 @@ class _Followed:
     cwd: Optional[str]
     tail: _Tail
     mtime: float
-    #: How many turns the last reading gave (``LiveTranscripts.read``).
-    given: int = 0
 
 
 def _lines(read) -> list[dict[str, Any]]:
@@ -127,16 +120,6 @@ def _lines(read) -> list[dict[str, Any]]:
         if isinstance(record, dict):
             records.append(record)
     return records
-
-
-def _stub(turn: Turn) -> Turn:
-    """``turn`` by what tells it apart; its reply and pictures let go."""
-    if turn.stub or not turn.blocks:
-        return turn
-    fingerprint = turn.fingerprint()
-    return Turn(user_text=turn.user_text, timestamp=turn.timestamp, blocks=[_STUB_BLOCK],
-                model=turn.model, ended_at=turn.ended_at, command=turn.command,
-                source_fingerprint=fingerprint, turn_id=turn.turn_id, stub=True)
 
 
 class LiveTranscripts:
@@ -158,12 +141,9 @@ class LiveTranscripts:
             if record is not None:
                 tail.feed(record)
         fold = _Fold(path)
-        turns = fold.session.turns
         try:
             for record, _length in transcript.records(path, transcript.chain()):
                 fold.feed(record)
-                if len(turns) > WHOLE_TURNS and not turns[-1 - WHOLE_TURNS].stub:
-                    turns[-1 - WHOLE_TURNS] = _stub(turns[-1 - WHOLE_TURNS])
         except OSError:
             return None  # written over meanwhile: the next look reads it anew
         return _Followed(read.mark, fold, transcript.parents, transcript.leaf, transcript.titles,
@@ -213,6 +193,8 @@ class LiveTranscripts:
                     continue  # a record read earlier off the chain, not a conversation one
                 return None
             followed.fold.feed(record)
+        if followed.fold.session.first < 0:
+            return None     # a result came for a call of a turn that was let go
         followed.leaf = newest
         return followed
 
@@ -228,25 +210,16 @@ class LiveTranscripts:
         self._followed.keep(key, followed)
         return followed
 
-    def read(self, path: Path) -> Optional[ExternalSession]:
-        """The session as written so far; its earlier turns are stubs (``Turn.stub``): those
-        the reading before gave, all but the last of them.
-
-        The last turns are copies, so cleaning them of secrets leaves what is
-        followed as read."""
+    def read(self, path: Path, position: dict[str, Any]) -> Optional[News]:
+        """What the session has beside ``position`` (``shown.since``); None when it has to be read whole."""
         with self._lock:
             followed = self._follow(path)
             if followed is None:
                 return None
-            # Several turns may have come since the last reading: stubs of them would have the
-            # whole transcript read for their text.
-            turns = followed.fold.session.turns
-            for index in range(max(0, min(len(turns) - WHOLE_TURNS, followed.given - 1))):
-                turns[index] = _stub(turns[index])
-            followed.given = len(turns)
-            session = followed.fold.view(followed.titles, followed.cwd)
-            session.turns = [t if t.stub else _copied(t) for t in session.turns]
-            return session
+            news = grown(followed.fold.view(followed.titles, followed.cwd), followed.fold.session, position)
+            if news is None:
+                self._followed.take(str(path))
+            return news
 
     def activity(self, path: Path, registry: dict[str, dict]) -> Optional[Activity]:
         """What the session at ``path`` is doing now, None when it is not running."""
@@ -268,13 +241,6 @@ class LiveTranscripts:
     def forget(self, path: Path) -> None:
         with self._lock:
             self._followed.take(str(path))
-
-
-def _copied(turn: Turn) -> Turn:
-    """``turn`` with blocks of its own to set: what a block holds is replaced, never changed in place."""
-    copied = copy.copy(turn)
-    copied.blocks = [dict(block) if isinstance(block, dict) else copy.copy(block) for block in turn.blocks]
-    return copied
 
 
 def _mtime(path: Path) -> float:

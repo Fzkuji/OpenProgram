@@ -6,7 +6,7 @@ import { finishAdmission } from "./chat-admission";
  * The composer stashes the text of a turn here right before writing it
  * to the socket; `lib/net/ws/chat-stream.ts` reads it back on `chat_ack`
  * to build the user bubble (the server does not echo web-originated
- * user turns), and `lib/runtime-bridge/session/chat-handlers.ts` reads it for
+ * user turns), and `lib/net/ws/frames/chat.ts` reads it for
  * the sidebar preview and then clears both maps.
  *
  * The first-ACK map is only used for provisional (`local_*`) keys: it

@@ -41,7 +41,6 @@ def _record_context_usage(session_id: str, msg_id: str, conv: dict,
             if current is None:
                 return
             current["head_id"] = session.get("head_id")
-        _s._hydrate_messages_from_db(session_id)
     measured_runtime = SimpleNamespace(
         model=model,
         context_window=context_window,

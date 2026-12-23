@@ -88,38 +88,6 @@ def _turn_running(session_id: str) -> bool:
     return is_turn_running(session_id)
 
 
-def _session_has_live_work(session_id: str) -> bool:
-    """Executions, in-flight chat turns and Jobs still live on a session.
-
-    Ordinary WS chat turns are held in the server runtime registry rather
-    than jobs.json, so all three representations are asked.
-    """
-    try:
-        from openprogram.runtime.execution.store import default_store as execution_default_store
-        from openprogram.runtime.execution.model import ExecutionStatus
-        execution_store = execution_default_store()
-        active_statuses = {
-            ExecutionStatus.RUNNING,
-            ExecutionStatus.PAUSING,
-            ExecutionStatus.CANCELLING,
-        }
-        if any(
-            record.status in active_statuses
-            for record in execution_store.list_nonterminal(session_id=session_id)
-        ):
-            return True
-        from openprogram.runtime import interface_link
-        if interface_link.session_busy(session_id):
-            return True
-        from openprogram.runtime.jobs.store import list_jobs
-        from openprogram.runtime.jobs.types import JobStatus
-        active = {JobStatus.PENDING, JobStatus.QUEUED, JobStatus.RUNNING}
-        return bool(list_jobs(session_id, status_filter=active, limit=1))
-    except Exception:
-        # Unknown execution state is unsafe to migrate through; fail closed.
-        return True
-
-
 def _turn_branch(session_id: str):
     from openprogram.runtime.agent.turns.request import get_turn_request
 
@@ -753,7 +721,6 @@ def register() -> None:
         current_session_id=_current_session_id,
         current_execution_id=_current_execution_id,
         turn_running=_turn_running,
-        session_has_live_work=_session_has_live_work,
         agent_registry=_agent_registry,
         session_chat_model=_session_chat_model,
         current_job_resource_context=_current_job_resource_context,

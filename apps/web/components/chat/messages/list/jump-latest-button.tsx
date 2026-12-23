@@ -27,22 +27,15 @@ export function JumpLatestButton({
 }) {
   const { text } = useTranslation();
   const [shown, setShown] = useState(visible);
-  const [leaving, setLeaving] = useState(false);
+  if (visible && !shown) setShown(true);
+  // It fades out before it goes.
+  const leaving = shown && !visible;
 
   useEffect(() => {
-    if (visible) {
-      setLeaving(false);
-      setShown(true);
-      return;
-    }
-    if (!shown) return;
-    setLeaving(true);
-    const timer = window.setTimeout(() => {
-      setShown(false);
-      setLeaving(false);
-    }, JUMP_LATEST_FADE_MS);
+    if (!leaving) return;
+    const timer = window.setTimeout(() => setShown(false), JUMP_LATEST_FADE_MS);
     return () => window.clearTimeout(timer);
-  }, [visible, shown]);
+  }, [leaving]);
 
   if (!shown) return null;
 

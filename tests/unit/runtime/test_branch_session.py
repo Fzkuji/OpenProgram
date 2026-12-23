@@ -58,8 +58,10 @@ def _seed(store: SessionStore, sid: str = "src") -> dict[str, str]:
     w.append(Call(id="u2_reply", role=ROLE_LLM, output="planned", predecessor="u2",
                   reads=["u1", "u1_reply"],
                   metadata={"status": "completed",
-                            "blocks": [{"type": "tool", "ref_node_id": "u2_reply_t_c1"}],
-                            "extra": json.dumps({"blocks": [{"message_id": "u2_reply"}]})}))
+                            "extra": json.dumps({"blocks": [
+                                {"type": "tool", "tool_call_id": "c1", "tool": "agent", "ref_node_id": "u2_reply_t_c1"},
+                                {"type": "steering", "message_id": "u2", "text": "plan it"},
+                                {"type": "text", "text": "planned"}]})}))
     w.append(Call(id="u2_reply_t_c1", role=ROLE_CODE, name="agent", input={"task": "x"},
                   output="ok", caller="u2_reply", metadata={"tool_call_id": "c1"}))
     w.append(Call(id="exec1", role=ROLE_LLM, output="inner", caller="u2_reply_t_c1"))
@@ -117,8 +119,8 @@ def test_copies_chain_with_fresh_ids_and_remapped_edges(store):
     assert inner.caller == tool.id
     # References inside metadata / reads follow the new ids.
     assert r2.reads == [u1.id, r1.id]
-    assert r2.metadata["blocks"][0]["ref_node_id"] == tool.id
-    assert json.loads(r2.metadata["extra"])["blocks"][0]["message_id"] == r2.id
+    called, steered, _said = json.loads(r2.metadata["extra"])["blocks"]
+    assert called["ref_node_id"] == tool.id and steered["message_id"] == u2.id
     assert r1.metadata["predecessor"] == u1.id
     # The context snapshot anchored on a copied reply comes along.
     ctx = nodes["SYSTEM"]
@@ -372,7 +374,8 @@ def test_fork_point_preview_and_missing_prompt(store):
     assert point == {"msg_id": "u4", "preview": "Check current flight prices for the Kyot…"}
     assert fork_point("src", "u1_reply", store=store) == {"msg_id": "u1", "preview": "hello"}
     assert fork_point("src", "nope", store=store) is None
-    store.update_session("src", rewind_hidden_nodes=["u4"])
+    conversation = store._open("src")[0]
+    conversation.show_line([conversation.nodes_by_id["u4"].seq], False)
     assert fork_point("src", "u4", store=store) is None
 
 

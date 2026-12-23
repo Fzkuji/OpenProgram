@@ -453,7 +453,7 @@ def test_llm_content_blocks_reach_callable_unchanged():
         {"type": "text", "text": "locate the button"},
         {
             "type": "image",
-            "data": "aW1hZ2U=",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC",  # 1 x 1
             "mime_type": "image/png",
         },
     ]

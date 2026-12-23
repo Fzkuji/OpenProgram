@@ -38,10 +38,10 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field, asdict
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 
 if TYPE_CHECKING:
-    from openprogram.state.store.session.files.node_index import NodeSource
+    from openprogram.state.store.session.record_form import RecordSource
 
 
 # Role constants
@@ -170,7 +170,7 @@ class Call:
 
 
 class _StoredField:
-    """``Call.<name>`` of a node whose value is still in the log: read from
+    """``Call.<name>`` of a node whose value is still in the record: read from
     there on first access. A node that has the value itself never comes here."""
 
     def __init__(self, name: str, default: Any):
@@ -187,19 +187,27 @@ class _StoredField:
         return node.__dict__.setdefault(self.name, source.value(self.name))
 
 
-#: The fields of a node that can be left in the log (``stored_call``).
+#: The fields of a node that can be left in the record (``stored_call``).
 STORED_FIELDS = ("input", "output", "reads")
 for _name in STORED_FIELDS:
     setattr(Call, _name, _StoredField(_name, None))
 
 
-def stored_call(fields: dict[str, Any], source: NodeSource) -> Call:
-    """A node as the conversation's index has it. What ``fields`` lacks of
-    ``STORED_FIELDS`` is read from the log when it is asked for."""
+def stored_call(fields: dict[str, Any], source: RecordSource) -> Call:
+    """A node of a conversation. What ``fields`` lacks of ``STORED_FIELDS`` is
+    read from its record when it is asked for."""
     node = object.__new__(Call)
     fields["_source"] = source
     node.__dict__ = fields
     return node
+
+
+def changed_at(node: Call) -> Any:
+    """What is another one after each change of a node: its stamp, or its content where nobody stamps it."""
+    source = node.__dict__.get("_source")
+    if source is None or source.open:
+        return node.input, node.output, node.metadata
+    return source.changed
 
 
 def read_texts(nodes: Iterable[Call]) -> None:
@@ -207,23 +215,14 @@ def read_texts(nodes: Iterable[Call]) -> None:
     unread = [source for node in nodes
               if (source := node.__dict__.get("_source")) is not None and not source.is_read()]
     if unread:
-        from openprogram.state.store.session.files.node_index import read_together
+        from openprogram.state.store.session.record_form import read_together
         read_together(unread)
 
 
 def with_texts(select: Callable[[], list[Call]]) -> list[Call]:
-    """The nodes ``select`` finds in an opened conversation, their texts read in one pass.
-
-    A line that a disk fault damaged shows when its text is read, and the message
-    can be gone with it. ``select`` then opens the conversation again, from the
-    lines that are whole."""
-    from openprogram.state.store.session.files.node_index import NodeUnreadable
+    """The nodes ``select`` finds in an opened conversation, their texts read in one pass."""
     nodes = select()
-    try:
-        read_texts(nodes)
-    except NodeUnreadable:
-        nodes = select()
-        read_texts(nodes)
+    read_texts(nodes)
     return nodes
 
 
@@ -338,6 +337,11 @@ def is_spawn_branch_root(meta: Optional[dict]) -> bool:
 # Graph container
 
 
+#: The words of ``metadata.status`` for a node that is still at work or waits.
+NOT_ENDED = frozenset({"queued", "pending", "running", "streaming", "pausing", "cancelling",
+                       "paused", "suspended", "reconciliation_required"})
+
+
 class Graph:
     """In-memory store. Append-only. Existing nodes never mutate."""
 
@@ -448,6 +452,112 @@ class Graph:
         if not self.nodes:
             return None
         return max(self.nodes.values(), key=lambda n: n.seq)
+
+    # --- What a request and its readers ask ------------------------
+    #
+    # ``stored_graph.StoredGraph`` answers the same questions from the record
+    # of a conversation, by an index and not by looking at every node.
+
+    def last_seq(self) -> int:
+        """The seq of the newest node; -1 for none."""
+        return max((node.seq for node in self.nodes.values()), default=-1)
+
+    def called_by(self, node_id: str) -> list[Call]:
+        """The nodes this one called, in seq order."""
+        return [node for node in self if node.caller == node_id]
+
+    def newest_message(self, max_seq: int) -> Optional[Call]:
+        """The newest node that nothing called, at or below ``max_seq``: the
+        tip of a conversation that has one branch. No conversation goes on
+        from a summary."""
+        return max((node for node in self.nodes.values() if node.seq <= max_seq and node.id != "ROOT"
+                    and node.caller in ("", None, "ROOT") and not (node.metadata or {}).get("covers_ids")), key=lambda node: node.seq, default=None)
+
+    def below(self, ids: Iterable[str]) -> list[Call]:
+        """What these nodes called, and what that called in turn. Not what
+        ROOT calls, and no branch that a call opened: its result comes back
+        by itself, and what happened in it is not the caller's."""
+        children: dict[str, list[Call]] = {}
+        for node in self.nodes.values():
+            if node.caller:
+                children.setdefault(node.caller, []).append(node)
+        members, found = set(ids), []
+        todo = [node_id for node_id in members if not self._is_root(node_id)]
+        while todo:
+            for child in children.get(todo.pop(), ()):
+                if child.id not in members and not is_spawn_branch_root(child.metadata):
+                    members.add(child.id)
+                    found.append(child)
+                    todo.append(child.id)
+        return found
+
+    def _is_root(self, node_id: str) -> bool:
+        node = self.nodes.get(node_id)
+        return node is not None and (node.metadata or {}).get("display") == "root"
+
+    def summaries(self) -> list[Call]:
+        """The compaction summaries, in seq order."""
+        return [node for node in self if (node.metadata or {}).get("covers_ids")]
+
+    def chain(self, head_id: Optional[str]) -> list[Call]:
+        """The messages that lead to ``head_id``, oldest first, itself included."""
+        found: dict[str, Call] = {}
+        while head_id and head_id not in found and (node := self.nodes.get(head_id)) is not None:
+            found[head_id] = node
+            head_id = node.predecessor
+        return list(found.values())[::-1]
+
+    def in_effect(self, head_id: str, max_seq: Optional[int] = None) -> tuple[list[Call], Optional[Call], int]:
+        """What a request on ``head_id`` reads of its chain: the messages no
+        summary stands for, the summary in effect, and the seq of the first
+        message it stands for (``reading.summaries.active_summary_for_chain``)."""
+        from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
+
+        chain = self.chain(head_id)
+        summary = active_summary_for_chain(
+            self, [node.id for node in chain if max_seq is None or node.seq <= max_seq], max_seq=max_seq)
+        if summary is None:
+            return chain, None, -1
+        covered = set(summary_covers_ids(summary) or ())
+        return ([node for node in chain if node.id not in covered], summary,
+                min(node.seq for node in chain if node.id in covered))
+
+    def backwards(self, upto: Optional[int] = None) -> Iterator[Call]:
+        """The nodes, newest first; those with a seq of at most ``upto``."""
+        return (node for node in reversed(list(self)) if upto is None or node.seq <= upto)
+
+    def named(self, name: str) -> Iterator[Call]:
+        """The nodes with this name, newest first."""
+        return (node for node in self.backwards() if node.name == name)
+
+    def running(self) -> list[Call]:
+        """The nodes whose work has not ended, in seq order."""
+        return [node for node in self if (node.metadata or {}).get("status") in NOT_ENDED]
+
+    def messages(self) -> list[Call]:
+        """Every node but what a reply or a call made, in seq order."""
+        return [node for node in self if not node.is_code() or node.caller in ("", None, "ROOT")]
+
+    def leads_back(self, from_id: str, to_id: str) -> bool:
+        """Whether ``to_id`` is on the chain that ends at ``from_id``."""
+        return any(node.id == to_id for node in self.chain(from_id))
+
+    @classmethod
+    def of(cls, nodes: Iterable[Call]) -> "Graph":
+        """The graph of these nodes."""
+        found = cls()
+        for node in nodes:
+            found.nodes[node.id] = node
+        found._next_seq = found.last_seq() + 1
+        return found
+
+    def with_node(self, node: Call) -> "Graph":
+        """This graph and one node more; this one stays as it is."""
+        other = Graph()
+        other.nodes = dict(self.nodes)
+        other._next_seq, other.retracted = self._next_seq, self.retracted
+        other.add(node)
+        return other
 
     def __iter__(self):
         """Iterate in seq order (oldest first). Note: insertion order

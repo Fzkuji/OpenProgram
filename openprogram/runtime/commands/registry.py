@@ -1,13 +1,16 @@
 """Process-wide merge of every command source.
 
-The registry reads the user and project command files itself. The
-sources above the runtime push their commands in: plugins and skills
-register a sync with :func:`register_source` (``extensions.lower_layers``)
-that :func:`reload` runs, MCP servers call :func:`sync_mcp_prompts`
-with their clients when one connects, and a Program adds a shared
-built-in with :func:`register_shared_builtin` (the Goal tool's
-``/goal``). Each of them calls :func:`register_external` or
-:func:`register_builtin`; the registry never imports them.
+The registry reads the user and project command files itself. What a
+project adds (its command files, its skills) is no part of the shared
+table: :func:`list_all`, :func:`get` and :func:`resolve` take the folder of
+the conversation's project and add it for that call. The sources above the
+runtime push their commands in: plugins and skills register a sync with
+:func:`register_source` (``extensions.lower_layers``) that :func:`reload`
+runs, MCP servers call :func:`sync_mcp_prompts` with their clients when one
+connects, and a Program adds a shared built-in with
+:func:`register_shared_builtin` (the Goal tool's ``/goal``). Each of them
+calls :func:`register_external` or :func:`register_builtin`; the registry
+never imports them.
 """
 from __future__ import annotations
 
@@ -95,17 +98,56 @@ _aliases: dict[str, dict[str, str]] = {s: {} for s in SOURCE_ORDER}
 _loaded = False
 # What re-snapshots a pushed source's bucket on ``reload``, by source.
 _source_syncs: dict[str, Any] = {}
+# What a pushed source adds for one project: ``folder -> [CommandSpec]``.
+_project_sources: dict[str, Any] = {}
 # Built-ins with callable handlers that every host shares, by name:
 # ``(handler, description, argument_hint)``.
 _shared_builtins: dict[str, tuple[Any, str, str]] = {}
 
 
-def register_source(source: str, sync: Any) -> None:
+def register_source(source: str, sync: Any, *, for_project: Any = None) -> None:
     """Make ``sync()`` re-snapshot the ``source`` bucket on every
-    :func:`reload` (plugins, skills). The last one registered wins."""
+    :func:`reload` (plugins, skills). The last one registered wins.
+    A source with ``for_project`` is one whose files a person can change at
+    any time: it is snapshot again on every read (its ``sync`` reads a file
+    only when that changed), and ``for_project(folder)`` gives the specs one
+    project adds to it."""
     if source not in SOURCE_ORDER:
         raise ValueError(f"unknown source: {source!r}")
     _source_syncs[source] = sync
+    if for_project is not None:
+        _project_sources[source] = for_project
+
+
+def _resync(source: str) -> None:
+    kept = _buckets.get(source, {}), _aliases.get(source, {})
+    _buckets[source], _aliases[source] = {}, {}
+    try:
+        _source_syncs[source]()
+    except Exception:
+        _buckets[source], _aliases[source] = kept
+        _log.warning("command source %s not synced", source, exc_info=True)
+
+
+def _with_project(project: Any) -> tuple[dict[str, dict[str, CommandSpec]], dict[str, dict[str, str]]]:
+    """The buckets and aliases of every source, with what ``project`` adds."""
+    _ensure_loaded()
+    with _lock:
+        for source in _project_sources:
+            _resync(source)
+        buckets = {source: dict(_buckets.get(source, {})) for source in SOURCE_ORDER}
+        aliases = {source: dict(_aliases.get(source, {})) for source in SOURCE_ORDER}
+    if project is None:
+        return buckets, aliases
+    added = [_file_spec(item) for item in load_project(Path(project))]
+    for source, provide in list(_project_sources.items()):
+        try:
+            added += provide(project)
+        except Exception:
+            _log.warning("project commands of %s not read", source, exc_info=True)
+    for spec in added:
+        _put(spec, buckets, aliases)
+    return buckets, aliases
 
 
 def register_shared_builtin(
@@ -116,11 +158,11 @@ def register_shared_builtin(
     _shared_builtins[name] = (handler, description, argument_hint)
 
 
-def _put(spec: CommandSpec) -> None:
-    bucket = _buckets.setdefault(spec.source, {})
+def _put(spec: CommandSpec, buckets: Any = None, aliases: Any = None) -> None:
+    bucket = (_buckets if buckets is None else buckets).setdefault(spec.source, {})
     bucket[spec.name] = spec
     if spec.raw and spec.raw.aliases:
-        ab = _aliases.setdefault(spec.source, {})
+        ab = (_aliases if aliases is None else aliases).setdefault(spec.source, {})
         for alias in spec.raw.aliases:
             if alias and alias != spec.name:
                 ab[alias] = spec.name
@@ -178,21 +220,14 @@ def register_external(
         _put(spec)
 
 
-def _ingest_loaded(items: list[LoadedCommand]) -> None:
-    for it in items:
-        spec = CommandSpec(
-            name=it.spec.name,
-            source=it.source,
-            source_label=it.source_label,
-            path=it.path,
-            raw=it.spec,
-        )
-        _put(spec)
+def _file_spec(item: LoadedCommand) -> CommandSpec:
+    return CommandSpec(name=item.spec.name, source=item.source, source_label=item.source_label,
+                       path=item.path, raw=item.spec)
 
 
-def reload(*, cwd: Path | None = None) -> None:
-    """Re-scan file-backed layers (user, project) and re-ingest the
-    plugin adapter. Built-ins stay put — host code registers them at
+def reload() -> None:
+    """Re-scan the user's command files and re-ingest the pushed
+    sources. Built-ins stay put — host code registers them at
     startup and they don't need re-scanning.
 
     Other source layers (mcp, skill) get their own reload triggers
@@ -202,12 +237,12 @@ def reload(*, cwd: Path | None = None) -> None:
         # Wipe file-backed + sync adapter layers. The MCP bucket has
         # its own async lifecycle (servers connect/disconnect) so it
         # is refreshed via ``sync_mcp_prompts()`` instead.
-        for s in ("user", "project", "plugin", "skill"):
+        for s in ("user", "plugin", "skill"):
             _buckets[s] = {}
             _aliases[s] = {}
 
-    _ingest_loaded(load_user())
-    _ingest_loaded(load_project(cwd))
+    for item in load_user():
+        _put(_file_spec(item))
 
     # The pushed sources (plugins, skills) register when the extensions
     # load, which the Programs do.
@@ -345,53 +380,53 @@ def _ensure_loaded() -> None:
         reload()
 
 
-def list_all(*, include_hidden: bool = False) -> list[CommandSpec]:
+def list_all(*, include_hidden: bool = False, project: Any = None) -> list[CommandSpec]:
     """Flatten every source bucket into one list, with override
-    semantics applied. The first occurrence in iteration order wins,
+    semantics applied; ``project`` is the folder of the conversation's
+    project. The first occurrence in iteration order wins,
     so we walk ``SOURCE_ORDER`` from highest priority back to lowest
     and skip names already seen."""
-    _ensure_loaded()
+    buckets, _names = _with_project(project)
     seen: set[str] = set()
     out: list[CommandSpec] = []
-    with _lock:
-        for source in reversed(SOURCE_ORDER):
-            bucket = _buckets.get(source, {})
-            for name, spec in bucket.items():
-                if name in seen:
-                    continue
-                if spec.hidden and not include_hidden:
-                    continue
-                seen.add(name)
-                out.append(spec)
+    for source in reversed(SOURCE_ORDER):
+        for name, spec in buckets[source].items():
+            if name in seen:
+                continue
+            if spec.hidden and not include_hidden:
+                continue
+            seen.add(name)
+            out.append(spec)
     out.sort(key=lambda s: (SOURCE_ORDER.index(s.source), s.name))
     return out
 
 
-def get(name: str) -> Optional[CommandSpec]:
-    """Resolve a literal name (no alias / no namespace prefix)."""
-    _ensure_loaded()
-    with _lock:
-        for source in reversed(SOURCE_ORDER):
-            bucket = _buckets.get(source, {})
-            if name in bucket:
-                return bucket[name]
-            alias_map = _aliases.get(source, {})
-            if name in alias_map:
-                target = alias_map[name]
-                if target in bucket:
-                    return bucket[target]
+def _find(name: str, sources: list[str], buckets: Any, aliases: Any) -> Optional[CommandSpec]:
+    for source in sources:
+        bucket = buckets.get(source, {})
+        if name in bucket:
+            return bucket[name]
+        target = aliases.get(source, {}).get(name)
+        if target in bucket:
+            return bucket[target]
     return None
 
 
-def resolve(text: str) -> Optional[CommandSpec]:
+def get(name: str, *, project: Any = None) -> Optional[CommandSpec]:
+    """Resolve a literal name (no alias / no namespace prefix)."""
+    return _find(name, SOURCE_ORDER[::-1], *_with_project(project))
+
+
+def resolve(text: str, *, project: Any = None) -> Optional[CommandSpec]:
     """Resolve a user-typed command string. Accepts:
 
       * ``name`` — bare name; pick the winner per the override table
       * ``(source)name`` or ``(source:sub)name`` — pin to a specific
         source. Examples: ``(user)review``, ``(plugin)foo``,
         ``(mcp:linear)create_issue``.
+
+    ``project`` is the folder of the conversation's project.
     """
-    _ensure_loaded()
     s = (text or "").strip()
     if not s:
         return None
@@ -400,18 +435,9 @@ def resolve(text: str) -> Optional[CommandSpec]:
     if s.startswith("("):
         end = s.find(")")
         if end > 1:
-            tag = s[1:end]
-            rest = s[end + 1:]
-            source = tag.split(":", 1)[0]
-            with _lock:
-                bucket = _buckets.get(source, {})
-                if rest in bucket:
-                    return bucket[rest]
-                alias_map = _aliases.get(source, {})
-                if rest in alias_map:
-                    return bucket.get(alias_map[rest])
-            return None
-    return get(s)
+            source = s[1:end].split(":", 1)[0]
+            return _find(s[end + 1:], [source], *_with_project(project))
+    return get(s, project=project)
 
 
 def clear_all() -> None:

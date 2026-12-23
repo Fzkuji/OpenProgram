@@ -2,19 +2,14 @@
 
 The commit that ends an execution marks the ending in the execution's row,
 ``settle_ending`` applies it and clears the mark. The tests here cover the
-mark, its order with the event thread, what happens when a part fails, and
-the older run tables that read the same log. The crash windows are in
+mark, its order with the event thread and what happens when a part fails. The crash windows are in
 tests/integration/execution/test_ending_crash_windows.py, the failures shown
 in a chat in tests/component/agent/execution/test_start_failures_chat.py.
 """
 from __future__ import annotations
 
 import ast
-import json
-import os
 import re
-import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -33,8 +28,8 @@ from openprogram.runtime.execution import (
     stop_event_effects,
 )
 from openprogram.runtime.execution.driver import DriverRegistry
-from openprogram.runtime.execution.store.run_tables import SessionRunLog
 from openprogram.state.store import SessionStore
+from tests.support.run_rows import read_at_a_start
 from tests.support.waiting import wait_until
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -83,9 +78,9 @@ class World:
             expected_execution_version=running.status_version, target=target, outcome=target.value,
             reason_code=reason_code, failure_text=failure_text).execution
 
-    def end_unsettled(self, target, **fields):
+    def end_unsettled(self, target, *, kind="chat", **fields):
         """What a process killed right after the commit leaves."""
-        attempt, running = self.start(self.admit())
+        attempt, running = self.start(self.admit(kind=kind))
         if target is ExecutionStatus.CANCELLED:
             running = self.store.transition_execution(
                 running.execution_id, expected_version=running.status_version, target=ExecutionStatus.CANCELLING)
@@ -129,10 +124,10 @@ def world(tmp_path, monkeypatch):
 ])
 def test_an_ending_is_owed_from_its_commit_and_keeps_the_conversation_marked(world, target):
     execution = world.end_unsettled(target)
-    log = world.store.tables.log
+    records = world.store.tables.records
 
     assert world.owed(execution) == execution.status_version
-    assert log.active_sessions() == [SESSION]
+    assert records.left_open() == [SESSION]
     assert world.store.tables.forget_finished_sessions(-1, now=time.time() + 60) == 0
     assert "ending_owed" not in execution.to_dict()
 
@@ -144,7 +139,7 @@ def test_an_ending_is_owed_from_its_commit_and_keeps_the_conversation_marked(wor
     assert world.store.latest_global_event_sequence() == events
     # A turn waiting for reconciliation is still unfinished work.
     finished = target is not ExecutionStatus.RECONCILIATION_REQUIRED
-    assert log.active_sessions() == ([] if finished else [SESSION])
+    assert read_at_a_start(records, SESSION) is not finished
     assert world.store.tables.forget_finished_sessions(-1, now=time.time() + 60) == int(finished)
 
 
@@ -189,8 +184,8 @@ def _statements(node: ast.AST):
     yield from walk(node, None)
 
 
-def test_only_two_functions_write_a_final_status():
-    """A third writer would end an execution without owing its ending."""
+def test_only_one_function_writes_a_final_status():
+    """A second writer would end an execution without owing its ending."""
     writers = {}
     for path in sorted((ROOT / "openprogram").rglob("*.py")):
         source = path.read_text(encoding="utf-8")
@@ -206,7 +201,6 @@ def test_only_two_functions_write_a_final_status():
             writers.setdefault(function, set()).add(path.relative_to(ROOT).as_posix())
     assert writers == {
         "_transition_execution": {"openprogram/runtime/execution/store/commands.py"},
-        "_take_recorded_ending": {"openprogram/runtime/execution/control/recovery.py"},
     }
     inserts = [(path.name, function) for path in sorted(EXECUTION.rglob("*.py"))
                for function, call in _statements(ast.parse(path.read_text(encoding="utf-8")))
@@ -331,7 +325,7 @@ def test_a_failure_behind_a_running_turn_does_not_take_its_status(world):
 
 def test_nothing_is_written_for_a_deleted_conversation(world, monkeypatch):
     execution = world.end_unsettled(ExecutionStatus.FAILED, reason_code="agent_runner_error")
-    monkeypatch.setattr(world.store.tables.log, "session_gone", lambda _session: True)
+    monkeypatch.setattr(world.store.tables.records, "session_gone", lambda _session: True)
     monkeypatch.setattr(event_effects.EndingProjection, "apply", lambda *_a, **_k: pytest.fail("written"))
 
     def settle(_store, _execution):
@@ -356,7 +350,7 @@ def test_a_registered_live_close_runs_first_and_writes_the_status_itself(world):
     event_effects.register_live_close(execution_id, close)
     execution = world.finish(ExecutionStatus.FAILED, reason_code="agent_runner_error", started=started)
 
-    assert order == [("failed", "running", [])]
+    assert order == [("failed", "error", [])]  # The reply ended with the execution.
     assert world.error_frames() == [] and world.sessions.get_session(SESSION)["unread"] is False
     assert world.owed(execution) is None and execution_id not in event_effects._live_closes
 
@@ -483,7 +477,7 @@ def test_the_event_thread_leaves_an_ending_to_the_thread_that_settles_it(world, 
             effects.drain()
         assert effects._retries == {} and len(effects._postponed) == 1
         assert effects.seconds_to_next_retry() is None
-        assert "failed" not in world.updates() and world.reply()["status"] == "running"
+        assert "failed" not in world.updates() and world.sessions.get_session(SESSION)["status"] == "running"
     finally:
         release.set()
         thread.join(10)
@@ -535,14 +529,12 @@ def test_startup_drops_an_ending_owed_for_more_than_a_week(world, caplog):
     with world.store._transaction() as connection:
         connection.update("executions", {"terminal_at": time.time() - 8 * 86400}, execution_id=execution.execution_id)
     ExecutionEventEffects(world.store).catch_up()
-    assert world.owed(execution) is None and world.reply()["status"] == "running"
+    assert world.owed(execution) is None and world.sessions.get_session(SESSION)["status"] == "running"
     assert execution.execution_id in caplog.text
 
 
 def test_startup_does_not_wait_for_a_reply_nobody_can_still_write(world):
-    execution = world.end_unsettled(ExecutionStatus.CANCELLED, reason_code="cancel.user")
-    with world.store._transaction() as connection:
-        connection.delete("execution_agent_turn_inputs", execution_id=execution.execution_id)
+    execution = world.end_unsettled(ExecutionStatus.CANCELLED, kind="function", reason_code="cancel.user")
     with pytest.raises(event_effects.EndingNotSettled):
         event_effects.settle_ending(world.store, execution.execution_id)
     assert ExecutionEventEffects(world.store).catch_up() == 1
@@ -571,6 +563,8 @@ def test_loading_a_conversation_closes_an_open_row_the_same_way(world, monkeypat
     world.open_reply()
     execution = world.end_unsettled(ExecutionStatus(target), reason_code="owner_lost_before_activation")
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: world.store)
+    assert world.reply()["status"] == status  # Written with the ending; as one an older Worker left open:
+    world.sessions.update_node(SESSION, "msg-1_reply", metadata={"status": "running", "error": None})
     # A failure still owed is left to be written with its cause.
     dag.reconcile_session_projection(SESSION)
     assert world.reply()["status"] == ("running" if target == "failed" else status)
@@ -581,112 +575,57 @@ def test_loading_a_conversation_closes_an_open_row_the_same_way(world, monkeypat
     assert world.reply().get("error") == ("owner_lost_before_activation" if target == "failed" else None)
 
 
-# -- the logs -------------------------------------------------------------------
+# -- what is written -------------------------------------------------------------
 
 
-_READ_LOG = """
-import json, sys
-from pathlib import Path
-from openprogram.runtime.execution._schema import TABLES
-from openprogram.runtime.execution.store.run_tables import RunLogFiles, RunTables
-tables = RunTables(RunLogFiles(Path(sys.argv[1])))
-tables.ensure_session(sys.argv[2])
-rows = tables.handle.rows("executions", order="execution_id")
-print(json.dumps({"known": "ending_owed" in TABLES["executions"].columns, "rows": [
-    [row["execution_id"], row["status"], row["status_version"], row["reason_code"], row["terminal_at"]] for row in rows]}))
-# What startup recovery does with an ending another process recorded.
-with tables.transaction() as connection:
-    connection.update("executions", tables.recorded_ending(sys.argv[2], sys.argv[3]), execution_id=sys.argv[3])
-"""
+def test_an_owed_ending_is_settled_by_the_next_process(world):
+    from openprogram.runtime.execution.store.run_tables import RunTables
 
-
-def test_the_previous_release_reads_the_same_states(world, tmp_path):
-    tag = "v1.15.15"
-    if subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", f"{tag}^{{commit}}"],
-                      capture_output=True).returncode:
-        pytest.skip(f"this checkout does not have the tag {tag}")
-    settled = world.finish(ExecutionStatus.COMPLETED)
-    world.end_unsettled(ExecutionStatus.FAILED, reason_code="agent_runner_error")
-    world.end_unsettled(ExecutionStatus.RECONCILIATION_REQUIRED, reason_code="effect_reconciliation")
-    world.start(world.admit())
-    current = [[item.execution_id, item.status.value, item.status_version, item.reason_code, item.terminal_at]
-               for item in sorted(world.store.list_for_session(SESSION), key=lambda item: item.execution_id)]
-    assert [bool(world.store.ending_owed(row[0])) for row in current].count(True) == 2
-
-    release = tmp_path / "release"
-    release.mkdir()
-    archive = subprocess.run(["git", "-C", str(ROOT), "archive", tag, "openprogram"], capture_output=True, check=True)
-    subprocess.run(["tar", "-x", "-C", str(release)], input=archive.stdout, check=True)
-    read = subprocess.run(
-        [sys.executable, "-c", _READ_LOG, str(world.store.tables.log.root), SESSION, settled.execution_id], cwd=release,
-        capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONPATH": str(release)})
-    assert read.returncode == 0, read.stderr[-2000:]
-    assert json.loads(read.stdout) == {"known": False, "rows": current}
-
-
-def test_a_row_the_previous_release_wrote_owes_nothing(world):
-    execution = world.end_unsettled(ExecutionStatus.FAILED, reason_code="agent_runner_error")
-    tables = world.store.tables
-    line = {"t": "executions", "r": {key: value for key, value in tables.handle.get(
-        "executions", execution.execution_id).items() if key != "ending_owed"}}
-    tables.log.append(SESSION, [line])
-    tables.forget_session(SESSION)
-    tables.ensure_session(SESSION)
-    assert world.store.get_execution(execution.execution_id) == execution
-    assert world.owed(execution) is None
-
-
-def test_the_relational_log_keeps_an_owed_ending_across_a_restart(tmp_path, monkeypatch):
-    from openprogram.runtime.execution.store.run_tables import RelationalRunLog, RunTables
-
-    monkeypatch.setenv("OPENPROGRAM_EXECUTION_RELATIONAL", "1")
-    world = World(tmp_path, monkeypatch)
     world.open_reply()
     execution = world.end_unsettled(ExecutionStatus.FAILED, reason_code="agent_runner_error", failure_text="disk full")
-    log = world.store.tables.log
-    assert isinstance(log, RelationalRunLog) and log.active_sessions() == [SESSION]
+    records = world.store.tables.records
+    assert records.left_open() == [SESSION]
 
-    world.store.tables = RunTables(RelationalRunLog(log.root))  # What the next process opens.
+    world.store.tables = RunTables(records)  # What the next process opens.
     assert world.owed(execution) == execution.status_version
     assert ExecutionEventEffects(world.store).catch_up() == 1
     assert world.reply()["status"] == "error"
-    again = RunTables(RelationalRunLog(log.root))
+    again = RunTables(records)
     again.ensure_session(SESSION)
     assert again.handle.get("executions", execution.execution_id)["ending_owed"] is None
-    assert log.active_sessions() == []
-    world.sessions.close()
 
 
-def test_settling_costs_a_completed_turn_one_line_and_no_flush_to_disk(world, tmp_path, monkeypatch):
-    """The conversation's own log, as the Worker writes it."""
-    from openprogram.state.store.session.session_store import shared as session_shared
+def test_settling_costs_a_completed_turn_one_row_and_no_flush_to_disk(world, monkeypatch):
+    from openprogram.state.store.record import database
+    from openprogram.state.store.record.run_rows import RunWrite
 
-    monkeypatch.setattr(session_shared, "_default_store", world.sessions)
-    log = SessionRunLog(world.sessions.root_path.parent)
-    monkeypatch.setattr(log, "_sessions", lambda: world.sessions)
-    world.store.tables = type(world.store.tables)(log)
-    lines, flushed, settling = [], [], [None]  # The store's own threads flush what they please.
-    me = threading.get_ident()
-    append, fsync, clear = log.append, os.fsync, ExecutionStore.clear_ending_owed
+    rows, flushed, settling = [], [], [None]  # The upkeep thread flushes what it pleases.
+    put, flush, clear = RunWrite.put, database.flush_file, ExecutionStore.clear_ending_owed
 
-    def counted(session_id, rows):
-        lines.extend(row for row in rows if row["t"] == "executions" and settling[0])
-        append(session_id, rows)
+    def counted(write, table, key, value, **options):
+        if settling[0]:
+            rows.append((table, value))
+        put(write, table, key, value, **options)
 
     def counting_clear(store, *args):
-        settling[0] = me
+        settling[0] = threading.get_ident()
         try:
             return clear(store, *args)
         finally:
             settling[0] = None
 
-    monkeypatch.setattr(log, "append", counted)
+    def counting_flush(descriptor):
+        if settling[0] == threading.get_ident():
+            flushed.append(True)
+        flush(descriptor)
+
+    monkeypatch.setattr(RunWrite, "put", counted)
     monkeypatch.setattr(ExecutionStore, "clear_ending_owed", counting_clear)
-    monkeypatch.setattr(os, "fsync", lambda descriptor: (flushed.append(True) if settling[0] == threading.get_ident() else None,
-                                                         fsync(descriptor))[1])
-    turns = [world.start(world.admit(f"turn-{number}")) for number in range(200)]
+    monkeypatch.setattr(database, "flush_file", counting_flush)
+    turns = [world.start(world.admit(f"turn-{number}")) for number in range(20)]
     for started in turns:
         execution = world.finish(ExecutionStatus.COMPLETED, started=started)
         assert world.owed(execution) is None
-    assert len(lines) == 200 and flushed == []
-    assert all(line["r"]["status"] == "completed" and "ending_owed" not in line["r"] for line in lines)
+    assert len(rows) == 20 and flushed == []
+    assert all(table == "executions" and value["status"] == "completed" and "ending_owed" not in value
+               for table, value in rows)

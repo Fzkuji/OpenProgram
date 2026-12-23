@@ -70,6 +70,13 @@ def test_http_rejects_a_different_goal_identity(action_goal, action):
     assert package.load_goal("actions") == before
 
 
+def test_an_action_that_repeats_the_conversation_in_its_body_is_applied(action_goal):
+    package, client = action_goal
+    response = client.post("/api/sessions/actions/goal", json={"action": "edit", "prompt": "replace", "session_id": "actions"})
+    assert response.status_code == 200
+    assert package.load_goal("actions")["text"] == "replace"
+
+
 @pytest.mark.parametrize("action", ["edit", "cancel"])
 def test_conflicted_action_does_not_cancel_or_resolve(action_goal, monkeypatch, action):
     package, _client = action_goal

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import {
   AGENT_STATUSES, ROW_STATUSES, isAgentFinished, isAgentLive, isAgentRunning, isBeingStopped,
   isLive, isOpen, isSettled, isStopped, rowStatusForExecution, storedRowStatus,
-} from "../../../../lib/chat/transcript/row-status.ts";
+} from "../../../../lib/chat/transcript/model/row-status.ts";
 
 const ROWS = {
   pending: [true, true, false], running: [true, true, false], streaming: [true, true, false],

@@ -7,7 +7,7 @@
 
 import { create } from "zustand";
 import type { AssistantBlock, ChatMsg } from "@/lib/session-store";
-import { isAgentRunning, isOpen } from "./row-status.ts";
+import { isAgentRunning, isOpen } from "./model/row-status.ts";
 
 export type TaskStepStatus = "pending" | "in_progress" | "completed" | "dropped";
 

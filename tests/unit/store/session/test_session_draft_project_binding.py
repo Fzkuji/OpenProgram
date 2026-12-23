@@ -1,7 +1,7 @@
 """A draft's pre-send settings must not cost it the project it picked.
 
 Choosing a model before the first message stores it with
-``update_session``, which creates the session repo ahead of
+``update_session``, which makes the record ahead of
 ``create_session``. The first message then names the picked project; the
 conversation still has to land in that project, keeping the model pick.
 """
@@ -49,27 +49,27 @@ def test_a_draft_with_stored_settings_lands_in_the_picked_project(env, tmp_path:
     db.create_session("local_draft", "main", project_id=proj.id)
 
     assert P.project_for_session("local_draft").id == proj.id
-    assert db._session_dir("local_draft").parent.parent.name == proj.id
     meta = db.read_disk_meta("local_draft")
+    assert meta["project_id"] == proj.id
     assert meta["id"] == "local_draft"
     assert meta["provider_override"] == "deepseek"
     assert meta["model_override"] == "flash"
 
 
-def test_a_conversation_with_history_counts_as_created_and_never_moves(env, tmp_path: Path):
+def test_a_conversation_with_history_counts_as_created_and_keeps_its_project(env, tmp_path: Path):
     db = env
     db.update_session("s1", title="kept")
     db.append_message("s1", {
         "id": "u1", "role": "user", "content": "hi",
         "timestamp": 0, "predecessor": None,
     })
-    before = db._session_dir("s1")
-
     assert db.is_created("s1") is True
-    db._adopt_unclaimed_repo("s1", tmp_path / "elsewhere" / "s1")
+    before = db.read_disk_meta("s1").get("project_id")
 
-    assert db._session_dir("s1") == before
-    assert db.read_disk_meta("s1")["title"] == "kept"
+    db.create_session("s1", "main", project_id=_project(tmp_path, "elsewhere").id)
+
+    meta = db.read_disk_meta("s1")
+    assert (meta["title"], meta.get("project_id")) == ("kept", before)
 
 
 def test_a_missing_session_is_not_created(env):

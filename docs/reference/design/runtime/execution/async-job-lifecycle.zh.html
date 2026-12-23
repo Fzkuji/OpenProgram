@@ -79,7 +79,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">存储</th><td>每会话一个 <code translate="no">jobs.json</code>，<code translate="no">{"jobs": {id: Job}, "version": 1}</code>；每次写入是会话日志中的一行</td></tr>
+<tr><th scope="row">存储</th><td>每会话一个 <code translate="no">jobs.json</code>，<code translate="no">{"jobs": {id: Job}, "version": 1}</code>；每次写入是对话记录的一个事务</td></tr>
 <tr><th scope="row">加锁</th><td>每会话一把锁：读、改、写</td></tr>
 <tr><th scope="row">worker 丢失</th><td>没有当前 attempt 或已接受命令的非终态 Job 变为 <code translate="no">errored</code>，<code translate="no">worker died before completion</code>。有规范 attempt 的按<a href="control.zh.html#restart-window">重启恢复</a>处理。</td></tr>
 <tr><th scope="row">通知</th><td>待发通知在 <code translate="no">&lt;caller-session-dir&gt;/notices.json</code>，重启不丢。一轮通知携带的条目在该轮准入后才算已告知；未能准入就重试，等待逐次翻倍，最长 60 秒，八次后对话中写入一条列出它们的错误行。入队前崩溃的情况见<a href="#handoffs">跨崩溃的交接</a></td></tr>

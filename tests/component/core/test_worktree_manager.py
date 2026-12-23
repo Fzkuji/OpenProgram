@@ -119,8 +119,9 @@ def test_create_rejects_non_git_repo(isolated_state, tmp_path):
         mgr.create_worktree(str(bare))
 
 
-def test_create_rejects_path_inside_sessions_git(isolated_state, tmp_path):
-    sessions_root = isolated_state / "projects" / "default" / "chats" / "sess1"
+@pytest.mark.parametrize("own", ["conversations", "projects", "conversations-before"])
+def test_create_rejects_a_repository_in_our_own_storage(isolated_state, own):
+    sessions_root = isolated_state / own / "sess1"
     sessions_root.mkdir(parents=True)
     subprocess.run(["git", "init", "-q"], cwd=sessions_root, check=True)
     mgr = WorktreeManager()

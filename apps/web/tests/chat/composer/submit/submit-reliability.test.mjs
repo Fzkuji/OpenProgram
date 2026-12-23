@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
 const webRoot = new URL("../../../../", import.meta.url);
-const host = globalThis.__submitReliability = { runtime: {}, storeListeners: new Set() };
+const host = globalThis.__submitReliability = { storeListeners: new Set() };
 const mocks = {
   react: `export const useCallback = (callback) => callback;
     export const useEffect = () => {}; export const useLayoutEffect = () => {};
@@ -30,7 +30,7 @@ const mocks = {
   "@/lib/session-store": `export const useSessionStore = { getState: () => host.sessions,
     subscribe: (listener) => { host.storeListeners.add(listener); return () => host.storeListeners.delete(listener); } };
     export const selectViewRows = () => (state) => state.rowsById; export const selectRow = (_sid, id) => (state) => state.rowsById[id];`,
-  "@/lib/runtime-bridge/state": "export const runtimeState = host.runtime; export const getSocket = () => host.socket;",
+    "@/lib/net/ws/socket": "export const getSocket = () => host.socket;",
   "@/lib/execution/function-invocation": "export const parseFunctionInvocation = () => ({kind:'none'});",
   "@/lib/abilities/functions-store": "export const useFunctions = {getState: () => ({functions:[]})};",
   "@/lib/format-utils/toast": "export const showToast = (...args) => host.toasts.push(args);",
@@ -45,9 +45,9 @@ const mocks = {
   "@/lib/runtime-bridge/helpers": `export const setWelcomeVisible = value => {
     host.welcomeWrites.push(value); host.sessions.welcomeVisible = value;
   };`,
-  "@/lib/runtime-bridge/ui": `export const setRunning = value => {
-    host.globalRunWrites.push(value); host.runtime.isRunning = value;
-    const sid = host.runtime.currentSessionId;
+  "@/lib/chat/run/run-slot": `export const setRunning = value => {
+    host.globalRunWrites.push(value);
+    const sid = host.sessions.currentSessionId;
     if (sid && !host.sessions.runningTasks[sid]) {
       host.sessions.setRunningTaskFor(sid, {session_id:sid,msg_id:''});
     }
@@ -97,6 +97,7 @@ globalThis.window = {};
 globalThis.sessionStorage = undefined;
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 globalThis.WebSocket = { OPEN: 1 };
+const { executionStops, sendStops } = await import("../../../../lib/chat/run/stop-records.ts");
 const { useChatSubmit, stopSession } = await import("../../../../components/chat/composer/submit/use-chat-submit.ts");
 const { sendChatMessage } = await import("../../../../components/chat/composer/submit/send-chat-message.ts");
 const { useSendQueue, queueFor, reconcileAfterSessionLoad, recheckRunState, runStateMayHaveChanged, releaseStopHold, stopPending } = await import("../../../../lib/chat/send/send-queue.ts");
@@ -106,7 +107,6 @@ const pending = await import("../../../../lib/chat/send/pending-user-text.ts");
 function focus(sid) {
   host.sessions.activeChatKey = sid;
   host.sessions.currentSessionId = sid?.startsWith("local_") ? null : sid;
-  host.runtime.currentSessionId = host.sessions.currentSessionId;
 }
 function running(sid = "A", { provisional = false, replyId = "exec-A" } = {}) {
   const task = provisional
@@ -153,7 +153,8 @@ beforeEach(() => {
   }
   pasteStore.retainOnly(new Set());
   useSendQueue.setState({ queues: {} });
-  Object.assign(host.runtime, { currentSessionId: "A", isRunning: false, _optimisticCancels: {}, _optimisticStops: {} });
+  for (const id of Object.keys(executionStops)) delete executionStops[id];
+  for (const id of Object.keys(sendStops)) delete sendStops[id];
   Object.assign(host, {
     snapshot: undefined, postCommand: undefined, readReceipt: undefined, frames: [], commands: [], reads: [], notes: [], toasts: [], draftWrites: [], runWrites: [],
     globalRunWrites: [], welcomeWrites: [], collectPastesOnClear: false,
@@ -315,7 +316,7 @@ for (const outcome of ["false", "throw"]) {
       assert.equal(host.sessions.runningTasks.A, task);
       assert.equal(host.sessions.rowsById[replyId].status, "streaming");
       assert.equal(host.runWrites.length, 0);
-      assert.equal(Object.keys(host.runtime._optimisticCancels).length, 0);
+      assert.equal(Object.keys(executionStops).length, 0);
       useSendQueue.getState().drain("A");
       assert.equal(queueFor("A")[0], before);
       assert.equal(host.frames.length, 0);
@@ -331,13 +332,13 @@ test("successful cancel retains the existing optimistic rollback record", () => 
   assert.equal(sent[0].action, "execution.cancel");
   assert.equal(sent[0].execution_id, task.execution_id);
   assert.equal(host.sessions.runningTasks.A, undefined);
-  assert.equal(host.runtime._optimisticCancels[sent[0].command_id].previousMessageStatus, "streaming");
+  assert.equal(executionStops[sent[0].command_id].previousMessageStatus, "streaming");
 });
 
 test("pre-ACK stop still records the deferred stop without sending an unidentified cancel", () => {
   running("A", { provisional: true });
   stopSession("A", () => assert.fail("no identified execution to cancel yet"));
-  assert.equal(host.runtime._optimisticStops.A.messageId, "exec-A");
+  assert.equal(sendStops.A.messageId, "exec-A");
   assert.equal(host.sessions.runningTasks.A, undefined);
 });
 
@@ -352,7 +353,7 @@ test("pre-ACK stop names the send at once when its request id is known", () => {
   assert.equal(sent[0].client_request_id, "req-A");
   assert.equal("execution_id" in sent[0], false);
   // The ack sends no second cancel: it finds the stop already in force.
-  assert.equal(host.runtime._optimisticStops.A.commandId, sent[0].command_id);
+  assert.equal(sendStops.A.commandId, sent[0].command_id);
 });
 
 test("a Stop on a function run or retry before its answer names the run by its request id", () => {
@@ -365,7 +366,7 @@ test("a Stop on a function run or retry before its answer names the run by its r
   assert.equal(sent.length, 1);
   assert.equal(sent[0].client_request_id, "fn-req-A");
   assert.equal("execution_id" in sent[0], false);
-  assert.equal(host.runtime._optimisticStops.A.commandId, sent[0].command_id);
+  assert.equal(sendStops.A.commandId, sent[0].command_id);
   releaseStopHold("A", false);
 });
 
@@ -427,14 +428,14 @@ test("explicit peer send never writes focused-shell state, even for the same ses
   assert.equal(host.welcomeWrites.length, 0);
 });
 
-test("stale legacy focus cannot route setRunning to another session", () => {
-  host.runtime.currentSessionId = "B";
+test("a current conversation that lags the shown chat cannot route setRunning to another session", () => {
+  host.sessions.currentSessionId = "B";
   sendChatMessage(sendArgs());
   assert.equal(host.sessions.runningTasks.B, undefined);
   assert.equal(host.globalRunWrites.length, 0);
 });
 
-test("current chat key overrides a stale legacy currentSessionId", () => {
+test("a send of a chat that is no longer shown leaves the shell alone", () => {
   host.sessions.activeChatKey = "B";
   host.sessions.currentSessionId = "B";
   sendChatMessage(sendArgs());
@@ -510,15 +511,15 @@ test("terminal rejection keeps a text queue entry until explicit retry", async (
 });
 
 
-test("image queue preview survives composer cleanup and original bytes survive drain", async () => {
+test("image queue preview and bytes survive composer cleanup and drain", async () => {
   running();
-  const image = {id:"image",sizeBytes:12,previewUrl:"blob:composer",attachment:{type:"image",media_type:"image/png",data:"c21hbGw=",original_data:"b3JpZ2luYWw=",original_media_type:"image/png",filename:"shot.png"}};
+  const image = {id:"image",sizeBytes:12,previewUrl:"blob:composer",attachment:{type:"image",media_type:"image/png",data:"b3JpZ2luYWw=",filename:"shot.png"}};
   await composer("image", {pendingImages:[image],clearAttachmentsAfterSubmit(){image.previewUrl=null;}}).submit();
   const row=queueFor("A")[0];
   assert.equal(row.images[0].previewUrl,"data:image/png;base64,b3JpZ2luYWw=");
   delete host.sessions.runningTasks.A;
   useSendQueue.getState().drain("A");
-  assert.equal(host.frames[0].attachments[0].original_data,"b3JpZ2luYWw=");
+  assert.equal(host.frames[0].attachments[0].data,"b3JpZ2luYWw=");
 });
 
 
@@ -906,7 +907,7 @@ test("a Stop on a turn known by id but not by version cancels at once", async ()
   assert.deepEqual([frames[0].action, frames[0].execution_id], ["execution.cancel", "exec-A"]);
   assert.equal(host.frames.some(frame => frame.action === "get_run_state"), false);
   assert.equal(host.sessions.runningTasks.A, undefined);
-  assert.equal(host.runtime._optimisticCancels[frames[0].command_id].sessionId, "A");
+  assert.equal(executionStops[frames[0].command_id].sessionId, "A");
   releaseStopHold("A", false);
 });
 

@@ -538,8 +538,8 @@ _ROWS = "\n".join(f"row {i:04d}: " + "alpha bravo charlie " * 3 for i in range(3
 
 
 def _session_results(db, session_id: str) -> list[Path]:
-    """Whole tool results kept in the conversation's own ``tool_results/``."""
-    directory = Path(db._session_dir(session_id)) / "tool_results"  # noqa: SLF001
+    """Whole tool results kept in the conversation's own ``files/``."""
+    directory = Path(db._session_dir(session_id)) / "files"  # noqa: SLF001
     return sorted(directory.glob("*.txt")) if directory.is_dir() else []
 
 
@@ -1325,6 +1325,7 @@ def test_full_result_artifacts_survive_reused_provider_ids(
 def test_resumed_turn_releases_its_prepared_update(monkeypatch):
     # A self_update prepare approved from its card finishes in the resumed turn.
     from types import SimpleNamespace
+    from openprogram.runtime.conversation.turn_runtime.stream_tap import StreamTap
 
     from openprogram.runtime.conversation import turn_runtime as T
     from openprogram.runtime.conversation.turn_runtime import finalize, persistence, turn_writer
@@ -1350,7 +1351,7 @@ def test_resumed_turn_releases_its_prepared_update(monkeypatch):
     monkeypatch.setattr(T.TurnBindings, "bind",
                         classmethod(lambda cls, **kwargs: SimpleNamespace(release=lambda **kw: None)))
     monkeypatch.setattr(T, "make_stream_tap",
-                        lambda **kwargs: SimpleNamespace(flush=lambda: None, blocks=[], initial=None))
+                        lambda **kwargs: StreamTap(lambda _envelope: None, lambda: None, []))
     monkeypatch.setattr(T, "_run_loop_blocking", lambda **kwargs: ("done", {}, []))
     monkeypatch.setattr(persistence, "persist_assistant_message",
                         lambda **kwargs: ({"id": "a1"}, [], [], {}))

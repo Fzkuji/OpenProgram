@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -18,6 +21,7 @@ from openprogram.runtime.conversation import turn_runtime
 from openprogram.runtime.conversation.turn_runtime import text_batch
 from openprogram.runtime.conversation.turn_runtime.text_batch import TextBatch
 from openprogram.runtime.permissions.authority import local_owner_authority
+from openprogram.state.store.session.conversation import Conversation
 from openprogram.state.store.session.session_store import SessionStore
 
 
@@ -138,9 +142,9 @@ async def _stream(_model, _context, _options):
     yield EventDone(reason="stop", message=whole)
 
 
-def test_a_fast_reply_writes_few_lines_and_never_shows_text_the_log_lacks(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(text_batch, "TEXT_BATCH_SECONDS", 0.25)  # A loaded machine still joins several.
-    store = SessionDB(tmp_path / "sessions")
+def _with_model(root: Path, monkeypatch, stream) -> SessionDB:
+    """A store with the conversation ``s``, whose turns are answered by ``stream``."""
+    store = SessionDB(root)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: store)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: store)
@@ -148,8 +152,23 @@ def test_a_fast_reply_writes_few_lines_and_never_shows_text_the_log_lacks(tmp_pa
         id="stub", name="stub", api="completion", provider="openai", base_url="https://api.openai.com/v1"))
     monkeypatch.setattr(turn_runtime, "_load_agent_profile", lambda agent_id: {"id": agent_id, "system_prompt": "x"})
     run_loop = turn_runtime._run_loop_blocking
-    monkeypatch.setattr(turn_runtime, "_run_loop_blocking", lambda **given: run_loop(**given, stream_fn=_stream))
+    monkeypatch.setattr(turn_runtime, "_run_loop_blocking", lambda **given: run_loop(**given, stream_fn=stream))
     store.create_session("s", "main")
+    return store
+
+
+def _turn(on_event=None):
+    return turn_runtime.process_user_turn(TurnRequest(
+        session_id="s", user_text="go", agent_id="main", source="web", permission_mode="bypass",
+        **local_owner_authority()), on_event=on_event or (lambda _env: None))
+
+
+def test_a_fast_reply_makes_few_writes_and_never_shows_text_the_record_lacks(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(text_batch, "TEXT_BATCH_SECONDS", 0.25)  # A loaded machine still joins several.
+    _with_model(tmp_path / "sessions", monkeypatch, _stream)
+    writes: list[int] = []
+    writing = Conversation.writing
+    monkeypatch.setattr(Conversation, "writing", lambda self, *a, **k: writes.append(1) or writing(self, *a, **k))
     frames: list[dict] = []
 
     def on_event(env: dict) -> None:
@@ -162,16 +181,64 @@ def test_a_fast_reply_writes_few_lines_and_never_shows_text_the_log_lacks(tmp_pa
         blocks = json.loads(stored.metadata["extra"])["blocks"]
         assert blocks[data["item_index"]]["text"][data["offset"]:] == data["event"]["text"]
 
-    result = turn_runtime.process_user_turn(TurnRequest(
-        session_id="s", user_text="go", agent_id="main", source="web", permission_mode="bypass",
-        **local_owner_authority()), on_event=on_event)
+    result = _turn(on_event)
 
     assert not result.failed, result.error
     said = "".join(f"w{index} " for index in range(PIECES))
     assert "".join(f["event"]["text"] for f in frames if f["event"]["type"] == "text") == said
     assert "".join(f["event"]["text"] for f in frames if f["event"]["type"] == "thinking") == said.replace("w", "t")
     assert [f["seq"] for f in frames] == list(range(1, len(frames) + 1))
-    lines = sum(b'"type":"node.stream"' in path.read_bytes().split(b"\n")[at]
-                for path in (tmp_path / "sessions").rglob("*.jsonl")
-                for at in range(path.read_bytes().count(b"\n")))
-    assert lines <= len(frames) < PIECES / 2
+    assert len(frames) < PIECES / 2
+    assert len(writes) < len(frames) + 40        # What a turn writes besides its text does not grow with it.
+
+
+# A kill while text arrives
+
+#: Text older than this when the process is killed is in the record.
+LOST_SECONDS = 0.25
+
+
+def _reply_without_end(root: str, sent: str) -> None:
+    """In the process that is killed: a reply that gets a word every 2 ms, each noted with its time."""
+    log = os.open(sent, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+
+    async def words(_model, _context, _options):
+        yield EventStart(partial=_message([]))
+        yield EventTextStart(content_index=0, partial=_message([]))
+        said = ""
+        for index in range(100_000):
+            said += f"w{index} "
+            os.write(log, f"{time.monotonic()}\n".encode())
+            yield EventTextDelta(content_index=0, delta=f"w{index} ", partial=_message([TextContent(text=said)]))
+            await asyncio.sleep(0.002)
+
+    _with_model(Path(root), pytest.MonkeyPatch(), words)
+    _turn()
+
+
+def test_a_kill_loses_no_text_older_than_a_quarter_of_a_second(tmp_path: Path):
+    root, sent = tmp_path / "sessions", tmp_path / "sent"
+    process = subprocess.Popen([sys.executable, "-c", f"import {__name__} as t; t._reply_without_end({str(root)!r}, {str(sent)!r})"],
+                               cwd=Path(__file__).resolve().parents[4])
+
+    def words_sent() -> list[float]:
+        return [float(line) for line in sent.read_text().split("\n")[:-1]] if sent.exists() else []
+
+    def nothing_old_is_missing(said: list[float]) -> None:
+        [reply] = [node for node in SessionStore(root).get_nodes("s") if node.is_llm()]
+        blocks = json.loads(reply.metadata.get("extra") or "{}").get("blocks")  # none before the first text is committed
+        kept = blocks[0]["text"].split() if blocks else []
+        assert kept == [f"w{index}" for index in range(len(kept))]
+        assert len(kept) >= sum(at <= said[-1] - LOST_SECONDS for at in said)
+
+    try:
+        until = time.monotonic() + 60
+        while not (said := words_sent()) or said[-1] - said[0] < 2:
+            assert process.poll() is None and time.monotonic() < until
+            if said:                            # What is committed now is what a kill would leave now.
+                nothing_old_is_missing(said)
+            time.sleep(0.02)
+    finally:
+        process.kill()
+        process.wait()
+    nothing_old_is_missing(words_sent())

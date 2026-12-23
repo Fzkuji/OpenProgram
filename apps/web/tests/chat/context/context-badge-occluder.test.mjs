@@ -187,5 +187,5 @@ test("the ring asks for nothing while the conversation's messages are on their w
   await mount("far");
   assert.deepEqual(asked, []);
   await act(async () => useSessionStore.setState({ transcriptReadStatus: { far: "ready" } }));
-  assert.deepEqual(asked, ["/api/sessions/far/context"], "nothing came with them");
+  assert.deepEqual(asked, ["/api/sessions/far/context?figures=1"], "nothing came with them");
 });

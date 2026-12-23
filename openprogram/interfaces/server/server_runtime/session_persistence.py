@@ -24,52 +24,6 @@ def reply_row_id(task: dict) -> str | None:
     return task.get("reply_id") or (f"{msg_id}_reply" if msg_id else None)
 
 
-def _get_messages(session_id: str) -> list[dict]:
-    """Return the active-branch messages for a conversation.
-
-    Reads from cache when warm, falls back to SessionDB.get_branch on
-    miss. The cache contains COPIES — callers that mutate the list
-    won't accidentally invalidate the cache, but they must call
-    _invalidate_messages(session_id) afterwards if they wrote anything
-    that should be visible.
-
-    Returns ``[]`` for unknown session_ids — same as the dict-based
-    reader's behavior, so existing call sites don't need null-guards.
-    """
-    with state._msg_cache_lock:
-        if session_id in state._msg_cache:
-            state._msg_cache.move_to_end(session_id)
-            return list(state._msg_cache[session_id])
-    # Cache miss — load from DB. Out of the lock so concurrent
-    # different-conv reads don't serialize.
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        msgs = default_db().get_branch(session_id)
-    except Exception:
-        msgs = []
-    with state._msg_cache_lock:
-        state._msg_cache[session_id] = msgs
-        state._msg_cache.move_to_end(session_id)
-        while len(state._msg_cache) > state._MSG_CACHE_CAP:
-            state._msg_cache.popitem(last=False)
-        return list(msgs)
-
-
-def _invalidate_messages(session_id: str) -> None:
-    """Drop ``session_id``'s cached branch list. Call after any write
-    that should be visible to the next reader: append_message,
-    set_head, retry/edit, deepest_leaf jumps."""
-    with state._msg_cache_lock:
-        state._msg_cache.pop(session_id, None)
-
-
-def _hydrate_messages_from_db(session_id: str) -> list[dict]:
-    """Force-refresh and return the active branch. Used by paths that
-    just wrote to SessionDB and need the next read to be fresh."""
-    state._invalidate_messages(session_id)
-    return state._get_messages(session_id)
-
-
 def _set_active_head(
     session_id: str,
     head_id: state.Optional[str],
@@ -153,7 +107,6 @@ def _set_active_head(
             old_runtime.close()
         except Exception:
             state._log("_set_active_head: previous runtime could not be closed")
-    state._invalidate_messages(session_id)
     return True
 
 
@@ -398,15 +351,11 @@ def _web_follow_up(session_id: str, msg_id: str, func_name: str, tree_cb=None):
 def _saved_context_stats(stats):
     """The context stats a reopened conversation starts from: the measurement.
 
-    The per-category breakdown is worked out from the conversation's own
-    nodes, prompt and tools, and a first open works it out again
-    (``load._after_session_loaded``); saving it put the whole tool catalog
-    and prompt in the log after every provider request. ``_context_rev`` is
-    this process's count of graph changes and says nothing to the next one.
+    ``_context_rev`` is this process's count of graph changes and says nothing to the next one.
     """
     if not isinstance(stats, dict):
         return stats
-    return {key: value for key, value in stats.items() if key not in ("breakdown", "_context_rev")}
+    return {key: value for key, value in stats.items() if key != "_context_rev"}
 
 
 def _save_session(session_id: str):

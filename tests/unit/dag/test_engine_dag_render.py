@@ -165,23 +165,3 @@ def test_dag_render_keeps_empty_llm_node_that_owns_tool_calls(db):
     # the tool result is rendered, and it is preceded by an assistant msg
     assert any(getattr(m, "tool_call_id", None) == "call1" for m in msgs)
     assert any(m.role == "assistant" for m in msgs)
-
-
-def test_next_seq_skips_seq_held_by_abandoned_node(db):
-    """The user message after a crashed turn gets its own seq, not a
-    duplicate of the abandoned llm node's (the t_chain 0054 collision)."""
-    sess = "s_seq"
-    db.create_session(sess, "agent")
-    db.append_message(sess, {"id": "u1", "role": "user", "content": "hi"})
-    db.append_message(sess, {"id": "a_dead", "role": "assistant", "content": "",
-                             "predecessor": "u1", "status": "running"})
-
-    # Simulate the rebuild race that reset the counter below an occupied seq.
-    _git, idx = db._open(sess)
-    idx.next_seq = 0
-
-    db.append_message(sess, {"id": "u2", "role": "user", "content": "next",
-                             "predecessor": "a_dead"})
-
-    seqs = [n.seq for n in idx.nodes_by_seq]
-    assert len(seqs) == len(set(seqs)), f"duplicate seq allocated: {seqs}"

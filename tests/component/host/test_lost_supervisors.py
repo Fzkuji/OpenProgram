@@ -153,7 +153,8 @@ def test_doctor_names_a_command_no_record_lists(store, monkeypatch):
     unlisted = processes.start("true hunter2 && sleep 101", store=store)
     # The record is left out of what the doctor reads, not deleted: a supervisor that
     # finds it gone while it still starts ends its command.
-    read = SimpleNamespace(path=store.path, get=lambda key: None if key == unlisted["id"] else store.get(key))
+    read = SimpleNamespace(path=store.path, get=lambda key: None if key == unlisted["id"] else store.get(key),
+                           list=lambda: [record for record in store.list() if record["id"] != unlisted["id"]])
     # The shell inside the group's leader starts a moment after the record says running.
     assert wait_until(lambda: any("sleep 101" in item.command for item in unlisted_commands(read)))
     (found,) = unlisted_commands(read)

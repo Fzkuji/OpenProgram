@@ -1,7 +1,6 @@
 """A helper's usage counts the helpers it started, read from the Jobs as they are stored."""
 from __future__ import annotations
 
-import atexit
 
 import pytest
 
@@ -28,11 +27,6 @@ def sessions(tmp_path, monkeypatch):
     try:
         yield database
     finally:
-        timer = database._index_timer
-        database._flush_index()
-        if timer is not None:
-            timer.join(timeout=1)
-        atexit.unregister(database._flush_index)
         database.close()
 
 

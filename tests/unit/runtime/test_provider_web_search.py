@@ -313,15 +313,13 @@ def test_chat_text_end_forwards_citations_only_when_present():
 
 
 def test_ordered_blocks_carry_provider_search_and_citations():
-    from openprogram.runtime.conversation.turn_runtime.continuation import (
-        _ordered_block_from_content,
-    )
+    from openprogram.runtime.execution.turn_record import block_of_item
 
     cited = SimpleNamespace(type="text", text="answer", citations=[
         {"url": "https://a.example", "title": None, "start": None, "end": None}])
 
-    assert _ordered_block_from_content(_server_tool())["provider_executed"] is True
-    assert _ordered_block_from_content(cited) == {
+    assert block_of_item(_server_tool())["provider_executed"] is True
+    assert block_of_item(cited) == {
         "type": "text", "text": "answer",
         "citations": [{"url": "https://a.example", "title": "", "start": None, "end": None}]}
 

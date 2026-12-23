@@ -24,7 +24,7 @@ from itertools import islice
 from typing import Any, NamedTuple
 
 from openprogram.state.store.record import reading
-from openprogram.state.store.record.database import Busy, Damaged, Deleted, NeedsNewer, Transaction
+from openprogram.state.store.record.database import WAIT, Busy, Damaged, Deleted, NeedsNewer, Transaction
 from openprogram.state.store.record.nodes import Node
 from openprogram.state.store.record.record import RECORD, Record, folder_name, id_of, record_at, visit
 
@@ -153,7 +153,7 @@ class Search(Derived):
 
     # -- keeping it ------------------------------------------------------------
 
-    def update(self, record: Record) -> bool:
+    def update(self, record: Record, *, wait: float = WAIT) -> bool:
         """Index what changed in a conversation since the last time, and nothing else. Whether anything did.
 
         Text that is still arriving is indexed when its part is finished, and
@@ -165,11 +165,11 @@ class Search(Derived):
                 known, page = record.visit(lambda db: self._page(record, db))
                 record.flush(of_all=True)
             except (Deleted, FileNotFoundError):
-                self.forget(id_in_mark(record.folder))
+                self.forget(id_in_mark(record.folder), wait=wait)
                 return True
             if page is None:
                 return changed
-            written = self.note(partial(self._write_page, record=record, known=known, page=page))
+            written = self.note(partial(self._write_page, record=record, known=known, page=page), wait=wait)
             changed = changed or bool(page.pieces or page.gone or page.anew)
             if written and page.done:
                 return changed
@@ -182,9 +182,8 @@ class Search(Derived):
         """The next nodes that changed, with their words. Nothing when none did."""
         id = reading.item(db, "field", "id") or id_of(os.path.basename(record.folder))
         known = self.ask(lambda index: self._known(index, id))
-        stamp, cleaned = db.execute(
-            "SELECT max(coalesce((SELECT max(changed) FROM node), 0), coalesce((SELECT max(changed) FROM item), 0)), "
-            "(SELECT max(changed) FROM item WHERE space='clean')").fetchone()
+        stamp, = db.execute("SELECT max(coalesce((SELECT max(changed) FROM node), 0), "
+                            "coalesce((SELECT max(changed) FROM item), 0))").fetchone()
         last, last_id = db.execute("SELECT n, id FROM node ORDER BY n DESC LIMIT 1").fetchone() or (0, None)
         anew = known is not None and (known.stamp > stamp or known.last > 0 and db.execute(
             "SELECT id FROM node WHERE n=?", (known.last,)).fetchone() != (known.last_id,))
@@ -207,8 +206,8 @@ class Search(Derived):
                     gone.append((node.n, True))
                     purged = True
             elif is_drawn(node) and not lines.is_automatic(node.n):
-                if parts and node.attrs.get("source") and (cleaned or 0) >= node.changed:
-                    # `correct()` may have replaced any of it, and the source had a reason to remove it.
+                if parts and node.attrs.get("corrected", -1) >= at[0]:
+                    # `correct()` may have replaced any of it, and there may have been a reason to remove it.
                     gone.append((node.n, True))
                     purged, parts = True, set()
                 for part, ran, text in _new_texts(record, db, node, parts, gone):
@@ -263,7 +262,7 @@ class Search(Derived):
             w.sql(f"DELETE FROM {'ran' if ran else 'said'} WHERE rowid=?", (id,))
             w.sql("DELETE FROM piece WHERE id=?", (id,))
 
-    def forget(self, id: str) -> None:
+    def forget(self, id: str, *, wait: float = WAIT) -> None:
         """Take out a conversation: it was deleted, or its record was replaced by a backup and is indexed anew."""
         def write(w: Transaction) -> None:
             known = self._known(w._db, id)
@@ -271,7 +270,7 @@ class Search(Derived):
                 self._remove(w, "conversation=?", (known.number,))
                 self.unclean(w)
                 w.sql("DELETE FROM conversation WHERE number=?", (known.number,))
-        self.note(write)
+        self.note(write, wait=wait)
 
     def due(self, stamps: Mapping[str, int]) -> list[str]:
         """The conversations to update or forget, by what ``Catalog.stamps()`` says of each."""

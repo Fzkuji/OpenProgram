@@ -1,17 +1,24 @@
 """Removing content from a conversation together with everything the catalog and the search index made of it."""
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
 from openprogram.host._platform.filesystem import read_json_or_none
 from openprogram.state.store.record import removal
+from openprogram.state.store.record.database import StoreError
 from openprogram.state.store.record.record import Record
 
 from .catalog import Catalog
 from .derived import id_in_mark
 from .search import Search
+
+_log = logging.getLogger(__name__)
+#: The conversation is removed by then; whoever deletes it does not wait for its lines in the index.
+_PATIENCE = 1.0
 
 
 def purge(record: Record, ids: Iterable[str]) -> bool:
@@ -39,7 +46,11 @@ def delete(record: Record) -> bool:
     mark = read_json_or_none(folder.parent / ".deleted" / folder.name) or {}
     id = id_in_mark(folder)
     Catalog.at(folder.parent).forget(id, mark.get("sources") or ())
-    Search.at(folder.parent).forget(id)
+    try:
+        Search.at(folder.parent).forget(id, wait=_PATIENCE)
+    except (StoreError, sqlite3.Error):     # its lines go with the next update of the index, `Search.due` names it
+        _log.warning("%s is still in the search index", id, exc_info=True)
+        return False
     return clean(folder.parent) and done
 
 

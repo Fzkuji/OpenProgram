@@ -34,6 +34,8 @@ import threading
 import time
 from typing import Any, Mapping
 
+from openprogram.models.providers.shared.image_scaling import scaled_png, sides
+
 from . import catalog
 from . import page_actions as pa
 
@@ -523,6 +525,8 @@ class ExtensionBrowser:
         if browser not in BROWSERS:
             raise ValueError(f"browser is one of {', '.join(BROWSERS)}, not {browser!r}")
         self.browser = browser
+        #: The id of the selected tab, where the caller keeps ids: a screenshot's scale is its tab's.
+        self.tab = ""
         with _lock:
             existing = _clients.get((session, browser))
             if existing is not None and existing.is_alive():
@@ -650,8 +654,35 @@ class ExtensionBrowser:
             text, images, failed = self._call("browser_snapshot", {})
         if include in ("screenshot", "all") and not failed:
             said, shot, failed = self._call("browser_take_screenshot", {"type": "png"})
-            text, images = (text or said), [*images, *shot]
+            text, images = (text or said), [*images, *(self._shown(image) for image in shot)]
         return self._result(text, images, failed)
+
+    def _shown(self, image: bytes) -> bytes:
+        """The screenshot the model sees, and its scale kept for :meth:`_on_page`. Playwright MCP returns one
+        smaller than the page when that has more than 1.15 megapixels, without saying so; its width tells."""
+        image, _ = scaled_png(image)
+        across, _ = sides(lambda count: image[:count])
+        said, failed = self._evaluate("() => innerWidth") if across else ("", True)
+        try:
+            width = 0.0 if failed else float(_evaluated(said))
+        except ValueError:
+            width = 0.0
+        # Pixels of the screenshot per CSS pixel, by tab, for as long as the connection keeps the tabs' ids.
+        self.client.shot_scales = {**getattr(self.client, "shot_scales", {}),
+                                   self.tab: across / width if width > 0 else 1.0}
+        return image
+
+    def _on_page(self, args: dict[str, Any]) -> dict[str, Any]:
+        """``args`` with its points, pixels of the tab's last screenshot, in CSS pixels, which is what the page
+        and Playwright MCP take."""
+        scale = getattr(self.client, "shot_scales", {}).get(getattr(self, "tab", ""), 1.0)
+        if scale == 1.0:
+            return args
+        try:
+            return {**args, **{key: float(args[key]) / scale for key in ("x", "y", "to_x", "to_y")
+                               if args.get(key) is not None}}
+        except (TypeError, ValueError):
+            raise pa.ActionError("invalid_point", "x and y are numbers") from None
 
     def _result(self, text: str, images: list[bytes], failed: bool, **extra: Any) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": not failed, "browser": self.browser, "result": text, **extra}
@@ -701,6 +732,7 @@ class ExtensionBrowser:
         try:
             ref, label = _target(args)
             to_ref, to_label = _target(args, "to_")
+            args = self._on_page(args)
         except pa.ActionError as exc:
             return exc.result()
         pointed = args.get("x") is not None and args.get("y") is not None

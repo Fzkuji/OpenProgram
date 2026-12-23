@@ -156,10 +156,11 @@ def _project_paths_by_session() -> dict[str, str]:
     try:
         from openprogram.state.store.project import project_store as ps
 
+        owned = ps.conversations_by_project()
         for proj in ps.list_projects() or ():
             if getattr(proj, "is_default", False) or not getattr(proj, "path", None):
                 continue
-            for sid in getattr(proj, "session_ids", None) or ():
+            for sid in owned.get(proj.id, ()):
                 if sid:
                     paths.setdefault(str(sid), str(proj.path))
     except Exception:  # noqa: BLE001
@@ -1837,8 +1838,7 @@ def register(app) -> None:
                 {
                     "session_id": target_session_id,
                     "target_assistant_id": None,
-                    "commit_id": None,
-                    "commit_parents": [],
+                    "merged_from": [],
                     "final_text": "",
                     "failed": True,
                     "code": "run_active",

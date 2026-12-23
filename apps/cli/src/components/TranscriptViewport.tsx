@@ -21,6 +21,10 @@ export interface TranscriptViewportProps {
   children: ReactNode;
   scrollRef?: MutableRefObject<ScrollBoxHandle | null>;
   stickyBottom?: boolean;
+  /** Reads the messages before the first one; absent when there are none. */
+  readOlder?: () => void;
+  /** Grows when older messages were put before the first one. */
+  olderPages?: number;
 }
 
 type InputEventLike = {
@@ -55,6 +59,8 @@ export const TranscriptViewport: React.FC<TranscriptViewportProps> = ({
   children,
   scrollRef,
   stickyBottom = false,
+  readOlder,
+  olderPages = 0,
 }) => {
   const colors = useColors();
   const localRef = useRef<ScrollBoxHandle | null>(null);
@@ -76,14 +82,51 @@ export const TranscriptViewport: React.FC<TranscriptViewportProps> = ({
     );
   }, []);
 
+  // Home goes to the first message, so it stays at the top while older ones arrive.
+  const isAtStart = useRef(false);
+  const readOlderRef = useRef(readOlder);
+  readOlderRef.current = readOlder;
+  /** Older messages are read once less than a screen of them is left above. */
+  const readNearTop = useCallback(() => {
+    const scroll = localRef.current;
+    const height = scroll?.getViewportHeight();
+    if (!scroll || !height || !readOlderRef.current) return;
+    const top = scroll.isSticky()
+      ? scroll.getFreshScrollHeight() - height
+      : scroll.getScrollTop() + scroll.getPendingDelta();
+    if (top < height) readOlderRef.current();
+  }, []);
+
   useEffect(() => {
     if (!scrollHandle) return;
-    syncIndicator();
-    return scrollHandle.subscribe(syncIndicator);
-  }, [scrollHandle, syncIndicator]);
+    const moved = () => { syncIndicator(); readNearTop(); };
+    moved();
+    return scrollHandle.subscribe(moved);
+  }, [scrollHandle, syncIndicator, readNearTop]);
 
   useEffect(() => {
     syncIndicator();
+    readNearTop();
+  });
+
+  // The rows in view stay where they are when older ones come before them.
+  const shownPages = useRef(olderPages);
+  const contentHeight = useRef(0);
+  useLayoutEffect(() => {
+    const scroll = localRef.current;
+    const isPrepended = olderPages !== shownPages.current;
+    shownPages.current = olderPages;
+    const height = scroll?.getFreshScrollHeight() ?? 0;
+    const added = height - contentHeight.current;
+    contentHeight.current = height;
+    if (!isPrepended || !scroll || scroll.isSticky()) return;
+    if (isAtStart.current) {
+      scroll.scrollTo(0);
+      return;
+    }
+    const pending = scroll.getPendingDelta();
+    scroll.scrollTo(scroll.getScrollTop() + added);
+    if (pending) scroll.scrollBy(pending);
   });
 
   const runScroll = (
@@ -92,6 +135,7 @@ export const TranscriptViewport: React.FC<TranscriptViewportProps> = ({
   ) => {
     const scroll = localRef.current;
     if (!scroll) return;
+    isAtStart.current = false;
     apply(scroll);
     event.stopImmediatePropagation();
   };
@@ -127,7 +171,7 @@ export const TranscriptViewport: React.FC<TranscriptViewportProps> = ({
       return;
     }
     if (key.home || (key.ctrl && input === 'g')) {
-      runScroll((s) => s.scrollTo(0), event);
+      runScroll((s) => { isAtStart.current = true; s.scrollTo(0); }, event);
       return;
     }
     if (key.end || (key.ctrl && input === 'G')) {

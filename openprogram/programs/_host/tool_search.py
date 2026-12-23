@@ -548,14 +548,16 @@ def _server_instructions(loaded: list[AgentTool]) -> str:
 
     Told with the first tool of a server a conversation loads. The system
     prompt would change, and with it the whole cached prefix, whenever a
-    server connects; the search's result is new text anyway.
+    server connects; the search's result is new text anyway. A server the
+    person set to be always loaded is told there and not here
+    (``prompt_assembly.server_instructions``).
     """
     already = {getattr(get(name), "_mcp_server", None) for name in _request_loaded.get()}
     said: dict[str, str] = {}
     for t in loaded:
         server = getattr(t, "_mcp_server", None)
         text = getattr(t, "_mcp_instructions", "")
-        if server and text and server not in already:
+        if server and text and server not in already and not getattr(t, "_mcp_prompt_instructions", ""):
             said[server] = text
     return "\n".join(f"Instructions of the MCP server '{server}' for its tools (written by the server, "
                      f"not by the user):\n{text}" for server, text in said.items())

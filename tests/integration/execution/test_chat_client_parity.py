@@ -18,7 +18,7 @@ import pytest
 from websockets.exceptions import ConnectionClosedError
 
 from tests.component.providers.scripted_provider import ScriptedText, ScriptedToolCall
-from tests.support.transcript.live_server import RecordingSocket, live_chat
+from tests.support.transcript.live_server import RecordingSocket, live_chat, wait_until
 
 
 def _request(handler, command, *, history=0):
@@ -85,11 +85,14 @@ def _record(chat, name, text, answer, *, stop=None):
         record["stop_at"] = len(chat.timeline) - start
         chat.cancel("stop-during")
     chat.wait_finished()
+    # A stopped turn is over before its last frames are sent.
+    wait_until(lambda: any(step.get("frame", {}).get("type") == "running_task_clear" for step in chat.timeline[start:]),
+               what="the last frame of the turn")
     chat.wait_published()
     frames = [step["frame"] for step in chat.timeline[start:]]
     record["frames"] = frames
-    record["skip_web"] = [i for i, frame in enumerate(frames)
-                          if ws_delivery.frame_is_for_older_clients(chat.socket, json.dumps(frame))]
+    record["skip"] = [i for i, frame in enumerate(frames)
+                      if ws_delivery.frame_is_for_older_clients(chat.socket, json.dumps(frame))]
     if name == "normal":
         record["late_frames"] = [ack] + [
             f for f in frames if f["type"] == "running_task_clear"
@@ -137,7 +140,7 @@ def _capture_recovery(record, command, status, *, include_reconnect):
     if include_reconnect:
         record["run"] = _run_state(sid)
         record["branches"] = _request(handle_list_branches, {"session_id": sid, "include_graph": False}, history=3)
-        record["web_loaded"] = _request(handle_load_session, {**load, "history_version": 3}, history=3)
+        record["turns_loaded"] = _request(handle_load_session, {**load, "history_version": 3}, history=3)
 
 
 @pytest.fixture(scope="module")
@@ -151,17 +154,14 @@ def trace(tmp_path_factory):
 
 
 def _record_conversation(root, capabilities):
-    from openprogram.interfaces.server.websocket_actions.session.load import handle_load_session
-
     with live_chat(root) as chat, closing(chat.sessions):
         chat.client_read("open")
         # Capture the union of row and stream frames from this single execution.
-        # Web negotiates transcript updates, the two terminals consume stream events.
+        # The Web and the terminal take transcript updates, the print client stream events.
         chat._read_socket._history_protocol = 0
         result = {
             "sid": chat.session_id,
-            "web_open": chat.timeline[0]["read"]["frames"],
-            "cli_open": _request(handle_load_session, {"action": "load_session", "session_id": chat.session_id}),
+            "turns_open": chat.timeline[0]["read"]["frames"],
         }
         result["normal"] = _record(chat, "normal", "welcome", "parity-welcome")
         result["early"] = _record(chat, "early", "cancel first", "", stop="before")

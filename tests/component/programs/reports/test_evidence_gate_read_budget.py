@@ -31,7 +31,6 @@ def test_native_visible_owner_stays_bound_at_minimum_transcript_budget(tmp_path,
     assert "本周完成实验" in receipt.content[0].text
     assert "later turn" in receipt.content[0].text.lower() or "truncated" in receipt.content[0].text.lower()
     assert {row["source"] for row in gate.rows.values()} == {"conversation:research#owner"}
-    db._save_index()
 
 
 def test_a_null_budget_reads_like_the_native_default(tmp_path, monkeypatch):
@@ -48,4 +47,3 @@ def test_a_null_budget_reads_like_the_native_default(tmp_path, monkeypatch):
     assert receipt.is_error is original.is_error is False
     assert "[read_conversation error]" not in receipt.content[0].text
     assert gate.rows == {}
-    db._save_index()

@@ -51,7 +51,7 @@
 <p><code translate="no">tests/contracts/core/test_process_launch_boundary.py</code> fails when:</p>
 <ul>
 <li>product code uses an option CPython can only honour by <code translate="no">fork</code> (<code translate="no">preexec_fn</code>, <code translate="no">user</code>, <code translate="no">group</code>, <code translate="no">extra_groups</code>, <code translate="no">umask</code>), or <code translate="no">close_fds=False</code>;</li>
-<li>it starts a process past CPython's function, for example with <code translate="no">os.fork</code>, <code translate="no">pty.fork</code> or <code translate="no">os.posix_spawn</code>;</li>
+<li>it starts a process past CPython's function, for example with <code translate="no">os.fork</code>, <code translate="no">pty.fork</code> or <code translate="no">os.posix_spawn</code>. One place may: the program of <a href="../execution/command-sessions.html#command-host">the command host</a>, a small process of one thread whose purpose is to be copied instead of the Worker;</li>
 <li>a process entry, or the target of a <code translate="no">multiprocessing</code> child, does not install the launcher;</li>
 <li>a tool command, a managed command, a sandboxed hook, a Git read or an MCP server is started by <code translate="no">fork</code> on macOS;</li>
 <li>a start in a process of 400 MB takes more than 1.5 times the processor time it takes in one of 5 MB, plus 2 ms.</li>

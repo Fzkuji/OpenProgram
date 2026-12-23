@@ -44,8 +44,9 @@ recovery, so the conversation engine registers these hooks and imports
 `openprogram.programs.tools.planning.goal` when one is first called.
 
 Admission stores an immutable input snapshot with the queued execution. Run
-state is folded from each session's log into tables in the Worker's memory, and
-every committed change is appended to that log.
+state is kept as values of each conversation's record, written in one
+transaction with the messages it belongs to; a process holds the rows it asked
+for in tables in its memory and reads what another one changed.
 
 `RuntimeControlService` commits pause and cancel intent before notifying a live
 driver. Missing or failing local delivery leaves the durable command applying

@@ -763,6 +763,7 @@ async def _run_loop_with_recovery(
                         round_id=f"turn:{inner_iterations}",
                         context_window=ctx_window,
                         tool_output_weight=getattr(config.model, "tool_output_weight", None),
+                        model_id=getattr(config.model, "id", None),
                         history=current_context.messages,
                         occupancy_ratio=occupancy,
                         speculative_pool=spec_pool,

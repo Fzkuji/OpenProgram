@@ -46,6 +46,7 @@ import { finishStoppedSend } from "@/lib/chat/run/pending-stop";
 import { admitSendBranch, observeBusyRefusal, requeueRejected } from "@/lib/chat/send/send-queue";
 import { conflictsWithPendingAck, frameNamesPendingSend, rejectUnadmittedSend } from "./unacked-sends";
 import { offSelectedBranch } from "../../chat/run/selected-branch.ts";
+import { noteToolProgress } from "../../chat/tool-progress.ts";
 import { appendCredentialNotice, patchHeldRow, placeCitations, queueTextFrame } from "./text-frames.ts";
 import { normalizeCitations } from "../../chat/transcript/web-sources.ts";
 
@@ -57,7 +58,7 @@ function requestExecutionStreamSnapshot(event: {
   revision?: number;
 }): void {
   try {
-    void import("@/lib/runtime-bridge/state").then(({ getSocket }) => {
+    void import("@/lib/net/ws/socket").then(({ getSocket }) => {
       const sock = getSocket();
       if (!sock || sock.readyState !== WebSocket.OPEN) return;
       sock.send(JSON.stringify({
@@ -99,6 +100,8 @@ interface StreamEvent {
   citations?: unknown;
   /** retry with reason credential / credential_wait: the credential switch. */
   credential?: { to?: string; from?: string; cause?: string };
+  /** tool_progress: the call. */
+  tool_call_id?: string | null;
 }
 
 interface ChatResponseData {
@@ -349,6 +352,10 @@ function notSentDetail(d: ChatResponseData): { errorDetail?: string } {
 }
 
 function applyStreamFrame(d: ChatResponseData, event: StreamEvent): void {
+  if (event.tool_call_id && event.type === "tool_progress") {
+    if (event.text) noteToolProgress(d.session_id, event.tool_call_id, event.text);
+    return;
+  }
   if (d.row_id && d.item_id) {
     if ((event.type === "text" || event.type === "thinking") && typeof d.offset === "number" && typeof d.item_index === "number") {
       queueTextFrame({
@@ -416,7 +423,7 @@ function releaseTurnAfterError(sid: string, msgId: string, rowId: string | undef
   if (rowId && selectRow(sid, rowId)(store)?.status === "done") return;
   const current = store.runningTasks[sid];
   if (!current || (current.msg_id || "") !== msgId) return;
-  void import("@/lib/runtime-bridge/session/chat-handlers").then(({ handleRunningTaskClear }) =>
+  void import("@/lib/net/ws/frames/runs").then(({ handleRunningTaskClear }) =>
     handleRunningTaskClear(sid, { msg_id: msgId, execution_id: current.execution_id }),
   );
 }

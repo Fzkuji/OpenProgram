@@ -108,7 +108,7 @@
 <tr><th scope="row">Channel</th><td>Always shown. Unbound: chat glyph and “No channel”. Bound: <code translate="no">ChannelLogo</code> and account id; logo alone when squeezed. <code translate="no">channelHealth</code> is a 6px corner dot: yellow degraded, red unreachable. The menu has one row per app with enabled accounts, each with an accounts submenu (bound one checked), then “Disconnect” while bound and “Manage channels”</td></tr>
 </tbody>
 </table>
-<p class="note">The chip is the only place the composer sets the channel. Menu and chip share <code translate="no">channel-choices.ts</code> and follow the composer's pane (<code translate="no">useBoundChat</code>). <code translate="no">statusBadge</code> and <code translate="no">channelHealth</code> are separate store slices.</p>
+<p class="note">The chip is the only place the composer sets the channel. Menu and chip share <code translate="no">channel-choices.ts</code> and follow the composer's pane (<code translate="no">useBoundChat</code>). <code translate="no">channelHealth</code> is a store slice of its own.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
 <p>Implemented: the environment as a role over the machines registry, decided by the project; shells for the methods <code translate="no">local</code>, <code translate="no">ssh</code> and <code translate="no">docker</code>; <code translate="no">openprogram machines</code>, wizard step, Settings → Devices, WebSocket actions; remote file tools; per-conversation Docker containers removed by label.</p>

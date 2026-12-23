@@ -148,13 +148,59 @@ def _cmd_skills_update(all_flag: bool, name: str | None) -> int:
     return 0
 
 
+def _listed_here(name: str):
+    """The skill ``openprogram skills list`` shows under ``name`` in this
+    folder; the one that may be opened when two sources have the name."""
+    from openprogram.extensions.skills.loader import all_skills
+
+    found = [s for s in all_skills(os.getcwd()) if s.name == name]
+    return next((s for s in reversed(found) if s.trusted), found[-1] if found else None)
+
+
+def _cmd_skills_trust(name: str) -> int:
+    """Show a project's skill and trust it when the person at the terminal
+    says so. There is no flag that answers for them: a skill is trusted by
+    a person who was shown its text."""
+    from dataclasses import replace
+
+    from openprogram.extensions.skills.loader import all_skills, text_sha256
+    from openprogram.extensions.skills.tool import _read_skill_text
+    from openprogram.extensions.skills.trust import trust
+
+    s = next((s for s in reversed(all_skills(os.getcwd())) if s.name == name and not s.trusted), None)
+    if s is None:
+        known = _listed_here(name)
+        if known is None:
+            print(f"Error: skill not found: {name}", file=sys.stderr)
+            return 1
+        print(f"Already trusted: {name}")
+        return 0
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("Error: trusting a skill needs a person at a terminal", file=sys.stderr)
+        return 2
+    text = _read_skill_text(s)
+    # Raw control characters could hide or rewrite lines of what is shown.
+    print("".join(c if c.isprintable() or c in "\n\t" else "\ufffd" for c in text))
+    print(f"\n{s.path}\nEvery conversation of this project may then follow these instructions.")
+    try:
+        answer = input(f"Trust {name}? [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer not in ("y", "yes"):
+        print("Not trusted.")
+        return 1
+    trust(replace(s, sha256=text_sha256(text)))
+    print(f"Trusted: {name}")
+    return 0
+
+
 def _cmd_skills_remove(name: str) -> int:
     """Delete an installed skill — only allowed for project/user/remote-cache
     sources (plugin-provided skills are read-only)."""
-    import shutil
-    from openprogram.extensions.skills.loader import get_skill
+    from openprogram.extensions.skills.loader import delete_files
+    from openprogram.extensions.skills.trust import withdraw
 
-    s = get_skill(name)
+    s = _listed_here(name)
     if s is None:
         print(f"Error: skill not found: {name}", file=sys.stderr)
         return 1
@@ -162,7 +208,8 @@ def _cmd_skills_remove(name: str) -> int:
         print(f"Error: cannot remove skill from source {s.source!r}", file=sys.stderr)
         return 1
     skill_dir = os.path.dirname(s.path)
-    shutil.rmtree(skill_dir, ignore_errors=True)
+    delete_files(s)
+    withdraw(s)
     print(f"Removed: {name}  ({skill_dir})")
     return 0
 
@@ -170,12 +217,17 @@ def _cmd_skills_remove(name: str) -> int:
 def _cmd_skills_list(override_dirs, as_json: bool) -> int:
     """Print the skills the runtime discovers.
 
-    Without ``--dir`` that is the four external sources (remote-cache /
-    plugin / user / project). With ``--dir`` it is exactly
+    Without ``--dir`` that is every external source (remote-cache /
+    plugin / user / project), the project being the folder this command runs
+    in; a skill that is not trusted yet is marked. With ``--dir`` it is exactly
     the directories named, read by the same loader so the rows mean the
     same thing either way."""
-    from openprogram.extensions.skills import list_skills, load_skills
-    skills = load_skills(override_dirs) if override_dirs else list_skills()
+    from openprogram.extensions.skills.loader import all_skills, load_skills, merged
+    if override_dirs:
+        skills = load_skills(override_dirs)
+    else:
+        found = all_skills(os.getcwd())
+        skills = merged(s for s in found if s.trusted) + merged(s for s in found if not s.trusted)
 
     if as_json:
         import json as _json
@@ -186,6 +238,7 @@ def _cmd_skills_list(override_dirs, as_json: bool) -> int:
             "source": s.source,
             "path": s.path,
             "version": s.version,
+            "trusted": s.trusted,
         } for s in skills], indent=2))
         return 0
 
@@ -204,8 +257,11 @@ def _cmd_skills_list(override_dirs, as_json: bool) -> int:
             desc = (s.description or "").strip().replace("\n", " ")
             if len(desc) > 70:
                 desc = desc[:67] + "…"
-            print(f"    {s.name:40s} {desc}")
+            print(f"    {s.name:40s} {'' if s.trusted else '(not trusted) '}{desc}")
         print()
+    if waiting := [s.name for s in skills if not s.trusted]:
+        print(f"{len(waiting)} skill(s) are offered to no conversation until you trust them: "
+              "openprogram skills trust <name>")
     return 0
 
 
@@ -223,12 +279,12 @@ def _cmd_skills_doctor(override_dirs) -> int:
     from pathlib import Path as _Path
 
     from openprogram.state.files.frontmatter import parse_frontmatter
-    from openprogram.extensions.skills.loader import _source_dirs
+    from openprogram.extensions.skills.loader import _source_dirs, walk_skill_files
 
     if override_dirs:
         roots = [("explicit", _Path(d)) for d in override_dirs]
     else:
-        roots = list(_source_dirs())
+        roots = list(_source_dirs(os.getcwd()))
     issues: list[str] = []
     shadowed: list[str] = []
     # name -> (source, path) of the last source that defined it; the loader
@@ -240,7 +296,7 @@ def _cmd_skills_doctor(override_dirs) -> int:
         if not root.is_dir():
             print(f"[warn] skill dir does not exist: {root}")
             continue
-        found = sorted(root.rglob("SKILL.md"))
+        found = sorted(_Path(folder) / "SKILL.md" for folder, holds_skill in walk_skill_files(root) if holds_skill)
         for entry in sorted(root.iterdir()):
             if entry.is_dir() and not any(
                 p.is_relative_to(entry) for p in found
@@ -252,7 +308,7 @@ def _cmd_skills_doctor(override_dirs) -> int:
             count += 1
             try:
                 text = skill_md.read_text(encoding="utf-8")
-            except OSError as e:
+            except (OSError, UnicodeDecodeError) as e:
                 issues.append(f"{skill_md}: cannot read ({e})")
                 continue
             fm, _body = parse_frontmatter(text)

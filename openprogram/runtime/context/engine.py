@@ -56,6 +56,7 @@ from openprogram.runtime.context.token_accounting.budget import BudgetAllocator,
 from openprogram.runtime.context.compaction.persistence import Persister, covered_chain_ids, default_persister
 from openprogram.runtime.context.compaction.summarize import Summarizer, default_summarizer
 from openprogram.models.providers.shared.message_history import known_messages
+from openprogram.state.store.session.reading.one_look import one_reading
 from openprogram.runtime.context.request_history import history_tokens
 from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens, real_context_window
 from openprogram.runtime.events.turn_performance import timed_compaction
@@ -819,29 +820,30 @@ class DefaultContextEngine(ContextEngine):
         """Resolve which node id to render history from, excluding the live turn."""
         if not exclude_live_prompt:
             return head_id
-        branch_ids = db.get_branch_ids(session_id, head_id or None) or [
-            b.get("id") for b in history or [] if b.get("id")]
-        all_code_callers = {
-            (node.caller or "")
-            for node in graph.nodes.values()
-            if node.is_code() and node.id not in graph.retracted
-        }
-        for nid in reversed(branch_ids):
-            n = graph.nodes.get(nid)
+        session = db.get_session(session_id) or {}
+        tip = head_id or session.get("head_id")
+        if not tip or tip in graph.retracted:
+            tip = next((row["id"] for row in reversed(history or []) if row.get("id")), None)
+        seen: set[str] = set()
+        while tip and tip not in seen:
+            seen.add(tip)
+            n = graph.nodes.get(tip)
             if n is None:
-                continue
+                return None
+            if n.is_user():
+                return n.predecessor   # render from before the live prompt
             if (
                 n.is_llm()
                 and not (n.output or "").strip()
                 and (n.metadata or {}).get("function") != "attach"
-                and nid not in all_code_callers
+                and not any(call.is_code() and call.id not in graph.retracted for call in graph.called_by(tip))
             ):
-                continue          # in-flight assistant placeholder
-            if n.is_user():
-                return n.predecessor   # render from before the live prompt
-            return nid                 # completed reply — nothing to exclude
+                tip = n.predecessor    # in-flight assistant placeholder
+                continue
+            return tip                 # completed reply — nothing to exclude
         return None
 
+    @one_reading()
     def _build_messages_from_dag(
         self,
         *,
@@ -957,12 +959,12 @@ class DefaultContextEngine(ContextEngine):
         import time
 
         from openprogram.models.providers.types import TextContent, UserMessage
-        from openprogram.state.store.session.reading.summaries import summary_covers_ids
+        from openprogram.state.store.session.reading.summaries import is_summary
         from openprogram.runtime.context.session_dag.tail import OMITTED_NOTE
 
         first = read_ids[0] if read_ids else None
         position = 1 if (first in graph.nodes
-                         and summary_covers_ids(graph.nodes[first]) is not None) else 0
+                         and is_summary(graph.nodes[first])) else 0
         note = UserMessage(
             role="user",
             content=[TextContent(type="text", text=OMITTED_NOTE)],

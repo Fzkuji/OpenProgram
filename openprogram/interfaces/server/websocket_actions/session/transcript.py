@@ -1,7 +1,7 @@
 """Shaping a loaded branch into transcript rows: spawn origins, compaction rows, runtime cards."""
 from __future__ import annotations
 
-from openprogram.state.store.session.files.node_index import UnreadDict, copied
+from openprogram.state.store.session.unread import UnreadDict, copied
 from openprogram.state.store.session.reading.parts import arguments_of, call_of
 
 

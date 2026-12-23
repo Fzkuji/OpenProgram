@@ -46,7 +46,7 @@ _MENTION = re.compile(r"\b(?:open|fdopen|read_text|write_text|replace|\w*Tempora
 KNOWN_TEXT_OPENS = {
     # Lock files opened in append mode: nothing is read from or written to them.
     "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py": 1,
-    "openprogram/state/store/snapshot/checkpoint/store.py": 4,
+    "openprogram/state/store/snapshot/checkpoint/store.py": 3,
     # Reads a JSON credential file.
     "openprogram/models/providers/adapters/xai_subscription/auth_adapter.py": 1,
 }

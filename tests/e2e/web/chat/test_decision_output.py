@@ -23,7 +23,7 @@ import {DecisionOutputs} from './components/chat/messages/runtime/decision-outpu
 import {useSessionStore} from './lib/session-store';
 import {SessionScopeProvider} from './lib/session-store/session-scope';
 import {queueFor} from './lib/chat/send/send-queue';
-import {setSocket, runtimeState} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 window.commands = [];
 window.steers = [];
 window.framesSent = [];
@@ -65,7 +65,7 @@ useSessionStore.setState({currentSessionId:'main',activeChatKey:'main',welcomeVi
   runningTasks:{main:{session_id:'main',msg_id:'running-main',execution_id:'exec-main',status_version:7}},
   agentSettings:{chat:{model:'test',provider:'fake'},exec:{model:'test',provider:'fake'}},
 });
-runtimeState.currentSessionId = 'main';
+useSessionStore.setState({ currentSessionId: 'main' });
 window.addDecision = (sid = 'main', kind = 'ask') => {
   const q = {id:`${sid}-${kind}`,sessionId:sid,executionId:`exec-${sid}`,expectedVersion:7,
     waitGeneration:1,kind,prompt:`Question for ${sid}`,options:[],multi:false,allow_custom:true};

@@ -143,14 +143,12 @@ def test_a_gone_parent_still_ends_the_calls_after_one_already_answered():
         waiting.result(0)
 
 
-def test_only_a_read_only_process_hands_over_its_own_rows(monkeypatch):
-    from openprogram.runtime.execution.store import run_tables
-
+def test_a_function_subprocess_is_told_from_a_scheduled_run():
     calls = SubprocessWorkerCalls(lambda message: None)
-    monkeypatch.setattr(module, "_calls", calls)
-    assert module.worker_calls() is calls and module.run_table_calls() is None
-    run_tables.this_process_only_reads_run_tables()
-    assert module.run_table_calls() is calls
+    module.use_worker_calls(calls)
+    assert module.worker_calls() is calls and not module.in_function_subprocess()
+    module.use_worker_calls(calls, of_function=True)
+    assert module.worker_calls() is calls and module.in_function_subprocess()
 
 
 @pytest.mark.parametrize("change, inherits", [

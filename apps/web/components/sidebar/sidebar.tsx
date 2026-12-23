@@ -11,7 +11,7 @@
  *
  * Data sources (this slice):
  *   - the conversation list comes from `useSessionStore` (store.conversations,
- *     fed by the runtime-bridge via conv-store-mirror).
+ *     written by the frames in lib/net/ws/frames).
  *
  * This shell owns collapse state and new-chat behavior. Fixed navigation and
  * its refresh action live in `sidebar-primary-nav.tsx`, the pinned programs
@@ -50,7 +50,6 @@ import { MovesOn } from "./moves";
 import { useListColumns, useSearchField } from "./use-wide-list";
 import styles from "./sidebar.module.css";
 import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import { useResizableRail } from "../layout/use-resizable-rail";
 import { useStableScrollEnd } from "./use-stable-scroll-end";
@@ -241,10 +240,7 @@ export const Sidebar = memo(function Sidebar() {
   useEffect(() => {
     setSidebarDrawerApi({
       isOpen: () => openRef.current,
-      setOpen: (next) => {
-        setOpen(next);
-        runtimeState.sidebarOpen = next;
-      },
+      setOpen,
     });
     return () => setSidebarDrawerApi(null);
   }, []);
@@ -261,7 +257,6 @@ export const Sidebar = memo(function Sidebar() {
           /* ignore */
         }
       }
-      runtimeState.sidebarOpen = next;
       return next;
     });
   }, []);
@@ -308,13 +303,11 @@ export const Sidebar = memo(function Sidebar() {
 
   // 挂载时从 localStorage 同步。必须在首次绘制前（useLayoutEffect）：
   // useEffect 在绘制后才跑，收起状态刷新页面会先画一帧展开、再播
-  // 收起动画。右侧栏没这毛病，左侧栏也不该有。也回写共享状态
-  // `runtimeState.sidebarOpen`。
+  // 收起动画。右侧栏没这毛病，左侧栏也不该有。
   useLayoutEffect(() => {
     mountedBefore = true;
     const persisted = readPersistedSidebarOpen();
     if (persisted !== openRef.current) setOpen(persisted);
-    runtimeState.sidebarOpen = persisted;
   }, []);
   // 水合前由 layout.tsx 内联脚本打上的强制收起属性，要等 DOM 上的
   // collapsed 类名和持久化状态一致后才摘。不能无条件摘：并发水合下
@@ -336,7 +329,6 @@ export const Sidebar = memo(function Sidebar() {
   const closeNarrowOverlay = useCallback(() => {
     if (isNarrowViewport()) {
       setOpen(false);
-      runtimeState.sidebarOpen = false;
     }
   }, []);
 
@@ -349,7 +341,6 @@ export const Sidebar = memo(function Sidebar() {
     const onChange = (event: MediaQueryListEvent) => {
       if (!event.matches) return;
       setOpen(false);
-      runtimeState.sidebarOpen = false;
     };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
@@ -364,7 +355,6 @@ export const Sidebar = memo(function Sidebar() {
       // Menus and dialogs opened from the sidebar portal outside it.
       if ((target as Element).closest?.("[data-radix-popper-content-wrapper], [role='menu'], [role='dialog']")) return;
       setOpen(false);
-      runtimeState.sidebarOpen = false;
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
@@ -385,7 +375,6 @@ export const Sidebar = memo(function Sidebar() {
     // dismiss the narrow-screen overlay here too.
     if (isNarrowViewport()) {
       setOpen(false);
-      runtimeState.sidebarOpen = false;
     }
     return draftId;
   }, []);

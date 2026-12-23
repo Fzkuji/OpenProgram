@@ -348,9 +348,9 @@ def _answered_without_it(store, caller: str, tool_call_id: str) -> Optional[str]
 
     if store is None or not caller or not tool_call_id:
         return None
-    for node in store.load(frozen=False).nodes.values():
+    for node in store.load().called_by(caller):
         metadata = node.metadata or {}
-        if (node.caller == caller and metadata.get("tool_call_id") == tool_call_id
+        if (metadata.get("tool_call_id") == tool_call_id
                 and MODEL_CALL not in metadata and call_as_read(node) is not None):
             return tool_call_id
     return None

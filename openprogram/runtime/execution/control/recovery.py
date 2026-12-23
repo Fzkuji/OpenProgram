@@ -7,7 +7,7 @@ import time
 from typing import Mapping
 from ..attempts import AttemptConflict, AttemptStatus
 from ..recovery import restart as restart_policy
-from ..recovery.restart import journal_head, publish_position
+from ..recovery.restart import publish_position, turn_head
 from ..model import CommandKind, CommandStatus, ExecutionStatus, TERMINAL_EXECUTION_STATUSES
 from ..store import ExecutionConflict
 
@@ -26,7 +26,7 @@ class RecoveryOperations:
     def close_interrupted_chat(self, execution_id: str, *, expected_version: int):
         """Close only the dead frame. Unknown effects stay in the durable ledger."""
         from ..recovery.chat_recovery import recovery_state
-        with self.executions._transaction() as connection:
+        with self.executions._ending_transaction(execution_id) as connection:
             execution = self.executions._require_execution(connection, execution_id)
             if execution.status_version != expected_version:
                 raise ExecutionConflict("stale_version", "Interrupted chat changed")
@@ -87,7 +87,7 @@ class RecoveryOperations:
                 "invalid_owner",
                 "attempt_id and generation must be supplied together",
             )
-        with self.executions._transaction() as connection:
+        with self.executions._ending_transaction(execution_id) as connection:
             execution = self.executions._require_execution(connection, execution_id)
             if only_if_abandoned:
                 from ..process_owner import process_owner_may_be_alive
@@ -137,8 +137,8 @@ class RecoveryOperations:
                 return RecoveryCompletion(execution=execution)
 
             unresolved = self.executions._first_unresolved_effect(connection, execution_id) is not None
-            journal = journal_head(self, connection, execution)
-            has_decision = journal is not None and journal[0].has_decision
+            turn = turn_head(self, connection, execution)
+            has_decision = turn is not None and turn[0].has_decision
             restart_pending = False
             restart_new_turn = False
             agent_input = (self.executions.get_agent_turn_input(execution_id)
@@ -188,7 +188,7 @@ class RecoveryOperations:
             elif execution.status is ExecutionStatus.RUNNING:
                 from ..recovery.restart import crash_checkpoint
                 restart_checkpoint = (None if unresolved or not continuable
-                                      else crash_checkpoint(self, connection, execution, journal))
+                                      else crash_checkpoint(self, connection, execution, turn))
                 execution = self.executions._require_execution(connection, execution_id)
                 running_commands = True
                 target = (
@@ -216,9 +216,11 @@ class RecoveryOperations:
                     target = ExecutionStatus.RECONCILIATION_REQUIRED
                     reason_code = "effect_reconciliation"
                     outcome = "reconciliation_required"
-                elif execution.checkpoint_head_id is not None or (
-                    has_decision and publish_position(self, connection, execution, journal, restart_policy.window_seconds())
-                ):
+                elif (
+                    # An earlier pause or restart may have left the head, and the turn has gone on since.
+                    has_decision and not restart_policy.head_names(self, connection, execution, turn[1])
+                    and publish_position(self, connection, execution, turn, restart_policy.window_seconds())
+                ) or execution.checkpoint_head_id is not None:
                     execution = self.executions._require_execution(connection, execution_id)
                     target = ExecutionStatus.PAUSED
                     reason_code = "owner_lost_after_checkpoint"
@@ -378,35 +380,6 @@ class RecoveryOperations:
         )
 
 
-    def _take_recorded_ending(self, execution_id: str) -> RecoveryCompletion | None:
-        """Close a turn that ended in its own process and was written over afterwards.
-
-        The Worker could pause a scheduled run's turn from a copy of its row
-        loaded before that turn finished. The later line in the log then says
-        pausing, while the attempt it names has ended. A terminal state has no
-        way out, so the line that recorded it is the true one.
-        """
-        with self.executions._transaction() as connection:
-            current = self.executions._require_execution(connection, execution_id)
-            attempt = (connection.get("attempts", current.current_attempt_id)
-                       if current.current_attempt_id else None)
-            if attempt is None or attempt["status"] != AttemptStatus.ENDED.value:
-                return None
-            ending = self.executions.tables.recorded_ending(current.session_id, execution_id)
-            if ending is None:
-                return None
-            version = current.status_version + 1
-            connection.update("executions", {**ending, "status_version": version, "ending_owed": version},
-                              execution_id=execution_id)
-            for row in connection.rows(
-                "commands", execution_id=execution_id,
-                status=[CommandStatus.ACCEPTED.value, CommandStatus.APPLYING.value],
-            ):
-                self.executions._transition_command(
-                    connection, row["command_id"], expected_status=CommandStatus(row["status"]),
-                    target=CommandStatus.REJECTED, result_version=version, rejection_code="execution_terminal",
-                )
-            return RecoveryCompletion(execution=self.executions._require_execution(connection, execution_id))
 
     def recover_startup(self) -> tuple[RecoveryCompletion, ...]:
         """Recover nonterminal executions whose previous owner is gone.
@@ -432,9 +405,7 @@ class RecoveryOperations:
                 and execution.current_attempt_id is not None
             ):
                 try:
-                    recovery = (self._take_recorded_ending(execution.execution_id)
-                                or self.recover_owner_loss(execution.execution_id, only_if_abandoned=True,
-                                                           continuable=True))
+                    recovery = self.recover_owner_loss(execution.execution_id, only_if_abandoned=True, continuable=True)
                 except Exception:  # noqa: BLE001 - one run must not keep the Worker from starting
                     _log.exception("could not recover execution %s", execution.execution_id)
                     continue
@@ -446,7 +417,7 @@ class RecoveryOperations:
                 and self.executions.get_agent_turn_input(execution.execution_id) is not None
             ):
                 try:
-                    with self.executions._transaction() as connection:
+                    with self.executions._ending_transaction(execution.execution_id) as connection:
                         current = self.executions._require_execution(connection, execution.execution_id)
                         if process_owner_may_be_alive(current.owner_lease):
                             continue
@@ -494,8 +465,8 @@ class RecoveryOperations:
             executions = [item for item in executions if item not in ended]
             for session_id in {item.session_id for item in ended}:
                 try:
-                    self.executions.tables.take_up_other_process_turns(session_id)
+                    self.executions.tables.ensure_session(session_id)
                     # That process may have been cut off after recording the ending.
                     settle_owed_endings(self.executions, session_id=session_id)
-                except Exception:  # noqa: BLE001 - the next start reads the log anyway
+                except Exception:  # noqa: BLE001 - whoever asks for it next reads it
                     _log.warning("finished turns in %s not read back", session_id, exc_info=True)

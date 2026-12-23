@@ -1,0 +1,2083 @@
+{
+"at-work": {
+"active": [
+"u1",
+"s1",
+"a1",
+"u3",
+"a3"
+],
+"branches": {
+"a2": [
+"u1",
+"s1",
+"a1",
+"u2",
+"a2"
+],
+"a3": [
+"u1",
+"s1",
+"a1",
+"u3",
+"a3"
+]
+},
+"meta": {
+"active_branch_id": "branch_abf137a2c179ee1b",
+"agent_id": "main",
+"branch_refs": {
+"branch_776c55237c4d8f7c": {
+"branch_id": "branch_776c55237c4d8f7c",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a2",
+"status": "active"
+},
+"branch_abf137a2c179ee1b": {
+"branch_id": "branch_abf137a2c179ee1b",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a3",
+"parent_branch_id": "branch_776c55237c4d8f7c",
+"status": "active"
+}
+},
+"created_at": 1700000000.0,
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"head_id": "a3",
+"id": "at-work",
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"project_id": "default",
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"source": "web",
+"status": "running",
+"thinking_effort": null,
+"title": "About at-work",
+"tools_override": null,
+"updated_at": 1797986172.892249,
+"web_search": null
+},
+"nodes": {
+"a1": {
+"caller": "ROOT",
+"created_at": 1700000003.0,
+"id": "a1",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a1.0\", \"input\": \"{\\\"command\\\": \\\"make\\\"}\", \"result\": \"built\", \"is_error\": false, \"round_start\": true}, {\"type\": \"steering\", \"message_id\": \"s1\", \"text\": \"And test it\", \"timestamp\": 1700000006.0}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a1.2\", \"input\": \"{\\\"command\\\": \\\"test\\\"}\", \"result\": \"passed\", \"is_error\": false, \"round_start\": true}, {\"type\": \"text\", \"text\": \"Both done.\", \"round_start\": true}], \"stream_seq\": 4}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Both done.",
+"predecessor": "s1",
+"reads": [],
+"role": "llm",
+"seq": 1
+},
+"a1.0": {
+"caller": "a1",
+"created_at": 1700000004.5,
+"id": "a1.0",
+"input": {
+"command": "make"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a1.0"
+},
+"name": "bash",
+"output": "built",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 2
+},
+"a1.2": {
+"caller": "a1",
+"created_at": 1700000007.5,
+"id": "a1.2",
+"input": {
+"command": "test"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a1.2"
+},
+"name": "bash",
+"output": "passed",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 4
+},
+"a2": {
+"caller": "ROOT",
+"created_at": 1700000010.5,
+"id": "a2",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"I delete it.\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a2.1\", \"input\": \"{\\\"command\\\": \\\"rm x\\\"}\", \"result\": null, \"is_error\": false}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "running"
+},
+"name": "m-1",
+"output": "I delete it.",
+"predecessor": "u2",
+"reads": [],
+"role": "llm",
+"seq": 6
+},
+"a2.1": {
+"caller": "a2",
+"created_at": 1700000012.0,
+"id": "a2.1",
+"input": {
+"command": "rm x"
+},
+"metadata": {
+"is_error": false,
+"status": "running",
+"tool_call_id": "a2.1"
+},
+"name": "bash",
+"output": null,
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 7
+},
+"a3": {
+"caller": "ROOT",
+"created_at": 1700000015.0,
+"id": "a3",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"I go\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a3.1\", \"input\": \"{\\\"command\\\": \\\"sleep\\\"}\", \"result\": null, \"is_error\": false}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "running"
+},
+"name": "m-1",
+"output": "I go",
+"predecessor": "u3",
+"reads": [],
+"role": "llm",
+"seq": 9
+},
+"a3.1": {
+"caller": "a3",
+"created_at": 1700000016.5,
+"id": "a3.1",
+"input": {
+"command": "sleep"
+},
+"metadata": {
+"is_error": false,
+"status": "running",
+"tool_call_id": "a3.1"
+},
+"name": "bash",
+"output": null,
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 10
+},
+"s1": {
+"caller": "",
+"created_at": 1700000006.0,
+"id": "s1",
+"input": null,
+"metadata": {
+"source": "web",
+"steering": true
+},
+"name": "",
+"output": "And test it",
+"predecessor": "u1",
+"reads": [],
+"role": "user",
+"seq": 3
+},
+"u1": {
+"caller": "ROOT",
+"created_at": 1700000001.5,
+"id": "u1",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Begin",
+"predecessor": "ROOT",
+"reads": [],
+"role": "user",
+"seq": 0
+},
+"u2": {
+"caller": "ROOT",
+"created_at": 1700000009.0,
+"id": "u2",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Delete it",
+"predecessor": "a1",
+"reads": [],
+"role": "user",
+"seq": 5
+},
+"u3": {
+"caller": "ROOT",
+"created_at": 1700000013.5,
+"id": "u3",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Go on",
+"predecessor": "a1",
+"reads": [],
+"role": "user",
+"seq": 8
+}
+}
+},
+"copied": {
+"active": [
+"k1",
+"k2"
+],
+"branches": {
+"k2": [
+"k1",
+"k2"
+]
+},
+"meta": {
+"active_branch_id": "branch_b9d1510cb86d2ba0",
+"agent_id": "main",
+"branch_refs": {
+"branch_b9d1510cb86d2ba0": {
+"branch_id": "branch_b9d1510cb86d2ba0",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "k2",
+"status": "active"
+}
+},
+"branched_from": {
+"msg_id": "a1",
+"session_id": "helpers"
+},
+"created_at": 1700000000.0,
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"head_id": "k2",
+"id": "copied",
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"project_id": "default",
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"source": "web",
+"thinking_effort": null,
+"title": "About copied",
+"tools_override": null,
+"updated_at": 1797986172.917705,
+"web_search": null
+},
+"nodes": {
+"k1": {
+"caller": "ROOT",
+"created_at": 1700000001.5,
+"id": "k1",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Let somebody else look",
+"predecessor": "ROOT",
+"reads": [],
+"role": "user",
+"seq": 0
+},
+"k2": {
+"caller": "ROOT",
+"created_at": 1700000003.0,
+"id": "k2",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Seen.\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Seen.",
+"predecessor": "k1",
+"reads": [],
+"role": "llm",
+"seq": 1
+}
+}
+},
+"everything": {
+"active": [
+"u1",
+"a1",
+"u2b",
+"a2c",
+"u3",
+"a3",
+"u5",
+"a5",
+"long",
+"u6",
+"a6"
+],
+"branches": {
+"a6": [
+"u1",
+"a1",
+"u2b",
+"a2c",
+"u3",
+"a3",
+"u5",
+"a5",
+"long",
+"u6",
+"a6"
+]
+},
+"meta": {
+"active_branch_id": "branch_866a2fe0e0d7353f",
+"agent_id": "main",
+"branch_refs": {
+"branch_866a2fe0e0d7353f": {
+"branch_id": "branch_866a2fe0e0d7353f",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a6",
+"parent_branch_id": "branch_c7b1d185f778f448",
+"status": "active"
+},
+"branch_906b17a9fb89f44a": {
+"branch_id": "branch_906b17a9fb89f44a",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a2",
+"status": "active"
+},
+"branch_c7b1d185f778f448": {
+"branch_id": "branch_c7b1d185f778f448",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a2b",
+"label": {
+"created_at": 1797986172.560228,
+"name": "About b",
+"updated_at": 1797986172.560228
+},
+"parent_branch_id": "branch_906b17a9fb89f44a",
+"status": "active"
+}
+},
+"branches": {
+"a2b": {
+"created_at": 1797986172.560228,
+"name": "About b",
+"updated_at": 1797986172.560228
+}
+},
+"created_at": 1700000000.0,
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"head_id": "a6",
+"id": "everything",
+"merged_heads": [
+"a2b"
+],
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"project_id": "default",
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"source": "web",
+"thinking_effort": null,
+"title": "About everything",
+"tools_override": null,
+"updated_at": 1797986172.5809228,
+"web_search": null
+},
+"nodes": {
+"a1": {
+"caller": "ROOT",
+"created_at": 1700000003.0,
+"id": "a1",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"thinking\", \"text\": \"I look.\", \"signature\": \"sig-1\", \"round_start\": true}, {\"type\": \"text\", \"text\": \"I look at it.\"}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a1.2\", \"input\": \"{\\\"command\\\": \\\"ls\\\"}\", \"result\": \"a.txt\\nb.txt\", \"is_error\": false}, {\"type\": \"thinking\", \"text\": \"\", \"signature\": \"sig-2\", \"redacted\": true, \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a1.4\", \"input\": \"{\\\"file_path\\\": \\\"a.txt\\\"}\", \"result\": \"[error] no such file\", \"is_error\": true}, {\"type\": \"tool\", \"tool\": \"web_search\", \"tool_call_id\": \"a1.5\", \"input\": \"{\\\"query\\\": \\\"a\\\"}\", \"result\": \"found\", \"is_error\": false, \"provider_executed\": true}, {\"type\": \"text\", \"text\": \"Two files.\", \"round_start\": true}], \"stream_seq\": 7}",
+"finished_at": 1700000009.0,
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed",
+"usage": {
+"input": 12,
+"output": 5
+}
+},
+"name": "m-1",
+"output": "I look at it.\n\nTwo files.",
+"predecessor": "u1",
+"reads": [],
+"role": "llm",
+"seq": 1
+},
+"a1.2": {
+"caller": "a1",
+"created_at": 1700000004.5,
+"id": "a1.2",
+"input": {
+"command": "ls"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a1.2"
+},
+"name": "bash",
+"output": "a.txt\nb.txt",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 2
+},
+"a1.4": {
+"caller": "a1",
+"created_at": 1700000006.0,
+"id": "a1.4",
+"input": {
+"file_path": "a.txt"
+},
+"metadata": {
+"is_error": true,
+"status": "error",
+"tool_call_id": "a1.4"
+},
+"name": "read",
+"output": "[error] no such file",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 3
+},
+"a2": {
+"caller": "ROOT",
+"created_at": 1700000009.0,
+"id": "a2",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"tool\", \"tool\": \"summarize\", \"tool_call_id\": \"a2.0\", \"input\": \"{\\\"text\\\": \\\"x\\\"}\", \"result\": \"short [hidden]\", \"is_error\": false, \"round_start\": true}, {\"type\": \"text\", \"text\": \"A dot.\", \"round_start\": true}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "A dot.",
+"predecessor": "u2",
+"reads": [],
+"role": "llm",
+"seq": 5
+},
+"a2.0": {
+"caller": "a2",
+"created_at": 1700000010.5,
+"id": "a2.0",
+"input": {
+"text": "x"
+},
+"metadata": {
+"expose": "io",
+"is_error": false,
+"model_call": {
+"input": {
+"text": "x"
+},
+"name": "summarize",
+"result": "short [hidden]"
+},
+"status": "completed",
+"tool_call_id": "a2.0"
+},
+"name": "summarize",
+"output": {
+"summary": "short secret"
+},
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 6
+},
+"a2b": {
+"caller": "ROOT",
+"created_at": 1700000013.5,
+"id": "a2b",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"It is empty.\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "It is empty.",
+"predecessor": "u2b",
+"reads": [],
+"role": "llm",
+"seq": 9
+},
+"a2c": {
+"caller": "ROOT",
+"created_at": 1700000015.0,
+"id": "a2c",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"It is a list.\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "It is a list.",
+"predecessor": "u2b",
+"reads": [],
+"role": "llm",
+"seq": 10
+},
+"a3": {
+"caller": "ROOT",
+"created_at": 1700000018.0,
+"id": "a3",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Together.\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Together.",
+"predecessor": "u3",
+"reads": [],
+"role": "llm",
+"seq": 12
+},
+"a5": {
+"caller": "ROOT",
+"created_at": 1700000025.5,
+"id": "a5",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"It stays.\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "It stays.",
+"predecessor": "u5",
+"reads": [],
+"role": "llm",
+"seq": 17
+},
+"a6": {
+"caller": "ROOT",
+"created_at": 1700000030.0,
+"id": "a6",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"So far\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "cancelled"
+},
+"name": "m-1",
+"output": "So far",
+"predecessor": "u6",
+"reads": [],
+"role": "llm",
+"seq": 20
+},
+"inner": {
+"caller": "a2.0",
+"created_at": 1700000011.5,
+"id": "inner",
+"input": null,
+"metadata": {},
+"name": "m-1",
+"output": "inside the program",
+"predecessor": null,
+"reads": [],
+"role": "llm",
+"seq": 7
+},
+"long": {
+"caller": "ROOT",
+"created_at": 1700000027.0,
+"id": "long",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+"predecessor": "a5",
+"reads": [],
+"role": "llm",
+"seq": 18
+},
+"u1": {
+"caller": "ROOT",
+"created_at": 1700000001.5,
+"id": "u1",
+"input": null,
+"metadata": {
+"current_date": "2023-11-14",
+"display": "normal",
+"memory_prefetch": "It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. It likes lists. ",
+"source": "web"
+},
+"name": "",
+"output": "What is in the folder?\nPlease look.",
+"predecessor": "ROOT",
+"reads": [],
+"role": "user",
+"seq": 0
+},
+"u2": {
+"caller": "ROOT",
+"created_at": 1700000007.5,
+"id": "u2",
+"input": null,
+"metadata": {
+"display": "normal",
+"media": [
+{
+"index": 1,
+"mime": "image/png",
+"path": "/var/folders/sx/h7ytffkx34l0wzcjgl8nf60h0000gn/T/tmpd9z0sd1f/projects/default/chats/everything/media/6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0.png",
+"sha": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0"
+}
+],
+"source": "web"
+},
+"name": "",
+"output": "And this picture?",
+"predecessor": "a1",
+"reads": [],
+"role": "user",
+"seq": 4
+},
+"u2b": {
+"caller": "ROOT",
+"created_at": 1700000012.0,
+"id": "u2b",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Tell me about b.txt",
+"predecessor": "a1",
+"reads": [],
+"role": "user",
+"seq": 8
+},
+"u3": {
+"caller": "ROOT",
+"created_at": 1700000016.5,
+"id": "u3",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Bring both together",
+"predecessor": "a2c",
+"reads": [],
+"role": "user",
+"seq": 11
+},
+"u5": {
+"caller": "ROOT",
+"created_at": 1700000024.0,
+"id": "u5",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "This one stays",
+"predecessor": "a3",
+"reads": [],
+"role": "user",
+"seq": 16
+},
+"u6": {
+"caller": "ROOT",
+"created_at": 1700000028.5,
+"id": "u6",
+"input": null,
+"metadata": {
+"display": "normal",
+"extra": "{\"attachments\": [{\"name\": \"n.txt\"}], \"text_elements\": []}",
+"source": "web"
+},
+"name": "",
+"output": "A last one",
+"predecessor": "long",
+"reads": [],
+"role": "user",
+"seq": 19
+}
+}
+},
+"helpers": {
+"active": [
+"u1",
+"a1"
+],
+"branches": {
+"a1": [
+"u1",
+"a1"
+],
+"h2": [
+"h1",
+"h2"
+]
+},
+"meta": {
+"active_branch_id": "branch_a1025ac3a866a63c",
+"agent_id": "main",
+"branch_refs": {
+"branch_7fed617f61b1dc16": {
+"branch_id": "branch_7fed617f61b1dc16",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "h2",
+"parent_branch_id": "branch_a1025ac3a866a63c",
+"status": "active"
+},
+"branch_a1025ac3a866a63c": {
+"branch_id": "branch_a1025ac3a866a63c",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a1",
+"status": "active"
+}
+},
+"branches": {
+"h1": {
+"created_at": 1797986172.909397,
+"name": "Looker",
+"updated_at": 1797986172.909397
+}
+},
+"created_at": 1700000000.0,
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"head_id": "a1",
+"id": "helpers",
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"project_id": "default",
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"source": "web",
+"thinking_effort": null,
+"title": "About helpers",
+"tools_override": null,
+"updated_at": 1797986172.9109561,
+"web_search": null
+},
+"nodes": {
+"a1": {
+"caller": "ROOT",
+"created_at": 1700000003.0,
+"id": "a1",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"tool\", \"tool\": \"agent\", \"tool_call_id\": \"a1.0\", \"input\": \"{\\\"prompt\\\": \\\"look\\\"}\", \"result\": \"It looked.\", \"is_error\": false, \"round_start\": true}, {\"type\": \"text\", \"text\": \"Seen.\", \"round_start\": true}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Seen.",
+"predecessor": "u1",
+"reads": [],
+"role": "llm",
+"seq": 1
+},
+"a1.0": {
+"caller": "a1",
+"created_at": 1700000004.5,
+"id": "a1.0",
+"input": {
+"prompt": "look"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a1.0"
+},
+"name": "agent",
+"output": "It looked.",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 2
+},
+"card": {
+"caller": "ROOT",
+"created_at": 1700000007.5,
+"id": "card",
+"input": null,
+"metadata": {
+"attach": {
+"head_id": "h2",
+"label": "Looker",
+"prompt": "look",
+"session_id": "helpers",
+"status": "completed"
+},
+"function": "attach",
+"status": "completed"
+},
+"name": "m-1",
+"output": "It looked.",
+"predecessor": "a1",
+"reads": [],
+"role": "llm",
+"seq": 5
+},
+"h1": {
+"caller": "a1.0",
+"created_at": 1700000005.5,
+"id": "h1",
+"input": null,
+"metadata": {
+"source": "agent_spawn",
+"spawn_branch_root": true
+},
+"name": "",
+"output": "look",
+"predecessor": null,
+"reads": [],
+"role": "user",
+"seq": 3
+},
+"h2": {
+"caller": "",
+"created_at": 1700000006.5,
+"id": "h2",
+"input": null,
+"metadata": {
+"status": "completed"
+},
+"name": "m-1",
+"output": "It looked.",
+"predecessor": "h1",
+"reads": [],
+"role": "llm",
+"seq": 4
+},
+"u1": {
+"caller": "ROOT",
+"created_at": 1700000001.5,
+"id": "u1",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Let somebody else look",
+"predecessor": "ROOT",
+"reads": [],
+"role": "user",
+"seq": 0
+}
+}
+},
+"rewound": {
+"active": [
+"u1",
+"a1",
+"u2n",
+"a2n"
+],
+"branches": {
+"a2n": [
+"u1",
+"a1",
+"u2n",
+"a2n"
+],
+"a3b": [
+"u1",
+"a1",
+"u2",
+"a2",
+"u3b",
+"a3b"
+]
+},
+"meta": {
+"active_branch_id": "branch_b1c62e3c98690e14",
+"agent_id": "main",
+"branch_refs": {
+"branch_395c9dafd5e0060c": {
+"branch_id": "branch_395c9dafd5e0060c",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a4",
+"status": "active"
+},
+"branch_76a78e91a444cb20": {
+"branch_id": "branch_76a78e91a444cb20",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a3b",
+"parent_branch_id": "branch_395c9dafd5e0060c",
+"status": "active"
+},
+"branch_b1c62e3c98690e14": {
+"branch_id": "branch_b1c62e3c98690e14",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a2n",
+"parent_branch_id": "branch_395c9dafd5e0060c",
+"status": "active"
+}
+},
+"branches": {},
+"created_at": 1700000000.0,
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"head_id": "a2n",
+"head_version": 1,
+"id": "rewound",
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"project_id": "default",
+"provider_override": "p",
+"rewind_hidden_heads": [
+"a4"
+],
+"rewind_hidden_nodes": [
+"a3",
+"a3.1",
+"a4",
+"a4.1",
+"u3",
+"u4"
+],
+"sandbox_enabled": null,
+"service_tier": null,
+"source": "cli",
+"thinking_effort": null,
+"title": "About rewound",
+"tools_override": null,
+"updated_at": 1797986172.6117718,
+"web_search": null
+},
+"nodes": {
+"a1": {
+"caller": "ROOT",
+"created_at": 1700000003.0,
+"id": "a1",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 1\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a1.1\", \"input\": \"{\\\"command\\\": \\\"echo 1\\\"}\", \"result\": \"1\", \"is_error\": false}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 1",
+"predecessor": "u1",
+"reads": [],
+"role": "llm",
+"seq": 1
+},
+"a1.1": {
+"caller": "a1",
+"created_at": 1700000004.5,
+"id": "a1.1",
+"input": {
+"command": "echo 1"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a1.1"
+},
+"name": "bash",
+"output": "1",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 2
+},
+"a2": {
+"caller": "ROOT",
+"created_at": 1700000007.5,
+"id": "a2",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 2\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a2.1\", \"input\": \"{\\\"command\\\": \\\"echo 2\\\"}\", \"result\": \"2\", \"is_error\": false}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 2",
+"predecessor": "u2",
+"reads": [],
+"role": "llm",
+"seq": 4
+},
+"a2.1": {
+"caller": "a2",
+"created_at": 1700000009.0,
+"id": "a2.1",
+"input": {
+"command": "echo 2"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a2.1"
+},
+"name": "bash",
+"output": "2",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 5
+},
+"a2n": {
+"caller": "ROOT",
+"created_at": 1700000024.0,
+"id": "a2n",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 2 again\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 2 again",
+"predecessor": "u2n",
+"reads": [],
+"role": "llm",
+"seq": 15
+},
+"a3": {
+"caller": "ROOT",
+"created_at": 1700000012.0,
+"id": "a3",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 3\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a3.1\", \"input\": \"{\\\"command\\\": \\\"echo 3\\\"}\", \"result\": \"3\", \"is_error\": false}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 3",
+"predecessor": "u3",
+"reads": [],
+"role": "llm",
+"seq": 7
+},
+"a3.1": {
+"caller": "a3",
+"created_at": 1700000013.5,
+"id": "a3.1",
+"input": {
+"command": "echo 3"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a3.1"
+},
+"name": "bash",
+"output": "3",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 8
+},
+"a3b": {
+"caller": "ROOT",
+"created_at": 1700000021.0,
+"id": "a3b",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Another answer 3\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Another answer 3",
+"predecessor": "u3b",
+"reads": [],
+"role": "llm",
+"seq": 13
+},
+"a4": {
+"caller": "ROOT",
+"created_at": 1700000016.5,
+"id": "a4",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 4\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"bash\", \"tool_call_id\": \"a4.1\", \"input\": \"{\\\"command\\\": \\\"echo 4\\\"}\", \"result\": \"4\", \"is_error\": false}], \"stream_seq\": 2}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 4",
+"predecessor": "u4",
+"reads": [],
+"role": "llm",
+"seq": 10
+},
+"a4.1": {
+"caller": "a4",
+"created_at": 1700000018.0,
+"id": "a4.1",
+"input": {
+"command": "echo 4"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a4.1"
+},
+"name": "bash",
+"output": "4",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 11
+},
+"u1": {
+"caller": "ROOT",
+"created_at": 1700000001.5,
+"id": "u1",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 1",
+"predecessor": "ROOT",
+"reads": [],
+"role": "user",
+"seq": 0
+},
+"u2": {
+"caller": "ROOT",
+"created_at": 1700000006.0,
+"id": "u2",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 2",
+"predecessor": "a1",
+"reads": [],
+"role": "user",
+"seq": 3
+},
+"u2n": {
+"caller": "ROOT",
+"created_at": 1700000022.5,
+"id": "u2n",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 2 again",
+"predecessor": "a1",
+"reads": [],
+"role": "user",
+"seq": 14
+},
+"u3": {
+"caller": "ROOT",
+"created_at": 1700000010.5,
+"id": "u3",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 3",
+"predecessor": "a2",
+"reads": [],
+"role": "user",
+"seq": 6
+},
+"u3b": {
+"caller": "ROOT",
+"created_at": 1700000019.5,
+"id": "u3b",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Another question 3",
+"predecessor": "a2",
+"reads": [],
+"role": "user",
+"seq": 12
+},
+"u4": {
+"caller": "ROOT",
+"created_at": 1700000015.0,
+"id": "u4",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 4",
+"predecessor": "a3",
+"reads": [],
+"role": "user",
+"seq": 9
+}
+}
+},
+"summarized": {
+"active": [
+"u1",
+"a1",
+"u2",
+"a2",
+"u3",
+"a3",
+"u4",
+"a4",
+"u5",
+"a5",
+"u6",
+"a6",
+"u7",
+"a7"
+],
+"branches": {
+"a3b": [
+"u1",
+"a1",
+"u2",
+"a2",
+"u3b",
+"a3b"
+],
+"a7": [
+"u1",
+"a1",
+"u2",
+"a2",
+"u3",
+"a3",
+"u4",
+"a4",
+"u5",
+"a5",
+"u6",
+"a6",
+"u7",
+"a7"
+]
+},
+"meta": {
+"active_branch_id": "branch_7adfc4674d4208d8",
+"agent_id": "main",
+"branch_refs": {
+"branch_7adfc4674d4208d8": {
+"branch_id": "branch_7adfc4674d4208d8",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a7",
+"status": "active"
+},
+"branch_9cd23000e1931684": {
+"branch_id": "branch_9cd23000e1931684",
+"config": {
+"agent_id": "main",
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"thinking_effort": null,
+"tools_override": null,
+"web_search": null
+},
+"head_id": "a3b",
+"parent_branch_id": "branch_7adfc4674d4208d8",
+"status": "active"
+}
+},
+"created_at": 1700000000.0,
+"harness": null,
+"harness_agent": null,
+"harness_return": null,
+"head_id": "a7",
+"id": "summarized",
+"model_override": "m-1",
+"permission_mode": null,
+"permission_rules": null,
+"permission_state": null,
+"project_id": "default",
+"provider_override": "p",
+"sandbox_enabled": null,
+"service_tier": null,
+"source": "web",
+"thinking_effort": null,
+"title": "About summarized",
+"tools_override": null,
+"updated_at": 1797986172.874294,
+"web_search": null
+},
+"nodes": {
+"a1": {
+"caller": "ROOT",
+"created_at": 1700000003.0,
+"id": "a1",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 1\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a1.1\", \"input\": \"{\\\"file_path\\\": \\\"1\\\"}\", \"result\": \"text \", \"is_error\": false}, {\"type\": \"text\", \"text\": \"Done\", \"round_start\": true}], \"stream_seq\": 3}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 1\n\nDone",
+"predecessor": "u1",
+"reads": [],
+"role": "llm",
+"seq": 1
+},
+"a1.1": {
+"caller": "a1",
+"created_at": 1700000004.5,
+"id": "a1.1",
+"input": {
+"file_path": "1"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a1.1"
+},
+"name": "read",
+"output": "text ",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 2
+},
+"a2": {
+"caller": "ROOT",
+"created_at": 1700000007.5,
+"id": "a2",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 2\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a2.1\", \"input\": \"{\\\"file_path\\\": \\\"2\\\"}\", \"result\": \"text text \", \"is_error\": false}, {\"type\": \"text\", \"text\": \"Done\", \"round_start\": true}], \"stream_seq\": 3}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 2\n\nDone",
+"predecessor": "u2",
+"reads": [],
+"role": "llm",
+"seq": 4
+},
+"a2.1": {
+"caller": "a2",
+"created_at": 1700000009.0,
+"id": "a2.1",
+"input": {
+"file_path": "2"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a2.1"
+},
+"name": "read",
+"output": "text text ",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 5
+},
+"a3": {
+"caller": "ROOT",
+"created_at": 1700000012.0,
+"id": "a3",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 3\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a3.1\", \"input\": \"{\\\"file_path\\\": \\\"3\\\"}\", \"result\": \"text text text \", \"is_error\": false}, {\"type\": \"text\", \"text\": \"Done\", \"round_start\": true}], \"stream_seq\": 3}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 3\n\nDone",
+"predecessor": "u3",
+"reads": [],
+"role": "llm",
+"seq": 7
+},
+"a3.1": {
+"caller": "a3",
+"created_at": 1700000013.5,
+"id": "a3.1",
+"input": {
+"file_path": "3"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a3.1"
+},
+"name": "read",
+"output": "text text text ",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 8
+},
+"a3b": {
+"caller": "ROOT",
+"created_at": 1700000034.5,
+"id": "a3b",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Another answer\", \"round_start\": true}], \"stream_seq\": 1}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Another answer",
+"predecessor": "u3b",
+"reads": [],
+"role": "llm",
+"seq": 24
+},
+"a4": {
+"caller": "ROOT",
+"created_at": 1700000016.5,
+"id": "a4",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 4\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a4.1\", \"input\": \"{\\\"file_path\\\": \\\"4\\\"}\", \"result\": \"text text text text \", \"is_error\": false}, {\"type\": \"text\", \"text\": \"Done\", \"round_start\": true}], \"stream_seq\": 3}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 4\n\nDone",
+"predecessor": "u4",
+"reads": [],
+"role": "llm",
+"seq": 10
+},
+"a4.1": {
+"caller": "a4",
+"created_at": 1700000018.0,
+"id": "a4.1",
+"input": {
+"file_path": "4"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a4.1"
+},
+"name": "read",
+"output": "text text text text ",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 11
+},
+"a5": {
+"caller": "ROOT",
+"created_at": 1700000021.0,
+"id": "a5",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 5\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a5.1\", \"input\": \"{\\\"file_path\\\": \\\"5\\\"}\", \"result\": \"text text text text text \", \"is_error\": false}, {\"type\": \"text\", \"text\": \"Done\", \"round_start\": true}], \"stream_seq\": 3}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 5\n\nDone",
+"predecessor": "u5",
+"reads": [],
+"role": "llm",
+"seq": 14
+},
+"a5.1": {
+"caller": "a5",
+"created_at": 1700000022.5,
+"id": "a5.1",
+"input": {
+"file_path": "5"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a5.1"
+},
+"name": "read",
+"output": "text text text text text ",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 15
+},
+"a6": {
+"caller": "ROOT",
+"created_at": 1700000025.5,
+"id": "a6",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 6\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a6.1\", \"input\": \"{\\\"file_path\\\": \\\"6\\\"}\", \"result\": \"text text text text text text \", \"is_error\": false}, {\"type\": \"text\", \"text\": \"Done\", \"round_start\": true}], \"stream_seq\": 3}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 6\n\nDone",
+"predecessor": "u6",
+"reads": [],
+"role": "llm",
+"seq": 17
+},
+"a6.1": {
+"caller": "a6",
+"created_at": 1700000027.0,
+"id": "a6.1",
+"input": {
+"file_path": "6"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a6.1"
+},
+"name": "read",
+"output": "text text text text text text ",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 18
+},
+"a7": {
+"caller": "ROOT",
+"created_at": 1700000030.0,
+"id": "a7",
+"input": null,
+"metadata": {
+"extra": "{\"blocks\": [{\"type\": \"text\", \"text\": \"Answer 7\", \"round_start\": true}, {\"type\": \"tool\", \"tool\": \"read\", \"tool_call_id\": \"a7.1\", \"input\": \"{\\\"file_path\\\": \\\"7\\\"}\", \"result\": \"text text text text text text text \", \"is_error\": false}, {\"type\": \"text\", \"text\": \"Done\", \"round_start\": true}], \"stream_seq\": 3}",
+"model": "m-1",
+"provider": "p",
+"source": "web",
+"status": "completed"
+},
+"name": "m-1",
+"output": "Answer 7\n\nDone",
+"predecessor": "u7",
+"reads": [],
+"role": "llm",
+"seq": 20
+},
+"a7.1": {
+"caller": "a7",
+"created_at": 1700000031.5,
+"id": "a7.1",
+"input": {
+"file_path": "7"
+},
+"metadata": {
+"is_error": false,
+"status": "completed",
+"tool_call_id": "a7.1"
+},
+"name": "read",
+"output": "text text text text text text text ",
+"predecessor": null,
+"reads": [],
+"role": "code",
+"seq": 21
+},
+"summary_26c02e8f26": {
+"caller": "",
+"created_at": 1700000001.499999,
+"id": "summary_26c02e8f26",
+"input": null,
+"metadata": {
+"carried_tool_names": [],
+"compaction": true,
+"covers_ids": [
+"u1",
+"a1",
+"u2",
+"a2",
+"u3",
+"a3",
+"u4",
+"a4",
+"u5",
+"a5",
+"u6",
+"a6"
+],
+"render_role": "user",
+"source": "compaction",
+"type": "compactionSummary"
+},
+"name": "context/summary",
+"output": "The earlier part of this conversation was compacted into this summary:\nUntil 7",
+"predecessor": "ROOT",
+"reads": [],
+"role": "llm",
+"seq": 22
+},
+"summary_d312ffce6f": {
+"caller": "",
+"created_at": 1700000001.499999,
+"id": "summary_d312ffce6f",
+"input": null,
+"metadata": {
+"carried_tool_names": [],
+"compaction": true,
+"covers_ids": [
+"u1",
+"a1",
+"u2",
+"a2",
+"u3",
+"a3"
+],
+"source": "compaction",
+"type": "compactionSummary"
+},
+"name": "context/summary",
+"output": "[Previous conversation summary]\nUntil 4",
+"predecessor": "ROOT",
+"reads": [],
+"role": "llm",
+"seq": 12
+},
+"u1": {
+"caller": "ROOT",
+"created_at": 1700000001.5,
+"id": "u1",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 1",
+"predecessor": "ROOT",
+"reads": [],
+"role": "user",
+"seq": 0
+},
+"u2": {
+"caller": "ROOT",
+"created_at": 1700000006.0,
+"id": "u2",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 2",
+"predecessor": "a1",
+"reads": [],
+"role": "user",
+"seq": 3
+},
+"u3": {
+"caller": "ROOT",
+"created_at": 1700000010.5,
+"id": "u3",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 3",
+"predecessor": "a2",
+"reads": [],
+"role": "user",
+"seq": 6
+},
+"u3b": {
+"caller": "ROOT",
+"created_at": 1700000033.0,
+"id": "u3b",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Another question",
+"predecessor": "a2",
+"reads": [],
+"role": "user",
+"seq": 23
+},
+"u4": {
+"caller": "ROOT",
+"created_at": 1700000015.0,
+"id": "u4",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 4",
+"predecessor": "a3",
+"reads": [],
+"role": "user",
+"seq": 9
+},
+"u5": {
+"caller": "ROOT",
+"created_at": 1700000019.5,
+"id": "u5",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 5",
+"predecessor": "a4",
+"reads": [],
+"role": "user",
+"seq": 13
+},
+"u6": {
+"caller": "ROOT",
+"created_at": 1700000024.0,
+"id": "u6",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 6",
+"predecessor": "a5",
+"reads": [],
+"role": "user",
+"seq": 16
+},
+"u7": {
+"caller": "ROOT",
+"created_at": 1700000028.5,
+"id": "u7",
+"input": null,
+"metadata": {
+"display": "normal",
+"source": "web"
+},
+"name": "",
+"output": "Question 7",
+"predecessor": "a6",
+"reads": [],
+"role": "user",
+"seq": 19
+}
+}
+}
+}

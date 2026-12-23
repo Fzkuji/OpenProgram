@@ -72,10 +72,7 @@ def test_what_a_call_can_see_is_read_from_the_record_alone():
         for node in ast.walk(ast.parse((reading / name).read_text(encoding="utf-8")))
         if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("openprogram")
     }
-    assert imported == {
-        "openprogram.state.store.session.nodes",
-        "openprogram.state.store.session.reading.summaries",
-    }
+    assert imported == {"openprogram.state.store.session.nodes"}
 
 
 #: What makes tool calls: the Agent's loop, and the code ``ptc_execute`` runs.

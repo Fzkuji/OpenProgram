@@ -15,13 +15,13 @@ import { AttachCard } from "../../cards/attach-card";
 import { PromptTurn } from "../../cards/sub-agent-prompt";
 import { SubAgentStrip } from "../../execution/execution-strip";
 import { StepExpansionScope } from "../../execution/step-expansion";
-import { isAgentLive } from "@/lib/chat/transcript/row-status";
+import { isAgentLive } from "@/lib/chat/transcript/model/row-status";
 import { RuntimeBlock } from "../../runtime/runtime-block";
 import { SpawnedFromCard } from "../../cards/spawned-from-card";
 import { UserBubble } from "../../bubbles/user-bubble";
 import { MessageTimestamp } from "../../bubbles/message-actions";
 import { readReceipt, type Receipt } from "@/lib/chat/transcript/agent-notices";
-import type { RowKind } from "@/lib/chat/transcript/wire-types.generated";
+import type { RowKind } from "@/lib/chat/transcript/model/wire-types.generated";
 import { SystemEventRow, CompactionCard } from "./system-event-rows";
 
 /** A row mounted this soon after its message arrived still plays msgAppear. */

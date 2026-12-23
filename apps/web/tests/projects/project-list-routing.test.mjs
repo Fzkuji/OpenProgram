@@ -17,7 +17,7 @@ class ProjectSocket extends EventTarget {
 }
 
 globalThis.WebSocket = ProjectSocket;
-const { setSocket } = await import("../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
 const { REPLY_WAIT_MS, wsDispatcherAttached } = await import("../../lib/net/ws/ws-request.ts");
 const lists = await import("../../lib/projects/list-projects.ts");
 const { listSessionProjects, peekSessionProjects, forgetProjectLists } = lists;

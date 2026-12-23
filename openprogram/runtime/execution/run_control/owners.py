@@ -319,8 +319,7 @@ def _try_finalize(execution_id: str) -> bool:
                     owner.diagnostics.append("finalize skipped: owner alive")
                 return False
             # The owner names its session, as it did when it registered:
-            # look there, not in every session's log (a turn's end would
-            # otherwise read the whole store twice).
+            # look there, not in every conversation.
             try:
                 found = _find_execution(
                     store, execution_id,
@@ -535,7 +534,7 @@ def close_open_records(
     from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
-    present = {node.id for node in store.get_nodes(session_id)}
+    present = store.graph(session_id).nodes
     calls = [call_id for call_id in call_ids if call_id in present]
     ended_at = time.time()
 
@@ -597,11 +596,10 @@ def mark_execution_terminal(
             return False
         if current not in _ACTIVE_STATUSES and current != "paused" and current is not None:
             return False
-        store.update_node(
-            session_id,
-            execution_id,
-            metadata={"status": status, "finished_at": time.time()},
-        )
+        ended = {"status": status, "finished_at": time.time()}
+        from ..event_effects import end_reply_with_execution
+        if not end_reply_with_execution(execution_id, ended, sessions=store):
+            store.update_node(session_id, execution_id, metadata=ended)
         if status in _TERMINAL_STATUSES:
             retire_execution_owner(execution_id)
         return True

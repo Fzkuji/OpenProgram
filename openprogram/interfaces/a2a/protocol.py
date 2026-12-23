@@ -25,9 +25,9 @@ def _iso_utc() -> str:
 def _discover_dynamic_skills() -> list[dict[str, Any]]:
     discovered: list[dict[str, Any]] = []
     with contextlib.suppress(Exception):
-        from openprogram.extensions.skills.loader import list_skills
+        from openprogram.extensions.skills.loader import offered_skills
 
-        for sk in list_skills():
+        for sk in offered_skills():
             name = str(getattr(sk, "name", "") or "").strip()
             if not name:
                 continue

@@ -12,16 +12,6 @@ import base64
 from pathlib import Path
 
 
-_EXT_MIME = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".bmp": "image/bmp",
-}
-
-
 def detect_raster_mime(data: bytes) -> str | None:
     """Return the supported raster MIME from file signatures."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -37,14 +27,8 @@ def detect_raster_mime(data: bytes) -> str | None:
     return None
 
 
-def sniff_mime(path_or_url: str) -> str:
-    """Cheap MIME inference from the path/URL extension. PNG fallback."""
-    ext = Path(path_or_url.split("?", 1)[0]).suffix.lower()
-    return _EXT_MIME.get(ext, "image/png")
-
-
 def read_b64(path: str) -> tuple[str, str]:
-    """Return (mime, base64_data). Raises for non-existent / unreadable files."""
+    """Return (mime, base64_data) in the size a model sees. Raises for non-existent / unreadable files."""
     from openprogram.host.sandbox import validate_read_path
     violation = validate_read_path(path)
     if violation:
@@ -55,8 +39,9 @@ def read_b64(path: str) -> tuple[str, str]:
         p = p.resolve()
     if not p.exists():
         raise FileNotFoundError(f"image not found: {path}")
-    data = p.read_bytes()
-    return sniff_mime(path), base64.b64encode(data).decode("ascii")
+    from openprogram.models.providers.shared.image_scaling import fit
+    image = fit(p.read_bytes())
+    return image.mime, base64.b64encode(image.data).decode("ascii")
 
 
-__all__ = ["detect_raster_mime", "read_b64", "sniff_mime"]
+__all__ = ["detect_raster_mime", "read_b64"]

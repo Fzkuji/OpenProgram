@@ -177,7 +177,7 @@ def test_what_is_nested_too_deep_is_a_value_error_and_no_other(library) -> None:
 
 
 def test_a_value_that_must_not_be_written_is_never_written_as_text(library) -> None:
-    from openprogram.state.store.session.files.node_index import UNREAD, UnreadDict
+    from openprogram.state.store.session.unread import UNREAD, UnreadDict
 
     with pytest.raises(TypeError):
         dumps({"output": UNREAD})

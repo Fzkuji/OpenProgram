@@ -21,7 +21,7 @@ import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-st
 import {useSessionStore} from './lib/session-store';
 import {useSendQueue, queueFor} from './lib/chat/send/send-queue';
 import {peekTakeLatest} from './lib/chat/history/chat-scroll';
-import {runtimeState, setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 
 const EMPTY = [];
 window.framesSent = [];
@@ -71,7 +71,7 @@ useSessionStore.setState({
   currentSessionId: 'main', activeChatKey: 'main', welcomeVisible: false,
   rowsByView, messageOrder, runningTasks, composerDrafts: {},
 });
-runtimeState.currentSessionId = 'main';
+useSessionStore.setState({ currentSessionId: 'main' });
 window.readQueue = sid => queueFor(sid);
 window.readNote = sid => peekTakeLatest(sid, sid === 'peer' ? 'peer:peer' : 'main');
 window.grow = sid => useSessionStore.getState().applyLocalChange(sid, {kind: 'local_append', row: {

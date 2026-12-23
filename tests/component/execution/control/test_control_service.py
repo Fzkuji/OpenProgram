@@ -1317,7 +1317,7 @@ def test_a_stop_for_a_turn_in_another_live_process_is_written_where_it_looks(tmp
     ))
 
     assert result.issue_code == "owner_not_local" and result.execution.status is ExecutionStatus.CANCELLING
-    log = executions.function_log(execution.execution_id)
+    log = executions.function_steps(execution.execution_id)
     assert log.requested(attempt.generation) == ({stop_requests.CANCEL} if alive else set())
 
 
@@ -1336,10 +1336,27 @@ def test_the_process_running_a_turn_stops_it_when_asked_elsewhere(tmp_path, monk
 
     stop_requests._stop_if_asked(execution.execution_id, handled)
     assert stopped == []
-    executions.function_log(execution.execution_id).request(stop_requests.CANCEL, attempt.generation + 1)
+    executions.function_steps(execution.execution_id).request(stop_requests.CANCEL, attempt.generation + 1)
     stop_requests._stop_if_asked(execution.execution_id, handled)
     assert stopped == []  # A request for another attempt is not this one's.
-    executions.function_log(execution.execution_id).request(stop_requests.CANCEL, attempt.generation)
+    executions.function_steps(execution.execution_id).request(stop_requests.CANCEL, attempt.generation)
     stop_requests._stop_if_asked(execution.execution_id, handled)
     stop_requests._stop_if_asked(execution.execution_id, handled)
     assert stopped == [execution.execution_id]
+
+
+def test_a_stop_another_process_accepted_reaches_the_turn_of_this_one(tmp_path, monkeypatch) -> None:
+    """The rows say ``cancelling`` before this process heard of it."""
+    import openprogram.runtime.execution as execution_package
+    from openprogram.runtime.execution import run_control
+    from openprogram.runtime.execution.control import stop_requests
+
+    executions, _attempts, execution, attempt = _execution(tmp_path, active=True)
+    monkeypatch.setattr(execution_package, "default_store", lambda: executions)
+    asked = []
+    monkeypatch.setattr(run_control, "cancel_execution", asked.append)
+    executions.transition_execution(execution.execution_id, expected_version=execution.status_version,
+                                    target=ExecutionStatus.CANCELLING, reason_code="cancel.user")
+    executions.function_steps(execution.execution_id).request(stop_requests.CANCEL, attempt.generation)
+    stop_requests._stop_if_asked(execution.execution_id, set())
+    assert asked == [execution.execution_id]

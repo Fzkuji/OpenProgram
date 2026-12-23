@@ -35,7 +35,7 @@
   <li class="flow-end"><strong>工具 → 模型调用</strong><small>嵌套在回复 2 之下</small></li>
 </ol>
 </figure>
-<p class="note">箭头指向边的目标。每条用户消息、模型调用、函数或工具调用一个节点。聊天记录和调用树是这份按会话只追加记录的两个视图，任何历史调用都能按模型当时所见重新渲染。</p>
+<p class="note">箭头指向边的目标。每条用户消息、模型调用、函数或工具调用一个节点。聊天记录和调用树是这份记录的两个视图，每个会话一份记录，任何历史调用都能按模型当时所见重新渲染。</p>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
@@ -149,7 +149,7 @@
 <thead><tr><th scope="col">错误路径上的收尾</th><th scope="col">是否运行</th></tr></thead>
 <tbody>
 <tr><th scope="row">Git、项目和 shadow-git 提交，快照淘汰</th><td>运行：时间线无空洞，重试有已提交的前驱</td></tr>
-<tr><th scope="row">上下文提交回填、用量反馈、自动标题</th><td>不运行：它们以有回复为前提</td></tr>
+<tr><th scope="row">用量反馈、自动标题</th><td>不运行：它们以有回复为前提</td></tr>
 </tbody>
 </table>
 
@@ -307,12 +307,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">SessionLog</code></th><td>每会话一份只追加日志，位于 <code translate="no">&lt;state&gt;/projects/&lt;project_id&gt;/chats/&lt;id&gt;/</code></td></tr>
-<tr><th scope="row"><code translate="no">SessionMemoryIndex</code></th><td>每会话一份，懒加载；按 id 和按 predecessor 的子节点索引</td></tr>
+<tr><th scope="row">记录</th><td>每会话一个 SQLite 文件 <code translate="no">&lt;state&gt;/conversations/&lt;id&gt;/record.sqlite</code>（<a href="../session/conversation-record.zh.html">对话记录</a>）。节点的内容和边只写一次</td></tr>
+<tr><th scope="row">查找</th><td>按 id 查节点，按 <code translate="no">predecessor</code> 和 <code translate="no">caller</code> 查子节点，都是该文件的索引</td></tr>
 <tr><th scope="row"><code translate="no">head_id</code>、分支名</th><td>会话字段</td></tr>
-<tr><th scope="row">存储范围</th><td>原始节点和 meta；上下文提交归提交子系统</td></tr>
+<tr><th scope="row">存储范围</th><td>原始节点和 meta</td></tr>
 <tr><th scope="row"><code translate="no">Agent</code> 方法体</th><td>在 spawn 出的子进程中运行（PyTorch/libomp 加载后 fork 会在首次 BLAS 调用时崩溃），因此停止时可以 SIGKILL 进程组</td></tr>
-<tr><th scope="row">它的 code 子树</th><td>子进程用自己的 SessionStore 写入，父进程随后使缓存失效。函数调用的唯一事实：WebSocket 帧和刷新加载给出同一张卡片</td></tr>
+<tr><th scope="row">它的 code 子树</th><td>子进程用自己的 SessionStore 写入同一份记录，父进程随后立即查看新内容（<code translate="no">invalidate_cache</code>）并通知已打开的页面。函数调用的唯一事实：WebSocket 帧和刷新加载给出同一张卡片</td></tr>
 </tbody>
 </table>
 

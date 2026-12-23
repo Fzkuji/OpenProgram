@@ -16,7 +16,7 @@
 </tbody>
 </table>
 
-<p class="note">Used by <code translate="no">cards/attach-card.tsx</code>, the composer environment row, the right sidebar's running panel, <code translate="no">lib/runtime-bridge/ui.ts</code> and the DAG renderer (<code translate="no">dag/render/agents.ts</code>, <code translate="no">dag/graph/nodes.css</code>).</p>
+<p class="note">Used by <code translate="no">cards/attach-card.tsx</code>, the composer environment row, the right sidebar's running panel and the DAG renderer (<code translate="no">dag/render/agents.ts</code>, <code translate="no">dag/graph/nodes.css</code>).</p>
 
 <h2 id="turning-marks">Turning marks</h2>
 <p>Whatever turns while work goes on is drawn by <code translate="no">apps/web/components/ui/spinner.tsx</code>. Every mark makes thirty steps and one turn a second, all in the same position. <code translate="no">lib/motion/while-seen.ts</code> makes the steps on the compositor, only while the mark is on screen in a window that shows, and pauses it otherwise. An HTML element turns, never an svg.</p>

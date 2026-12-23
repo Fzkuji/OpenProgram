@@ -25,7 +25,7 @@ import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
  
 
 import type { GNode } from "../../types";
-import { runtimeState } from "../../../state";
+import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { useSessionStore, type DetailNode } from "../../../../session-store";
 import {
   _currentHead,
@@ -73,15 +73,15 @@ export async function _checkout(
   msgId: string,
   opts?: { exact?: boolean },
 ): Promise<void> {
-  const sessionId = runtimeState.currentSessionId;
+  const sessionId = useSessionStore.getState().currentSessionId;
   if (!sessionId || !msgId) return;
   // ``exact`` skips the lane-leaf substitution: an agent-internal tip
   // shares its caller's lane, so the leaf map would bounce the target
   // back to the conversation head and the checkout would no-op.
   const target = opts?.exact ? msgId : _leafOfNode[msgId] || msgId;
   if (target === _currentHead) return;
-  runtimeState._postCheckoutScrollTo = msgId;
-  if (!(await switchBranch(sessionId, target))) runtimeState._postCheckoutScrollTo = null;
+  rowToShow.message = msgId;
+  if (!(await switchBranch(sessionId, target))) rowToShow.message = null;
 }
 
 export function _onEdgeDblclick(targetId: string): void {
@@ -146,9 +146,6 @@ function _detailFor(node: GNode): DetailNode {
   }
   if (node.attach_label) params.label = node.attach_label;
   if (node.attach_ref) params.head_id = node.attach_ref;
-  if (node.attach_source_commit_id) {
-    params.source_commit_id = node.attach_source_commit_id;
-  }
   if (typeof meta.model === "string" && meta.model) params.model = meta.model;
   if (typeof meta.input_tokens === "number") params.input_tokens = meta.input_tokens;
   if (typeof meta.output_tokens === "number") params.output_tokens = meta.output_tokens;

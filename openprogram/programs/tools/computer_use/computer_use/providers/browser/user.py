@@ -399,6 +399,7 @@ class UserBrowser(Provider):
         if not row.get("current") and not session.select(row["index"], str(row.get("url") or "")):
             raise errors.BadArgument(f"tab {row['id']} could not be selected: the tabs changed while it was "
                                      f"chosen. {self._open_tabs(identify(table, self.name, session.tabs()))}")
+        session.tab = row["id"]
         with _guard:
             tabs._current[self._agent(call)] = row["id"]
         return row

@@ -507,11 +507,21 @@ def test_a_correction_keeps_the_files_that_are_still_named(record: Record) -> No
             w.correct(number, parts={0: NewPart("file", attrs={"file": attached})})
 
 
-def test_only_an_imported_turn_is_corrected(record: Record) -> None:
+def test_a_reply_that_is_over_is_corrected_only_when_it_was_imported(record: Record) -> None:
     node = reply(record, "a")
+    with record.write() as w:
+        w.part(node, "text", "first")
+        w.correct(node, parts={0: NewPart("text", "while it runs")})
+        w.set(node, status="done")
     with pytest.raises(PermissionError):
         with record.write() as w:
             w.correct(node, parts={0: NewPart("text", "x")})
+    assert [part.text for part in record.parts("a")] == ["while it runs"]
+    with record.write() as w:       # what the session store may do for its callers
+        w.correct(node, parts={0: NewPart("text", "x")}, revised=True)
+    found = record.node("a")
+    assert [part.text for part in record.parts("a")] == ["x"] and found is not None
+    assert found.attrs["corrected"] == found.changed
 
 
 # -- other versions ------------------------------------------------------------

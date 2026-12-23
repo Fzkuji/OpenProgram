@@ -5,17 +5,20 @@ Phase-1 scope: user (L4) + project (L5) layers. Plugins (L1), MCP
 not this scanner.
 
 Path safety: ``realpath`` is resolved and the result must live under
-one of the trusted roots (user state dir or current cwd). Symlinks
+one of the trusted roots (user state dir or the project's folder). Symlinks
 pointing outside are dropped. Directory traversal in glob patterns
 (``..``) is prevented by anchoring ``Path.rglob`` at the trusted root.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 from typing import Iterable
 
 from .frontmatter import ParsedCommand, parse
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -37,9 +40,8 @@ def user_commands_dir() -> Path:
     return root / "commands"
 
 
-def project_commands_dir(cwd: Path | None = None) -> Path:
-    base = Path(cwd) if cwd else Path.cwd()
-    return base / ".openprogram" / "commands"
+def project_commands_dir(project: Path) -> Path:
+    return Path(project) / ".openprogram" / "commands"
 
 
 def _safe_iter(root: Path) -> Iterable[Path]:
@@ -65,7 +67,9 @@ def _load_dir(root: Path, source: str, label: str) -> list[LoadedCommand]:
     for md in _safe_iter(root):
         try:
             text = md.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
+            # One file that is no text must not take the other commands away.
+            _log.warning("command file cannot be read: %s", md, exc_info=True)
             continue
         spec = parse(text, default_name=md.stem)
         out.append(LoadedCommand(
@@ -78,5 +82,10 @@ def load_user() -> list[LoadedCommand]:
     return _load_dir(user_commands_dir(), "user", "(user)")
 
 
-def load_project(cwd: Path | None = None) -> list[LoadedCommand]:
-    return _load_dir(project_commands_dir(cwd), "project", "(project)")
+def load_project(project: Path) -> list[LoadedCommand]:
+    root = project_commands_dir(project)
+    # A repository can hold links: one out of the project is not its folder,
+    # and following it could walk any part of this computer.
+    if not root.is_dir() or not root.resolve().is_relative_to(Path(project).resolve()):
+        return []
+    return _load_dir(root, "project", "(project)")

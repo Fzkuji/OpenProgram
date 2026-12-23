@@ -156,9 +156,10 @@ def _announce_ready() -> None:
     os.close(devnull)
 
 
-def main():
-    store = ProcessStore(sys.argv[1])
-    process_id = sys.argv[2]
+def supervise(store_path: str, process_id: str, read_launch) -> None:
+    """Run one command to its end. ``read_launch`` gives its launch data; a
+    failure of it is recorded as any other."""
+    store = ProcessStore(store_path, keep_open=True)
     proc = None
     tree = None
     group = None
@@ -179,8 +180,7 @@ def main():
             if signal.getsignal(number) == signal.SIG_IGN:
                 signal.signal(number, signal.SIG_DFL)
     try:
-        launch = json.load(sys.stdin)
-        sys.stdin.close()
+        launch = read_launch()
         launch.pop("sandboxed", None)
         expected_scope = launch.pop("_supervisor_scope", None)
         if expected_scope is not None:
@@ -420,6 +420,17 @@ def main():
         # Waiters read the connection's end as the supervisor's.
         bell.close()
         wake.close()
+        store.release()
+
+
+def _launch_from_stdin() -> dict:
+    launch = json.load(sys.stdin)
+    sys.stdin.close()
+    return launch
+
+
+def main() -> None:
+    supervise(sys.argv[1], sys.argv[2], _launch_from_stdin)
 
 
 if __name__ == "__main__":

@@ -156,7 +156,7 @@
 <tr><th scope="row">API 路径</th><td>不带参数的路径从表里查出可能匹配的路由，保持原有顺序。其他路径、错误的方法和末尾斜杠都交给原来的路由器。之后增加或移除路由，表随之更新。</td><td><code translate="no">test_route_table.py</code>：每条路由有表和无表时应答相同；<code translate="no">/healthz</code> 最多 1,500 次调用</td></tr>
 <tr><th scope="row">自己的页面或 API</th><td>第一次 <code translate="no">/healthz</code> 和第一个页面不等待 HTTP 客户端库，也不等待网关 Agent。开发服务器是否应答，最多每秒询问一次。</td><td><code translate="no">test_first_requests_find_the_loop_free.py</code></td></tr>
 <tr><th scope="row">循环的步骤</th><td>有工作就绪时，循环最多每毫秒向系统查询一次新输入，因为查询会让出解释器。原来每一步都要等待繁忙的线程。Windows 完成端口的版本尚未测量。</td><td>旁边有繁忙线程时，40 步最多用普通循环一半的时间；5 毫秒内看到输入</td></tr>
-<tr><th scope="row">压缩</th><td>直接在本机建立的连接不压缩：对端和 <code translate="no">Host</code> 都是回环地址，且没有转发头（<code translate="no">owner_auth.direct_from_here</code>）。不能确定时按远程处理，使用级别 3 的 permessage-deflate 和 gzip。已配对电脑的 Worker 会表明身份，因此它的 SSH 隧道不会被当成本机窗口。</td><td><code translate="no">test_connection_compression.py</code>：发送 900 KB 时，本机窗口占用循环的时间最多为压缩连接的五分之一</td></tr>
+<tr><th scope="row">压缩</th><td>直接在本机建立的连接不压缩：对端和 <code translate="no">Host</code> 都是回环地址，且没有转发头（<code translate="no">owner_auth.direct_from_here</code>）。不能确定时按远程处理：使用级别 3 的 permessage-deflate，API 回复用 gzip，导出文件发送<a href="../../cli/single-port.html#compressed-files">构建时压缩好的文件</a>。已配对电脑的 Worker 会表明身份，因此它的 SSH 隧道不会被当成本机窗口。</td><td><code translate="no">test_connection_compression.py</code>：发送 900 KB 时，本机窗口占用循环的时间最多为压缩连接的五分之一</td></tr>
 <tr><th scope="row">空闲时</th><td>监听只为请求、到期的定时器或结束的要求醒来，自己没有定时查看（<code translate="no">ws_protocol.listener</code>）</td><td><code translate="no">test_connection_compression.py</code></td></tr>
 <tr><th scope="row">文件和数据库</th><td>在线程中读取，协程不直接读取（<a href="../operations/worker-processes.html#enforcement">检查方式</a>）。</td><td>静态检查和服务器的测试</td></tr>
 </tbody>
@@ -175,6 +175,9 @@
 </tbody>
 </table>
 <dl class="pairs">
+<dt id="shown">只发所显示会话的文本</dt><dd>窗口用 <code translate="no">shown</code> 说明它显示哪些会话，这个字段可以附在任何命令上。其他会话的文本和思考不进入它的队列；状态、提问、列表行和带编号的更新照常发送。</dd>
+<dt>没有发送的文本</dt><dd>一个会话在此期间有过文本，被说明时客户端收到一个 <code translate="no">transcript_gap</code> 并读取它，之后的帧按偏移与这次读取接上。</dd>
+<dt>说明显示了什么</dt><dd>页面把这个字段附在本来就要发的帧上；只有正在运行的会话不经读取就出现在屏幕上，或者一秒内没有别的帧说明变化时，才单独发一帧。其他客户端用 <code translate="no">subscribe_sessions</code> 说明。什么都不说明的客户端得到每个会话的文本。</dd>
 <dt>控制帧顺序</dt><dd>心跳应答可以先发。带会话和有效 <code translate="no">run_seq</code> 的运行状态探测应答可以越过尚未发送的进度、上下文统计和历史分片。运行中的探测应答还需指明任务标识。发送任务先完成正在发送的帧。</dd>
 <dt>接收顺序</dt><dd>客户端允许上述探测应答越过未完成的历史传输。存在待处理的消息确认、执行更新、终态或其他有序通知时，探测应答也按序等待。无有效序号的状态遵循原始顺序。</dd>
 <dt>传输边界</dt><dd>大响应按每批最多 131,072 个字符交给发送队列，生产者每批等待一次。发送端逐片编码，含 JSON 封装、转义和 UTF-8 字符在内，每片最多 16 KiB。两片之间可以优先发送控制帧。连续文本增量合并到 32 KiB 为止。</dd>
@@ -221,7 +224,7 @@
 <tr><th scope="row">长列表</th><td><code translate="no">MessageRow</code> memo、行回收、稳定 ID 数组。目标：Graph 面板不再把完整 Graph 正文塞进聊天存储。</td><td>1,000+ 节点时 DOM 和提交不线性增长</td></tr>
 <tr><th scope="row">错误界面</th><td>现有 Toast 和未读状态。目标：错误存储、持久卡片、后台标记、去重。</td><td>当前会话、后台会话、刷新后</td></tr>
 <tr><th scope="row">marked、KaTeX</th><td>本地打包；无 CDN 加载器和 WS 等待（<a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/script-src"><code translate="no">script-src 'self'</code></a>，不用 <code translate="no">unsafe-inline</code> 或 <code translate="no">unsafe-eval</code>）</td><td>CSP 违规为零；可离线</td></tr>
-<tr><th scope="row">静态响应</th><td>同源导出、缓存头、<a href="https://starlette.dev/middleware/">Starlette gzip</a>，按 MIME 排除，大小写不敏感的 q 权重，显式 gzip 优先于 <code translate="no">*</code>。不重复压缩；不压缩 SSE；小响应和<a href="#answering">本机的连接</a>不压缩。</td><td>协商、MIME 和已有编码回归</td></tr>
+<tr><th scope="row">静态响应</th><td>同源导出、缓存头、脚本和样式按<a href="../../cli/single-port.html#compressed-files">构建时压缩好的文件</a>发送，页面和其余响应用 <a href="https://starlette.dev/middleware/">Starlette gzip</a>，按 MIME 排除，大小写不敏感的 q 权重，显式 gzip 优先于 <code translate="no">*</code>。不重复压缩；不压缩 SSE；小响应和<a href="#answering">本机的连接</a>不压缩。</td><td>协商、MIME 和已有编码回归</td></tr>
 <tr><th scope="row">代码拆分</th><td>非初始的中央标签面按需导入并显示等待状态</td><td><code translate="no">apps/web/scripts/runtime/check-static-resource-budget.mjs</code>：传输 2 MiB、初始脚本 650 KiB、每块 350 KiB，预构建按需库有各自上限</td></tr>
 <tr><th scope="row">浏览器主页</th><td>本地文字图标；不自动请求 favicon</td><td><code translate="no">check-local-runtime-assets.mjs</code></td></tr>
 </tbody>

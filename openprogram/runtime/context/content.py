@@ -98,9 +98,11 @@ def select_history(context: Context, graph, read_ids: list[str], *,
             current = node.caller if node is not None else None
         # A sibling task can start after this branch entered. Include
         # those new sibling roots in the exclusion snapshot at read time.
-        for node in graph.nodes.values():
+        for node in graph.backwards():
+            if node.seq < branch.seq:
+                break
             other_task = (node.metadata or {}).get("task_id")
-            if other_task and other_task != task_id and node.caller in ancestors and node.seq >= branch.seq:
+            if other_task and other_task != task_id and node.caller in ancestors:
                 excluded.add(node.id)
 
     def selected(node_id: str) -> bool:

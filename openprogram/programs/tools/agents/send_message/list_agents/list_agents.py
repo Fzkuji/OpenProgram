@@ -99,7 +99,7 @@ def _load_session_meta(db, sid: str, fallback: dict | None = None) -> dict:
 
 def _session_harness(db, row: dict) -> tuple[str, str]:
     """Resolve ``(harness_id, model_id)`` for ``row`` (default ``openprogram``)
-    using lightweight metadata without cold-opening ``main.jsonl``."""
+    using lightweight metadata without reading its messages."""
     sid = str(row.get("id") or "")
     full = _load_session_meta(db, sid, row) if sid else row
     try:
@@ -203,14 +203,9 @@ def _branch_stats(row: dict) -> str:
 
 
 def _facts_of(db, sids: list[str]) -> dict[str, dict | None]:
-    """The stored facts of these conversations; None for those to be read.
-
-    One that is in memory is read there: while its turn runs its stored facts
-    are always behind, so waiting for them would only cost time.
-    """
+    """The stored facts of these conversations; None for those not known in time."""
     facts = db.facts_for(sids, wait=0)
-    held = db.in_memory()
-    missing = [sid for sid in sids if facts[sid] is None and sid not in held]
+    missing = [sid for sid in sids if facts[sid] is None]
     return {**facts, **db.facts_for(missing)} if missing else facts
 
 
@@ -413,7 +408,7 @@ def _session_lines(
 
 
 def _cold_branch_haystack(meta: dict, sid: str) -> list[str]:
-    """Branch & spawned-agent names from lightweight metadata (no ``main.jsonl`` load)."""
+    """Branch & spawned-agent names from lightweight metadata (no messages are read)."""
     names: list[str] = []
     for entry in (meta.get("branches") or {}).values():
         if isinstance(entry, dict):
@@ -574,15 +569,13 @@ def _list_agents_impl(
     lines: list[str] = []
     total_branches = 0
     facts = _facts_of(db, [str(r["id"]) for r, *_ in matched])
-    held = db.in_memory()
     for r, sess_harness, sess_model, sess_busy, cwd in matched:
         sid = str(r["id"])
-        with db.passing_through(sid):
-            s_lines, n = _session_lines(
-                db, r, cur, preview=bool(include_preview),
-                harness=sess_harness, model=sess_model, busy=sess_busy, workdir=cwd,
-                facts=facts[sid], may_read=sid in held,
-            )
+        s_lines, n = _session_lines(
+            db, r, cur, preview=bool(include_preview),
+            harness=sess_harness, model=sess_model, busy=sess_busy, workdir=cwd,
+            facts=facts[sid], may_read=False,
+        )
         lines.extend(s_lines)
         total_branches += n
     lines.extend(_work_lines_all([r for r, _, _, _, _ in matched]))

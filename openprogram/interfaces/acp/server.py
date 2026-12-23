@@ -152,14 +152,24 @@ def _blocks_to_text(blocks: list) -> str:
     return "\n\n".join(p for p in parts if p.strip())
 
 
-def _blocks_to_attachments(blocks: list) -> list[dict]:
-    """Image blocks → dispatcher attachments (base64 + media type)."""
+def _blocks_to_attachments(blocks: list) -> tuple[list[dict], list[str]]:
+    """Image blocks → dispatcher attachments (base64 + media type) in the size
+    the model sees, and what the prompt says of each scaled one."""
+    from openprogram.models.providers.shared.image_scaling import Unreadable, fit_attachment
+
     out: list[dict] = []
+    notes: list[str] = []
     for b in blocks or []:
         if isinstance(b, dict) and b.get("type") == "image" and b.get("data"):
-            out.append({"type": "image", "data": b["data"],
-                        "media_type": b.get("mimeType") or "image/png"})
-    return out
+            try:
+                image, note = fit_attachment({"type": "image", "data": b["data"],
+                                              "media_type": b.get("mimeType") or "image/png"})
+            except Unreadable as exc:
+                raise RPCError(INVALID_PARAMS, f"an image cannot be read: {exc}") from exc
+            out.append(image)
+            if note:
+                notes.append(f"[{note}]")
+    return out, notes
 
 
 class _Session:
@@ -406,6 +416,8 @@ class ACPServer:
         text = _blocks_to_text(blocks)
         if not text.strip():
             raise RPCError(INVALID_PARAMS, "prompt has no text content")
+        images, notes = _blocks_to_attachments(blocks)
+        text = "\n\n".join([text, *notes])
 
         from openprogram.runtime.permissions.authority import local_owner_authority
         from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
@@ -427,7 +439,7 @@ class ACPServer:
             sess.id, text, agent_id=self._agent_id, source="acp", msg_id=user_msg_id,
             authority=local_owner_authority(),
             permission={"permission_mode": self._permission_mode},
-            attachments=_blocks_to_attachments(blocks) or None,
+            attachments=images or None,
             additional_working_dirs=extra_dirs,
         )
         adapter = CanonicalAgentAdapter(

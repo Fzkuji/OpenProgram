@@ -195,7 +195,7 @@ def test_prepare_failure_does_not_modify_target(documents, monkeypatch):
     assert history(client, "a.txt")[0]["status"] == "recovery_required"
 
 
-def test_commit_failure_retains_before_and_exposes_unknown_history(documents, monkeypatch):
+def test_a_receipt_that_cannot_be_committed_puts_the_file_back_and_says_so(documents, monkeypatch):
     client, root, _, _ = documents
     from openprogram.state.store.snapshot.checkpoint import manifest
     original = manifest.save
@@ -210,8 +210,8 @@ def test_commit_failure_retains_before_and_exposes_unknown_history(documents, mo
     response = put(client, "a.txt", b"old", b"new")
     assert response.status_code == 503
     entry = history(client, "a.txt")[0]
-    assert entry["status"] == "recovery_required"
-    assert entry["after_revision"] is None
+    assert entry["status"] == "rolled_back"
+    assert (root / "a.txt").read_bytes() == b"old"
     before = client.get("/api/documents/history/content", params={
         "project_id": "p1", "path": "a.txt", "version": entry["version_id"], "side": "before"})
     assert before.content == b"old"

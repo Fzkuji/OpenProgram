@@ -248,19 +248,16 @@ class ProgressOperations:
             if execution is not None:
                 found = shared._store_load(execution.session_id, job_id)
                 return execution.session_id if found is not None else None
-        # Not in memory — scan disk. Jobs always live under the
-        # session repo they were spawned for, so a walk is bounded.
+        # Not in memory: the conversations that ever had a Job.
         from openprogram.state.store import default_store
         store = default_store()
         if not store.root_path.exists():
             return None
         hits: list[tuple[str, shared.Job]] = []
-        from openprogram.state.store.session.files.placement import iter_session_dirs
-        for sid, sdir in iter_session_dirs(store.root_path):
-            if store.state_file_at(sdir, "jobs.json").exists():
-                found = shared._store_load(sid, job_id)
-                if found is not None:
-                    hits.append((sid, found))
+        for sid in store.catalog.with_document("jobs.json"):
+            found = shared._store_load(sid, job_id)
+            if found is not None:
+                hits.append((sid, found))
         if not hits:
             return None
         # Prefer the execution home. A linked job is also mirrored into
@@ -348,23 +345,6 @@ class ProgressOperations:
             # back to a hex id and the branch has no identity anywhere.
             if job.label or job.subject:
                 attach["label"] = job.label or job.subject
-            # When the job completes, fill source_commit_id from the
-            # ContextCommit that ended up on its branch. The existing
-            # _run_spawn does this in synchronous mode — we mirror.
-            source_commit_id = None
-            if job.head_id and not (attach_of(node) or {}).get("source_commit_id"):
-                try:
-                    from openprogram.state.store.session.context_commit.store import (
-                        load_commit_for_head,
-                    )
-                    src = load_commit_for_head(
-                        db, target_session, job.head_id,
-                    )
-                    if src is not None:
-                        source_commit_id = src.id
-                except Exception:
-                    # The attach still records the session; only the commit link is missing.
-                    shared._log.debug("source commit not found for job %s", job.id, exc_info=True)
             # Stamp the spawned branch's tip with the human label so
             # the Branches panel and DAG figure show "fox-research"
             # instead of the chain-tail fallback name (which picked
@@ -409,8 +389,6 @@ class ProgressOperations:
             # into the card as it is now.
             def settle(current) -> dict:
                 card = {**(attach_of(current) or {}), **attach}
-                if source_commit_id and not card.get("source_commit_id"):
-                    card["source_commit_id"] = source_commit_id
                 return {
                     "output": job.result_text or error_text or job.error or current.output or "",
                     # The same attach dict goes on the top-level
@@ -468,9 +446,9 @@ class ProgressOperations:
         finished while the sender was busy share one turn.
 
         A spawn's attach pointer lives in the chain already, so the next
-        turn's context-commit generator puts the sub-agent's report in
-        context. A delivery to an existing branch writes no pointer, so
-        its reply travels inline in the notice — see ``notice_text``.
+        turn's request holds the sub-agent's report. A delivery to an
+        existing branch writes no pointer, so its reply travels inline in
+        the notice — see ``notice_text``.
 
         **Anchoring** (dag/overview.md §4): the notice lands at the
         delivery session's HEAD *at injection time* and advances it, so

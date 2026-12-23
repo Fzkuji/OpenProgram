@@ -20,8 +20,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Included</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">memory/</code>, <code translate="no">projects/</code></th><td>Memory, and projects with their chat history, run steps and memory</td></tr>
-<tr><th scope="row"><code translate="no">session_aliases.json</code>, <code translate="no">run_index.jsonl</code>, <code translate="no">revisions.jsonl</code></th><td>Chat names, which chat each run belongs to, Workflow versions</td></tr>
+<tr><th scope="row"><code translate="no">memory/</code>, <code translate="no">projects/</code></th><td>Memory, and projects with their settings and memory</td></tr>
+<tr><th scope="row"><code translate="no">session_aliases.json</code>, <code translate="no">revisions.jsonl</code></th><td>Chat names, Workflow versions</td></tr>
 <tr><th scope="row"><code translate="no">config.json</code>, <code translate="no">cli-config.json</code></th><td>Configuration</td></tr>
 <tr><th scope="row"><code translate="no">agents/</code>, <code translate="no">agents.json</code></th><td>Agent definitions</td></tr>
 <tr><th scope="row"><code translate="no">programs_meta.json</code>, <code translate="no">functions_meta.json</code>, <code translate="no">program-sources.json</code></th><td>Program and function metadata</td></tr>
@@ -31,8 +31,8 @@
 <tr><th scope="row"><code translate="no">owner.json</code>, <code translate="no">worktrees.json</code>, <code translate="no">usage.db</code>, <code translate="no">harnesses.db</code></th><td>Ownership, worktrees, usage history, Claude Code and Codex calls</td></tr>
 <tr><th scope="row"><code translate="no">programs/</code>, <code translate="no">workflow_archives/</code>, <code translate="no">recordings/</code></th><td>Installed and your own programs with what applications keep (meetings among it), archived Workflows, recorded demonstrations</td></tr>
 <tr><th scope="row"><code translate="no">scheduler/</code>, <code translate="no">always_on/</code>, <code translate="no">memory-spaces/</code></th><td>Scheduled jobs, always-on agents, memory kept per agent</td></tr>
-<tr><th scope="row"><code translate="no">conversations/</code></th><td>One record and its files for each conversation, once conversations are kept in this form: see <a href="../reference/design/runtime/session/conversation-record.html">Conversation record</a></td></tr>
-<tr><th scope="row"><code translate="no">project-file-history/</code>, <code translate="no">imports/</code></th><td>Earlier document versions, which outside sessions were imported</td></tr>
+<tr><th scope="row"><code translate="no">conversations/</code></th><td>Every conversation: its record with the files it names, as both are at one moment, then what lies beside them. A conversation somebody writes meanwhile is archived whole, and the writer neither waits nor loses anything. See <a href="../reference/design/runtime/session/conversation-record.html#copies">Conversation record</a></td></tr>
+<tr><th scope="row"><code translate="no">project-file-history/</code>, <code translate="no">imports/</code></th><td>Earlier document versions; for conversations not yet converted, which outside sessions they were imported from</td></tr>
 <tr><th scope="row"><code translate="no">output-styles/</code>, <code translate="no">plugin-trust.json</code>, <code translate="no">plugins-enabled.json</code>, <code translate="no">AGENTS.md</code></th><td>Output styles, plugin trust and enablement, instructions for every project</td></tr>
 </tbody>
 </table>
@@ -42,6 +42,7 @@
 <ul>
 <li><code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code>, <code translate="no">trash/</code>, <code translate="no">shadow-git/</code>, <code translate="no">logs/</code>, <code translate="no">references/</code> (repository clones, cloned again by <code translate="no">openprogram references refresh</code>)</li>
 <li><code translate="no">catalog.sqlite</code>, <code translate="no">search.sqlite</code>: the list of conversations and the search index, made again from <code translate="no">conversations/</code></li>
+<li><code translate="no">conversations-before/</code>: the old files of conversations that were <a href="../reference/design/runtime/session/conversation-record.html#conversion">converted</a></li>
 <li><code translate="no">*.log</code>, <code translate="no">*.lock</code>, <code translate="no">*.pid</code>, <code translate="no">*.port</code>, <code translate="no">*.sock</code>, recovery copies of state files, the Web token</li>
 <li>Credential-writer temporaries such as <code translate="no">.env.tmp</code> and <code translate="no">*.json.tmp</code></li>
 <li><code translate="no">profiles/</code>, the folder the old per-account sign-ins used; nothing reads it now</li>
@@ -75,6 +76,9 @@
 <li>An archive is written to a unique temporary file, flushed and published atomically; POSIX also flushes the directory.</li>
 <li>The whole archive is validated before any of it is visible: containment, member type, JSON shape of every registered secret file. Symlink, hardlink and traversal members are refused, and a rejected archive changes nothing.</li>
 <li>Files publish through the owner-only atomic writer and each publish is journalled. A restore stopped by a crash or full disk is reversed at the start of the next restore.</li>
+<li>A conversation's record is put in place inside its lock and without the journal of the one that was there. The list and the search then read the restored conversations. A restore that fails puts back the record that was there with what only its journal had.</li>
+<li>What lies in a conversation is archived byte for byte. An attached database is an attachment and is not opened. A file that a writer removes while the archive is made is left out.</li>
+<li>Neither direction holds an archive member in memory: a test allows 8 MB for a record and a file of 40 MB each.</li>
 <li>POSIX uses descriptor-relative traversal. Windows has no <code translate="no">dir_fd</code>, so it validates containment and rejects symlinks, junctions and other reparse points before each path operation.</li>
 </ul>
 </details>

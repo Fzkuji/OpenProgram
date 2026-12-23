@@ -170,7 +170,7 @@ not_installed=(':(exclude,glob)*.md' \
 package_inputs="$(tracked "$node_version" "$repo_root" "${not_installed[@]}")"
 # The same without the exported pages and documentation, which the wheel only
 # carries. The Web files among them are those the terminal UI is built from.
-terminal_inputs="$(tracked "$node_version" apps/web/lib/keybindings apps/web/lib/vim apps/web/package.json apps/web/tsconfig.json)"
+terminal_inputs="$(tracked "$node_version" apps/web/lib/keybindings apps/web/lib/vim apps/web/lib/chat/transcript/model apps/web/package.json apps/web/tsconfig.json)"
 code_inputs="$(tracked "$terminal_inputs" "$repo_root" "${not_installed[@]}" ':(exclude)docs' ':(exclude)apps/web')"
 sidecar_inputs="$(tracked "$(go version 2>/dev/null || echo none)" apps/tailnet scripts/release/build-tailnet.py)"
 helper_inputs=none

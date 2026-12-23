@@ -381,7 +381,11 @@ class DocumentHistory:
             return None
         if is_deleted(store.root_path, session_id):
             return None
-        return store.get_session(session_id)
+        from openprogram.state.store.record.database import StoreError
+        try:
+            return store.get_session(session_id)
+        except StoreError:      # one that cannot be read does not hide the history of the others
+            return None
 
     def register_model_turn(self, session_id: str, turn_id: str, *, session_store=None, legacy_project_id=None) -> None:
         """Index locators only; immutable checkpoint manifests retain byte authority.
@@ -467,7 +471,8 @@ class DocumentHistory:
         else:
             # Only registry metadata is enumerated here, once. Session contents
             # and turn manifests are opened within the bounded batch below.
-            sessions = sorted(set(getattr(project, "session_ids", []) or []))
+            from openprogram.state.store.project.project_store import conversation_ids
+            sessions = sorted(conversation_ids(project.id))
             queue = [[sid, None] for sid in sessions[:100_000]]
             issues = int(len(sessions) > 100_000)
             with self._database() as db:
@@ -488,9 +493,9 @@ class DocumentHistory:
                 continue
             session_dir = store._session_dir(sid)
             if turns is None:
-                roots = (session_backup_root(session_dir), Path(session_dir) / "file_backups")
-                turns = sorted({path.name for root in roots if root.is_dir()
-                                for path in root.iterdir() if path.is_dir() and (path / "manifest.json").is_file()})
+                root = session_backup_root(session_dir)
+                turns = sorted(path.name for path in root.iterdir() if path.is_dir() and (path / "manifest.json").is_file()
+                               ) if root.is_dir() else []
                 queue[0][1] = turns
             if not turns:
                 queue.pop(0)

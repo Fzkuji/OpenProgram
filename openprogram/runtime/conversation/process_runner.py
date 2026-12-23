@@ -415,7 +415,7 @@ def _child_entry(
     original_owner_input=None,
     permission_mode_snapshot: Optional[str] = None,
     link_registration_modules: Optional[list[str]] = None,
-    function_log_path: Optional[str] = None,
+    function_place: Optional[tuple] = None,
     function_policy: Optional[str] = None,
     detached: bool = False,
     call_identity: Optional[dict] = None,
@@ -423,13 +423,9 @@ def _child_entry(
     # A new interpreter: the tool's own commands start here.
     from openprogram.host._platform import process_launcher
     process_launcher.install()
-    # This process keeps a read-only view of the run tables. Its progress goes
-    # in its own log; run state changes through its parent.
-    from openprogram.runtime.execution.store.run_tables import this_process_only_reads_run_tables
-    this_process_only_reads_run_tables()
     from openprogram.runtime.execution.worker_calls import SubprocessWorkerCalls, use_worker_calls
     to_worker = SubprocessWorkerCalls(event_queue.put)
-    use_worker_calls(to_worker)
+    use_worker_calls(to_worker, of_function=True)
     # Detach into our own process group so ``killpg`` from the parent
     # takes down every grandchild (browser, subprocess providers, ...).
     try:
@@ -725,12 +721,11 @@ def _child_entry(
             from openprogram.runtime.agent.durable_steps import subprocess_function_execution
             binding = (
                 subprocess_function_execution(
-                    function_log_path, execution_id=execution_id, attempt_id=attempt_id,
-                    generation=generation, call_key=parent_call_id or anchor_msg_id,
+                    function_place, attempt_id=attempt_id, generation=generation, call_key=parent_call_id or anchor_msg_id,
                     policy=function_policy,
                     on_admitted=None if parent_call_id else _report_function_admitted(event_queue),
                 )
-                if function_log_path is not None and getattr(tool, "_resumable", False)
+                if function_place is not None and getattr(tool, "_resumable", False)
                 else nullcontext()
             )
             from openprogram.runtime.agent.questions import (
@@ -778,16 +773,12 @@ def _child_entry(
         # session already holds earlier calls of the same function.
         real_id = None
         try:
-            nodes = db.get_nodes(session_id) or []
-            code_ids = {n.id for n in nodes if n.is_code()}
-            tops = [
-                n for n in nodes
+            graph = db.graph(session_id)
+            real_id = next((
+                n.id for n in graph.named(tool_name)
                 if n.is_code()
-                and n.name == tool_name
-                and n.caller not in code_ids
-            ]
-            if tops:
-                real_id = max(tops, key=lambda n: n.seq).id
+                and not (n.caller in graph.nodes and graph.nodes[n.caller].is_code())
+            ), None)
         except Exception:
             real_id = None
         # A completed Python invocation may still return a failed tool result
@@ -807,13 +798,13 @@ def _child_entry(
             from openprogram.runtime.agent.durable_steps import (
                 FunctionCompatibilityError, subprocess_function_execution,
             )
-            from openprogram.runtime.execution.function_log import function_log_at
+            from openprogram.runtime.execution.function_steps import FunctionSteps
             recovery_key = parent_call_id or anchor_msg_id
-            if function_log_path and function_log_at(function_log_path).settled_at_boundary(recovery_key):
+            if function_place and FunctionSteps(function_place).settled_at_boundary(recovery_key):
                 try:
                     with subprocess_function_execution(
-                        function_log_path, execution_id=execution_id, attempt_id=attempt_id,
-                        generation=generation, call_key=recovery_key, policy=function_policy,
+                        function_place, attempt_id=attempt_id, generation=generation,
+                        call_key=recovery_key, policy=function_policy,
                     ):
                         raise FunctionCompatibilityError(f"{type(e).__name__}: {e}")
                 except FunctionSuspended as suspended:
@@ -868,7 +859,7 @@ def _report_function_admitted(event_queue):
 
 def _function_process_settings(
     session_id: str, execution_id: str, attempt_id: str | None,
-) -> tuple[str | None, str | None]:
+) -> tuple[tuple | None, str | None]:
     """Where a function subprocess records its steps, and which code it may use."""
     if attempt_id is None:
         return None, None
@@ -876,7 +867,7 @@ def _function_process_settings(
     from openprogram.runtime.execution import default_store
 
     store = default_store()
-    return str(store.function_log_path(session_id, execution_id)), default_policy(store, execution_id)
+    return tuple(store.steps_place(session_id, execution_id)), default_policy(store, execution_id)
 
 
 def _deliver_pending_pause(execution_id: str, attempt_id: str | None, generation: int | None) -> None:
@@ -889,7 +880,7 @@ def _deliver_pending_pause(execution_id: str, attempt_id: str | None, generation
     store = default_store()
     if store.list_commands(execution_id, kinds=(CommandKind.PAUSE,),
                            statuses=(CommandStatus.ACCEPTED, CommandStatus.APPLYING)):
-        store.function_log(execution_id).request("pause", generation)
+        store.function_steps(execution_id).request("pause", generation)
 
 
 def _pause_incompatible_function(execution_id: str, attempt_id: str) -> None:
@@ -1118,7 +1109,7 @@ def run_agent_method_in_subprocess(
         else response_format
     )
 
-    function_log_path, function_policy = (
+    function_place, function_policy = (
         _function_process_settings(session_id, eid, attempt_id) if keeps_steps else (None, None))
     given = _process_for(
         tool_name, cancel_event,
@@ -1129,7 +1120,7 @@ def run_agent_method_in_subprocess(
          authority, permission_rules_snapshot, surface_context_snapshot,
          provider, model, eid, attempt_id, generation, model_setup_error,
          original_owner_input, permission_mode_snapshot,
-         _link_registration_modules(), function_log_path, function_policy, detached,
+         _link_registration_modules(), function_place, function_policy, detached,
          call_identity),
     )
     if given is None:

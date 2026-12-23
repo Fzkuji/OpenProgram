@@ -1,8 +1,8 @@
-"""The values kept beside a conversation that need its messages (``checkpoint/facts.json``).
+"""The values kept beside a conversation that need its messages (``facts.json``).
 
 One rule is tested from every side: an accepted file says what the conversation's
-files say now. The expected values come from a copy of the conversation without
-any checkpoint, read by a store that has never seen it.
+record says now. The expected values come from a copy of the record, read by a
+store that has never seen it.
 """
 from __future__ import annotations
 
@@ -16,9 +16,10 @@ import random
 import shutil
 import textwrap
 import threading
+import sqlite3
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,14 +28,13 @@ import pytest
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state import authority
 from openprogram.state.memory import chat_references, policy, waiting_turns, writing
-from openprogram.state.store.session import _message_adapter, branch_config, memory_index, nodes
-from openprogram.state.store.session.context_commit import store as commit_store
-from openprogram.state.store.session.context_commit.types import ContextCommit
-from openprogram.state.store.session.files import session_log
-from openprogram.state.store.session.files.session_log import SessionLog
+from openprogram.state.store.record import close_all, copy as copy_record
+from openprogram.state.store.session import _message_adapter, branch_config, conversation, nodes, record_form
 from openprogram.state.store.session.reading import text_clip
 from openprogram.state.store.session.session_store import SessionStore, branches, facts, messages, preview, shared
-from openprogram.state.store.snapshot.checkpoint import CheckpointStore, manifest
+from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+from tests.support.rewinds import note_rewind
+from tests.support.run_rows import write_run_rows
 
 SID = "s"
 OWNER = owner_authority("owner/install/0123456789abcdef")
@@ -56,8 +56,9 @@ def root(tmp_path) -> Path:
 def folds(monkeypatch) -> list[str]:
     """The conversations whose messages were read, in order."""
     read: list[str] = []
-    list_history = SessionLog.list_history
-    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+    select = conversation.Conversation._select
+    monkeypatch.setattr(conversation.Conversation, "_select", lambda of, *asked: (
+        (read and read[-1] == of.session_id) or read.append(of.session_id)) and None or select(of, *asked))
     return read
 
 
@@ -85,34 +86,28 @@ def _folder(root: Path, sid: str = SID) -> Path:
 
 
 def _file(root: Path, sid: str = SID) -> Path:
-    return _folder(root, sid) / "checkpoint" / "facts.json"
+    return _folder(root, sid) / facts.FACTS_FILE
 
 
 def _from_the_files(root: Path, sid: str = SID) -> dict | None:
-    """The facts of a copy without checkpoints, in a store that never saw it."""
-    copy = root.parent / "copy"
-    shutil.rmtree(copy, ignore_errors=True)
-    folder = _folder(root, sid)
-    shutil.copytree(folder, copy / folder.relative_to(root), ignore=shutil.ignore_patterns("checkpoint"))
-    store = SessionStore(copy, read_only=True)
+    """The facts of a copy of the record, in a store that never saw it."""
+    where = root.parent / "copy"
+    shutil.rmtree(where, ignore_errors=True)
+    there = SessionStore(where)
+    target = there._session_dir(sid)
+    target.mkdir(parents=True)
+    source = SessionStore(root, read_only=True)._open(sid)[0]
+    copy_record(source.record, target / "record.sqlite")
+    store = SessionStore(where, read_only=True)
     pair = store._open(sid)
-    return None if pair is None else facts.compute_facts(pair[1], sid, store._merged_in_commits(sid))
-
-
-def _append_raw(path: Path, *lines: bytes) -> None:
-    path.parent.mkdir(exist_ok=True)
-    with open(path, "ab") as handle:
-        handle.write(b"".join(lines))
+    return None if pair is None else facts.compute_facts(pair[1], sid)
 
 
 def _stop_a_rewind(folder: Path) -> None:
-    """Leave the journal of a rewind of three turns to the second that wrote nothing else."""
-    path = CheckpointStore(folder)._rewind_intent_path("key")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    manifest.save(path, {
-        "version": 1, "transaction_id": "rewind_test", "idempotency_key": "key", "turn_ids": [],
-        "expected_head_id": "a2", "target_head_id": "a1", "target_msg_id": "u2", "status": "prepared",
-        "actions": [], "conflicts": [], "unavailable": [], "error": None})
+    """A process that was killed in a rewind: it still stands as one that writes this conversation."""
+    killed = SessionStore(folder.parents[1])
+    with killed._opened_for_write(folder.name):
+        note_rewind(folder, expected_head_id="a2", target_head_id="a1", target_msg_id="u2")
 
 
 # What the values are
@@ -154,12 +149,11 @@ def test_no_conversation_and_a_draft(root):
 def test_a_broken_chain_is_unknown_and_not_a_smaller_number(root, monkeypatch):
     _written(root)
     store = SessionStore(root)
+    store.update_node(SID, "a0", predecessor=None)  # As older versions could leave a reply.
     _log, idx = store._open(SID)
-    node = idx.nodes_by_id["a0"]
-    node.predecessor = None  # As older versions could leave a reply.
     answer = facts.compute_facts(idx, SID)
     assert answer["last_person_at"] is None and answer["memory"] is None and answer["preview"] == "question 1"
-    (row,) = answer["branches"]
+    row = next(row for row in answer["branches"] if row["head_msg_id"] == "a1")
     assert [row[name] for name in branches.LINE_FACTS] == [None, None, None]
 
 
@@ -176,22 +170,21 @@ def test_a_second_process_reads_the_file_and_no_message(root, folds):
     store = SessionStore(root)
     assert store.conversation_facts(SID) == first == store.facts_for([SID], wait=0)[SID] == expected
     assert [row["head_msg_id"] for row in store.list_branches(SID)] == ["a1"]
-    assert folds == [] and store.in_memory() == set()
+    assert folds == []
 
 
 @pytest.mark.parametrize("change", [
     lambda store: store.update_session(SID, title="second title"),
     lambda store: store.update_session(SID, unread=True),
-    lambda store: store.append_turn_record(SID, "turn.event", {"id": "t", "text": "quoted \\ text"}),
+    lambda store: write_run_rows(store, SID, [("executions", {"execution_id": "e", "status": "running"})]),
 ], ids=["renamed", "read marker", "a run's line"])
 def test_what_no_value_depends_on_costs_no_fold(root, folds, change):
     _written(root)
     before = SessionStore(root).conversation_facts(SID)
-    size = (_folder(root) / "main.jsonl").stat().st_size
     writer = SessionStore(root)
+    stamp = writer.stamp_of(SID)
     change(writer)
-    writer.close()
-    assert (_folder(root) / "main.jsonl").stat().st_size > size
+    assert writer.stamp_of(SID) > stamp
     folds.clear()
     assert SessionStore(root).conversation_facts(SID) == before
     assert folds == []
@@ -220,117 +213,17 @@ def test_what_a_value_depends_on_makes_the_file_stale(root, change):
     assert SessionStore(root).facts_for([SID], wait=0) == {SID: after}
 
 
-def test_a_merge_only_the_context_commits_tell_of_is_noticed(root):
+def test_a_merge_into_one_reply_is_noticed(root):
     _written(root)
     writer = SessionStore(root)
     writer.append_message(SID, _reply("other", "another", "u1"))
     assert len(SessionStore(root).conversation_facts(SID)["branches"]) == 2
-    _merge_commits(writer, time.time())
+    writer.mark_merged(SID, ["other"], reply_id="a1", merged_from=[{"session_id": SID, "head_id": "other"}])
     writer.close()
     store = SessionStore(root)
     assert store.facts_for([SID], wait=0) == {SID: None}
     assert [row["head_msg_id"] for row in store.conversation_facts(SID)["branches"]] == ["a1"]
     assert SessionStore(root).facts_for([SID], wait=0)[SID] == _from_the_files(root)
-
-
-def _merge_commits(writer: SessionStore, now: float) -> None:
-    for name, head, parents in (("c1", "a1", []), ("c2", "other", []), ("c3", "a1", ["c1", "c2"])):
-        commit_store.save_commit(writer, ContextCommit(
-            id=name, session_id=SID, commit_parent=None, commit_parents=parents, created_at=now,
-            head_node_id=head, rules_version="1", total_tokens=0))
-
-
-@pytest.mark.parametrize("refused", ["c2.json", "c3.json", "commits"])
-def test_commits_that_could_not_be_read_are_not_taken_for_none(root, monkeypatch, refused):
-    """A refusal that passes (no file handle left, a sharing violation) stores no value."""
-    _written(root)
-    writer = SessionStore(root)
-    writer.append_message(SID, _reply("other", "another", "u1"))
-    _merge_commits(writer, 5.0)
-    writer.close()
-    monkeypatch.setattr(commit_store, "_COMMIT_CACHE", OrderedDict())
-    store = SessionStore(root)
-    read_text, listdir = Path.read_text, os.listdir
-
-    def refusing(real):
-        def read(path=".", *args, **kwargs):
-            if Path(path).name == refused:
-                raise OSError(errno.EMFILE, "Too many open files", str(path))
-            return real(path, *args, **kwargs)
-        return read
-
-    with monkeypatch.context() as failing:
-        failing.setattr(Path, "read_text", refusing(read_text))
-        failing.setattr(os, "listdir", refusing(listdir))
-        assert len(store.conversation_facts(SID)["branches"]) == 2
-    assert not _file(root).exists()
-    assert [row["head_msg_id"] for row in store.conversation_facts(SID)["branches"]] == ["a1"]
-    assert SessionStore(root).facts_for([SID], wait=0)[SID] == _from_the_files(root)
-
-
-def test_a_commit_within_the_same_folder_time_is_noticed(root):
-    """Where the file system's clock is coarse, two commits leave the folder one time."""
-    _written(root)
-    store = SessionStore(root)
-    store.append_message(SID, _reply("other", "another", "u1"))
-    folder = _folder(root) / "context" / "commits"
-    folder.mkdir(parents=True)
-    commit_store.save_commit(store, ContextCommit(
-        id="c0", session_id=SID, commit_parent=None, commit_parents=[], created_at=1.0, head_node_id="a0",
-        rules_version="1", total_tokens=0))
-    os.utime(folder, ns=(10**18, 10**18))
-    assert store.merged_heads(SID) == set()
-    _merge_commits(store, 5.0)
-    os.utime(folder, ns=(10**18, 10**18))
-    assert store.merged_heads(SID) == {"other"}
-
-
-def test_an_agent_log_that_cannot_be_listed_makes_the_file_unknown(root, monkeypatch):
-    _written(root)
-    SessionStore(root).conversation_facts(SID)
-    (_folder(root) / "agents").mkdir(exist_ok=True)
-    store, listdir = SessionStore(root), os.listdir
-
-    def refused(path="."):
-        if Path(path).name == "agents":
-            raise OSError(errno.EMFILE, "Too many open files", str(path))
-        return listdir(path)
-
-    with monkeypatch.context() as failing:
-        failing.setattr(os, "listdir", refused)
-        assert store.facts_for([SID], wait=0) == {SID: None}
-    assert store.facts_for([SID], wait=0)[SID]
-
-
-def test_the_folder_a_conversation_was_moved_from_is_not_asked(root):
-    """A migration copies the folder, records the copy and may fail to remove the first one."""
-    _written(root)
-    store = SessionStore(root)
-    first = _folder(root)
-    store._record_location(SID, first)
-    assert store.conversation_facts(SID)["preview"] == "question 1"
-    moved = root / "project" / "chats" / SID
-    shutil.copytree(first, moved)
-    writer = SessionStore(root)
-    writer._record_location(SID, moved)
-    writer.append_message(SID, _user("u9", "one more", "a1"))
-    writer.close()
-    assert first.is_dir() and store.facts_for([SID], wait=0) == {SID: None}
-    assert store.conversation_facts(SID)["preview"] == "one more"
-    assert store.facts_for([SID], wait=0)[SID]["preview"] == "one more"
-
-
-def test_a_folder_replaced_by_a_link_is_not_read(root, tmp_path):
-    _written(root)
-    store = SessionStore(root)
-    assert store.conversation_facts(SID)
-    folder = _folder(root)
-    folder.rename(tmp_path / "elsewhere")
-    try:
-        folder.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
-    except OSError:
-        pytest.skip("links cannot be made here")
-    assert store.conversation_facts(SID) is None and store.list_branches(SID) == []
 
 
 def _cut(path):
@@ -346,10 +239,10 @@ def _change_a_count(path):
 def _of_another_version(path):
     content = json.loads(path.read_bytes())
     content.pop("crc")
-    content["facts_version"] += 1
+    content["version"] += 1
     content["facts"]["preview"] = "of another rule"
-    content["crc"] = f"{facts.crc32(session_log._json_dumps_bytes(content)[:-1]):08x}"
-    path.write_bytes(session_log._json_dumps_bytes(content))
+    content["crc"] = facts.crc32(facts.dumps(content).encode())
+    path.write_text(facts.dumps(content))
 
 
 @pytest.mark.parametrize("damage", [
@@ -365,47 +258,20 @@ def test_a_file_that_cannot_be_used_gives_the_same_answers(root, damage):
     assert store.conversation_facts(SID) == before == store.facts_for([SID])[SID]
 
 
-def test_a_log_that_was_cut_or_replaced_makes_the_file_stale(root):
+def test_a_record_put_back_from_a_backup_makes_the_file_stale(root, tmp_path):
+    """Its stamp is an older one, and a number is not newer because it is larger."""
+    from openprogram.state.store.record import put_in_place
+
     _written(root)
-    SessionStore(root).conversation_facts(SID)
-    log = _folder(root) / "main.jsonl"
-    lines = log.read_bytes().splitlines(keepends=True)
-    log.write_bytes(b"".join(lines[:-4]))
     store = SessionStore(root)
-    assert store.facts_for([SID], wait=0) == {SID: None}
+    copy_record(store._open(SID)[0].record, tmp_path / "backup")
+    store.append_message(SID, _user("u9", "one more", "a1"))
+    assert store.conversation_facts(SID)["preview"] == "one more"
+    close_all()
+    put_in_place(tmp_path / "backup", _folder(root) / "record.sqlite")
+    store = SessionStore(root)
     assert store.conversation_facts(SID) == _from_the_files(root)
-
-
-def test_a_log_replaced_by_one_of_the_same_length_makes_the_file_stale(root):
-    _written(root)
-    before = SessionStore(root).conversation_facts(SID)
-    log = _folder(root) / "main.jsonl"
-    records = [session_log.decode_line(line) for line in log.read_bytes().splitlines()]
-    records[-1]["ts"] += 1
-    replaced = b"".join(session_log.encode_record(r["ts"], r["type"], r["data"]) for r in records)
-    replaced = b"".join(
-        line if b"question 1" not in line else session_log.encode_record(
-            r["ts"], r["type"], json.loads(json.dumps(r["data"]).replace("question 1", "question 2")))
-        for r, line in zip(records, replaced.splitlines(keepends=True), strict=True))
-    assert len(replaced) == log.stat().st_size
-    log.write_bytes(replaced)
-    store = SessionStore(root)
-    assert store.facts_for([SID], wait=0) == {SID: None}
-    assert store.conversation_facts(SID) == _from_the_files(root) != before
-
-
-def test_a_damaged_line_that_names_no_message_makes_the_file_stale(root):
-    """With a line lost, a head that is nowhere resolves to the newest message."""
-    _written(root)
-    writer = SessionStore(root)
-    writer.update_session(SID, head_id="gone")
-    writer.close()
-    before = SessionStore(root).conversation_facts(SID)
-    _append_raw(_folder(root) / "main.jsonl", b'{"ts":1,"type":"nod\x00 cut by a disk fault\n')
-    store = SessionStore(root)
-    assert store.facts_for([SID], wait=0) == {SID: None}
-    after = store.conversation_facts(SID)
-    assert after == _from_the_files(root) and after["last_person_at"] == 101.0 != before["last_person_at"]
+    assert store.conversation_facts(SID)["preview"] == "question 1"
 
 
 def test_an_unfinished_rewind_is_finished_before_any_fact(root, tmp_path):
@@ -413,110 +279,38 @@ def test_an_unfinished_rewind_is_finished_before_any_fact(root, tmp_path):
     SessionStore(root).conversation_facts(SID)
     _stop_a_rewind(_folder(root))
     store = SessionStore(root)
-    assert store.facts_for([SID], wait=0) == {SID: None}
-    assert store.conversation_facts(SID) == _from_the_files(root)
+    known = store.facts_for([SID], wait=0)[SID]
     assert not CheckpointStore(_folder(root)).has_unfinished_rewind()
+    assert known in (None, _from_the_files(root))
+    assert store.conversation_facts(SID) == _from_the_files(root)
 
 
 # Who writes it
 
 
-def test_a_conversation_changed_in_memory_is_answered_and_not_written(root):
+def test_a_change_while_the_messages_are_read_leaves_no_file_that_holds(root, monkeypatch):
+    """The stamp in the file is the one before the reading, so the next reader works them out again."""
     _written(root)
-    store = SessionStore(root)
-    store.append_message(SID, _user("u9", "one more", "a1"))
-    answer = store.conversation_facts(SID)
-    assert answer["preview"] == "one more" and answer == _from_the_files(root)
-    assert not _file(root).exists()
-    # Read again from its files by whoever asks next.
-    assert SessionStore(root).conversation_facts(SID) == answer and _file(root).exists()
+    other, compute = SessionStore(root), facts.compute_facts
 
-
-def test_a_writer_stopped_between_its_line_and_its_node_leaves_no_wrong_file(root, monkeypatch):
-    """The log is ahead of this process's memory: no answer may join the two."""
-    _written(root)
-    store = SessionStore(root)
-    store.get_messages(SID)  # Held as read, so its positions could still be stored.
-    logged, go_on = threading.Event(), threading.Event()
-    patch_node = SessionLog.patch_node
-
-    def paused(log, *args, **kwargs):
-        patch_node(log, *args, **kwargs)
-        logged.set()
-        assert go_on.wait(30)
-
-    monkeypatch.setattr(SessionLog, "patch_node", paused)
-    writer = threading.Thread(target=store.update_node, args=(SID, "a1"), kwargs={"output": "a much longer answer"})
-    writer.start()
-    assert logged.wait(30)
-    asked: list = []
-    here = threading.Thread(target=lambda: asked.append(store.conversation_facts(SID)))
-    here.start()
-    try:
-        here.join(0.2)
-        assert here.is_alive() and asked == []  # Waits for the writer, not for half of its change.
-        # Another process has locks of its own and reads the files, which hold the line.
-        monkeypatch.setattr(shared, "conversation_lock", lambda *_a: threading.RLock())
-        elsewhere = SessionStore(root, read_only=True)
-        assert elsewhere.facts_for([SID], wait=0) == {SID: None}
-        assert elsewhere.conversation_facts(SID)["branches"][0]["last_text"] == "a much longer answer"
-    finally:
-        go_on.set()
-        writer.join(30)
-        here.join(30)
-    assert asked == [_from_the_files(root)] == [SessionStore(root).conversation_facts(SID)]
-
-
-def test_a_conversation_is_forgotten_before_a_waiting_writer_goes_on(root, monkeypatch):
-    """An index handed out and then forgotten would take a write no later reader sees in memory."""
-    _written(root)
-    store = SessionStore(root)
-    passing_through, locked = store.passing_through, []
-
-    @contextmanager
-    def watched(session_id):
-        with passing_through(session_id):
-            yield
-        locked.append(store._session_lock(SID).held_by_current_thread())
-
-    monkeypatch.setattr(store, "passing_through", watched)
-    assert store.conversation_facts(SID)
-    assert locked == [True] and store.in_memory() == set()
-
-
-def test_fields_newer_than_the_messages_are_not_stored(root, monkeypatch):
-    """Another process moves the head while this one reads the conversation."""
-    _written(root)
-    other = SessionStore(root)
-    list_history = SessionLog.list_history
-
-    def then_moved(log):
-        read = list_history(log)
-        monkeypatch.setattr(SessionLog, "list_history", list_history)
-        monkeypatch.setattr(shared, "conversation_lock", lambda *_a: threading.RLock())
+    def then_moved(*args):
+        found = compute(*args)
+        monkeypatch.setattr(facts, "compute_facts", compute)
         other.append_message(SID, _user("u9", "one more", "a1"))
-        return read
+        return found
 
-    monkeypatch.setattr(SessionLog, "list_history", then_moved)
+    monkeypatch.setattr(facts, "compute_facts", then_moved)
     store = SessionStore(root)
-    with store.reading_cached_index():  # The write is not read in by a second look.
-        store.conversation_facts(SID)
-    assert not _file(root).exists()
+    assert store.conversation_facts(SID)["preview"] == "question 1"
+    assert store.facts_for([SID], wait=0) == {SID: None}
     assert store.conversation_facts(SID) == _from_the_files(root)
-
-
-def _late(store: SessionStore, name: str, before: str, stamp: int) -> bytes:
-    node = shared._msg_to_node(_reply(name, f"late {name}", before))
-    node.seq = 10_000 + stamp % 1000
-    return session_log.encode_record(stamp, "node.put", {"payload": node.to_dict()})
 
 
 @pytest.mark.parametrize("seed", range(6))
 def test_after_every_change_the_facts_are_those_of_the_files(root, seed):
-    """Changes from two stores and lines of a second process, in a random order.
+    """Changes from two stores in a random order.
 
-    A store that holds the conversation, one that reads it from its files and one
-    that only reads the stored file are asked after each; the last may not know.
+    Both and one that only reads the stored file are asked after each; the last may not know.
     """
     from openprogram.runtime.conversation.rewinds.rewind import plan_rewind, rewind_to
 
@@ -525,7 +319,6 @@ def test_after_every_change_the_facts_are_those_of_the_files(root, seed):
     held, second = SessionStore(root), SessionStore(root)
     shared._default_store = held
     held.ensure_branch_config(SID)
-    folder = _folder(root)
     for step in range(45):
         writer = pick.choice((held, second))
         ids = [node.id for node in held.get_nodes(SID)]
@@ -537,14 +330,6 @@ def test_after_every_change_the_facts_are_those_of_the_files(root, seed):
         def message():
             writer.append_message(SID, _user(name, f"question {step}", head, timestamp=1000.0 + step))
             writer.append_message(SID, _reply(f"{name}a", "", name, status="running"))
-
-        def again():
-            writer.append_message(SID, _user(name, "asked", head))
-            writer.append_message(SID, _user(name, "asked again", head))
-            log = SessionLog(folder)
-            node = shared._msg_to_node(_user(name, "asked in other words", head))
-            node.seq = held.get_node(SID, name).seq
-            log.write_history(node.seq, node.role, node.id, node.to_dict())
 
         def patch():
             writer.update_node(SID, pick.choice(replies), output=f"patched {step}", status="done")
@@ -584,16 +369,7 @@ def test_after_every_change_the_facts_are_those_of_the_files(root, seed):
         def rename():
             writer.update_session(SID, title=f"title {step}", unread=bool(step % 2))
 
-        def damaged():
-            whole = _late(writer, name, head, session_log._next_timestamp())
-            _append_raw(folder / "main.jsonl", whole.replace(b"late", b"lost", 1))
-
-        def late():
-            stamp = session_log._next_timestamp() - pick.choice((0, 10**7, 10**9))
-            _append_raw(folder / "agents" / "other.jsonl", _late(writer, name, pick.choice(ids), stamp))
-
-        change = pick.choice([message, message, again, patch, stream, delete, branch, merge, archive, rewind,
-                              marked, rename, damaged, late])
+        change = pick.choice([message, message, patch, stream, delete, branch, merge, archive, rewind, marked, rename])
         if change in (patch, stream, delete) and not replies or change in (branch, rewind) and not questions:
             continue
         if change in (merge, archive) and not writer.list_branches(SID):
@@ -621,7 +397,6 @@ def test_facts_for_works_out_what_is_missing_within_its_time(root, monkeypatch):
     store = SessionStore(root)
     known = store.facts_for(["s1", "s2", "none"])
     assert known["s2"] == _from_the_files(root, "s2") and known["none"] is None and known["s1"]
-    assert store.in_memory() == set()
 
     slow, compute = threading.Event(), facts.compute_facts
     monkeypatch.setattr(facts, "compute_facts", lambda *args: slow.wait(30) and compute(*args))
@@ -668,24 +443,16 @@ def test_a_refresher_answers_or_leaves_files(root):
     assert store.facts_for(["s2"], wait=0) == {"s2": None} and len(asked) == 1
 
 
-def test_a_row_made_from_the_logs_takes_its_preview_from_the_facts(root, monkeypatch):
-    from openprogram.state.store.session.session_store import index
-
-    _written(root)
-    SessionStore(root).conversation_facts(SID)
-    (root / ".chats-index.json").unlink()
-    monkeypatch.setattr(index, "_lines_backwards", lambda _path: pytest.fail("the log was searched"))
-    (row,) = SessionStore(root).list_sessions()
-    assert row["preview"] == "question 1"
-
-
 def test_a_thousand_stored_facts_are_read_at_once(root):
     _written(root, "s0", turns=4)
     SessionStore(root).conversation_facts("s0")
     folder = _folder(root, "s0")
+    close_all()
     ids = [f"s{i}" for i in range(1000)]
     for sid in ids[1:]:
         shutil.copytree(folder, folder.parent / sid)
+        with closing(sqlite3.connect(folder.parent / sid / "record.sqlite")) as copied, copied:
+            copied.execute("UPDATE item SET value=? WHERE space='field' AND key='id'", (json.dumps(sid),))
     store = SessionStore(root, read_only=True)
     store.facts_for(ids, wait=0)
     took = []
@@ -697,7 +464,7 @@ def test_a_thousand_stored_facts_are_read_at_once(root):
     began = time.perf_counter()
     for _ in range(2):
         for sid in ids:
-            (folder.parent / sid / "main.jsonl").open("rb").close()
+            (folder.parent / sid / "record.sqlite").open("rb").close()
     opened = time.perf_counter() - began
     print(f"1,000 conversations: {min(took) * 1000:.0f} ms; to open their two files: {opened * 1000:.0f} ms")
     # The best of five; where opening a file is slow already, in proportion to it.
@@ -806,16 +573,15 @@ def test_the_number_is_the_writers_for_a_whole_conversation(root):
 # The rule and its version
 
 #: Everything the values are made by. A name is a function, or a table one reads.
-#: The fold itself is not here: ``_CHECKPOINT_VERSION`` stands for it.
 DEFINED_BY = (
     facts.compute_facts, facts.written_by_a_person, facts.last_person_at, preview.message_preview,
     branches.branch_nodes, branches.branch_rows, branches.live_heads, branch_config.branch_record,
     branch_config._live_at, branch_config._as_record, _message_adapter._node_to_msg, nodes.call_as_read,
-    nodes.is_spawn_branch_root, memory_index.SessionMemoryIndex.rebuild, memory_index.SessionMemoryIndex.append,
-    memory_index.SessionMemoryIndex.take_meta, memory_index.SessionMemoryIndex.get_branch,
-    memory_index.SessionMemoryIndex._conversation_head, memory_index._continues_chat,
-    messages._is_conversation_node, shared._is_hidden_context_node, shared._is_first_conv_node, shared._node_caller,
-    shared._node_conv_predecessor, SessionStore._read_merged_in_commits, commit_store.list_commits, text_clip.shorten,
+    nodes.is_spawn_branch_root, conversation.Conversation.get_branch, conversation.Conversation.read_meta,
+    conversation.Conversation.head_id.fget, conversation.Conversation.all_nodes,
+    conversation.Conversation.is_first_message, record_form.call_of_row, record_form.fields_of, record_form.RecordSource,
+    messages._is_conversation_node, shared._is_hidden_context_node, shared._node_caller,
+    shared._node_conv_predecessor, text_clip.shorten,
     waiting_turns.waiting_groups, waiting_turns.turn_source, waiting_turns.text_of, waiting_turns.scheduled_branch,
     waiting_turns.current_marker, waiting_turns.source_version,
     waiting_turns._policy_key, policy.node_policy, chat_references.is_runtime_turn, authority.unwrap_owner_input,
@@ -827,7 +593,7 @@ TABLES = {"capabilities": {tier: sorted(names) for tier, names in authority.TIER
                     waiting_turns.IMPORTED_SOURCE, branches.LINE_FACTS]}
 
 #: ``FACTS_VERSION`` → the digest of what it was made by.
-RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23"}
+RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23", 3: "09027a091660bbf6"}
 
 
 def _code(function) -> str:

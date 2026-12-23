@@ -6,8 +6,7 @@ When an active agent worktree is bound to the current context (via
   * resolve a *relative* path against the worktree root,
   * surface a soft warning when an absolute path falls outside the
     worktree (D6 — warn-not-block: the LLM may legitimately need to
-    read /etc/passwd or similar; we record the fact so the
-    ContextCommit can flag it but don't refuse).
+    read /etc/passwd or similar; we say so but don't refuse).
 
 When no worktree is bound, behaviour is unchanged: relative paths
 remain an error in the existing tools (caller has to pass absolute).

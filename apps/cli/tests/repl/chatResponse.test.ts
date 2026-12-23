@@ -3,30 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { compactionOperation, handleChatResponse, selectBranch } from '../../src/screens/repl/wsHandlers/handleChatResponse.js';
 import { cancelOperation } from '../../src/screens/repl/cancelExecution.js';
-import { appendStreamingTool, streamText, upsertStreamingText } from '../../src/screens/repl/wsHandlers/streamingHelpers.js';
 import {
   handleRunningTaskEnvelope,
   type WsEventsCtx,
 } from '../../src/screens/repl/useWsEvents.js';
-import type { Turn } from '../../src/components/Turn.js';
+import { TranscriptRows } from '../../src/screens/repl/transcriptRows.js';
 
-
-describe('upsertStreamingText', () => {
-  it('puts the blank line a passage opens with in the flat text, never in a block', () => {
-    let turn: Turn | null = null;
-    const setStreaming = ((next: (current: Turn | null) => Turn | null) => { turn = next(turn); }) as never;
-    upsertStreamingText(setStreaming, 'before');
-    appendStreamingTool(setStreaming, 'read', '{}', 't1');
-    upsertStreamingText(setStreaming, 'af', '\n\n');
-    upsertStreamingText(setStreaming, 'ter');
-    const drawn = turn as unknown as Turn;
-    expect(drawn.text).toBe('before\n\nafter');
-    expect((drawn.blocks ?? []).filter((block) => block.kind === 'text').map((block) => (block as { text: string }).text))
-      .toEqual(['before', 'after']);
-    expect(streamText({ text: 'af', separator: '\n\n' })).toBe('\n\naf');
-    expect(streamText({ text: 'ter' })).toBe('ter');
-  });
-});
 
 describe('handleChatResponse', () => {
   it('drops the context window when the server knows none for the model', () => {
@@ -58,12 +40,13 @@ describe('handleChatResponse', () => {
   });
 
   it('draws only the selected branch while another branch runs out of view', () => {
-    const setStreaming = vi.fn();
+    const transcript = new TranscriptRows(vi.fn());
     const finishTurn = vi.fn();
     const ctx = {
       conversationId: 'session-b',
-      setStreaming,
-      setCommitted: vi.fn(),
+      transcript,
+      turn: new TurnLifecycle(),
+      pushSystem: (text: string) => transcript.notice(text),
       finishTurn,
     } as unknown as WsEventsCtx;
     selectBranch('session-b', 'branch_b');
@@ -73,7 +56,7 @@ describe('handleChatResponse', () => {
       ctx,
       vi.fn(),
     );
-    expect(setStreaming).not.toHaveBeenCalled();
+    expect(transcript.drawn.committed).toEqual([]);
     expect(finishTurn).not.toHaveBeenCalled();
 
     handleChatResponse(
@@ -84,16 +67,26 @@ describe('handleChatResponse', () => {
     expect(finishTurn).toHaveBeenCalledOnce();
   });
 
-  it('commits local command output and finishes the turn', () => {
-    let committed: Turn[] = [];
-    const finishTurn = vi.fn();
-    const setStreaming = vi.fn();
+  it('shows what a running call says of itself on the activity line', () => {
+    let activity: { verb: string; detail?: string } = { verb: 'Thinking' };
     const ctx = {
       conversationId: 'session-1',
-      setStreaming,
-      setCommitted: (update: (rows: Turn[]) => Turn[]) => {
-        committed = update(committed);
-      },
+      setActivity: (update: (now: typeof activity) => typeof activity) => { activity = update(activity); },
+    } as unknown as WsEventsCtx;
+    handleChatResponse({
+      type: 'stream_event', session_id: 'session-1',
+      event: { type: 'tool_progress', tool: 'tracker__sync', tool_call_id: 'c1', text: '45/100 · Reading issues' },
+    }, ctx, vi.fn());
+    expect(activity).toMatchObject({ verb: 'Calling tracker__sync', detail: '45/100 · Reading issues' });
+  });
+
+  it('commits local command output and finishes the turn', () => {
+    const transcript = new TranscriptRows(vi.fn());
+    const finishTurn = vi.fn();
+    const ctx = {
+      conversationId: 'session-1',
+      transcript,
+      pushSystem: (text: string) => transcript.notice(text),
       finishTurn,
     } as unknown as WsEventsCtx;
 
@@ -103,8 +96,8 @@ describe('handleChatResponse', () => {
       vi.fn(),
     );
 
-    expect(setStreaming).toHaveBeenCalledWith(null);
-    expect(committed).toMatchObject([
+    expect(transcript.streaming).toBeNull();
+    expect(transcript.drawn.committed).toMatchObject([
       { role: 'system', text: 'Add project settings' },
     ]);
     expect(finishTurn).toHaveBeenCalledOnce();
@@ -137,10 +130,10 @@ describe('handleChatResponse', () => {
   });
 
   it('clears the rejected structured-output candidate before retry', () => {
-    const setStreaming = vi.fn();
+    const transcript = { withdrawOutput: vi.fn() };
     const ctx = {
       conversationId: 'session-1',
-      setStreaming,
+      transcript,
       setActivity: vi.fn(),
     } as unknown as WsEventsCtx;
 
@@ -159,7 +152,7 @@ describe('handleChatResponse', () => {
       vi.fn(),
     );
 
-    expect(setStreaming).toHaveBeenCalledWith(null);
+    expect(transcript.withdrawOutput).toHaveBeenCalledOnce();
   });
 });
 
@@ -167,12 +160,12 @@ describe('handleRunningTaskEnvelope', () => {
   it('does not replace the focused execution with another session', () => {
     const turn = new TurnLifecycle();
     turn.running({ session_id: 'session-a', execution_id: 'exec-a', status_version: 1 });
-    const setStreaming = vi.fn();
+    const setActivity = vi.fn();
     const ctx = {
       conversationId: 'session-a',
       turn,
-      setActivity: vi.fn(),
-      setStreaming,
+      setActivity,
+      transcript: { close: vi.fn() },
     } as unknown as WsEventsCtx;
 
     handleRunningTaskEnvelope({
@@ -182,7 +175,7 @@ describe('handleRunningTaskEnvelope', () => {
 
     expect(turn.executionId).toBe('exec-a');
     expect(turn.version).toBe(1);
-    expect(setStreaming).not.toHaveBeenCalled();
+    expect(setActivity).not.toHaveBeenCalled();
 
     handleRunningTaskEnvelope({
       type: 'running_task',
@@ -191,7 +184,7 @@ describe('handleRunningTaskEnvelope', () => {
 
     expect(turn.executionId).toBe('exec-a-next');
     expect(turn.version).toBeUndefined(); // A different execution cannot inherit the previous version.
-    expect(setStreaming).toHaveBeenCalledOnce();
+    expect(setActivity).toHaveBeenCalledOnce();
   });
 
   it('retains the latest exact version from chat and running frames', () => {
@@ -200,7 +193,7 @@ describe('handleRunningTaskEnvelope', () => {
       conversationId: 'session-a',
       turn,
       setActivity: vi.fn(),
-      setStreaming: vi.fn(),
+      transcript: { close: vi.fn() },
     } as unknown as WsEventsCtx;
 
     handleRunningTaskEnvelope({
@@ -271,41 +264,5 @@ describe('compaction frames', () => {
     expect(pushed).toEqual([
       'A reply is being written on this branch; try again after it ends.',
     ]);
-  });
-
-  it('accumulates thinking stream events and seals duration when text starts', () => {
-    let streaming: Turn | null = null;
-    const ctx = {
-      conversationId: 'session-t',
-      setStreaming: (update: Turn | null | ((prev: Turn | null) => Turn | null)) => {
-        streaming = typeof update === 'function' ? update(streaming) : update;
-      },
-      setActivity: vi.fn(),
-    } as unknown as WsEventsCtx;
-
-    handleChatResponse(
-      { type: 'stream_event', session_id: 'session-t', event: { type: 'thinking', text: 'Step 1. ' } },
-      ctx,
-      vi.fn(),
-    );
-    handleChatResponse(
-      { type: 'stream_event', session_id: 'session-t', event: { type: 'thinking', text: 'Step 2.' } },
-      ctx,
-      vi.fn(),
-    );
-    const mid = streaming as unknown as Turn;
-    expect(mid.blocks).toHaveLength(1);
-    expect(mid.blocks?.[0]).toMatchObject({ kind: 'thinking', text: 'Step 1. Step 2.' });
-    expect((mid.blocks?.[0] as { endedAt?: number }).endedAt).toBeUndefined();
-
-    handleChatResponse(
-      { type: 'stream_event', session_id: 'session-t', event: { type: 'text', text: 'Answer' } },
-      ctx,
-      vi.fn(),
-    );
-    const done = streaming as unknown as Turn;
-    expect(done.blocks).toHaveLength(2);
-    expect((done.blocks?.[0] as { endedAt?: number }).endedAt).toEqual(expect.any(Number));
-    expect(done.blocks?.[1]).toEqual({ kind: 'text', text: 'Answer' });
   });
 });

@@ -13,7 +13,6 @@ installLoader({
 
 const { loadProgramsMeta } = await import("../../lib/runtime-bridge/actions/functions-panel.ts");
 const { useFunctions } = await import("../../lib/abilities/functions-store.ts");
-const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
 
 function deferred() {
   let resolve;
@@ -24,7 +23,6 @@ function deferred() {
 
 function reset(meta) {
   useFunctions.getState().setMeta(meta);
-  runtimeState.programsMeta = { ...meta };
 }
 
 test("loadProgramsMeta applies the server's meta when nothing changed meanwhile", async () => {
@@ -34,7 +32,6 @@ test("loadProgramsMeta applies the server's meta when nothing changed meanwhile"
   await loadProgramsMeta();
 
   assert.deepEqual(useFunctions.getState().meta.favorites, ["goal", "app:browser"]);
-  assert.deepEqual(runtimeState.programsMeta.favorites, ["goal", "app:browser"]);
 });
 
 test("loadProgramsMeta keeps a pin made while its read was in flight", async () => {
@@ -47,20 +44,17 @@ test("loadProgramsMeta keeps a pin made while its read was in flight", async () 
   // The user pins an application before the read answers.
   const pinned = { favorites: ["goal", "app:browser"], folders: {} };
   useFunctions.getState().setMeta(pinned);
-  runtimeState.programsMeta = { ...pinned };
   read.resolve({ favorites: ["goal"], folders: {} });
   await loading;
 
   assert.deepEqual(useFunctions.getState().meta.favorites, ["goal", "app:browser"]);
-  assert.deepEqual(runtimeState.programsMeta.favorites, ["goal", "app:browser"]);
 });
 
-test("a failed read leaves the store and runtimeState as they were", async () => {
+test("a failed read leaves the store as it was", async () => {
   reset({ favorites: ["goal", "app:browser"], folders: {} });
   globalThis.__metaRead = async () => { throw new Error("HTTP 503"); };
 
   await loadProgramsMeta();
 
   assert.deepEqual(useFunctions.getState().meta.favorites, ["goal", "app:browser"]);
-  assert.deepEqual(runtimeState.programsMeta.favorites, ["goal", "app:browser"]);
 });

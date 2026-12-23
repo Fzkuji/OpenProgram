@@ -20,7 +20,7 @@ Status transitions (one-way):
 
 The runner submits work to a ``ThreadPoolExecutor`` and keeps a
 parallel ``threading.Event`` per job for cancel signalling. Each
-state transition rewrites ``jobs.json``, a line in the session's log.
+state transition rewrites ``jobs.json``, a value of the session's record.
 
 ## Files in this directory
 

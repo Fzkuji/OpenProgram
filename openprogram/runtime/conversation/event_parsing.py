@@ -118,6 +118,23 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                                    "tool_call_id": getattr(ev, "tool_call_id", None),
                                    "mcp_app": app}},
             }
+        details = getattr(partial, "details", None)
+        said = details.get("progress") if isinstance(details, dict) else None
+        if isinstance(said, dict) and isinstance(said.get("text"), str) and said["text"]:
+            # What the call says of itself while it runs. Not output: it is
+            # shown in the call's row until the result and never stored.
+            return {
+                "type": "chat_response",
+                "data": {"type": "stream_event",
+                         "session_id": cid,
+                         "msg_id": req.user_msg_id,
+                         "event": {"type": "tool_progress",
+                                   "tool": getattr(ev, "tool_name", "?"),
+                                   "tool_call_id": getattr(ev, "tool_call_id", None),
+                                   "text": said["text"],
+                                   "progress": said.get("progress"),
+                                   "total": said.get("total")}},
+            }
         delta_text = progress_text(partial)
         if not delta_text:
             return None

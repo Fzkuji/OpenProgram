@@ -2,7 +2,7 @@
 <meta name="covers" content="openprogram/state/store/catalog/">
 <meta name="description" content="全部对话的列表和跨对话搜索，都由对话记录生成：行、比对、多进程、分词、清除。">
 <h1 id="conversation-catalog">对话目录与搜索</h1>
-<p>两个 SQLite 文件回答涉及全部对话的问题，不需要逐个打开对话：<code translate="no">catalog.sqlite</code> 是对话列表，<code translate="no">search.sqlite</code> 记录哪些词出现在哪条消息里。两者都由<a href="conversation-record.zh.html">对话记录</a>生成，随时可以删除。代码在 <code translate="no">openprogram/state/store/catalog/</code>。目前还没有启用。</p>
+<p>两个 SQLite 文件回答涉及全部对话的问题，不需要逐个打开对话：<code translate="no">catalog.sqlite</code> 是对话列表，<code translate="no">search.sqlite</code> 记录哪些词出现在哪条消息里。两者都由<a href="conversation-record.zh.html">对话记录</a>生成，随时可以删除。代码在 <code translate="no">openprogram/state/store/catalog/</code>。<code translate="no">SessionStore</code> 如何使用它们，见<a href="storage-consistency.zh.html#registry">存储一致性</a>。</p>
 
 <h2 id="files">文件</h2>
 <p>两个文件与 <code translate="no">&lt;state&gt;/conversations/</code> 同级，使用与对话记录相同的类：锁文件、三道检查、刷盘、30 秒不用即关闭。文件被删除后会重新创建，其他进程正在使用时也一样。损坏的文件由空文件取代。</p>
@@ -14,6 +14,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">conversation</code></th><td>列表显示的内容：标题、预览、项目、智能体、时间、归档、置顶、未读、状态、消息数、大小；以及生成该行时记录的变更戳</td></tr>
 <tr><th scope="row"><code translate="no">open</code></th><td>可能正在写入的对话及其进程</td></tr>
+<tr><th scope="row"><code translate="no">unfinished</code></th><td>说明某事尚未结束的运行行：执行、欠对话的结束、Job 准入、预留的预算、没有答复的重启。启动时读取这些对话的运行，以及其他进程打开着的对话的运行</td></tr>
+<tr><th scope="row"><code translate="no">document</code></th><td>对话，<code translate="no">jobs.json</code>、<code translate="no">notices.json</code>、<code translate="no">inbox.json</code> 之一，以及其中是否还有事要做</td></tr>
 <tr><th scope="row"><code translate="no">execution</code></th><td>一次执行属于哪个对话</td></tr>
 <tr><th scope="row"><code translate="no">source</code></th><td>其他智能体的对话的处理结果：已跟随、已删除或未导入</td></tr>
 <tr><th scope="row"><code translate="no">project</code></th><td>每个 <code translate="no">project.json</code> 的内容</td></tr>
@@ -53,7 +55,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">查询</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">普通文字</th><td>按词和词序查找，最后一个词可以只是开头。只有找不到时才匹配词中间的片段，通过索引的全部词表完成。调用的输出也适用。</td></tr>
+<tr><th scope="row">普通文字</th><td>按词和词序查找，最后一个词可以只是开头。用空格隔开的词，在文字中可以隔着换行或符号；输入的符号则必须出现。只有找不到时才匹配词中间的片段，通过索引的全部词表完成。调用的输出也适用。</td></tr>
 <tr><th scope="row">正则表达式</th><td>可在任意位置匹配。先用每个匹配都必须包含的文字缩小范围。</td></tr>
 <tr><th scope="row">中文、日文和韩文</th><td>任意片段。因为没有空格，在 <code translate="no">said</code> 中每个字是一个词，在 <code translate="no">ran</code> 中每两个相邻的字是一个词。</td></tr>
 <tr><th scope="row">不含词的查询，例如 <code translate="no">!!</code></th><td>包含它的消息和回复；从最新的开始逐条读取。</td></tr>
@@ -113,7 +115,4 @@ search.find_conversations("disk full").hits</code></pre>
 <tr><th scope="row">索引大小</th><td>文字的 0.2</td></tr>
 </tbody>
 </table>
-<p>6 MB 和 36 MB 的对话步数相同。测试位于 <code translate="no">tests/unit/</code>、<code translate="no">tests/component/</code> 和 <code translate="no">tests/integration/</code> 下的 <code translate="no">store/catalog/</code>。其中一项用同一批对话和同样的查询，将本搜索与日志的搜索进行比较。</p>
-
-<h2 id="status">实现状态</h2>
-<p>代码和测试已经完成。产品的列表和搜索仍使用日志的索引。</p>
+<p>6 MB 和 36 MB 的对话步数相同。测试位于 <code translate="no">tests/unit/</code>、<code translate="no">tests/component/</code> 和 <code translate="no">tests/integration/</code> 下的 <code translate="no">store/catalog/</code>。</p>

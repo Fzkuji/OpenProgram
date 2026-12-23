@@ -18,17 +18,17 @@ import {useHistoryWindow} from './components/chat/messages/list/use-history-wind
 import {useSessionStore} from './lib/session-store';
 import {useSessionHistory,registerSessionHistory} from './lib/chat/history/session-history';
 import {seedHistoryWindow,loadSessionHistoryWindow,registerHistoryViewport} from './lib/runtime-bridge/session/session-history-loader';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {noteTakeLatest,defaultScrollerKey,peekTakeLatest} from './lib/chat/history/chat-scroll';
 import {appendLocalUserTurn} from './lib/net/ws/chat-stream';
 import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
 function page(id,start=200){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',content:`Message ${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:`${id}-${start}`,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){let req=JSON.parse(wire);if(req.action==='load_session')window.requests.push(req);}}
 window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
-window.seed=(id,start)=>{const r=page(id,start);runtimeState.conversations[id]={id,messages:r.messages};seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
+window.seed=(id,start)=>{const r=page(id,start);seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
 window.reply=(req,fail=false)=>{let start=req.history_latest?450:req.history_around?Number(req.history_around.split('-').at(-1))-25:req.history_before?Number(req.history_before.split('-').at(-1))-50:Number(req.history_after.split('-').at(-1))+1;socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session_history_page',data:{id:fail?'wrong':req.session_id,action:'load_session',request_id:req.request_id,...asWire(page(req.session_id,start))}})}));};
 window.pageState=id=>useSessionHistory.getState().pages[id];
-runtimeState.currentSessionId='main';useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',200);
+useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});window.seed('main',200);
 function Main(){const ids=useSessionStore(s=>s.messageOrder.main??[]);const {detached,jumpToLatest}=useChatAreaStick('main',ids.at(-1)??null,true);useHistoryWindow('main',true);return <><div id="chatArea" tabIndex={0}><div id="chatMessages">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div>{detached&&<button onClick={jumpToLatest}>Jump</button>}</>;}
 function Dual(){const left=useRef(null),right=useRef(null),lc=useRef(null),rc=useRef(null);
   const L=useSessionStore(s=>s.messageOrder.left??[]);const R=useSessionStore(s=>s.messageOrder.right??[]);
@@ -109,13 +109,13 @@ import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-st
 import {useSessionStore} from './lib/session-store';
 import {registerSessionHistory} from './lib/chat/history/session-history';
 import {seedHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {peekTakeLatest,noteTakeLatest} from './lib/chat/history/chat-scroll';
 import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
 function page(id){return {messages:Array.from({length:40},(_,i)=>({id:`${id}-${450+i}`,role:'user',content:`Message ${450+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-489`,before:`${id}-450`,after:null,start:450,end:490,total:500}};}
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(){}}
 window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
-const r=page('main');runtimeState.conversations.main={id:'main',messages:r.messages};seedWire('main',r);useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});useSessionStore.getState().applyRead('main',r.messages);runtimeState.currentSessionId='main';
+const r=page('main');seedWire('main',r);useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});useSessionStore.getState().applyRead('main',r.messages);useSessionStore.setState({ currentSessionId: 'main' });
 function Main(){const ids=useSessionStore(s=>s.messageOrder.main??[]);const {detached,jumpToLatest}=useChatAreaStick('main',ids.at(-1)??null,true);return <><div id="chatArea" tabIndex={0}><div id="chatMessages">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div>{detached&&<button onClick={jumpToLatest}>Jump</button>}</>;}
 createRoot(document.getElementById('mount')).render(<React.StrictMode><Main/></React.StrictMode>);
 window.sendPublic=()=>sendChatMessage({text:'hello from send',sessionId:'main',thinking:'medium',webSearchEnabled:false});
@@ -196,12 +196,12 @@ def test_welcome_first_send_retries_after_lock_lifts(tmp_path):
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-stick';
 import {useSessionStore} from './lib/session-store';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(){}}
 window.WebSocket=Socket;setSocket(new Socket());
 useSessionStore.setState({currentSessionId:null,activeChatKey:'local_welcome',welcomeVisible:true,messageOrder:{},rowsByView:{}});
-runtimeState.currentSessionId=null;
+useSessionStore.setState({ currentSessionId: null });
 function Main(){const ids=useSessionStore(s=>s.messageOrder.local_welcome??[]);useChatAreaStick('local_welcome',ids.at(-1)??null,true);return <div className="chat-area" id="chatArea"><div id="welcome-mount"><div className="welcome">hi</div></div><div id="chatMessages">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div>;}
 createRoot(document.getElementById('mount')).render(<Main/>);
 window.sendFirst=()=>sendChatMessage({text:'first',sessionId:'local_welcome',thinking:'medium',webSearchEnabled:false});
@@ -252,7 +252,7 @@ import {useChatAreaStick} from './components/chat/messages/list/use-chat-area-st
 import {useSessionStore} from './lib/session-store';
 import {useSessionHistory} from './lib/chat/history/session-history';
 import {loadSessionHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {sendChatMessage} from './components/chat/composer/submit/send-chat-message';
 import {isFollowLocked} from './lib/chat/history/history-viewport';
 import {lastSettledTakeLatest,peekTakeLatest} from './lib/chat/history/chat-scroll';
@@ -288,8 +288,7 @@ window.reply=(req,fail=false)=>{
   })}));
 };
 const initial=page(450);
-runtimeState.currentSessionId='main';
-runtimeState.conversations.main={id:'main',messages:initial.messages};
+useSessionStore.setState({ currentSessionId: 'main' });
 useSessionStore.setState({currentSessionId:'main',activeChatKey:'main'});
 seedWire('main',initial);
 useSessionStore.getState().applyRead('main',initial.messages);
@@ -525,10 +524,9 @@ import {useSessionStore} from './lib/session-store';
 import {registerSessionHistory} from './lib/chat/history/session-history';
 import {seedHistoryWindow} from './lib/runtime-bridge/session/session-history-loader';
 import {loadSessionData} from './lib/runtime-bridge/session/conversations';
-import {runtimeState} from './lib/runtime-bridge/state';
 window.fetch=async()=>new Response('{}',{headers:{'Content-Type':'application/json'}});
 function capture(start){return {id:'reload',messages:Array.from({length:500-start},(_,i)=>({id:`m-${start+i}`,role:'user',content:'Message',status:'completed'})),history:{snapshot:'capture',head_id:'m-499',before:start>0?`m-${start}`:null,after:null,start,end:500,total:500}};}
-const initial=capture(400);runtimeState.currentSessionId='reload';runtimeState.conversations.reload=initial;
+const initial=capture(400);useSessionStore.setState({ currentSessionId: 'reload' });
 useSessionStore.setState({currentSessionId:'reload',activeChatKey:'reload'});seedWire('reload',initial);useSessionStore.getState().applyRead('reload',initial.messages);
 function Main(){const ids=useSessionStore(s=>s.messageOrder.reload??[]);useHistoryWindow('reload',true);const {detached,jumpToLatest}=useChatAreaStick('reload',ids.at(-1)??null,true);return <><div id="chatArea"><div id="chatMessages"><div id="messages-mount">{ids.map(id=><div data-msg-id={id} className="row" key={id}>{id}</div>)}</div></div></div>{detached&&<button onClick={jumpToLatest}>Jump</button>}</>;}
 createRoot(document.getElementById('mount')).render(<Main/>);

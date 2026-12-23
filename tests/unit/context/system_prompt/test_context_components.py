@@ -48,7 +48,7 @@ def test_the_system_prompt_runs_in_this_order():
         "environment", "chat_surface", "agents_md", "memory", "open_work",
         # The repo map changes with edits, so it sits after the sections
         # that stay put and keeps their cached prefix.
-        "capabilities", "repo_map", "plan_mode",
+        "capabilities", "mcp_instructions", "repo_map", "plan_mode",
     ]
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -9,8 +10,13 @@ import pytest
 
 from openprogram.state.store.session.nodes import Call, ROLE_CODE
 from openprogram.state.store import SessionNodeWriter
+from openprogram.state.store.record import Purged
+from openprogram.state.store.record.export import lines
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.session_store.node_deletion import NodeDeletionError
+from openprogram.operations.utility_host import upkeep
+from openprogram.runtime.context.compaction.persistence import default_persister
+from openprogram.state.store.session.session_store.node_deletion import NodeDeletionError, UNDO_FOR
+from tests.support.conversations import writes_since
 
 
 @pytest.fixture
@@ -87,12 +93,15 @@ def test_undo_puts_everything_back(db):
         db.restore_deleted_nodes("s1", journal["op_id"])
 
 
-def test_trash_stays_outside_the_session_repo(db):
+def test_a_deletion_is_one_change_and_leaves_no_file(db):
+    """The nodes, HEAD, the branches and what undoes them are written together or not at all."""
     _chain(db)
+    record = db._open("s1")[0]
+    files, before = sorted(path.name for path in db._session_dir("s1").iterdir()), record.stamp()
     journal = db.delete_nodes("s1", ["u2"])
-    trash = db.root_path / ".deleted-nodes" / "s1" / journal["op_id"]
-    assert (trash / "journal.json").is_file()
-    assert [node["id"] for node in journal["nodes"]].count("u2") == 1
+    assert writes_since(record, before) == 1
+    assert sorted(path.name for path in db._session_dir("s1").iterdir()) == files
+    assert "u2" in journal["deleted"]
 
 
 def test_structure_nodes_refuse(db):
@@ -107,3 +116,158 @@ def test_structure_nodes_refuse(db):
     _msg(db, "ag1", "assistant", root)
     journal = db.delete_nodes("s1", ["c1"])
     assert {"c1", root, "ag1"} <= set(journal["deleted"])
+
+
+def test_the_same_request_again_deletes_nothing_more(db):
+    _chain(db)
+    first = db.delete_nodes("s1", ["u2"], idempotency_key="k")
+    _msg(db, "u4", parent="a3")
+    again = SessionStore(db.root_path).delete_nodes("s1", ["u2"], idempotency_key="k")
+    assert again == {**first, "replayed": True} and again["op_id"] == "k"
+    db.restore_deleted_nodes("s1", "k")
+    assert db.delete_nodes("s1", ["u2"], idempotency_key="k")["deleted"] == [] and "u2" in _ids(db)
+
+
+def test_undo_works_for_a_day(db, monkeypatch):
+    _chain(db)
+    op_id = db.delete_nodes("s1", ["u2"])["op_id"]
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + UNDO_FOR + 60)
+    with pytest.raises(NodeDeletionError):
+        db.restore_deleted_nodes("s1", op_id)
+    monkeypatch.setattr(time, "time", lambda: now() + UNDO_FOR - 60)
+    db.restore_deleted_nodes("s1", op_id)
+    assert _ids(db) == ["u1", "a1", "u2", "a2", "u3", "a3"]
+
+
+def _a_day_later(db, monkeypatch):
+    """What the bulk process does with it."""
+    now = upkeep._now
+    monkeypatch.setattr(upkeep, "_now", lambda: now() + upkeep.DELETED_FOR + 1000)
+    db.close()
+    while upkeep.keep(str(db.conversations_path), 60)["more"]:
+        pass
+    monkeypatch.setattr(upkeep, "_now", now)
+    return SessionStore(db.root_path)
+
+
+def _holding(folder: Path, words: str) -> list[str]:
+    return [str(path) for path in folder.rglob("*") if path.is_file() and words.encode() in path.read_bytes()]
+
+
+def _with_words(db):
+    """A chain whose second question holds words that a title, a name and a summary were made from."""
+    _chain(db)
+    db.append_message("s1", {"id": "z", "role": "user", "content": "about zircon only", "predecessor": "a3"})
+    _msg(db, "az", "assistant", "z")
+    db.set_head("s1", "az")
+    db.update_session("s1", title="Zircon talk zircon", made_from=["u1", "z"], _auto_titled=True)
+    db.set_branch_name("s1", "az", "naming zircon", auto_named=True, made_from=["z", "az"])
+    db.append_message("s1", {"id": "other", "role": "user", "content": "beside", "predecessor": "a3"})
+    db.set_branch_name("s1", "other", "typed", name_locked=True)
+
+
+def test_after_a_day_the_text_and_what_was_made_from_it_is_in_no_file(db, tmp_path, monkeypatch):
+    _with_words(db)
+    _summary(db, "sums up zircon", 7)
+    assert "zircon" in repr(db.get_session("s1")) and db.get_branch_meta("s1", "az")["name"] == "naming zircon"
+    op_id = db.delete_nodes("s1", ["z"])["op_id"]
+    later = _a_day_later(db, monkeypatch)
+    assert _holding(tmp_path, "ircon") == []
+    assert [m["id"] for m in later.get_branch("s1")] == ["u1", "a1", "u2", "a2", "u3", "a3", "az"]    # past the gap
+    assert later.get_branch_meta("s1", "az").get("name") is None
+    assert later.get_branch_meta("s1", "other")["name"] == "typed"
+    assert not (later.get_session("s1").get("title") or "")
+    with pytest.raises(NodeDeletionError):
+        later.restore_deleted_nodes("s1", op_id)
+
+
+def test_a_message_that_was_written_again_is_not_purged(db, monkeypatch):
+    _chain(db)
+    db.delete_nodes("s1", ["u2", "a2"])
+    _msg(db, "u2", parent="a1")
+    later = _a_day_later(db, monkeypatch)
+    assert _ids(later) == ["u1", "a1", "u2", "u3", "a3"]
+    assert later.get_node("s1", "u2").output == "u2" and not later.message_exists("s1", "c2")
+
+
+def test_what_was_said_during_a_deleted_reply_stays(db, monkeypatch):
+    """The reply names that message, which has its own place on the branch: here it is the last one left."""
+    _chain(db)
+    _msg(db, "said", parent="a3")
+    db.append_message("s1", {"id": "a4", "role": "assistant", "content": "one", "predecessor": "said", "extra": json.dumps({
+        "blocks": [{"type": "text", "text": "one"}, {"type": "steering", "message_id": "said", "text": "said"}]})})
+    db.set_head("s1", "a4")
+    db.delete_nodes("s1", ["a4"])
+    shown = _ids(db)
+    assert shown[-1] == "said"
+    assert [part["text"] for line in lines(db._open("s1")[0].record) if (node := line.get("node", {})).get("id") == "said"
+            for part in node["parts"]] == ["said"]
+    assert _ids(_a_day_later(db, monkeypatch)) == shown
+
+
+def test_a_title_somebody_typed_survives_the_message_it_is_about(db, monkeypatch):
+    _with_words(db)
+    db.update_session("s1", title="My zircon", _user_titled=True)
+    db.delete_nodes("s1", ["u1", "z"])
+    assert _a_day_later(db, monkeypatch).get_session("s1")["title"] == "My zircon"
+
+
+def test_what_a_deleted_branch_said_is_purged_too(db, tmp_path, monkeypatch):
+    _with_words(db)
+    db.set_head("s1", "other")
+    assert db.delete_branch_tail("s1", "z") == 2
+    later = _a_day_later(db, monkeypatch)
+    assert later.get_branch("s1", "az") == [] and _holding(tmp_path, "zircon only") == []
+
+
+def test_a_name_is_not_kept_when_its_message_was_deleted_meanwhile(db):
+    _with_words(db)
+    db.delete_nodes("s1", ["z"])
+    db.update_session("s1", title="About zircon again", made_from=["z"], _auto_titled=True)
+    db.set_branch_name("s1", "az", "zircon again", auto_named=True, made_from=["z"])
+    assert "again" not in repr(db.get_session("s1")) + repr(db.get_branch_meta("s1", "az"))
+
+
+def _summary(db, text: str, covered: int) -> str:
+    return default_persister.insert_summary_node(
+        "s1", summary_text=text, cut_idx=covered, history=db.get_branch("s1"), db=db)
+
+
+def _in_effect(db, head=None):
+    return [m["id"] for m in db.history_in_effect("s1", head)] if head else [m["id"] for m in db.history_in_effect("s1")]
+
+
+def test_a_summary_stays_in_effect_when_the_last_message_it_covers_is_deleted(db):
+    _chain(db)
+    first = _summary(db, "sum of the first turn", 2)
+    second = _summary(db, "sum of two turns", 4)
+    _msg(db, "u4", parent="a3")
+    db.set_head("s1", "u4")
+    assert _in_effect(db)[0] == second and _in_effect(db)[1:] == ["u3", "a3", "u4"]
+    db.delete_nodes("s1", ["a2"])
+    assert _in_effect(db)[0] == second and _in_effect(db)[1:] == ["u3", "a3", "u4"]
+    # a rewind into what it covers leaves the summary before it
+    assert db.compare_and_set_head("s1", "u4", "u2", withdraw=True)
+    assert _in_effect(db) == [first, "u2"]
+
+
+def test_a_summary_of_a_message_purged_meanwhile_is_not_written(db, monkeypatch):
+    _chain(db)
+    history = db.get_branch("s1")
+    db.delete_nodes("s1", ["a1"])
+    later = _a_day_later(db, monkeypatch)
+    assert default_persister.insert_summary_node("s1", summary_text="sum", cut_idx=4, history=history, db=later) is None
+    assert _in_effect(later) == ["u1", "u2", "a2", "u3", "a3"]
+    with pytest.raises(Purged):
+        _msg(later, "a1", "assistant", "u1")
+
+
+def test_other_conversations_that_hold_a_deleted_message_are_named(db):
+    from openprogram.runtime.context.session_dag.branch_session import branch_session
+    _chain(db)
+    copy = branch_session("s1", "a2", store=db)
+    of_copy = branch_session(copy, db.get_branch(copy)[1]["id"], store=db)
+    assert db.delete_nodes("s1", ["u1", "a2", "u3"])["copies"] == {copy: ["u1", "a2", "c2"], of_copy: ["u1"]}
+    first = db.get_branch(of_copy)[0]["id"]
+    assert db.delete_nodes(of_copy, [first])["copies"] == {copy: [first], "s1": [first]}     # there it is not purged yet

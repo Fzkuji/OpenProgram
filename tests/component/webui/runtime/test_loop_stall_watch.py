@@ -104,14 +104,14 @@ def test_a_thread_named_after_a_conversation_is_named_without_it():
 
 
 def test_helpers_asleep_at_one_line_do_not_crowd_out_the_thread_at_work():
+    import select
     import threading
-    import time
 
     done = []
 
     def doze():
         while not done:
-            time.sleep(0.2)
+            select.select([], [], [], 0.2)  # time.sleep of a test waits in a file of its own
 
     def fold():
         while not done:

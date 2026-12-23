@@ -100,7 +100,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
 <tbody>
-<tr><th scope="row">Do tools count as tokens?</th><td><code translate="no">ContextCommit.total_tokens</code> excludes the array (<code translate="no">state/store/session/context_commit/types.py</code>); the provider bills it. Invisible to the compaction budget, visible in input cost.</td></tr>
+<tr><th scope="row">Do tools count as tokens?</th><td>The token count the Context tab shows for a request excludes the array (<code translate="no">runtime/context/past_requests.py</code>); the provider bills it, and the budget of a request counts it.</td></tr>
 <tr><th scope="row">Cache?</th><td>Any addition, removal or reorder misses the entire prompt cache.</td></tr>
 <tr><th scope="row">Calls absent from the current array?</th><td>They replay fine; the model just cannot issue that call this turn.</td></tr>
 <tr><th scope="row">Commit replay?</th><td>Unaffected: commits store no tool array.</td></tr>
@@ -127,7 +127,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">File</th><th scope="col">Carries</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">runtime/conversation/session_settings/session_config.py</code></th><td><code translate="no">web_search</code> and <code translate="no">tools_override</code> on <code translate="no">SessionRunConfig</code>, save and load in git session meta (no schema change)</td></tr>
+<tr><th scope="row"><code translate="no">runtime/conversation/session_settings/session_config.py</code></th><td><code translate="no">web_search</code> and <code translate="no">tools_override</code> on <code translate="no">SessionRunConfig</code>, save and load as fields of the conversation (no schema change)</td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/websocket_actions/chat/turn.py</code></th><td><code translate="no">tools_flag</code> starts <code translate="no">None</code>; a <code translate="no">/skill</code> sets it; a new Agent conversation clears both. Nothing expands here.</td></tr>
 <tr><th scope="row"><code translate="no">runtime/conversation/model_tools.py</code></th><td><code translate="no">_overlay_web_search</code> in the dict branch of <code translate="no">resolve_tools</code> (web_search is not in <code translate="no">DEFAULT_TOOLS</code>)</td></tr>
 <tr><th scope="row"><code translate="no">programs/_host/tool_search.py</code></th><td>Deferred machinery above, <code translate="no">tool_search</code>, <code translate="no">deferred_catalog_text</code></td></tr>

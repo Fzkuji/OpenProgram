@@ -20,7 +20,8 @@ from openprogram.host._platform import locking
 from .paths import lock_path
 
 
-_held_paths: set[str] = set()
+#: The lock files this process holds, with its pid: a forked child inherits the table and not the lock.
+_held_paths: dict[str, int] = {}
 _held_paths_lock = threading.Lock()
 _claimed_at: Optional[float] = None
 
@@ -42,8 +43,7 @@ class WorkerLock:
         """Non-blocking acquire. Populates ``holder_pid`` on failure.
 
         ``claim=False`` only finds out whether the lock is free: the caller is
-        not the worker, so it writes no PID and does not become the process
-        whose appends land in ``main.jsonl``.
+        not the worker, so it writes no PID.
         """
         fh = open(self.path, "a+", encoding="utf-8")
         try:
@@ -73,10 +73,7 @@ class WorkerLock:
         self._fh = fh
         self.holder_pid = os.getpid()
         with _held_paths_lock:
-            _held_paths.add(_lock_key(self.path))
-        from openprogram.state.store.session.files import session_log
-
-        session_log.claim_main_writer()
+            _held_paths[_lock_key(self.path)] = os.getpid()
         self._claimed = True
         return True
 
@@ -102,10 +99,7 @@ class WorkerLock:
             return
         self._claimed = False
         with _held_paths_lock:
-            _held_paths.discard(_lock_key(self.path))
-        from openprogram.state.store.session.files import session_log
-
-        session_log.release_main_writer()
+            _held_paths.pop(_lock_key(self.path), None)
 
 
 def claimed_at() -> Optional[float]:
@@ -117,6 +111,11 @@ def claimed_at() -> Optional[float]:
     return _claimed_at
 
 
+def this_process_is_the_worker() -> bool:
+    """Whether this process holds the lock of its profile. A child it forked does not."""
+    return held_in_this_process(lock_path())
+
+
 def held_in_this_process(path: Path) -> bool:
     """Return whether this process holds the worker lock at ``path``.
 
@@ -124,7 +123,7 @@ def held_in_this_process(path: Path) -> bool:
     cheap and never disturbs another process's lock.
     """
     with _held_paths_lock:
-        return _lock_key(path) in _held_paths
+        return _held_paths.get(_lock_key(path)) == os.getpid()
 
 
 def read_holder_pid() -> Optional[int]:

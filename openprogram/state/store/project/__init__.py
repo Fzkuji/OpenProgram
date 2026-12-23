@@ -8,8 +8,9 @@ per-turn edits there as attributable commits.
 Modules:
   * ``project_store``   — Project + ProjectGit (safe auto-init,
                           agent-attributed commits / Strategy A, and the
-                          reset/revert-of-a-commit primitive) + the
-                          projects.json registry helpers.
+                          reset/revert-of-a-commit primitive), and what
+                          can be done with a project.
+  * ``registry``        — one ``project.json`` for each project.
 
 The turn-end commit of the agent's edits (rules A/B, default-on) is
 ``openprogram.state.project_commit``: it also asks the worktrees, which sit
@@ -27,7 +28,8 @@ from .project_store import (
     get_project,
     get_default_project,
     resolve_project,
-    bind_session,
+    conversation_ids,
+    conversations_by_project,
     relocate_project,
     project_for_session,
     ensure_footprint_ignored,
@@ -44,7 +46,8 @@ __all__ = [
     "get_project",
     "get_default_project",
     "resolve_project",
-    "bind_session",
+    "conversation_ids",
+    "conversations_by_project",
     "relocate_project",
     "set_location_state",
     "project_for_session",

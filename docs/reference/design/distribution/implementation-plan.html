@@ -99,7 +99,7 @@
 <tr><th scope="row">Intel macOS and embedding</th><td>Semantic recall runs on ONNX Runtime, not torch; 1.23.2 is the last release with Intel wheels, so the <code translate="no">embedding</code> extra pins it</td></tr>
 <tr><th scope="row">Architecture names</th><td>Runtime archives use <code translate="no">x86_64</code>; electron-builder takes <code translate="no">x64</code> (<code translate="no">release-matrix.py</code>)</td></tr>
 <tr><th scope="row">Runtime manifest</th><td>Formatted JSON; shell parsers tolerate whitespace</td></tr>
-<tr><th scope="row"><code translate="no">pypdf</code>, <code translate="no">rich</code></th><td>Locked base dependencies; an Ink startup failure enters the bundled Rich REPL</td></tr>
+<tr><th scope="row"><code translate="no">pypdf</code>, <code translate="no">pillow</code>, <code translate="no">rich</code></th><td>Locked base dependencies; an Ink startup failure enters the bundled Rich REPL</td></tr>
 <tr><th scope="row">Packaged Electron</th><td>Resolves Python only from <code translate="no">process.resourcesPath</code> and runs <code translate="no">-I -B -m openprogram worker start</code>; no <code translate="no">PATH</code> fallback, no bytecode in the signed App</td></tr>
 <tr><th scope="row">Wheel</th><td>Built after asset staging; holds <code translate="no">openprogram/interfaces/server/_frontend</code>, so it serves <code translate="no">/chat</code> without Node.js</td></tr>
 <tr><th scope="row">Linux smoke</th><td><code translate="no">linux-release-smoke.yml</code> runs by hand only, needs no signing or PyPI credentials and keeps artifacts in CI</td></tr>

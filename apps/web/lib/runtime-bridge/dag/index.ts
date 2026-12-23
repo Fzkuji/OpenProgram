@@ -11,8 +11,8 @@
 
  
 
+import { useSessionStore } from "@/lib/session-store";
 import { type GNode } from "./types";
-import { runtimeState } from "../state";
 import { flushPendingHistoryEmit, render } from "./pipeline";
 import { _recomputeVisibility } from "./render/visibility";
 import { setMainAgentShape } from "./render/agent-look";
@@ -70,7 +70,7 @@ export function setDagAgentLook(shape: string | null): void {
 }
 
 export function repaintBranchTags(): void {
-  // Branch badges read runtimeState._branchesByConv at draw time, which is
+  // Branch badges read lib/chat/branch-lists at draw time, which is
   // NOT part of the render signature — force the repaint past the
   // signature dedup, or a badge-only change (branches fetched after
   // the first draw) silently no-ops and the DAG never shows names.
@@ -166,7 +166,7 @@ export function refreshHistoryContextRange(
  */
 export function enterExclusiveCoverageMode(): void {
   flushPendingHistoryEmit();
-  const sid = runtimeState.currentSessionId;
+  const sid = useSessionStore.getState().currentSessionId;
   if (sid) refreshHistoryContextRange(sid);
   else _recomputeVisibility();
 }

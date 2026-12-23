@@ -1,6 +1,6 @@
 import { onReconnected } from "@/lib/net/ws/change-bus";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
-import { getSocket } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import type { DiffState, ReviewCategory, ReviewScope, ReviewSort } from "./review-tab-types";
 import type { ReviewHunk } from "./review-diff-rows.ts";
 

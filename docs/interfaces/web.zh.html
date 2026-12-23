@@ -306,7 +306,7 @@
 <table class="stack">
 <thead><tr><th scope="col">类型</th><th scope="col">处理</th></tr></thead>
 <tbody>
-<tr><th scope="row">图片</th><td>发给支持图片的模型；保存原图。最大 32 MiB，发送版缩到最多 5 MiB。不支持的模型明确拒绝，不悄悄丢弃。</td></tr>
+<tr><th scope="row">图片</th><td>发给支持图片的模型；保存原图。最大 32 MiB。模型看到的每边最多 2,576 像素，需要时可以按原尺寸读原图的一块。不支持的模型明确拒绝，不悄悄丢弃。</td></tr>
 <tr><th scope="row">文本、代码、数据、PDF、Office，在 App 中</th><td>按路径引用，需要时由工具读取，不加入提示词</td></tr>
 <tr><th scope="row">浏览器中没有路径的文件</th><td>由后端保存并引用</td></tr>
 <tr><th scope="row">文件夹</th><td>只含直接列表，最多 200 项或 8 KiB</td></tr>

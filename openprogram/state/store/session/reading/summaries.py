@@ -25,6 +25,14 @@ def summary_covers_ids(node: "Call") -> Optional[list[str]]:
     return [str(x) for x in raw]
 
 
+def is_summary(node: "Call") -> bool:
+    """Whether the node stands for others. Does not read which: they may be tens of thousands."""
+    unread = getattr(node.metadata, "unread", None)     # an ``UnreadDict``
+    if unread is not None and unread("covers_ids"):
+        return True
+    return summary_covers_ids(node) is not None
+
+
 def active_summary_for_chain(graph: "Graph | Iterable[Call]",
                              chain_ids: Iterable[str],
                              retracted: Optional[Iterable[str]] = None,
@@ -52,10 +60,15 @@ def active_summary_for_chain(graph: "Graph | Iterable[Call]",
     A covered id that names the summary itself or no node in the graph is
     ignored, so a summary is judged by the turns it really replaces.
 
-    ``graph`` is a ``Graph`` or any iterable of its nodes.
+    ``graph`` is a ``Graph`` or any iterable of its nodes. A stored
+    conversation finds it by its index (``Conversation.summary_on``), by this
+    same rule.
     """
-    nodes = list(graph.nodes.values() if hasattr(graph, "nodes") else graph)
-    known = {node.id for node in nodes}
+    if hasattr(graph, "nodes"):
+        known, nodes = graph.nodes, graph.summaries()
+    else:
+        nodes = list(graph)
+        known = {node.id for node in nodes}
     gone = set(retracted if retracted is not None else getattr(graph, "retracted", ()) or ())
     position = {nid: index for index, nid in enumerate(
         nid for nid in chain_ids if nid not in gone)}

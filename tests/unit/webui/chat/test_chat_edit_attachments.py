@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 from openprogram.interfaces.server.routes import chat_branches as routes
 
+PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'  # 1 x 1
+
 
 @pytest.mark.parametrize('payload', ['bad', [None], [{'data': 1}], [{}] * 21])
 def test_edit_rejects_invalid_attachments(monkeypatch, payload):
@@ -40,8 +42,9 @@ def test_edit_persists_then_dispatches_images_only(monkeypatch, tmp_path):
     captured = []
     class Adapter:
         def __init__(self, **kw): pass
-        def admit(self, request, **kw):
+        def admit(self, request, *, write_message, **kw):
             captured.append(request)
+            write_message()
             return SimpleNamespace(execution_id='exec', status_version=0)
     monkeypatch.setattr(server, '_sessions', {'s': conv})
     monkeypatch.setattr(server, '_is_selected_run_active', lambda sid: False)
@@ -54,7 +57,8 @@ def test_edit_persists_then_dispatches_images_only(monkeypatch, tmp_path):
     # requests send them again (store.session.media).
     session_dir = tmp_path / 'session'
     monkeypatch.setattr(db, 'default_db', lambda: SimpleNamespace(
-        get_messages=lambda sid: [user], _session_dir=lambda sid: session_dir))
+        get_messages_by_id=lambda sid, ids: [user] if user["id"] in ids else [],
+        transcript_children=lambda sid, parent: [], _session_dir=lambda sid: session_dir))
     monkeypatch.setattr(driver, 'CanonicalAgentAdapter', Adapter)
     monkeypatch.setattr(config, 'load_session_run_config', lambda sid: SessionRunConfig())
     monkeypatch.setattr(config, 'project_defaults', lambda sid: {})
@@ -62,10 +66,11 @@ def test_edit_persists_then_dispatches_images_only(monkeypatch, tmp_path):
     monkeypatch.setattr(workdir, 'session_workdir_for', lambda sid: tmp_path)
     monkeypatch.setattr(routes, 'threading', SimpleNamespace(Thread= lambda **kw: SimpleNamespace(start=lambda: None)))
     batch = [{'type': 'document', 'filename': 'a.txt', 'media_type': 'text/plain', 'data': base64.b64encode(b'document').decode()},
-             {'type': 'image', 'filename': 'image.png', 'media_type': 'image/png', 'data': base64.b64encode(b'image').decode()}]
+             {'type': 'image', 'filename': 'image.png', 'media_type': 'image/png', 'data': PNG}]
     response = asyncio.run(routes.post_chat_edit({'session_id': 's', 'msg_id': 'u', 'content': 'edited', 'attachments': batch}))
     assert response.status_code == 200, response.body
-    assert (tmp_path / 'attachments/a.txt').read_bytes() == b'document'
+    kept = {file.read_bytes() for file in (session_dir / 'files').iterdir() if file.is_file()}
+    assert {b'document', base64.b64decode(PNG)} <= kept
     assert captured[0].attachments == [batch[1]]
     assert 'a.txt' in captured[0].user_text
     assert json.dumps(str(tmp_path))[1:-1] in captured[0].user_text, captured[0].user_text

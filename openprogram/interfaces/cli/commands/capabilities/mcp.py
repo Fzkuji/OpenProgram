@@ -42,6 +42,12 @@ def _fmt_state(ready: bool, error: Optional[str]) -> str:
     return "starting"
 
 
+def _error_words(server: dict) -> str:
+    """The error's code, and what is known of its cause."""
+    detail = server.get("error_detail")
+    return f"{server['error']}: {detail}" if detail else str(server["error"])
+
+
 def _render_list(servers: list[dict]) -> str:
     if not servers:
         return "No MCP servers configured."
@@ -51,14 +57,14 @@ def _render_list(servers: list[dict]) -> str:
         f"{'NAME':<{name_w}}  {'STATE':<{state_w}}  {'TOOLS':>5}  COMMAND",
     ]
     for s in servers:
-        cmd = " ".join(s.get("command", [])) or "—"
+        cmd = " ".join(s.get("command", [])) or s.get("url") or "—"
         state = _fmt_state(s["ready"], s["error"])
         lines.append(
             f"{s['name']:<{name_w}}  {state:<{state_w}}  "
             f"{s['tool_count']:>5}  {cmd}"
         )
         if s["error"] and s["error"] != "disabled":
-            lines.append(f"{'':<{name_w}}  └─ error: {s['error']}")
+            lines.append(f"{'':<{name_w}}  └─ error: {_error_words(s)}")
     return "\n".join(lines)
 
 
@@ -91,14 +97,17 @@ def _render_detail(server: dict) -> str:
         f"name:           {server['name']}",
         f"state:          {_fmt_state(server['ready'], server['error'])}",
         f"type:           {server['type']}",
-        f"command:        {' '.join(server.get('command', []))}",
-        f"env:            {_render_env(server.get('env'))}",
+        *([f"url:            {server['url']}"] if server.get("url") else [
+            f"command:        {' '.join(server.get('command', []))}",
+            f"env:            {_render_env(server.get('env'))}",
+        ]),
         f"enabled:        {server.get('enabled')}",
         f"timeout_sec:    {server.get('timeout_seconds')}",
+        f"tool_timeout:   {server.get('call_limit_seconds')}",
         f"tool_count:     {server['tool_count']}",
     ]
-    if server.get("error"):
-        lines.append(f"error:          {server['error']}")
+    if server.get("error") and server["error"] != "disabled":
+        lines.append(f"error:          {_error_words(server)}")
     schemas = server.get("tool_schemas") or []
     if schemas:
         lines.append("")
@@ -273,6 +282,6 @@ def _cmd_mcp_test(name: str, command: list[str],
         print(f"OK — {payload['tool_count']} tool(s): "
               f"{', '.join(payload['tools'])}")
         return 0
-    print(f"FAILED — {payload.get('error') or 'unknown error'}",
+    print(f"FAILED — {_error_words(payload) if payload.get('error') else 'unknown error'}",
           file=sys.stderr)
     return 1

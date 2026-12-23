@@ -380,14 +380,13 @@ def test_carry_branch_entry_leaves_a_fork_point_alone(db):
 # the loser of the rename raised FileNotFoundError at the caller.
 
 
-def test_concurrent_meta_writers_never_publish_a_torn_file(db):
+def test_concurrent_meta_writers_never_show_half_a_change(db):
     import json as _json
     import threading
 
     db.create_session("s1", agent_id="a")
     _append(db, "s1", "n1")
-    from openprogram.state.store.session.files.session_log import SessionLog
-    log = SessionLog(db._session_dir("s1"))
+    other = DagSessionDB(db.root_path)
 
     errors: list[str] = []
     torn: list[str] = []
@@ -412,7 +411,7 @@ def test_concurrent_meta_writers_never_publish_a_torn_file(db):
     def reader():
         seen_branches = False
         while not stop.is_set():
-            has_branches = bool(log.read_meta().get("branches"))
+            has_branches = bool(other._open("s1")[1].read_meta().get("branch_refs"))
             if seen_branches and not has_branches:
                 torn.append("meta lost its branches")
             seen_branches = seen_branches or has_branches
@@ -429,13 +428,12 @@ def test_concurrent_meta_writers_never_publish_a_torn_file(db):
     assert errors == []
     assert torn == []
     # Both writers' fields survive: the entry is merged field by field
-    # on disk under the session write lock, so naming never drops the
+    # inside one transaction, so naming never drops the
     # archive flag.
     meta = db.get_branch_meta("s1", "n1")
     assert meta["archived"] is True
     assert meta["name"].startswith("auto-")
-    on_disk = log.read_meta()
-    assert on_disk["branches"]["n1"]["archived"] is True
+    assert other.get_branch_meta("s1", "n1") == meta
 
 
 # Every branch-record write is a read-modify-write of the durable record
@@ -541,7 +539,7 @@ def test_late_branch_writes_do_not_resurrect_or_unarchive(db):
     assert db.get_session("ghost") is None
 
 
-def test_open_releases_fold_cache_and_build_branches_skips_deepcopy(tmp_path, monkeypatch):
+def test_build_branches_skips_deepcopy(tmp_path, monkeypatch):
     import copy
     from openprogram.state.store.session.graph.branches import build_branches_payload
 
@@ -552,12 +550,6 @@ def test_open_releases_fold_cache_and_build_branches_skips_deepcopy(tmp_path, mo
     _append(writer, "s1", "a1", role="assistant", parent="u1")
 
     reader = DagSessionDB(root)
-    pair = reader._open("s1")
-    assert pair is not None
-    session_log, _idx = pair
-    assert session_log._folded is None
-    assert session_log._fold_progress.folded.nodes == {}
-
     # Read-only branch payload should not deepcopy Call nodes.
     monkeypatch.setattr("openprogram.state.store.current.current_store", lambda: reader)
     monkeypatch.setattr(

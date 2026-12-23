@@ -19,7 +19,7 @@ const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, 
 const h = (type, props) => createElement(QueryClientProvider, { client }, createElement(type, props));
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
 const { appendLocalUserTurn } = await import("../../../../lib/net/ws/chat-stream.ts");
-const { applyTranscriptChanges } = await import("../../../../lib/chat/transcript/apply-transcript-update.ts");
+const { applyTranscriptChanges } = await import("../../../../lib/chat/transcript/model/apply-transcript-update.ts");
 const { MessageList, transcriptViewKey } = await import("../../../../components/chat/messages/list/message-list.tsx");
 
 const DRAFT = "local_6a29be7a-2e93-42f1-97fb-6f2e10a51063";

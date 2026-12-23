@@ -44,7 +44,7 @@ computer_use(type="window", app="Calculator", action="click", args={"element": 1
 <tbody>
 <tr><th scope="row">结果</th><td><code translate="no">Done: …</code>，然后是树的 diff：<code translate="no">-</code> 消失，<code translate="no">+</code> 新增或变化</td></tr>
 <tr><th scope="row">元素编号</th><td>元素留在窗口时不变，新元素用没用过的编号。应用替换元素时，工具在原编号下重新找到同一控件。编号只在打印它的目标上有效。</td></tr>
-<tr><th scope="row">上限</th><td>树 1500 个元素，截图长边 1568 像素。<code translate="no">get_state</code> 加 <code translate="no">full=true</code> 返回完整树。</td></tr>
+<tr><th scope="row">上限</th><td>树 1500 个元素，截图长边 1568 像素，4.7 之前的 Claude 模型更小，这样模型服务不会再缩放，模型说的像素就是屏幕上的那个像素。<code translate="no">get_state</code> 加 <code translate="no">full=true</code> 返回完整树。</td></tr>
 <tr><th scope="row">等待稳定</th><td>至少 0.3 秒，直到树不再变化，最多 1.5 秒；有转圈或进度条时 5 秒</td></tr>
 <tr><th scope="row">元素稀少的窗口</th><td>少于 12 个元素（游戏、画布编辑器、远程桌面、部分 Electron 应用）：状态还列出从截图读到的文字，如 <code translate="no">"New Game" at (160, 215), 120x30</code>，以及无文字图标的轮廓，如 <code translate="no">(112, 169), 55x56</code>。识别在 Mac 上进行，首选语言优先，逐张判断。</td></tr>
 </tbody>

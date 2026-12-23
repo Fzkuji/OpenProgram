@@ -3,11 +3,11 @@
 The control service hands a command to the live driver binding, and that
 binding exists only in the process running the attempt. A scheduled run runs
 its turn in a process of its own, so a stop the Worker accepts finds no owner
-there. The Worker then writes the request into the execution's function log,
-the per-execution file every process of the profile can read
-(:mod:`openprogram.runtime.execution.function_log`), and the run's process,
-which follows that file while its turn runs, submits the stop to its own
-control service. From there it is an ordinary local stop: the turn is
+there. The Worker then writes the request into the record of the conversation,
+which every process of the profile can read
+(:mod:`openprogram.runtime.execution.function_steps`), and the run's process,
+which follows it while its turn runs, tells its own control service, which
+finds the stop accepted and its turn not told. From there it is an ordinary local stop: the turn is
 interrupted, a running tool included, and ends cancelled through its usual
 ending.
 """
@@ -36,16 +36,16 @@ def forward(executions: Any, execution: Any, command: str) -> bool:
     if (not isinstance(generation, int) or not owned_by_another_process(lease)
             or not process_owner_may_be_alive(lease)):
         return False
-    log = executions.function_log(execution.execution_id)
-    if log is None:
+    steps = executions.function_steps(execution.execution_id)
+    if steps is None:
         return False
-    log.request(command, generation)
+    steps.request(command, generation)
     return True
 
 
 def _stop_if_asked(execution_id: str, handled: set[int]) -> None:
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.model import ExecutionStatus, TERMINAL_EXECUTION_STATUSES
+    from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES
     from openprogram.runtime.execution.process_owner import owned_by_another_process
     from openprogram.runtime.execution.run_control import ExecutionNotCancellable, cancel_execution
 
@@ -57,13 +57,12 @@ def _stop_if_asked(execution_id: str, handled: set[int]) -> None:
     if (not isinstance(generation, int) or generation in handled
             or owned_by_another_process(execution.owner_lease)):
         return
-    log = store.function_log(execution_id)
-    if log is None or CANCEL not in log.requested(generation):
+    steps = store.function_steps(execution_id)
+    if steps is None or CANCEL not in steps.requested(generation):
         return
     handled.add(generation)
-    if execution.status is ExecutionStatus.CANCELLING:
-        return  # Stopped here already; the request is the same one.
     try:
+        # The stop is accepted and in the rows; only this process can tell the turn.
         cancel_execution(execution_id)
     except ExecutionNotCancellable:
         return

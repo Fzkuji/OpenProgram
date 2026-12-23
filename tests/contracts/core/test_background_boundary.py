@@ -67,6 +67,7 @@ SERVER = {
     "loop follow_app_conversations": "writes conversations, which only the Worker does",
     "loop run_auto_archive_loop": "changes conversations, which only the Worker does",
     "loop index_refresh.run": "tells the Utility host which conversations changed; reads none itself",
+    "loop conversations.run": "asks the Utility host to convert and check conversations; opens none itself",
 }
 
 RUNNER = {

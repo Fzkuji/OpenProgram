@@ -28,9 +28,11 @@ import json
 import threading
 import time
 from contextlib import contextmanager
+from itertools import takewhile
 from typing import Optional
 
-from openprogram.state.store.session.nodes import WITHIN_CALL
+from openprogram.state.store.record.documents import JOBS
+from openprogram.state.store.session.nodes import WITHIN_CALL, with_texts
 from openprogram.state.store.session.reading.parts import attach_of, run_blocks_of
 
 from .. import hooks
@@ -194,35 +196,51 @@ def build_exec_dag_by_id(session_id: str,
     to the most recent invocation's subtree. Anchoring on the node's own
     id gives each card its own subtree. Returns None if the id is unknown.
     """
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        nodes_list = _without_control_subtrees(
-            default_db().get_nodes(session_id),
-        )
-    except Exception:
-        return None
-    nodes = sorted(nodes_list, key=lambda n: n.seq)
-    by_id = {n.id: n for n in nodes}
-    root = by_id.get(root_node_id)
-    if root is None:
-        return None
-    kids = _kids_by_caller(nodes)
-    return _exec_tnode(root, kids)
+    return build_exec_dags_by_id(session_id, [root_node_id]).get(root_node_id)
 
 
 def build_exec_dags_by_id(session_id: str, root_node_ids: list[str]) -> dict[str, dict]:
-    """:func:`build_exec_dag_by_id` for several roots, over one pass of the session."""
+    """:func:`build_exec_dag_by_id` for several roots. Reads them and what they called, not the conversation."""
     if not root_node_ids:
         return {}
     try:
         from openprogram.runtime.context.session_database import default_db
-        nodes_list = _without_control_subtrees(default_db().get_nodes(session_id))
+        graph = default_db().graph(session_id)
+        roots = [graph.nodes[id] for id in dict.fromkeys(root_node_ids) if id in graph.nodes and not _is_control(graph, id)]
+        nodes = with_texts(lambda: _without_control_subtrees(_with_all_calls(graph, roots)))
     except Exception:
         return {}
-    nodes = sorted(nodes_list, key=lambda n: n.seq)
-    by_id = {n.id: n for n in nodes}
     kids = _kids_by_caller(nodes)
-    return {root: _exec_tnode(by_id[root], kids) for root in root_node_ids if root in by_id}
+    return {root.id: _exec_tnode(root, kids) for root in roots}
+
+
+def _is_control(graph, node_id: str) -> bool:
+    """Whether the node, or a node it was called from, belongs to the execution's own control."""
+    seen: set[str] = set()
+    while node_id not in seen and (node := graph.nodes.get(node_id)) is not None:
+        if (node.metadata or {}).get("execution_control"):
+            return True
+        seen.add(node_id)
+        node_id = node.caller or ""
+    return False
+
+
+def _with_all_calls(graph, roots: list) -> list:
+    """These nodes and everything called below them, in seq order."""
+    found = {node.id: node for node in roots}
+    todo = list(roots)
+    for root in roots:
+        # What ran inside this call is stored beside it, under its caller (``_kids_by_caller``).
+        if root.is_code() and root.caller and (call_id := (root.metadata or {}).get("tool_call_id")):
+            within = [node for node in graph.called_by(root.caller) if (node.metadata or {}).get(WITHIN_CALL) == call_id]
+            todo += [node for node in within if node.id not in found]
+            found |= {node.id: node for node in within}
+    for node in todo:
+        for called in graph.called_by(node.id):
+            if called.id not in found:
+                found[called.id] = called
+                todo.append(called)
+    return sorted(found.values(), key=lambda node: node.seq)
 
 
 def build_exec_dag(session_id: str, func_name: str,
@@ -242,35 +260,33 @@ def build_exec_dag(session_id: str, func_name: str,
     """
     try:
         from openprogram.runtime.context.session_database import default_db
-        nodes_list = _without_control_subtrees(
-            default_db().get_nodes(session_id),
-        )
+        graph = default_db().graph(session_id)
+        # Root: the func_name code call this run's user turn triggered.
+        # Last match wins so a re-run picks the most recent invocation.
+        started = reversed(graph.called_by(user_turn_id)) if user_turn_id else (
+            n for n in graph.named(func_name) if n.caller == user_turn_id)
+        root = next((n for n in started
+                     if n.is_code() and n.name == func_name and not _is_control(graph, n.id)), None)
+        if root is not None:
+            return _exec_tnode(root, _kids_by_caller(with_texts(lambda: _without_control_subtrees(_with_all_calls(graph, [root])))))
+        # What was called since the turn: nothing older belongs to this run.
+        turn = graph.nodes.get(user_turn_id)
+        nodes = _without_control_subtrees(sorted(
+            (node for node in takewhile(lambda node: turn is None or node.seq >= turn.seq, graph.backwards())
+             if not _is_control(graph, node.id)), key=lambda node: node.seq))
     except Exception:
         return None
-    nodes = sorted(nodes_list, key=lambda n: n.seq)
-    by_id = {n.id: n for n in nodes}
     kids = _kids_by_caller(nodes)
-
-    # Root: the func_name code call this run's user turn triggered.
-    # Last match wins so a re-run picks the most recent invocation.
-    root = None
-    for n in nodes:
-        if n.is_code() and n.name == func_name and n.caller == user_turn_id:
-            root = n
-
-    if root is not None:
-        return _exec_tnode(root, kids)
 
     # Mid-run: the top func_name node isn't persisted yet. Its direct
     # children already carry its allocated id in ``caller`` — so they
     # look like orphans (caller → an id not in the graph). Collect
     # them, but only ones created at/after this run's user turn, so
     # stale orphans from old deleted branches aren't swept in.
-    turn = by_id.get(user_turn_id)
     floor = (turn.created_at or 0.0) if turn else 0.0
     orphan_children = [
         n for n in nodes
-        if n.caller and n.caller not in by_id
+        if n.caller and n.caller not in graph.nodes
         and not n.is_user()
         and (n.created_at or 0.0) >= floor
     ]
@@ -352,32 +368,37 @@ def _graph_push_signature(graph, head=None) -> str:
 LIVE_MIN_GAP_SECONDS = 1.0
 #: Before the first tree, writes within this long go out together.
 LIVE_FIRST_GAP_SECONDS = 0.1
+#: The branch map is drawn from the whole conversation. It is built again only after this many times what building it took,
+#: so a run in a long conversation spends a tenth of its time on it at most.
+LIVE_MAP_SHARE = 9
 #: With no write announced, the DAG is read again only this often.
 LIVE_RESYNC_SECONDS = 60.0
 
 
 def _watch_session_files(session_id: str) -> Optional[list]:
     """In the Worker, announce writes another process (an Agent method
-    run's forked child) makes to the conversation's logs; what this process
-    writes is announced by the log itself. Returns the watches, to close."""
+    run's forked child) makes to the conversation's record; what this process
+    writes is announced by the store itself. Returns the watches, to close."""
     from openprogram.host._platform import changes
     if not changes.file_events_available():
         return None
     try:
         from openprogram.runtime.context.session_database import default_db
-        from openprogram.state.store.session.files.session_log import (
-            AGENT_LOG_DIRECTORY, MAIN_LOG, RECORDS_TOPIC,
-        )
+        from openprogram.state.store.record.record import RECORD
+        from openprogram.state.store.session.change_notices import RECORDS_TOPIC
         pair = default_db()._open(session_id)  # noqa: SLF001
         if pair is None:
             return None
         root = pair[0].path
     except Exception:
-        _log.debug("session logs of %s not watched", session_id, exc_info=True)
+        _log.debug("the record of %s is not watched", session_id, exc_info=True)
         return None
+    # A write goes to the journal; the file itself changes when the journal is folded into it.
+    # Reading makes the journal and takes it away again, so only another content counts.
+    files = [root / RECORD, root / f"{RECORD}-wal"]
     # Two runs of one conversation hold the same watch; it ends with the second.
-    return [changes.watch(root, RECORDS_TOPIC, names={MAIN_LOG}, key=lambda _p: session_id),
-            changes.watch(root / AGENT_LOG_DIRECTORY, RECORDS_TOPIC, key=lambda _p: session_id)]
+    return [changes.watch(root, RECORDS_TOPIC, names={each.name for each in files}, contents=files,
+                          key=lambda _p: session_id)]
 
 
 def _poll(session_id: str, msg_id: str, func_name: str,
@@ -403,7 +424,7 @@ def _poll(session_id: str, msg_id: str, func_name: str,
     from openprogram.runtime import interface_link
     from openprogram.state.store.session.graph.branches import build_branches_payload
 
-    state = {"last_tree": None, "last_graph": None, "shim": None}
+    state: dict = {"last_tree": None, "last_graph": None, "shim": None, "map_from": 0.0, "map_left_out": False}
     # streaming-resume: also patch the persisted placeholder reply with
     # the latest tree so a mid-run page refresh sees the in-progress
     # Execution DAG, not an empty ``paper_agent()`` shell. The reply
@@ -455,9 +476,7 @@ def _poll(session_id: str, msg_id: str, func_name: str,
                         })
                     # Throttled persist: write the latest tree onto the
                     # placeholder so a refresh-after-crash also recovers
-                    # the partial view. Cheap — the index is in memory,
-                    # write touches one JSON file + git add (commit
-                    # happens at turn end). On the forced final flush the
+                    # the partial view. On the forced final flush the
                     # tree's root already carries ``status=completed``,
                     # so a refresh after the run also shows it done.
                     try:
@@ -482,8 +501,14 @@ def _poll(session_id: str, msg_id: str, func_name: str,
         except Exception:
             # Poller thread: the next tick retries.
             _log.warning("execution tree push failed for session %s", session_id, exc_info=True)
+        state["map_left_out"] = not force and time.monotonic() < state["map_from"]
+        if state["map_left_out"]:
+            return
         try:
+            began = time.monotonic()
             payload = build_branches_payload(session_id)
+            ended = time.monotonic()
+            state["map_from"] = ended + (ended - began) * LIVE_MAP_SHARE
             gsig = _graph_push_signature(
                 payload.get("graph"), payload.get("active"))
             if force or gsig != state["last_graph"]:
@@ -501,7 +526,7 @@ def _poll(session_id: str, msg_id: str, func_name: str,
             _log.warning("branches push failed for session %s", session_id, exc_info=True)
 
     from openprogram.host._platform import changes
-    from openprogram.state.store.session.files.session_log import RECORDS_TOPIC
+    from openprogram.state.store.session.change_notices import RECORDS_TOPIC
 
     wake = wake if wake is not None else threading.Event()
     me = threading.current_thread()
@@ -518,7 +543,8 @@ def _poll(session_id: str, msg_id: str, func_name: str,
         _tick(force=False)
         last = time.monotonic()
         while not stop.is_set():
-            wake.wait(LIVE_RESYNC_SECONDS)
+            # A map left out for its cost is built when its time comes, also with no further write.
+            wake.wait(min(LIVE_RESYNC_SECONDS, max(0.0, state["map_from"] - last)) if state["map_left_out"] else LIVE_RESYNC_SECONDS)
             if stop.is_set():
                 break
             gap = LIVE_MIN_GAP_SECONDS if state["last_tree"] is not None else LIVE_FIRST_GAP_SECONDS
@@ -712,16 +738,10 @@ def reconcile_session_projection(session_id: str) -> int:
             return 0
         shim = SessionNodeWriter(store, session_id)
         fixed = 0
-        if hasattr(store, "get_node"):
-            for anchor_id, execution in anchors.items():
-                node = store.get_node(session_id, anchor_id)
-                if node is not None and not _failure_still_owed(executions, execution):
-                    fixed += int(_repair_canonical_node(node, execution, shim))
-        else:
-            for node in store.get_nodes(session_id):
-                execution = anchors.get(node.id)
-                if execution is not None and not _failure_still_owed(executions, execution):
-                    fixed += int(_repair_canonical_node(node, execution, shim))
+        for anchor_id, execution in anchors.items():
+            node = store.get_node(session_id, anchor_id)
+            if node is not None and not _failure_still_owed(executions, execution):
+                fixed += int(_repair_canonical_node(node, execution, shim))
         canonical_paused = any(
             getattr(getattr(item, "status", None), "value", None)
             in {"paused", "reconciliation_required"}
@@ -739,49 +759,14 @@ def reconcile_session_projection(session_id: str) -> int:
             fixed += 1
         return fixed
 
-#: Where a finished restart pass records when it began and which sessions it
-#: left with something open, beside the store's other index files.
-_RECONCILED_FILE = ".restart-reconciled.json"
-#: A log written this close before a pass began counts as written after it.
-_RECONCILED_MARGIN_SECS = 5.0
+def _left_by_a_dead_worker(store) -> list[str]:
+    """The conversations a restart pass reads, as the catalog names them; the others are not opened.
 
-
-def _last_reconciled(store) -> tuple[float, set[str]]:
-    try:
-        data = json.loads((store.root_path / _RECONCILED_FILE).read_text(encoding="utf-8"))
-        return float(data["started"]), set(data.get("open") or [])
-    except (OSError, ValueError, KeyError, TypeError):
-        return 0.0, set()
-
-
-def _record_reconciled(store, started: float, still_open: set[str]) -> None:
-    from openprogram.state.store.session.files.atomic_file import atomic_write_text
-
-    try:
-        atomic_write_text(store.root_path / _RECONCILED_FILE,
-                          json.dumps({"started": started, "open": sorted(still_open)}))
-    except OSError:
-        # Without the record the next start reads every session, as before.
-        _log.warning("restart reconciliation was not recorded", exc_info=True)
-
-
-def _written_since(store, session_id: str, moment: float) -> bool:
-    """Whether any log of the session was written after ``moment``."""
-    import os
-    from openprogram.host._platform.filesystem import filesystem_path
-    from openprogram.state.store.session.files.session_state_file import _log_files
-
-    try:
-        logs = _log_files(store._session_dir(session_id))  # noqa: SLF001
-    except Exception:
-        return True
-    for log in logs:
-        try:
-            if os.stat(filesystem_path(log)).st_mtime >= moment:
-                return True
-        except OSError:
-            continue
-    return False
+    A message or a run of theirs is not over, or a Job, whose row may still
+    say that it runs. One this Worker has opened since is among them.
+    """
+    catalog = store.catalog
+    return sorted({*catalog.left_open(lambda _process: False), *catalog.with_document(JOBS, open=True)})
 
 
 def _is_imported_node(meta: dict) -> bool:
@@ -789,17 +774,14 @@ def _is_imported_node(meta: dict) -> bool:
     return bool(meta.get("source") == "import" or meta.get("imported_from"))
 
 
-def _has_open_work(nodes) -> bool:
-    """Whether a session's nodes still show a run or an attached job in progress."""
-    for node in nodes:
-        meta = node.metadata or {}
-        if not _is_imported_node(meta) and meta.get("status") in {"running", "cancelling"}:
-            return True
-        attach = attach_of(node) if meta.get("function") == "attach" else None
-        if (attach is not None
-                and attach.get("status") in {"pending", "queued", "running"}):
-            return True
-    return False
+def _nodes_left(store, session_id: str, anchors) -> list:
+    """What a dead process can have left of a session: its open nodes, the attach rows, and the replies of its executions."""
+    graph = store.graph(session_id)
+    found = {node.id: node for node in (*graph.running(), *graph.named("attach"))}
+    for anchor_id in anchors:
+        if anchor_id not in found and (node := graph.nodes.get(anchor_id)) is not None:
+            found[anchor_id] = node
+    return sorted(found.values(), key=lambda node: node.seq)
 
 
 def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
@@ -834,35 +816,13 @@ def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
     store = default_db()
     session_goals = hooks.session_goals()
     fixed = 0
-    # Walk every session's nodes; the in-memory index already knows
-    # them. For any node whose metadata.status == "running", flip to
-    # "interrupted" via SessionNodeWriter.update which rewrites the
-    # on-disk JSON.
-    # A session is read whole to look at its nodes, so only those that can
-    # hold something a dead worker left are read: the ones whose logs were
-    # written since the last finished pass began (every node, run row and
-    # goal state is a line of them), the ones that pass left with work open,
-    # and the ones whose row says running. Reading all of them took a Worker
-    # to 700 MB in its first seconds. Each one read is let go again.
-    started = time.time()
-    last_started, left_open = _last_reconciled(store)
-    try:
-        from openprogram.runtime.execution import default_store as _executions
-        left_open |= set(_executions().tables.log.active_sessions())
-    except Exception:
-        # The marker list is one of several reasons to read a session.
-        _log.debug("unfinished-session markers were not read", exc_info=True)
-    since = last_started - _RECONCILED_MARGIN_SECS
-    still_open: set[str] = set()
-    for sess in store.list_sessions(limit=10**9, include_archived=True):
-        sid = sess["id"]
-        if (last_started and sid not in left_open
-                and (sess.get("status") or "") not in {"running", "cancelling"}
-                and not _written_since(store, sid, since)):
+    # Opening a session costs a file, so only those that can hold something
+    # a dead worker left are opened.
+    for sid in _left_by_a_dead_worker(store):
+        if store.get_session_meta(sid) is None:
             continue
-        with store.passing_through(sid), session_goals.owner(store, sid) as acquired:
+        with session_goals.owner(store, sid) as acquired:
             if not acquired:
-                still_open.add(sid)
                 continue
             shim = SessionNodeWriter(store, sid)
             # A durable approval has ended its process intentionally. Restart
@@ -876,9 +836,7 @@ def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
                 source = executions.get_execution_input(wait.execution_id)
                 if source and source.assistant_message_id:
                     waiting_nodes.add(source.assistant_message_id)
-            session_fixed_before = fixed
-            session_mutated = False
-            nodes = store.get_nodes(sid)
+            nodes = _nodes_left(store, sid, canonical_anchors)
             for node in nodes:
                 meta = node.metadata or {}
                 status = meta.get("status")
@@ -915,7 +873,6 @@ def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
                         from ..run_control.owners import owner_is_alive, resume_cancel
                         if owner_is_alive(node.id):
                             resume_cancel(node.id)
-                            session_mutated = True
                             continue
                     except Exception:
                         # Without a live owner check the node is reconciled as cancelled.
@@ -961,7 +918,7 @@ def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
             except Exception:
                 # Reconciliation of the remaining rows continues.
                 _log.warning("session goals not paused for restart in %s", sid, exc_info=True)
-            session_status = sess.get("status") or ""
+            session_status = (store.get_session_meta(sid) or {}).get("status") or ""
             canonical_active = any(
                 getattr(getattr(item, "status", None), "value", None)
                 in _ACTIVE_CANONICAL_STATUSES
@@ -1002,17 +959,6 @@ def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
                 except Exception:
                     # Reconciliation continues; the row is retried on the next start.
                     _log.warning("session %s running status not cleared", sid, exc_info=True)
-            try:
-                final_nodes = (
-                    store.get_nodes(sid)
-                    if (fixed != session_fixed_before or session_mutated)
-                    else nodes
-                )
-                if canonical_active or waiting_nodes or _has_open_work(final_nodes):
-                    still_open.add(sid)
-            except Exception:
-                still_open.add(sid)
-    _record_reconciled(store, started, still_open)
     return fixed
 
 
@@ -1035,7 +981,7 @@ def build_session_dag(session_id: str) -> Optional[dict]:
     try:
         from openprogram.runtime.context.session_database import default_db
         db = default_db()
-        nodes_list = db.get_nodes(session_id)
+        nodes_list = with_texts(lambda: db.get_nodes(session_id))
     except Exception:
         return None
     if not nodes_list:

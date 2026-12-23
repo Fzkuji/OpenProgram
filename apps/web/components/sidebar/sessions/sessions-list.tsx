@@ -24,9 +24,8 @@
  * the same fallback the backend's project_for_session applies.
  *
  * Flags (pinned / archived / group) and renames are persisted server-
- * side (meta.json) through WS actions; we optimistically patch the store
- * (and the `runtimeState.conversations` heavy map the top-bar still
- * reads) for instant feedback before the server's echo lands.
+ * side (meta.json) through WS actions; the store is patched at once, before
+ * the server's echo lands.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutGroup } from "framer-motion";
@@ -53,8 +52,7 @@ import { chatKeeper, machineSections, projectKeeper } from "@/lib/projects/machi
 import { steadyRecency } from "@/lib/projects/steady-recency";
 import { LOCAL_ID, machineOnline, useMachines } from "@/lib/machines/store";
 import { EMPTY_SELECTION, pickChat, type ChatSelection } from "@/lib/sidebar/chat-selection";
-import { runtimeState } from "@/lib/runtime-bridge/state";
-import { markSessionReadLocally, requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
+import { markSessionReadLocally, requestMoreSessions } from "@/lib/net/ws/session-list-requests";
 import { onStartupReady } from "@/lib/net/startup-ready";
 import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import { useLatestFunctions } from "@/lib/use-latest-functions";
@@ -133,13 +131,9 @@ const inOrder = (sections: readonly ProjectSection[]): ProjectSection[] =>
 
 const conversationOf = (id: string): ConvSummary | undefined => useSessionStore.getState().conversations[id];
 
-// Optimistically patch BOTH the store (drives this sidebar) and the
-// runtimeState.conversations heavy map (still read by the top-bar
-// title / status-source badge machinery) so a rename / pin shows
-// instantly everywhere before the server's session_updated echo lands.
+// Patched at once, so a rename or a pin shows everywhere before the
+// server's session_updated echo lands.
 function patchConv(id: string, fields: Partial<ConvSummary>) {
-  const conv = runtimeState.conversations[id];
-  if (conv) Object.assign(conv, fields);
   const prev = conversationOf(id);
   if (prev) useSessionStore.getState().upsertConversation({ ...prev, ...fields, id });
 }

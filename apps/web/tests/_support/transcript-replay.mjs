@@ -78,7 +78,8 @@ function boot() {
     const { setPendingUserText } = await import("../../lib/chat/send/pending-user-text.ts");
     const { requestSessionLoad } = await import("../../lib/runtime-bridge/session/session-load.ts");
     const { loadSessionHistoryWindow } = await import("../../lib/runtime-bridge/session/session-history-loader.ts");
-    const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
+    const { useConversationDetails } = await import("../../lib/chat/conversation-details.ts");
+    const { useSessionGoals } = await import("../../lib/chat/goal-state.ts");
     const { useSessionStore, selectRow } = await import("../../lib/session-store/index.ts");
     const { useSessionHistory, HISTORY_PROTOCOL } = await import("../../lib/chat/history/session-history.ts");
     const { useSendQueue } = await import("../../lib/chat/send/send-queue.ts");
@@ -89,8 +90,8 @@ function boot() {
     const { MessageRow } = await import("../../components/chat/messages/list/rows/message-rows.tsx");
     return {
       HISTORY_PROTOCOL, client, createElement, useWS, appendLocalUserTurn, flushTextFrames, selectRow, setPendingUserText,
-      requestSessionLoad, loadSessionHistoryWindow, runtimeState, useSessionStore, MessageRow,
-      stores: [useSessionStore, useSessionHistory, useSendQueue],
+      requestSessionLoad, loadSessionHistoryWindow, useSessionStore, MessageRow,
+      stores: [useSessionStore, useSessionHistory, useSendQueue, useConversationDetails, useSessionGoals],
       forget() {
         dropSessionStore(SESSION_ID);
         clearSessionByMsgId();
@@ -137,7 +138,7 @@ async function mount(app) {
   const before = app.client.sockets.length;
   const host = await render(createElement(Host));
   const socket = app.client.sockets[before];
-  app.runtimeState.currentSessionId = SESSION_ID;
+  app.useSessionStore.setState({ currentSessionId: SESSION_ID });
   socket.onopen?.();
   await settle(app);
   return { host, socket };
@@ -149,10 +150,6 @@ function resetClient(app) {
   for (const store of app.stores) store.setState(store.getInitialState(), true);
   app.useSessionStore.setState({ currentSessionId: SESSION_ID });
   app.forget();
-  app.runtimeState.conversations = {};
-  app.runtimeState.pendingResponses = {};
-  app.runtimeState.isRunning = false;
-  app.runtimeState.isPaused = false;
   window.localStorage.clear();
   window.sessionStorage.clear();
   app.client.sent.length = 0;

@@ -121,8 +121,9 @@ def _stored(group: str, show: str, limit: int) -> dict:
     from openprogram.runtime.conversation.overview import overview
     from openprogram.state.store.project import project_store
 
+    owned = project_store.conversations_by_project()
     projects = [{"id": p.id, "name": p.name, "path": p.path, "is_default": p.is_default, "hidden": p.hidden,
-                 "machine_id": p.machine_id, "session_ids": p.session_ids} for p in project_store.list_projects()]
+                 "machine_id": p.machine_id, "session_ids": owned.get(p.id, [])} for p in project_store.list_projects()]
     return overview(default_db().list_sessions(limit=None), projects,
                     [{"id": m.id, "name": m.name} for m in machines.list_machines()], (),
                     group=group, show=show, limit=limit)

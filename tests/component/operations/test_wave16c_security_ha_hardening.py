@@ -305,9 +305,8 @@ def test_wave16c_gateway_cache_isolation_attachments_responses_kv_and_budget_hea
     assert get_gateway_response_cache().stats(workspace_id="ws-gw")["total_cost_saved_usd"] >= 0.02
 
     # Attachment bypass: non-empty base64 image must NOT collide with cached text or return cached result
-    tiny_png_b64 = base64.b64encode(
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
-    ).decode("ascii")
+    tiny_png_b64 = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
     att_r = client.post(
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {tok_member}"},

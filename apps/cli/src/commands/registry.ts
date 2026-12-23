@@ -77,16 +77,22 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 ];
 
 let backendCommands: SlashCommand[] = [];
+let lastLoad = 0;
 
 /** Fetch the unified command registry (skill / user / project / plugin /
  *  mcp layers) from the worker's /api/commands and cache it for
- *  completion + help. TUI-local names win on collision. Safe to call
- *  again to refresh; a fetch failure keeps the previous snapshot. */
-export async function loadBackendCommands(): Promise<void> {
+ *  completion + help. TUI-local names win on collision. The commands and
+ *  trusted skills of a project come only for a conversation of that project,
+ *  so call it again when the conversation changes; the last call decides, and
+ *  a fetch failure keeps the previous snapshot. */
+export async function loadBackendCommands(sessionId?: string): Promise<void> {
+  const load = ++lastLoad;
   try {
-    const r = await backendFetch(`${backendBase()}/api/commands`);
+    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+    const r = await backendFetch(`${backendBase()}/api/commands${query}`);
     if (!r.ok) return;
     const d = (await r.json()) as { commands?: Array<Record<string, unknown>> };
+    if (load !== lastLoad) return;
     const locals = new Set(SLASH_COMMANDS.map((c) => c.name));
     backendCommands = (d.commands ?? [])
       .filter((c) => c

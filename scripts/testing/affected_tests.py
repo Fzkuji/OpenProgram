@@ -10,10 +10,19 @@ Usage (from the repository root):
     python -m scripts.testing.affected_tests --run --slow    # include slow tests
     python -m scripts.testing.affected_tests --run --report FILE  # results as JSON
 
-The gate adds ``--stage first`` or ``rest``, to stop after what fails soonest,
-and ``--earlier FILE``, to leave out what earlier runs prove for this tree.
+The gate adds ``--stage first`` or ``rest`` with ``--plan FILE``, to stop after what
+fails soonest, and ``--earlier FILE``, to leave out what earlier runs prove for this tree.
 
-Python: a static import graph of ``openprogram/``, ``tests/`` and ``scripts/``
+Python, by what tests executed: ``--run`` records which functions and lines of
+the repository each test file executes (``record_executed.py``), and a change
+selects the test files that executed what it changes (``executed_code.py``).
+The import graph below, the wider rule, decides for a test file without a
+record of its present text, for one that starts Python processes whose code is
+not recorded, and for what a program that is not Python reads. Contracts,
+changed tests, tests that name a changed file, tests named after a changed
+module and those under a changed ``conftest.py`` always run.
+
+Python, by imports: a static import graph of ``openprogram/``, ``tests/`` and ``scripts/``
 (``import`` statements, relative imports, ``from package import submodule``,
 and dotted string literals such as ``importlib.import_module("...")`` or
 ``monkeypatch.setattr("openprogram.x.y.name", ...)``, plus source paths that
@@ -65,6 +74,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from functools import cache, cached_property
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -76,6 +86,8 @@ from tempfile import TemporaryDirectory
 import time
 from typing import Iterable
 
+from scripts.testing import executed_code
+from scripts.testing.record_executed import FOLDER_VARIABLE
 from scripts.testing.source_facts import TOP_FOLDERS, Facts, facts_of, module_name
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,6 +104,11 @@ LIVE_TESTS = "tests/live"
 # fan-in has a long tail (most modules < 10 importers, a few hundred-plus),
 # and walking through the tail selects about 90% of all test files.
 HUB_FAN_IN = 25
+# How many of the test files that a change reaches most directly run in the first part.
+MOST_DIRECT = 30
+# So many test files run for one changed function, when as many executed it. Imports leading
+# to fewer, further ones are added; imports leading to more, all of those that executed it run.
+ENOUGH_TESTS = 25
 # Reverse-import steps from a changed module to a test file. One step is a
 # test that imports the module; two is a test that imports an importer.
 MAX_DEPTH = 3
@@ -351,6 +368,10 @@ class Selection:
     # Worker's, the page's.
     worker_work: bool = False
     page_work: bool = False
+    # Test files that executed what changed, the most direct first.
+    direct: list[str] = field(default_factory=list)
+    # Test files whose record shows that they executed nothing of the change.
+    untouched: list[str] = field(default_factory=list)
 
     def add_python(self, path: str, reason: str) -> None:
         if not is_live_test(path):
@@ -412,6 +433,9 @@ def _affects_cli(path: str) -> bool:
         "apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
         "openprogram/state/user/keybinding_actions.json",
     }:
+        return True
+    # The terminal draws the rows of the Web's transcript model.
+    if path.startswith("apps/web/lib/chat/transcript/model/"):
         return True
     if not path.startswith(f"{CLI_ROOT}/"):
         return False
@@ -576,6 +600,53 @@ def select(
     return selection
 
 
+# Reasons of the wider rule that a record of what the test executed replaces.
+_BY_IMPORT = ("imports ", "beside ")
+
+
+def by_execution(wider: Selection, changed: Iterable[str], base: str, root: Path, files: list[str],
+                 graphs: Graphs, *, enough: float = ENOUGH_TESTS) -> Selection:
+    """The wider selection less the tests that executed nothing of the change, plus ``enough``
+    of those that did and that the import graph did not reach."""
+    changed = sorted(set(changed))
+    tests = [path for path in files if is_python_test(path) and not is_live_test(path)]
+    if not any(reason.startswith(_BY_IMPORT) for reason in wider.python_tests.values()) and not any(
+            PurePosixPath(path).parts[0] in PYTHON_ROOTS for path in changed):
+        return wider  # nothing a Python test executes
+    reached = executed_code.reached_by(changed, root, base, tests, graphs.python.importers)
+    if reached is None:
+        wider.notes.append(f"python tests: {len(wider.python_tests)} chosen by imports; no run has recorded yet what tests execute")
+        return wider
+    not_python = [path for path in changed if not path.endswith(".py")]
+    read_by_others = select(not_python, root, files, graphs, include_contracts=False).python_tests if (
+        not_python and reached.others) else {}
+    chosen: dict[str, str] = {}
+    unknown = executed = 0
+    for test, reason in wider.python_tests.items():
+        if not reason.startswith(_BY_IMPORT):
+            chosen[test] = reason
+        elif test in reached.tests:
+            chosen[test] = reached.tests[test]
+            executed += 1
+        elif test not in reached.recorded:
+            chosen[test] = f"{reason} (what it executes is not recorded)"
+            unknown += 1
+        elif test in reached.others and test in read_by_others:
+            chosen[test] = f"{reason} (it starts another program, which may read it)"
+    further = executed_code.most_focused(reached, wider.python_tests, enough)
+    for test in sorted(further):
+        chosen[test] = reached.tests[test]
+        executed += 1
+    left = len(reached.tests.keys() - chosen.keys())
+    direct = sorted((test for test in reached.tests if test in chosen), key=lambda test: (-reached.weight[test], test))
+    note = (f"python tests: {len(chosen)} chosen, {len(wider.python_tests)} by imports alone; {executed} executed changed code, "
+            f"{unknown} have no usable record, {len(chosen) - executed - unknown} always run or name a changed file"
+            + (f"; {left} more executed widely used code of it, which those cover" if left else ""))
+    return replace(wider, python_tests=chosen, direct=direct, notes=[*wider.notes, note],
+                   untouched=sorted(test for test in chosen if test in reached.recorded and test not in reached.tests
+                                    and not (not_python and test in reached.others) and chosen[test] != CHANGED_TEST))
+
+
 def names(reference: str, path: str) -> bool:
     """Whether a file that names ``reference`` may read ``path``.
 
@@ -698,7 +769,8 @@ def _select_web(
 # pyproject.toml; the last four decide what runs and how it is judged.
 _DECIDE_EVERY_NAME = {"conftest.py", "pyproject.toml", "setup.py", "uv.lock",
                       "package.json", "package-lock.json", ".npmrc"}
-_DECIDE_EVERY_PATH = {f"scripts/testing/{name}.py" for name in ("affected_tests", "source_facts", "record", "gate")}
+_DECIDE_EVERY_PATH = {f"scripts/testing/{name}.py" for name in (
+    "affected_tests", "source_facts", "source_units", "executed_code", "record", "record_executed", "in_child/sitecustomize", "gate")}
 
 
 def decides_every_result(path: str, graph: PythonGraph) -> bool:
@@ -736,7 +808,9 @@ def proven_by(runs: list[dict], root: Path, files: list[str], graphs: Graphs) ->
             continue  # Git dropped the unnamed commit
         if any(decides_every_result(path, graphs.python) for path in since):
             continue
-        reached = select(since, root, files, graphs, include_contracts=False)
+        # All that executed what changed since: a sample of them proves nothing for the others.
+        reached = by_execution(select(since, root, files, graphs, include_contracts=False), since, commit, root, files, graphs,
+                               enough=math.inf)
         for path, how in run["passed"]["python"].items():
             if path not in reached.python_tests and proven.python.get(path, ("",))[0] != "whole":
                 proven.python[path] = (how, commit)
@@ -784,8 +858,9 @@ def stages(selection: Selection, failed_before: Iterable[str] = ()) -> tuple[Sel
     A large run took half an hour to report what its first two minutes could.
     """
     failed = set(failed_before)
+    direct = set([path for path in selection.direct if path in selection.python_tests][:MOST_DIRECT])
     python = {path: reason for path, reason in selection.python_tests.items()
-              if path in failed or reason == CHANGED_TEST or path.startswith(f"{CONTRACTS}/")}
+              if path in failed or path in direct or reason == CHANGED_TEST or path.startswith(f"{CONTRACTS}/")}
     web = {path: reason for path, reason in selection.web_tests.items()
            if path in failed or reason == CHANGED_TEST}
     first = replace(selection, python_tests=python, web_tests=web, cli_changes=[])
@@ -1018,18 +1093,36 @@ def _test_environment() -> dict[str, str]:
 
 
 def _run_recorded(label: str, command: list[str], directory: Path, *, measured: bool) -> tuple[int, list[str], dict]:
-    """Run one check; a measured pytest names failures as they happen and times each file."""
+    """Run one check; a measured pytest names failures as they happen, times each file
+    and records what it executes."""
     command = _with_kept_state(label, command)
     if label != "pytest" or not measured:
         return *_stream(command, directory), {}
-    with TemporaryDirectory(prefix="openprogram-test-record-") as folder:
-        record = Path(folder) / "files.json"
-        status, lines = _stream([*command[:3], "-p", "scripts.testing.record", *command[3:]], directory,
-                                env={**_test_environment(), "OPENPROGRAM_TEST_RECORD": str(record)})
+    with TemporaryDirectory(prefix="openprogram-test-record-", ignore_cleanup_errors=True) as folder:
+        record, executed = Path(folder) / "files.json", Path(folder) / "executed"
+        executed.mkdir()
+        status, lines = _stream([*command[:3], "-p", "scripts.testing.record", "-p", "scripts.testing.record_executed",
+                                 *command[3:]], directory,
+                                env={**_test_environment(), "OPENPROGRAM_TEST_RECORD": str(record),
+                                     FOLDER_VARIABLE: str(executed)})
+        _keep_executed(executed, directory)
         try:
             return status, lines, json.loads(record.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return status, lines, {}
+
+
+def _keep_executed(folder: Path, root: Path) -> None:
+    """Without a record the wider rule decides, so a failure here is told and changes no result."""
+    store = executed_code.store_of(root)
+    if store is None:
+        return
+    try:
+        kept = executed_code.keep(folder, root, store)
+    except Exception as error:  # noqa: BLE001 - see above
+        print(f"what the tests executed could not be kept: {error!r}", file=sys.stderr)
+    else:
+        print(f"recorded what {kept} test files execute")
 
 
 def _note_passed(passed: dict, directory: str, command: list[str], label: str, failure: FailedCommand | None) -> None:
@@ -1307,9 +1400,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --run, write what failed and passed as JSON (scripts/testing/gate.py reads it)")
     parser.add_argument("--earlier", metavar="FILE", type=Path,
                         help="results of earlier runs as JSON: leave out what they prove for this tree")
+    parser.add_argument("--plan", metavar="FILE", type=Path,
+                        help="with --stage: the first part writes the rest here, and the second runs what it finds")
     parser.add_argument("--stage", choices=("first", "rest"),
                         help="only the contracts, the changed tests, what failed before and the short checks; or only the rest")
     arguments = parser.parse_args(argv)
+    if bool(arguments.stage) != bool(arguments.plan):
+        parser.error("--stage and --plan belong together")
+    if arguments.stage == "rest":
+        return _run_rest(arguments)
 
     files = repository_files(ROOT)
     base = arguments.base
@@ -1323,6 +1422,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"no uncommitted changes: checking this branch against dev ({base[:10]})")
     graphs = Graphs.of(ROOT, files) if changed else None
     selection = select(changed, ROOT, files, graphs)
+    if graphs is not None and not arguments.slow:  # the records are of runs without the slow tests
+        selection = by_execution(selection, changed, base or "HEAD", ROOT, files, graphs)
     if not arguments.paths:
         # Without named paths the docs check works out the scope itself, and
         # only it knows a shared checkout's dirty tree is not this session's.
@@ -1337,12 +1438,12 @@ def main(argv: list[str] | None = None) -> int:
                                        slow=arguments.slow)
     parts = stages(selection, failed_before)
     if arguments.stage:
-        parts = parts[:1] if arguments.stage == "first" else parts[1:]
+        # Kept, not chosen again: the first part adds records, by which another choice would come out.
+        arguments.plan.write_text(json.dumps({"changed": len(changed), "rest": asdict(parts[1]), "untouched": selection.untouched}), encoding="utf-8")
+        parts = parts[:1]
     planned = [command for part in parts for command in commands(part, ROOT, slow=arguments.slow, base=base)]
     python_total, web_total = suite_sizes(ROOT, files)
 
-    if arguments.stage == "rest":
-        print("\nsecond part: everything selected that has not run yet")
     print(f"changed files: {len(changed)}")
     print(f"python test files: {len(selection.python_tests)} of {python_total}")
     print(f"web test files: {len(selection.web_tests)} of {web_total}")
@@ -1378,14 +1479,29 @@ def main(argv: list[str] | None = None) -> int:
     if not selected.python_tests and not selected.web_tests and not selected.cli_changes:
         print(f"\nno test covers these {len(changed)} changes; the selector is wrong", file=sys.stderr)
         return 1
+    # What is proven holds for this tree too: the next run may start from it.
+    report = {"uncovered": sorted(set(selection.uncovered)), "untouched": selection.untouched, "passed": reused}
+    return _run_commands(arguments, planned, report, docs_tool_blocks=bool(arguments.paths) or linked)
+
+
+def _run_rest(arguments: argparse.Namespace) -> int:
+    """The second part, as the first one left it."""
+    plan = json.loads(arguments.plan.read_text(encoding="utf-8"))
+    rest = Selection(**plan["rest"])
+    print("\nsecond part: everything selected that has not run yet")
+    print(f"changed files: {plan['changed']}\npython test files: {len(rest.python_tests)}\nweb test files: {len(rest.web_tests)}")
+    planned = commands(rest, ROOT, slow=arguments.slow, base=arguments.base)
+    return _run_commands(arguments, planned, {"uncovered": [], "untouched": plan["untouched"]}, docs_tool_blocks=True)
+
+
+def _run_commands(arguments: argparse.Namespace, planned: list[tuple[str, list[str]]], report: dict, *,
+                  docs_tool_blocks: bool) -> int:
     print("\ncommands:")
     for directory, command in planned:
         print(f"  {render_command(directory, command)}")
     if not arguments.run:
         return 0
-    # What is proven holds for this tree too: the next run may start from it.
-    report = {"uncovered": sorted(set(selection.uncovered)), "passed": reused}
-    status = run_planned(planned, ROOT, docs_tool_blocks=bool(arguments.paths) or linked, report=report)
+    status = run_planned(planned, ROOT, docs_tool_blocks=docs_tool_blocks, report=report)
     if arguments.report:
         arguments.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return status

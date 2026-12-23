@@ -472,8 +472,9 @@ const SystemRow: React.FC<{ turn: Turn }> = ({ turn }) => {
   );
 };
 
-export const TurnRow: React.FC<{ turn: Turn }> = ({ turn }) => {
+/** Rendered again only when its Turn object is another one, so a finished turn is not rendered while a reply streams. */
+export const TurnRow = React.memo<{ turn: Turn }>(({ turn }) => {
   if (turn.role === 'user') return <UserRow turn={turn} />;
   if (turn.role === 'assistant') return <AssistantRow turn={turn} />;
   return <SystemRow turn={turn} />;
-};
+});

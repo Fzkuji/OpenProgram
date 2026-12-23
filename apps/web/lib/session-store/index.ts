@@ -41,7 +41,6 @@ export type {
   AgenticFunction,
   AskOne,
   AssistantBlock,
-  BranchBadgeInfo,
   ChatMsg,
   ChatToolCall,
   Citation,
@@ -54,26 +53,24 @@ export type {
   PendingDecision,
   RetryStatus,
   RunningTask,
-  StatusBadgeInfo,
-  StatusTone,
   TreeNode,
 } from "./types";
 import type {
+  AgentBadgeInfo,
   AgentSettingsState,
   AgenticFunction,
-  BranchBadgeInfo,
   ChatMsg,
   ComposerSettings,
   ConvSummary,
   PendingDecision,
   RunningTask,
-  StatusBadgeInfo,
   TreeNode,
 } from "./types";
 import {
   withMessageTimestamp,
 } from "./messages/message-timestamp";
 
+import { joinedWrites } from "./one-write";
 import { settlePendingSends } from './messages/pending-sends';
 import { ownsSubAgentChatKey } from '@/lib/chat/transcript/sub-agent-keys';
 import {
@@ -87,7 +84,7 @@ import {
   type RowOverlay,
   type TextFrame,
   type ViewRows,
-} from '@/lib/chat/transcript/apply-transcript-update';
+} from '@/lib/chat/transcript/model/apply-transcript-update';
 import { getPendingUserMessageId } from '@/lib/chat/send/pending-user-text';
 
 /** Every transcript row gets its time at first materialization. Persisted
@@ -107,8 +104,7 @@ export type SessionsListMetaPatch = Partial<
 interface ConvState {
   /** WS status for UI. */
   wsStatus: "connecting" | "open" | "closed";
-  /** Agent settings state for the topbar Chat / Exec badges. Mirror
-   *  of ``window._agentSettings``; populated by legacy providers.js. */
+  /** The focused conversation's model settings. */
   agentSettings: AgentSettingsState;
   /** Per side: an object replaces, ``null`` CLEARS (the chip hides),
    *  ``undefined`` keeps the previous value (partial update). Clearing
@@ -118,7 +114,11 @@ interface ConvState {
   setAgentSettings: (s: {
     chat?: AgentSettingsState["chat"] | null;
     exec?: AgentSettingsState["exec"] | null;
+    thinkingConfig?: AgentBadgeInfo["thinking"];
   }) => void;
+  /** The focused conversation's effort levels, for a composer whose own
+   *  model settings have not arrived; outlives a cleared `agentSettings`. */
+  thinkingConfig: AgentBadgeInfo["thinking"] | null;
   /** Model settings per conversation (keyed like the composer settings:
    *  session id or draft key). Split panes each read their own; the global
    *  `agentSettings` above stays the focused conversation's. */
@@ -134,11 +134,6 @@ interface ConvState {
   boundAgentBySession: Record<string, string>;
   setBoundAgent: (sessionId: string, agentId: string) => void;
   /** Branch chip display state for the current conversation. */
-  branchInfo: BranchBadgeInfo;
-  setBranchInfo: (b: BranchBadgeInfo) => void;
-  /** Worker connection / run state shown on the environment chip. */
-  statusBadge: StatusBadgeInfo;
-  setStatusBadge: (b: StatusBadgeInfo) => void;
   /** Health of the focused conversation's bound channel account, from
    *  the channel status poll. Kept apart from the worker connection so
    *  a channel outage never paints the environment chip. */
@@ -594,6 +589,21 @@ function switchChat(
   // an unsent chat gets an id.
   const oldKey = state.activeChatKey ?? state.currentSessionId ?? COMPOSER_NEW_KEY;
   const promoting = oldKey === COMPOSER_NEW_KEY && nextKey !== COMPOSER_NEW_KEY;
+  const shown: Partial<ConvState> = {
+    currentSessionId,
+    lastSessionId: currentSessionId ?? state.lastSessionId,
+    activeChatKey: nextKey === COMPOSER_NEW_KEY ? null : nextKey,
+    fnFormFunction: null,
+    fnFormClosing: false,
+    fnFormPrefill: null,
+    fnFormForkOf: null,
+    fnFormSubmitAction: null,
+    welcomeVisible: currentSessionId === null,
+    welcomeFade: false,
+  };
+  // The route, the shell and the first receipt each name the chat they show:
+  // one already shown is not written again.
+  if (!promoting && (Object.keys(shown) as (keyof ConvState)[]).every((key) => state[key] === shown[key])) return state;
 
   const drafts = { ...state.composerDrafts };
   if (promoting) {
@@ -613,20 +623,7 @@ function switchChat(
   }
   persistComposerSettingsMap(settingsMap);
 
-  return {
-    currentSessionId,
-    lastSessionId: currentSessionId ?? state.lastSessionId,
-    activeChatKey: nextKey === COMPOSER_NEW_KEY ? null : nextKey,
-    composerDrafts: drafts,
-    composerSettingsBySession: settingsMap,
-    fnFormFunction: null,
-    fnFormClosing: false,
-    fnFormPrefill: null,
-    fnFormForkOf: null,
-    fnFormSubmitAction: null,
-    welcomeVisible: currentSessionId === null,
-    welcomeFade: false,
-  };
+  return { ...shown, composerDrafts: drafts, composerSettingsBySession: settingsMap };
 }
 
 const NO_ROWS: Readonly<Record<string, ChatMsg>> = Object.freeze({});
@@ -842,17 +839,30 @@ function listedConversations(s: ConvState, membership: boolean, meta: SessionsLi
   };
 }
 
-export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
+const { store: joined, asOneWrite } = joinedWrites<ConvState>();
+/** What one frame changes reaches the page together: `lib/net/ws/frames/`. */
+export { asOneWrite };
+
+export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => ({
   wsStatus: "connecting",
   agentSettings: {},
   setAgentSettings: (s) =>
-    set((prev) => ({
-      agentSettings: {
+    set((prev) => {
+      const agentSettings = {
         // null = clear, undefined = keep previous (see ConvState docs).
         chat: s.chat === null ? undefined : (s.chat ?? prev.agentSettings.chat),
         exec: s.exec === null ? undefined : (s.exec ?? prev.agentSettings.exec),
-      },
-    })),
+      };
+      const thinkingConfig = s.thinkingConfig ?? prev.thinkingConfig;
+      const sameSettings = sameData(prev.agentSettings, agentSettings);
+      const sameThinking = sameData(prev.thinkingConfig, thinkingConfig);
+      if (sameSettings && sameThinking) return prev;
+      return {
+        agentSettings: sameSettings ? prev.agentSettings : agentSettings,
+        thinkingConfig: sameThinking ? prev.thinkingConfig : thinkingConfig,
+      };
+    }),
+  thinkingConfig: null,
   agentSettingsBySession: {},
   setSessionAgentSettings: (key, settings) =>
     set((prev) => (sameData(prev.agentSettingsBySession[key], settings)
@@ -864,23 +874,6 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
   setBoundAgent: (sessionId, agentId) =>
     set((prev) => prev.boundAgentBySession[sessionId] === agentId ? {}
       : { boundAgentBySession: { ...prev.boundAgentBySession, [sessionId]: agentId } }),
-  branchInfo: { visible: false, name: "main", count: 0 },
-  setBranchInfo: (b) => set({ branchInfo: b }),
-  // Only tone and paused are drawn (the environment chip's icon colour);
-  // the link's own state is never narrated.
-  statusBadge: {
-    label: "",
-    tone: "connecting",
-    paused: false,
-    title: "",
-  },
-  // Derived again on every run frame; the same badge keeps its object, so
-  // the environment chip redraws only when the badge changes.
-  setStatusBadge: (b) => set((s) => {
-    const held = s.statusBadge;
-    return held.label === b.label && held.tone === b.tone && held.paused === b.paused && held.title === b.title
-      ? s : { statusBadge: b };
-  }),
   channelHealth: "unknown",
   setChannelHealth: (h) => set({ channelHealth: h }),
   conversations: {},
@@ -1387,7 +1380,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       persistLlmContentOpen(next);
       return { llmContentOpen: next };
     }),
-}));
+})));
 
 // A scope store's setters update its own instance first (so the pane repaints
 // on the same tick), then land here for persistence and for the keyed maps

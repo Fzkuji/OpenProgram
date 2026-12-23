@@ -1316,12 +1316,14 @@ class Driver:
                 "done": "took a screenshot; x,y of pointer actions are its pixels", "_images": [image]}
 
     def _capture(self, tab: Tab) -> tuple[bytes, str, list[int]]:
-        """The tab's image, by the App or else by Playwright, with its url and viewport; on the owner thread."""
+        """The tab's image, by the App or else by Playwright, with its url and viewport; on the owner thread.
+        A large one is scaled to what the model sees whole; ``_record_shot`` reads the scale from its width."""
         from openprogram.host.resources.desktop_link import request_bound_screenshot
+        from openprogram.models.providers.shared.image_scaling import scaled_png
         if tab.window_id == OWN_WINDOW:
             image = self._page(tab).screenshot(scale="css", timeout=5000)
             url, viewport = self._viewport(tab)
-            return image, url, viewport
+            return scaled_png(image)[0], url, viewport
         captured = request_bound_screenshot(tab.binding_id) if tab.binding_id else {}
         data = str(captured.get("image_data_url") or "")
         if captured.get("ok") and data.startswith("data:image/png;base64,"):
@@ -1331,7 +1333,7 @@ class Driver:
         else:
             image = self._page(tab).screenshot(scale="css", timeout=5000)
         url, viewport = self._viewport(tab)
-        return image, url, viewport
+        return scaled_png(image)[0], url, viewport
 
     def _record_shot(self, tab: Tab, image: bytes, url: str, viewport: list[int], written: int) -> None:
         """Keep the screenshot the agent's next x,y refer to."""

@@ -28,8 +28,6 @@ def test_the_holder_pid_reads_while_another_handle_holds_the_lock(tmp_path, monk
 
     lock_file = tmp_path / "worker.lock"
     monkeypatch.setattr(worker_lock, "lock_path", lambda: lock_file)
-    monkeypatch.setattr("openprogram.state.store.session.files.session_log.claim_main_writer", lambda: None)
-    monkeypatch.setattr("openprogram.state.store.session.files.session_log.release_main_writer", lambda: None)
     held = worker_lock.WorkerLock()
     assert held.try_acquire()
     try:

@@ -10,7 +10,7 @@ import { scratchDir } from "../../scratch-dir.mjs";
 const web = dirname(fileURLToPath(new URL('../../../package.json', import.meta.url)));
 const dir = scratchDir(web, "sidebar-focus");
 const stubs = {
-  'next/navigation': 'export const usePathname=()=>"/s/a";',
+  'next/navigation': 'export const usePathname=()=>globalThis.sidebarPath??"/s/a";',
   '@/lib/i18n': 'export const useTranslation=()=>({t:x=>x,text:x=>x});export const translateText=x=>x;export const getLocale=()=>"en";',
   '@/lib/net/ws/ws-request': 'export const wsRequest=(...args)=>globalThis.sidebarRequest(...args);',
   '../session-resources/session-resources-panel': 'import React from "react"; export const SessionResourcesPanel=({sessionId})=>React.createElement("output",{"data-resources":sessionId},sessionId);',
@@ -22,7 +22,7 @@ const stubs = {
   '../layout/use-resizable-rail': 'export const useResizableRail=({open})=>({style:{},shellProps:{},resizeHandleProps:{},closedSettled:!open});',
   './detail-panel': 'export const DetailPanel=()=>null,SessionViewSwitch=()=>null,VIEW_CONTEXT="context",VIEW_DETAIL="detail";',
 };
-await build({ absWorkingDir:web, stdin:{contents:`export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useCenterTabs} from './lib/tabs/center-tabs-store'; export {useSessionStore} from './lib/session-store'; export {shellParts} from './components/shell-part'; export {markListArrived} from './lib/net/startup-ready';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',jsx:'automatic',outfile:join(dir,'test.mjs'),tsconfig:join(web,'tsconfig.json'),loader:{'.css':'empty'},plugins:[{name:'fixtures',setup(b){ b.onResolve({filter:/.*/},a=>a.path in stubs ? {path:a.path,namespace:'fixture'}:null);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:stubs[a.path],resolveDir:web})); }}] });
+await build({ absWorkingDir:web, stdin:{contents:`export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useCenterTabs} from './lib/tabs/center-tabs-store'; export {useSessionStore} from './lib/session-store'; export {shellParts} from './components/shell-part'; export {markListArrived} from './lib/net/startup-ready'; export {setBranchRows} from './lib/chat/branch-lists';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',jsx:'automatic',outfile:join(dir,'test.mjs'),tsconfig:join(web,'tsconfig.json'),loader:{'.css':'empty'},plugins:[{name:'fixtures',setup(b){ b.onResolve({filter:/.*/},a=>a.path in stubs ? {path:a.path,namespace:'fixture'}:null);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:stubs[a.path],resolveDir:web})); }}] });
 const {window}=parseHTML('<html><body></body></html>');
 Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,IS_REACT_ACT_ENVIRONMENT:true});
 globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
@@ -31,7 +31,7 @@ window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener()
 const {act,createElement}=await import('react');
 const {createRoot}=await import('react-dom/client');
 globalThis.sidebarResourceFetch=async()=>({items:[]});
-const {RightSidebar,useCenterTabs,useSessionStore,shellParts,markListArrived}=await import(pathToFileURL(join(dir,'test.mjs')));
+const {RightSidebar,useCenterTabs,useSessionStore,shellParts,markListArrived,setBranchRows}=await import(pathToFileURL(join(dir,'test.mjs')));
 // The panel's views as the app has them once its parts are read ahead.
 await Promise.all(shellParts().map(load=>load()));
 
@@ -89,7 +89,7 @@ test('web pane keeps the last visible chat for Resources and its drop target',as
     assert.equal(owner(),'b','clicking another chat switches the panel');
     await act(async()=>useCenterTabs.getState().setActive(web.id));
     assert.equal(owner(),'b','web focus must not select the first chat or stale route');
-    assert.equal(snapshots.at(-1),'/api/session/b/resources','legacy currentSessionId must not drive resource polling');
+    assert.deepEqual([...snapshots].sort(),['/api/session/a/resources','/api/session/b/resources'],'each shown chat is read once; moving the focus among them reads nothing');
     assert.equal(host.querySelector('#sessionResourcesPanel').dataset.resourceDropSession,'b');
     await act(async()=>useCenterTabs.setState({groups:[]}));
     assert.equal(owner(),null,'standalone unowned webpage must not inherit an unrelated session');
@@ -102,14 +102,31 @@ test('web pane keeps the last visible chat for Resources and its drop target',as
 test('resources nobody looks at are read after the conversation list',async()=>{
   const snapshots=[];
   globalThis.sidebarResourceFetch=async path=>{snapshots.push(path);return {items:[]};};
-  const a={id:'s:a',kind:'session',sessionId:'a',title:'A'};
-  useCenterTabs.setState({tabs:[a],activeId:a.id,groups:[]});
-  useSessionStore.setState({currentSessionId:'a',activeChatKey:'a',rightDock:{open:false,view:'resources'}});
+  globalThis.sidebarPath='/s/c';
+  const branches=(sessionId,head)=>act(async()=>setBranchRows(sessionId,[{head_msg_id:head,name:head}],head));
+  const c={id:'s:c',kind:'session',sessionId:'c',title:'C'};
+  const d={id:'s:d',kind:'session',sessionId:'d',title:'D'};
+  useCenterTabs.setState({tabs:[c,d],activeId:c.id,groups:[]});
+  useSessionStore.setState({currentSessionId:'c',activeChatKey:'c',rightDock:{open:false,view:'resources'}});
   const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
   try {
     await act(async()=>root.render(createElement(RightSidebar)));
     assert.deepEqual(snapshots,[]);
+    await branches('c','main');
+    assert.deepEqual(snapshots,[],'the branch list comes before the start has settled');
     await act(async()=>{markListArrived(null);await new Promise(resolve=>setTimeout(resolve,200));});
-    assert.deepEqual(snapshots,['/api/session/a/resources']);
+    assert.deepEqual(snapshots,['/api/session/c/resources']);
+    await branches('c','main');
+    assert.equal(snapshots.length,1,'the list the read already covers');
+    await branches('c','other');
+    assert.equal(snapshots.length,2,'another branch has its own resources');
+    // A conversation whose first read fails is asked again for its branch list.
+    globalThis.sidebarResourceFetch=async path=>{snapshots.push(path);if(snapshots.length===3)throw new Error('busy');return {items:[]};};
+    await act(async()=>{globalThis.sidebarPath='/s/d';useSessionStore.setState({currentSessionId:'d',activeChatKey:'d'});useCenterTabs.getState().setActive(d.id);});
+    assert.deepEqual(snapshots.slice(2),['/api/session/d/resources']);
+    await branches('d','main');
+    assert.equal(snapshots.length,4);
+    await branches('d','main');
+    assert.equal(snapshots.length,4);
   } finally {await act(async()=>root.unmount());host.remove();}
 });

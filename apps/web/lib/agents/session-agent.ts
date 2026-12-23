@@ -29,11 +29,7 @@ export async function switchSessionAgent(sessionId: string, agentId: string): Pr
   const store = useSessionStore.getState();
   const summary = store.conversations[sessionId];
   if (summary && selected) store.upsertConversation({ ...summary, agent_id: result.agent_id });
-  const [{ runtimeState }, { loadAgentSettings, loadSessionAgentSettings }] = await Promise.all([
-    import("@/lib/runtime-bridge/state"), import("@/lib/runtime-bridge/providers"),
-  ]);
-  const conv = runtimeState.conversations[sessionId];
-  if (conv && selected) conv.agent_id = result.agent_id;
+  const { loadAgentSettings, loadSessionAgentSettings } = await import("@/lib/runtime-bridge/providers");
   const focused = useSessionStore.getState().currentSessionId === sessionId;
   await Promise.all([
     loadSessionAgentSettings(sessionId, { written: true }), ...(focused ? [loadAgentSettings()] : []),

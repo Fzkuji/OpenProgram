@@ -58,7 +58,7 @@ def frame_kinds(timeline: list[dict]) -> set[tuple]:
 
 
 # Set by the machine or by earlier tests in the process, and read by no transcript code.
-UNRECORDED_FIELDS = {"clientRequestId", "client_request_id", "worker_id", "revision", "memory_policy"}
+UNRECORDED_FIELDS = {"clientRequestId", "client_request_id", "worker_id", "revision", "stamp", "memory_policy"}
 # How long an agent ran (``agent_result`` usage on its attach card): a clock reading.
 ELAPSED_FIELDS = {"duration_s"}
 

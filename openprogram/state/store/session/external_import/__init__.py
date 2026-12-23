@@ -4,8 +4,12 @@
                                   into the neutral ``model`` shape.
   * ``sanitize``               — drop host-injected context from user text,
                                   and credentials from everything kept.
+  * ``shown``                  — a turn as it is written here, and what a
+                                  source has beside what is here.
   * ``writer``                 — write turns as native DAG nodes.
-  * ``ledger``                 — what was imported where, for re-imports.
+  * ``bring``                  — one source into its conversation, in one
+                                  transaction with how far it is read.
+  * ``followed``               — which conversation follows which source.
   * ``service``                — ``list_candidates`` / ``plan_imports`` /
                                   ``import_transcripts``.
 """

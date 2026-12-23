@@ -9,7 +9,7 @@
 <thead><tr><th scope="col">部分</th><th scope="col">保证</th></tr></thead>
 <tbody>
 <tr><th scope="row"><a href="agent/unified-agent.zh.html">Agent 与 Context</a></th><td>配置化调用、历史选择、取消。<code translate="no">from openprogram import Agent, Context</code> 不加载任何循环、上下文引擎或控制面。</td></tr>
-<tr><th scope="row"><a href="dag/overview.zh.html">会话记录</a></th><td>只追加的节点（<code translate="no">user</code>、<code translate="no">llm</code>、<code translate="no">code</code>），由 <code translate="no">predecessor</code> 和 <code translate="no">caller</code> 相连：<code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
+<tr><th scope="row"><a href="dag/overview.zh.html">会话记录</a></th><td>内容和边只写一次的节点（<code translate="no">user</code>、<code translate="no">llm</code>、<code translate="no">code</code>），由 <code translate="no">predecessor</code> 和 <code translate="no">caller</code> 相连：<code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
 <tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>Agent 与 Context 读写会话的唯一途径：<code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
 <tr><th scope="row"><a href="#record">可见性</a></th><td>一次调用能看到哪些节点：<code translate="no">openprogram/state/store/session/reading/visibility.py</code></td></tr>
 <tr><th scope="row"><a href="#tool-call">工具调用</a></th><td>每次调用外面的钩子、限制、审批和结果筛查：<code translate="no">openprogram/runtime/tool_calls/</code></td></tr>
@@ -33,7 +33,7 @@
 <table class="stack">
 <thead><tr><th scope="col">问题</th><th scope="col">由谁回答</th><th scope="col">不同引擎能否不同</th></tr></thead>
 <tbody>
-<tr><th scope="row">发生了什么？</th><td>会话日志里的节点和边</td><td>不能</td></tr>
+<tr><th scope="row">发生了什么？</th><td>会话记录里的节点和边</td><td>不能</td></tr>
 <tr><th scope="row">这次调用能看到什么？</th><td><code translate="no">render_context</code>：head 的 <code translate="no">predecessor</code> 链、链下的调用、每个函数的 <code translate="no">expose</code>、代替已压缩轮次的摘要</td><td>不能。它从已存的图读出。</td></tr>
 <tr><th scope="row">先前的一次调用写着什么？</th><td>模型发出的参数和它读到的文字，都是筛查之后的：<code translate="no">nodes.call_as_read</code>。程序实际运行用的参数和返回值留在它自己的节点上，供人查看和恢复。</td><td>不能</td></tr>
 <tr><th scope="row">写成什么样，放得下多少？</th><td>上下文引擎：消息、token 预算、何时压缩、摘要写什么</td><td>能</td></tr>

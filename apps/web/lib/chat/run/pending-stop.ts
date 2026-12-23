@@ -1,12 +1,13 @@
 /** Join a Stop made during admission to the first matching execution.
  * A reply row is a display anchor. Only a request or an execution is a
  * command target. A repeated frame cannot issue a second command. */
+import { executionStops, sendStops } from "@/lib/chat/run/stop-records";
 import type { ClearedTaskIdentity } from "@/lib/chat/decisions/running-task-clear";
 import { getPendingUserRequestId } from "@/lib/chat/send/pending-user-text";
-import { stopOverlay } from "@/lib/chat/transcript/apply-transcript-update";
+import { stopOverlay } from "@/lib/chat/transcript/model/apply-transcript-update";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
 import { showToast } from "@/lib/format-utils/toast";
-import { getSocket, runtimeState } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 import type { RunningTask } from "@/lib/session-store/types";
 
@@ -15,7 +16,7 @@ import type { RunningTask } from "@/lib/session-store/types";
 export interface StopHold {
   executionId?: string;
   targetMessageId?: string;
-  intent?: (typeof runtimeState._optimisticStops)[string];
+  intent?: (typeof sendStops)[string];
   asked?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   check?: ReturnType<typeof setTimeout>;
@@ -25,7 +26,7 @@ export const stopHolds: ReadonlyMap<string, StopHold> = holds;
 
 export function startStopHold(sid: string, executionId?: string): StopHold {
   const task = useSessionStore.getState().runningTasks[sid];
-  const intent = executionId ? undefined : runtimeState._optimisticStops[sid];
+  const intent = executionId ? undefined : sendStops[sid];
   const prior = holds.get(sid);
   if (prior) finishStopHold(sid);
   const hold: StopHold = {
@@ -49,11 +50,11 @@ export function finishStoppedSend(sid: string, requestId: string, executionId?: 
   }
   // A matching run broadcast can bind the intent to an execution before
   // the receipt. The hold retains the intent after the optimistic UI drops it.
-  const stopped = runtimeState._optimisticStops[sid] ?? hold?.intent;
+  const stopped = sendStops[sid] ?? hold?.intent;
   if (!requestId || stopped?.clientRequestId !== requestId) return false;
   if (hold && (hold.intent !== stopped || (hold.executionId && hold.executionId !== executionId))) return false;
   finishStopHold(sid);
-  if (runtimeState._optimisticStops[sid] === stopped) delete runtimeState._optimisticStops[sid];
+  if (sendStops[sid] === stopped) delete sendStops[sid];
   return true;
 }
 
@@ -76,9 +77,9 @@ export function finishStopHold(sid: string, cleared?: ClearedTaskIdentity): bool
   if (hold.check !== undefined) clearTimeout(hold.check);
   holds.delete(sid);
   // An idle snapshot taken before the ACK does not settle a local send.
-  if (hold.intent && runtimeState._optimisticStops[sid] === hold.intent
+  if (hold.intent && sendStops[sid] === hold.intent
     && (!hold.intent.clientRequestId || hold.intent.clientRequestId !== getPendingUserRequestId(sid))) {
-    delete runtimeState._optimisticStops[sid];
+    delete sendStops[sid];
   }
   return true;
 }
@@ -91,7 +92,7 @@ function sendOnSocket(payload: unknown): boolean {
 }
 
 function stoppingExecution(sid: string, executionId: string | undefined): boolean {
-  return Boolean(executionId && Object.values(runtimeState._optimisticCancels).some(
+  return Boolean(executionId && Object.values(executionStops).some(
     item => item.sessionId === sid && item.task.execution_id === executionId,
   ));
 }
@@ -101,7 +102,7 @@ export function bindPendingStop(
   task: Partial<RunningTask>,
   source: "ack" | "run",
 ): "unrelated" | "stopping" | "failed" {
-  const stopped = runtimeState._optimisticStops[sid];
+  const stopped = sendStops[sid];
   const eid = task.execution_id;
   if (!stopped) return stoppingExecution(sid, eid) ? "stopping" : "unrelated";
   if (stopped.clientRequestId && !(stopped.targetMessageId && !task.client_request_id)) {
@@ -123,7 +124,7 @@ export function bindPendingStop(
     return "stopping";
   }
 
-  delete runtimeState._optimisticStops[sid];
+  delete sendStops[sid];
   const store = useSessionStore.getState();
   if (store.executionUpdateOrders?.[eid]?.terminal || stoppingExecution(sid, eid)) return "stopping";
   const commandId = stopped.commandId || crypto.randomUUID();
@@ -133,7 +134,7 @@ export function bindPendingStop(
     showToast("Could not send the stop request. Reconnect and try again.", { tone: "error" });
     return "failed";
   }
-  runtimeState._optimisticCancels[commandId] = {
+  executionStops[commandId] = {
     sessionId: sid,
     task: { session_id: sid, msg_id: task.msg_id || "", execution_id: eid, status_version: version },
     messageId: stopped.messageId || task.reply_id || eid,

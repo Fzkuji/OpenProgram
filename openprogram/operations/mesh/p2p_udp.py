@@ -24,6 +24,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from openprogram.operations.mesh import p2p_nat as _p2p_nat
+from openprogram.operations.mesh.ending import end_tasks
 from openprogram.operations.mesh.p2p_nat import (
     NatProfile,
     _derive_nat_diagnostics,
@@ -976,15 +977,7 @@ class P2PUDPTransport:
                 for _lp, fut in stun_pending:
                     if not fut.done():
                         fut.cancel()
-                if ka is not None and not ka.done():
-                    ka.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await ka
-                for t in tasks:
-                    if not t.done():
-                        t.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await t
+                await end_tasks([ka, *tasks])
             finally:
                 if t4 is not None:
                     with contextlib.suppress(Exception):
@@ -3307,10 +3300,7 @@ class P2PUDPTransport:
                     for idx in acked_ids:
                         sent_at, send_count = in_flight.pop(idx)
                         t = in_flight_tasks.pop(idx, None)
-                        if t is not None and not t.done():
-                            t.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await t
+                        await end_tasks([t])
                         if send_count == 1:
                             first_rtts.append(max(0.1, (now_m - sent_at) * 1000.0))
                         acks_since_growth += 1

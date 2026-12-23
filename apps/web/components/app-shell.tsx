@@ -3,21 +3,18 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { usePathname } from "next/navigation";
-import { useAppRouter } from "@/lib/nav/use-app-router";
-import { BuiltinAgentLanguage } from "@/lib/agents/agents-query";
+import { AfterStartup, AppNotices, FileTabPane, isChatRoute, PENDING_PANE, ReviewTabPane, useAppCore } from "./app-core";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
 import { RightSidebar, loadOpenView } from "./right-sidebar/right-sidebar";
-import { shellPart, shellParts } from "./shell-part";
-import { usePhoneViewport, useTouchPhone } from "@/lib/layout/phone";
+import { shellPart } from "./shell-part";
+import { usePhoneViewport } from "@/lib/layout/phone";
 import { useHoldsOwnConversation } from "./applications/application-conversation";
 import { ControlTips } from "./control-tips";
 import { CenterTabStrip } from "./center-tabs/strip/center-tab-strip";
 import { CanvasControls } from "./center-tabs/canvas/canvas-controls";
 import { playCanvasTransition } from "@/lib/tabs/canvas/canvas-transition";
 import { resolveFullscreenTarget } from "@/lib/tabs/canvas/canvas-fullscreen";
-import { sessionForShellReturn } from "@/lib/tabs/navigation/shell-session";
 import { canvasCssGeometry, leaves, rowLayout } from "@/lib/tabs/canvas/canvas-layout";
 import { smallCanvasPanes, useCenterBodySize, watchCenterBodySize } from "@/lib/tabs/canvas/center-body-size";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -31,46 +28,23 @@ import {
   installDesktopMenuHandlers,
   setDesktopSplitLayoutAvailable,
 } from "@/lib/desktop/desktop-bridge";
-import { ToastHost } from "./ui/toast-host";
 import { CommandPalette } from "./command-palette/command-palette-shell";
 import { ZoomIndicator } from "./ui/zoom-indicator";
-import { ConnectionBanner } from "./ui/connection-banner";
 import { Composer } from "./chat/composer";
-import { LegacyTopbarBridge } from "./chat/top-bar";
 import { WelcomeScreen } from "./chat/welcome/welcome-screen";
 import { MessageList } from "./chat/messages/list/message-list";
 import { DagView } from "./chat/dag/dag-view";
 import { ViewControls } from "./chat/pane/view-controls";
 import { useSessionStore } from "@/lib/session-store";
-import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
 import { useWebTabPip } from "@/lib/browser/web-tab/web-tab-pip-store";
-import {
-  installNativeWindowBridge,
-  resolveWatchedNativeWindowSession,
-  watchNativeWindowSession,
-} from "@/lib/browser/control/native-window-store";
 import { useCanvasOverview } from "@/lib/tabs/canvas/canvas-overview";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
 import { useTranslation } from "@/lib/i18n";
 import { isSplitLayoutAvailable } from "@/lib/tabs/canvas/split-layout";
-import { getSocket, runtimeState } from "@/lib/runtime-bridge/state";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
-import { markSessionReadLocally, windowVisibilityChanged } from "@/lib/runtime-bridge/session/chat-handlers";
-import { completeTabRouteNavigation } from "@/lib/tabs/navigation/route";
-import { setNavigate } from "@/lib/nav/navigate";
-import { startAttentionBridge } from "@/lib/desktop/attention";
-import { openSession, reopenActiveSessionRoute } from "@/lib/tabs/navigation/open-session";
-import { enterExclusiveCoverageMode, renderHistoryGraph } from "@/lib/runtime-bridge/dag";
-import { initOverlayScrollbars } from "@/lib/runtime-bridge/dom/scrollbar";
+import { enterExclusiveCoverageMode } from "@/lib/runtime-bridge/dag";
 import { hostPaintsRows } from "@/lib/chat/history/message-window";
 import { profiled } from "@/lib/perf/profiled";
-import { readAhead } from "@/lib/net/read-ahead";
-import { onStartupReady } from "@/lib/net/startup-ready";
-import { useStartupReady } from "@/lib/net/use-startup-ready";
-
-/** A tab pane whose code is still on its way: the empty pane, no text. Read
- *  once the shell has settled, so normally seen only for a tab restored at start. */
-const PENDING_PANE = <div className="h-full" data-pane-pending="" />;
 
 const BuiltinTabPane = shellPart(() => import("./center-tabs/pages/builtin-tab-pane").then((m) => m.BuiltinTabPane), PENDING_PANE);
 const BrowserHomePage = shellPart(() => import("./center-tabs/browser/browser-home-page").then((m) => m.BrowserHomePage), PENDING_PANE);
@@ -78,50 +52,13 @@ const WindowTabPane = shellPart(() => import("./center-tabs/window/window-tab-pa
 const AgentTerminalTab = shellPart(() => import("./center-tabs/pages/agent-terminal-tab").then((m) => m.AgentTerminalTab), PENDING_PANE);
 const ApplicationTabPane = shellPart(() => import("./center-tabs/pages/application-tab-pane").then((m) => m.ApplicationTabPane), PENDING_PANE);
 const PersistentFilePanes = shellPart(() => import("./center-tabs/files/persistent-file-panes").then((m) => m.PersistentFilePanes));
-const FileTabPane = shellPart(() => import("./center-tabs/files/file-tab-pane").then((m) => m.FileTabPane), PENDING_PANE);
-const ReviewTabPane = shellPart(() => import("./center-tabs/review/review-tab-pane").then((m) => m.ReviewTabPane), PENDING_PANE);
 const FilesPage = shellPart(() => import("./center-tabs/files/files-page").then((m) => m.FilesPage), PENDING_PANE);
 const NewTabPage = shellPart(() => import("./center-tabs/pages/new-tab-page").then((m) => m.NewTabPage), PENDING_PANE);
 const TerminalPage = shellPart(() => import("./center-tabs/pages/terminal-page").then((m) => m.TerminalPage), PENDING_PANE);
 const WebTabPane = shellPart(() => import("./center-tabs/browser/web-tab-pane").then((m) => m.WebTabPane), PENDING_PANE);
 
-/** Every shell route a click can open, most-visited first. /chat and
- *  /s/<id> are not listed: their UI is mounted inside AppShell itself. */
-const WARM_ROUTES = [
-  "/settings/general",
-  "/settings/permissions",
-  "/agents",
-  "/programs",
-  "/applications",
-  "/skills",
-  "/settings/providers",
-  "/memory",
-  "/tasks",
-  "/history",
-  "/chats",
-  "/projects",
-  "/settings/machines",
-  "/settings/voice",
-  "/settings/keyboard",
-  "/settings/appearance",
-  "/settings/channels",
-  "/settings/search",
-  "/settings/memory",
-  "/settings/usage",
-  "/settings/browser",
-  "/settings/features",
-  "/settings/versions",
-  "/settings/import",
-  "/mcp",
-  "/plugins",
-];
-
 // Heavy overlay / secondary surfaces load in separate chunks so first shell
 // paint stays focused on core chat & navigation.
-const VersionNotices = dynamic(
-  () => import("./settings/version-notices").then((m) => m.VersionNotices),
-  { ssr: false },
-);
 const CodeRainArrivals = dynamic(
   () => import("./chat/welcome/code-rain-arrivals").then((m) => m.CodeRainArrivals),
   { ssr: false },
@@ -137,11 +74,7 @@ const AppPreviewPip = dynamic(
   { ssr: false },
 );
 // Opened by a click: read ahead with the panes.
-const RewindDialog = shellPart(() => import("./chat/rewind/rewind-dialog").then((m) => m.RewindDialog));
-const RewindPicker = shellPart(() => import("./chat/rewind/rewind-picker").then((m) => m.RewindPicker));
 const PeerSessionPane = shellPart(() => import("./chat/pane/peer-session-pane").then((m) => m.PeerSessionPane));
-// The phone app (Framework7, its stylesheet included) loads only on a phone.
-const PhoneApp = dynamic(() => import("./phone/phone-app").then((m) => m.PhoneApp), { ssr: false });
 // First-run desktop permission onboarding loads only inside the Electron app.
 const FirstRunPermissions = dynamic(
   () => import("./settings/devices/first-run-permissions").then((m) => m.FirstRunPermissions),
@@ -186,10 +119,6 @@ const FocusedComposer = memo(function FocusedComposer() {
   );
 });
 
-function isChatRoute(pathname: string) {
-  return pathname === "/chat" || pathname.startsWith("/s/");
-}
-
 /** The shell with the parts its first screen shows, for app/(shell)/layout.tsx. */
 export async function loadAppShell() {
   await loadOpenView();
@@ -197,111 +126,8 @@ export async function loadAppShell() {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const router = useAppRouter();
-  const pathname = usePathname();
-  useLayoutEffect(() => {
-    if (completeTabRouteNavigation(pathname)) return;
-    useCenterTabs.getState().recordRouteNavigation(pathname);
-  }, [pathname]);
-  const pathnameRef = useRef(pathname);
-  pathnameRef.current = pathname;
+  const pathname = useAppCore();
 
-  // Desktop notifications open their session; keep-awake follows running sessions.
-  useEffect(() => startAttentionBridge(openSession), []);
-  useEffect(() => { installNativeWindowBridge(); }, []);
-  const currentSessionId = useSessionStore((s) => s.currentSessionId);
-
-  // CLI / deep-link session launch (`/chat?open_session=<id>`): strip the query
-  // parameter immediately without touching any auth fragment and open the session.
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const sessionId = params.get("open_session");
-    if (!sessionId || !/^[A-Za-z0-9_-]{1,256}$/.test(sessionId)) return;
-    params.delete("open_session");
-    const nextQuery = params.toString();
-    const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
-    window.history.replaceState(window.history.state, "", nextUrl);
-    openSession(sessionId);
-  }, []);
-
-  // Background warm-up. Wait until startup settles, then pace the shell parts and
-  // route prefetches in small idle batches so they never compete with
-  // interactive clicks, tab switches, or HTTP/1.1's 6-connection limit.
-  useEffect(() => {
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    let cancelled = false;
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-    const idleIds = new Set<number>();
-    const scheduleTimer = (fn: () => void, ms: number) => {
-      const id = setTimeout(() => {
-        timers.delete(id);
-        if (!cancelled) fn();
-      }, ms);
-      timers.add(id);
-    };
-    const scheduleIdle = (fn: () => void, timeout = 1000) => {
-      if (typeof win.requestIdleCallback === "function") {
-        const id = win.requestIdleCallback(() => {
-          idleIds.delete(id);
-          if (!cancelled) fn();
-        }, { timeout });
-        idleIds.add(id);
-        return;
-      }
-      fn();
-    };
-    const isProd = process.env.NODE_ENV === "production";
-    const partSpacing = isProd ? 150 : 800;
-    const routeBatchSize = isProd ? 2 : 1;
-    const routeSpacing = isProd ? 200 : 800;
-
-    function warmRouteBatch(i: number) {
-      if (cancelled) return;
-      let sent = 0;
-      while (i < WARM_ROUTES.length) {
-        const route = WARM_ROUTES[i];
-        i += 1;
-        if (route === pathnameRef.current) continue;
-        try {
-          router.prefetch(route);
-        } catch (error) {
-          console.warn("[app-shell] route prefetch failed", route, error);
-        }
-        sent += 1;
-        if (sent >= routeBatchSize && i < WARM_ROUTES.length) {
-          const next = i;
-          scheduleTimer(() => scheduleIdle(() => warmRouteBatch(next)), routeSpacing);
-          return;
-        }
-      }
-    }
-
-    const cancelWait = onStartupReady(() => {
-      if (cancelled) return;
-      const later = (next: () => void, ms: number) => scheduleTimer(() => scheduleIdle(next), ms);
-      later(() => {
-        void readAhead(shellParts(), { later, spacing: partSpacing }).then((quick) => {
-          if (quick) warmRouteBatch(0);
-        });
-      }, 600);
-    });
-    return () => {
-      cancelled = true;
-      cancelWait();
-      for (const id of timers) clearTimeout(id);
-      timers.clear();
-      if (typeof win.cancelIdleCallback === "function") {
-        for (const id of idleIds) win.cancelIdleCallback(id);
-      }
-      idleIds.clear();
-    };
-  // Once per shell mount. Pathname is read from the ref so a route
-  // change does not restart the queue; the slot still skips whatever
-  // page is current at that tick.
-  }, [router]);
   // Debug hooks for the desktop multi-window acceptance runs, which drive
   // the renderer over CDP and therefore can only reach the stores through
   // `window`. Not read by any application code.
@@ -323,145 +149,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Mount targets for chat-page React portals rendered directly by PageShell.
-  const touchPhone = useTouchPhone();
   const phoneViewport = usePhoneViewport();
-  const startupSettled = useStartupReady();
-  const hasRewindFlow = useRewindStore((s) => Boolean(s.flow));
-  const hasRewindPicker = useRewindStore((s) => Boolean(s.picker));
   const hasWebTabPip = useWebTabPip((s) => Boolean(s.tabId || s.backgroundTabId));
   const hasCanvasOverview = useCanvasOverview((s) => s.mode !== null);
   const [composerMount, setComposerMount] = useState<HTMLElement | null>(null);
   const [welcomeMount, setWelcomeMount] = useState<HTMLElement | null>(null);
   const [messagesMount, setMessagesMount] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    if (touchPhone) {
-      setComposerMount(null);
-      setWelcomeMount(null);
-      setMessagesMount(null);
-      return;
-    }
     setComposerMount(document.getElementById("composer-mount"));
     setWelcomeMount(document.getElementById("welcome-mount"));
     setMessagesMount(document.getElementById("messages-mount"));
-  }, [touchPhone]);
-
-  // A split that dissolves hands its remaining session back to the chat
-  // shell, which sat hidden on whichever session was focused last. The
-  // route reaches the shell renders later (activeId → URL → store), so
-  // switch it in the same tick as the layout; otherwise its first frames
-  // show the session that just left.
-  useEffect(() => {
-    document.addEventListener("visibilitychange", windowVisibilityChanged);
-    return () => document.removeEventListener("visibilitychange", windowVisibilityChanged);
   }, []);
-
-  useEffect(() => useCenterTabs.subscribe((s, prev) => {
-    const sid = sessionForShellReturn(prev, s);
-    if (!sid || !isChatRoute(window.location.pathname)) return;
-    runtimeState.currentSessionId = sid;
-    useSessionStore.getState().setCurrentConv(sid);
-  }), []);
-
-  const lastMarkedRef = useRef<{ sock: WebSocket | null; sid: string | null | undefined }>({
-    sock: null,
-    sid: undefined,
-  });
-
-  // Handle /chat active-session redirect and keep currentSessionId in sync with URL.
-  useEffect(() => {
-    // /chat under a tab that holds a conversation: the route is handed back
-    // to that conversation and this effect runs again for it.
-    if (pathname === "/chat" && reopenActiveSessionRoute()) return;
-
-    // Keep `runtimeState.currentSessionId` in lockstep with the Next.js
-    // client route. It seeds itself from the URL once at module load;
-    // SPA navigations between sessions don't re-run that, so a click on
-    // a sidebar conv updates the URL while the id would otherwise stay
-    // pinned at whatever the previous ``chat_ack`` wrote — the model
-    // picker then sent ``session_id`` of the OLD conv to ``/api/model``.
-    try {
-      const m = pathname.match(/^\/s\/([^/]+)/);
-      const sid = m ? m[1] : null;
-      runtimeState.currentSessionId = sid;
-      // Keep the React message store's active conversation in lockstep
-      // with the route so <MessageList /> shows the right stream. A
-      // brand-new chat (/chat → sid null) gets its real id later from
-      // the `chat_ack` reducer.
-      const sessionStore = useSessionStore.getState();
-      if (sid) {
-        sessionStore.setCurrentConv(sid);
-      } else {
-        const tabs = useCenterTabs.getState();
-        const active = tabs.tabs.find((tab) => tab.id === tabs.activeId);
-        if (active?.kind === "session" && active.draft && active.sessionId) {
-          sessionStore.setCurrentDraft(active.sessionId);
-        } else {
-          sessionStore.setCurrentConv(null);
-        }
-      }
-      // Tell the backend which conversation we're now viewing, so it clears
-      // this conv's unread (blue) dot and won't re-mark it unread when a
-      // background run here finishes. Opening a conv is otherwise pure
-      // client-side routing — this is the only "seen" signal the server gets.
-      // (On first load the socket may not be open yet; use-ws's onopen
-      // re-sends this for the current conv.)
-      if (sid && document.visibilityState !== "hidden") markSessionReadLocally(sid);
-      const sock = getSocket();
-      if (sock && sock.readyState === WebSocket.OPEN) {
-        if (sid !== null || lastMarkedRef.current.sock !== sock || lastMarkedRef.current.sid !== null) {
-          sock.send(JSON.stringify({ action: "mark_session_read", session_id: sid }));
-          lastMarkedRef.current = { sock, sid };
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-
-    // New chat route (/chat, no session_id): clear the persisted History
-    // graph + Execution Detail panel so the user doesn't see stale
-    // content from whatever conversation they were just on. /c/:id
-    // reloads both via `load_session` → conversations.ts →
-    // renderHistoryGraph + subsequent node click → showDetail.
-    if (pathname === "/chat") {
-      renderHistoryGraph([], null);
-
-      // Execution Detail panel lives in the right sidebar and is
-      // rendered by React (`DetailPanel`). Clearing the store's
-      // selection drops it back to the empty state — writing
-      // `#detailBody.innerHTML` here would fight React for that node.
-      useSessionStore.getState().closeDetail();
-    }
-    // The React `<Sidebar />` renders nav items synchronously on mount,
-    // so depending on `pathname` alone is sufficient now — no need to
-    // wait for an async HTML inject before the first .active sync.
-  }, [pathname]);
-
-  useEffect(() => {
-    // Publish client-side navigation for non-React callers, which would
-    // otherwise need `window.location.href` (a full reload killing the shell).
-    setNavigate((path: string, replace?: boolean) => replace ? router.replace(path) : router.push(path));
-
-    // Intercept clicks on anchor tags that point to internal paths so they go
-    // through the Next.js router instead of a full page reload.
-    const onClick = (e: MouseEvent) => {
-      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const a = (e.target as HTMLElement)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a) return;
-      const href = a.getAttribute("href") || "";
-      if (!href.startsWith("/") || href.startsWith("//")) return;
-      if (a.target && a.target !== "" && a.target !== "_self") return;
-      e.preventDefault();
-      router.push(href);
-    };
-    document.addEventListener("click", onClick);
-
-    // Overlay scrollbars (was shared/scrollbar.js).
-    initOverlayScrollbars();
-
-    return () => {
-      document.removeEventListener("click", onClick);
-    };
-  }, [router]);
 
   // Desktop shell (Electron): read `desktopBridge()` synchronously on Frame 0
   // so Electron never mounts browser-layout CenterTabStrip and snaps to
@@ -486,10 +184,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const groups = useCenterTabs((s) => s.groups);
   const activeId = useCenterTabs((s) => s.activeId);
   const activeTab = tabs.find((tab) => tab.id === activeId);
-  const watchedNativeSessionId = resolveWatchedNativeWindowSession(tabs, activeId, currentSessionId);
-  // The window an Agent operates floats over the page: read after what the page shows.
-  useEffect(() => watchNativeWindowSession(startupSettled ? watchedNativeSessionId : null),
-    [startupSettled, watchedNativeSessionId]);
   // An application window that is a conversation (Auto Research) has no right sidebar.
   const applicationHoldsChat = useHoldsOwnConversation(
     activeTab?.kind === "application" ? activeTab.applicationInstanceId : null);
@@ -629,25 +323,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return null;
   }
 
-  // A touch phone gets a phone app's structure (components/phone/), not
-  // this window: every hook above still runs, so routing, the socket and
-  // the stores behave as on the desktop.
-  if (touchPhone) {
-    return (
-      <>
-        <PhoneApp>{children}</PhoneApp>
-        <PhoneShell drawers={false} />
-        <LegacyTopbarBridge />
-        <ToastHost />
-        <ConnectionBanner />
-        {startupSettled ? <BuiltinAgentLanguage /> : null}
-        {startupSettled ? <VersionNotices /> : null}
-        {hasRewindFlow ? <RewindDialog /> : null}
-        {hasRewindPicker ? <RewindPicker /> : null}
-      </>
-    );
-  }
-
   return (
     <div
       className={isDesktop ? "desktop-frame" : undefined}
@@ -761,10 +436,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {mountFilePanes ? (
             <PersistentFilePanes tabs={tabs} layouts={new Map(panes.flatMap((pane, index) => pane.kind === "session" ? [] : [[pane.tabId, { className: centerPaneClassName(index), style: centerPaneStyle(index) }]]))} activeFileIds={new Set(panes.flatMap((pane) => pane.kind === "session" ? [] : tabs.find((tab) => tab.id === pane.tabId)?.kind === "file" ? [pane.tabId] : []))} />
           ) : null}
-          {showChat && (startupSettled || hasWebTabPip) ? <WebTabPip /> : null}
-          {showChat && startupSettled ? <AppPreviewPip /> : null}
+          {showChat ? <AfterStartup now={hasWebTabPip}><WebTabPip /></AfterStartup> : null}
+          {showChat ? <AfterStartup><AppPreviewPip /></AfterStartup> : null}
           {showChat && tabs.length === 0 ? <EmptyCenter /> : null}
-          {showChat && (startupSettled || hasCanvasOverview) ? <CanvasOverview /> : null}
+          {showChat ? <AfterStartup now={hasCanvasOverview}><CanvasOverview /></AfterStartup> : null}
         </div>
       </div>
       {/* Non-chat routes render their own page content via the router,
@@ -783,26 +458,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {profiled("RightSidebar", <RightSidebar />)}
       </div>
       {/* Phone only: the drawer's scrim, edge swipe and keyboard-aware height. */}
-      {startupSettled || phoneViewport ? <PhoneShell /> : null}
+      <AfterStartup now={phoneViewport}><PhoneShell /></AfterStartup>
       {composerMount && createPortal(profiled("Composer", <FocusedComposer />), composerMount)}
       {welcomeMount && createPortal(<WelcomeScreen />, welcomeMount)}
       {messagesMount && createPortal(profiled("MessageList", <MessageList paintRows={paintRows} />), messagesMount)}
-      {messagesMount && startupSettled ? <CodeRainArrivals mount={messagesMount} /> : null}
-      {/* Headless — keeps the legacy topbar-updater wrappers installed
-         (status / branch / agent state → zustand store) now that the
-         visible topbar row is gone. Must live outside the chat-route
-         conditional so the wrappers survive route switches. */}
-      <LegacyTopbarBridge />
-      {/* App-wide transient toasts — mounted at the shell so they show on
-         every route (chat AND settings), not just where the TopBar is. */}
-      <ToastHost />
+      {messagesMount ? <AfterStartup><CodeRainArrivals mount={messagesMount} /></AfterStartup> : null}
       {isDesktop ? <ZoomIndicator /> : null}
-      <ConnectionBanner />
-      {startupSettled ? <BuiltinAgentLanguage /> : null}
-      {isDesktop && startupSettled ? <FirstRunPermissions /> : null}
-      {startupSettled ? <VersionNotices /> : null}
-      {hasRewindFlow ? <RewindDialog /> : null}
-      {hasRewindPicker ? <RewindPicker /> : null}
+      {isDesktop ? <AfterStartup><FirstRunPermissions /></AfterStartup> : null}
+      <AppNotices />
       <CommandPalette />
       </div>
     </div>

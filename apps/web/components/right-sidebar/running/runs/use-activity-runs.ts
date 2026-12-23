@@ -14,7 +14,7 @@
  *  a little later, without a word. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getActivityRunEvents, getActivityRuns, type ActivityRun, type ActivityRunEvent, type ActivityRunEvents, type ActivityRunPage } from "@/lib/net/execution/activity-runs-client";
-import { activityReadIsFresh, activityReadKey, activityReadStart, lastActivityRead, rememberActivityRead } from "@/lib/execution/activity-reads";
+import { activityReadIsFresh, activityReadKey, activityReadStart, lastActivityRead, onRunMoves, rememberActivityRead } from "@/lib/execution/activity-reads";
 import type { ActivityRunSource } from "../pages/activity-page-types";
 import { runRowId } from "../pages/activity-run-wording";
 import { useChanged } from "@/lib/net/ws/changes";
@@ -66,7 +66,7 @@ export function prefetchActivityRuns(sessionId: string, source: ActivityRunSourc
   const key = readKeyOf(sessionId, sourceKeyOf(source), chart);
   if (prefetching.has(key) || lastActivityRead<RunsRead>("runs", key)) return;
   prefetching.add(key);
-  const startedAt = activityReadStart();
+  const startedAt = activityReadStart(sessionId);
   const query = source.kind === "task" ? { taskId: source.taskId } : { head: source.head, offset: 0, limit: chart ? CHART_FIRST_PAGE : FIRST_PAGE, chart };
   getActivityRuns(sessionId, query)
     .then(page => {
@@ -154,7 +154,7 @@ export function useActivityRuns({ sessionId, source, active, isOpen, openVersion
         dirty.current = false;
         const current = query.current;
         const limit = Math.min(count.current, SERVER_LIMIT);
-        const startedAt = activityReadStart();
+        const startedAt = activityReadStart(current.sessionId);
         try {
           const page = await getActivityRuns(current.sessionId, current.taskId ? { taskId: current.taskId } : { head: current.head, offset: 0, limit, chart: current.chart }, reads.current?.signal);
           if (!alive.current || query.current.readKey !== current.readKey) return;
@@ -184,14 +184,8 @@ export function useActivityRuns({ sessionId, source, active, isOpen, openVersion
     if (!active) return;
     // Runs read a moment ago, with nothing moved since, are what the server would say.
     if (!activityReadIsFresh("runs", readKey)) void refresh();
-    const onUpdate = () => { void refresh(); };
-    window.addEventListener("op:execution-update", onUpdate);
-    window.addEventListener("op:job-status", onUpdate);
-    return () => {
-      window.removeEventListener("op:execution-update", onUpdate);
-      window.removeEventListener("op:job-status", onUpdate);
-    };
-  }, [active, readKey, refresh]);
+    return onRunMoves(sessionId, () => { void refresh(); });
+  }, [active, readKey, refresh, sessionId]);
 
   // Topics land a few seconds after a turn, or after opening an older chat:
   // sorting signals `runs` as it writes them and when it ends.

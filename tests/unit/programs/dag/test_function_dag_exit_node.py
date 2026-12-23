@@ -194,18 +194,15 @@ def test_entry_appends_running_node_visible_mid_execution(runtime, store):
             # Inside the body: capture DAG. Wrapper already appended a
             # placeholder for `slow`, so we should see it here.
             g = store.load()
-            slow_nodes = [n for n in g if n.is_code() and n.name == "slow"]
-            seen_during_call.extend(slow_nodes)
+            # A node reads its output when it is asked for.
+            seen_during_call.extend((n.output, n.metadata.get("status")) for n in g if n.is_code() and n.name == "slow")
             return "ok"
 
     slow = _SlowAgent().slow
 
     slow(runtime=runtime)
 
-    assert len(seen_during_call) == 1
-    placeholder = seen_during_call[0]
-    assert placeholder.output is None
-    assert placeholder.metadata.get("status") == "running"
+    assert seen_during_call == [(None, "running")]
 
 
 def test_exit_updates_output_in_place(runtime, store):

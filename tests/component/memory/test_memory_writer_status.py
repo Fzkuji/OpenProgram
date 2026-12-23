@@ -1,7 +1,6 @@
 """Queryable status for the background memory writer."""
 from __future__ import annotations
 
-import atexit
 import json
 import sys
 import threading
@@ -13,10 +12,7 @@ import pytest
 
 from openprogram.state.memory.backend import MemoryWriteFailureCode
 
-
-def _close_store(store) -> None:
-    store._flush_index()
-    atexit.unregister(store._flush_index)
+from tests.support.conversations import conversations_read
 
 
 @pytest.fixture
@@ -32,7 +28,7 @@ def environment(tmp_path, monkeypatch):
         yield db, store.ensure()
     finally:
         set_backend(None)
-        _close_store(db)
+        db.close()
 
 
 def _append(db, session_id: str, node_id: str, predecessor: str | None = None,
@@ -401,11 +397,8 @@ def test_last_outcome_orders_two_writes_inside_one_timestamp(
 @pytest.fixture
 def opened(monkeypatch) -> list[str]:
     """The conversations whose messages were read, in order."""
-    from openprogram.state.store.session.files.session_log import SessionLog
 
-    read: list[str] = []
-    list_history = SessionLog.list_history
-    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+    read = conversations_read(monkeypatch)
     return read
 
 
@@ -422,7 +415,6 @@ def _another(db):
     """The store of another process on the same files."""
     from openprogram.state.store import SessionStore
 
-    db._flush_index()
     return SessionStore(db.root_path)
 
 
@@ -498,7 +490,7 @@ def test_the_number_is_the_one_counted_from_the_messages(
     opened.clear()
     second = _another(db)
     assert _count(root, second) == (sum(counted.values()), 0)
-    assert opened == [] and second.in_memory() == set()
+    assert opened == []
 
 
 def test_an_agents_memory_setting_changes_the_number_without_a_write(environment, monkeypatch, opened):

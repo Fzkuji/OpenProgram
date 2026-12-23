@@ -16,13 +16,13 @@
   <text class="t-big" x="16" y="108">Worker，端口 18100</text>
   <text class="t-soft" x="16" y="130">FastAPI 和 WebSocket 后端、Web UI、可选的聊天渠道适配器</text>
   <line class="ln" x1="340" y1="144" x2="340" y2="182" marker-end="url(#if-a)"/>
-  <text class="t-cmd mid notranslate" translate="no" x="340" y="206">~/.openprogram/projects/&lt;project&gt;/chats/</text>
-  <text class="t-soft mid" x="340" y="230">每个会话一个 git 仓库；没有项目的属于主项目 default</text>
+  <text class="t-cmd mid notranslate" translate="no" x="340" y="206">~/.openprogram/conversations/</text>
+  <text class="t-soft mid" x="340" y="230">每个对话一个 SQLite 文件，附件放在旁边</text>
 </svg>
 <ol class="flow fig-narrow">
 <li><strong>桌面 App、Web UI、终端 TUI、CLI 单次调用</strong></li>
 <li><strong>Worker，端口 18100</strong><small>FastAPI 和 WebSocket 后端、Web UI、可选的聊天渠道适配器</small></li>
-<li class="flow-end"><strong><code translate="no">~/.openprogram/projects/&lt;project&gt;/chats/</code></strong><small>每个会话一个 git 仓库；没有项目的属于主项目 default</small></li>
+<li class="flow-end"><strong><code translate="no">~/.openprogram/conversations/</code></strong><small>每个对话一个 SQLite 文件，附件放在旁边</small></li>
 </ol>
 </figure>
 <p class="note">桌面 App 内嵌 Web UI，并增加原生的浏览器和终端面板。没有 worker 时，桌面 App 或 TUI 会启动一个。</p>

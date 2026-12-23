@@ -27,6 +27,8 @@ import json
 import time
 from typing import Any, Mapping
 
+from openprogram.models.providers.shared.image_scaling import scaled_png
+
 from . import page_actions as pa
 
 # How long an action's effect is given before the page is read again.
@@ -730,7 +732,8 @@ class ScriptPage:
         if include in ("screenshot", "all"):
             try:
                 image, scale = self._screenshot()
-                self._scales[self._tab()] = scale
+                image, smaller = scaled_png(image)
+                self._scales[self._tab()] = scale * smaller
                 images.append(image)
             except Unsupported as exc:
                 if include == "screenshot":

@@ -1,4 +1,4 @@
-"""Call identifiers shared by execution journal validation and tool dispatch."""
+"""Call identifiers shared by the record of a turn and tool dispatch."""
 from __future__ import annotations
 
 from collections.abc import Iterable

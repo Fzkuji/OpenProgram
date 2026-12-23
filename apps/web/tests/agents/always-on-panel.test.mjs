@@ -15,7 +15,7 @@ ${names.map(name => `export const ${name} = part;`).join("\n")}`);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.endsWith(".module.css")) return stub("export default new Proxy({}, { get: (_, name) => String(name) })");
-    if (specifier === "@tanstack/react-query") return stub("export const useQuery = () => ({ data: [] })");
+    if (specifier === "@tanstack/react-query") return stub(`export * from ${JSON.stringify(import.meta.resolve("@tanstack/query-core"))}; export const useQuery = () => ({ data: [] })`);
     if (specifier === "@/lib/net/api") return stub("export const api = {}");
     if (specifier === "@/lib/net/fetch-client") return stub("export const jsonFetch = async () => ({ agent_id: 'scout', channel_targets: [] })");
     if (specifier === "@/lib/chat/transcript/channel-speaker") return stub("export const channelName = channel => channel");

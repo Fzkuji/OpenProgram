@@ -5,7 +5,7 @@ import {PersistentFilePanes} from '../../components/center-tabs/files/persistent
 import {useCenterTabs} from '../../lib/tabs/center-tabs-store';
 import {useSessionStore} from '../../lib/session-store';
 import {publishedTurn} from '../_support/published-turn.mjs';
-import {setSocket} from '../../lib/runtime-bridge/state';
+import { setSocket } from "@/lib/net/ws/socket";
 import {normalizeCenterTabLayout} from '../../lib/tabs/center-tab-groups';
 localStorage.setItem('agentic_locale','en');
 class ProjectSocket extends EventTarget {

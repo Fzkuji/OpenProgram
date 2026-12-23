@@ -67,11 +67,6 @@ MOVED: dict[str, tuple[str, ...]] = {
     ),
     "openprogram.runtime.context.prompt_assembly.turn_context": ("interruption_note",),
     "openprogram.runtime.context.prompt_assembly.components": ("detect_injection_patterns",),
-    "openprogram.runtime.context.commit": (
-        "ContextItem", "ContextCommit", "CURRENT_RULES_VERSION", "init_schema",
-        "save_commit", "load_commit", "load_latest_commit", "load_commit_for_head",
-        "list_commits",
-    ),
     "openprogram.runtime.conversation.rewinds.rewind": ("recover_all_rewinds",),
     "openprogram.runtime.jobs.resource_governance": (
         "RequestReservation", "plan_request_reservation",

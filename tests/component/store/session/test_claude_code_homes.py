@@ -169,7 +169,7 @@ def test_a_session_moved_with_cd_is_the_new_folders(tmp_path):
     assert claude_code.parse(path).cwd == "/new/place"
     scan: dict = {}
     assert claude_code.summarize(path, scan).cwd == "/new/place"
-    assert LiveTranscripts().read(path).cwd == "/new/place"
+    assert LiveTranscripts().read(path, {}).cwd == "/new/place"
 
 
 def test_a_move_written_later_is_read_on(tmp_path):
@@ -178,8 +178,8 @@ def test_a_move_written_later_is_read_on(tmp_path):
     scan: dict = {}
     live = LiveTranscripts()
     assert claude_code.summarize(path, scan).cwd == "/old/place"
-    assert live.read(path).cwd == "/old/place"
+    assert live.read(path, {}).cwd == "/old/place"
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"type": "relocated", "relocatedCwd": "/new/place", "sessionId": "later"}) + "\n")
     assert claude_code.summarize(path, scan).cwd == "/new/place"
-    assert live.read(path).cwd == "/new/place"
+    assert live.read(path, {}).cwd == "/new/place"

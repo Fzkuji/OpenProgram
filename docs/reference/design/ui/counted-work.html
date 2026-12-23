@@ -24,7 +24,7 @@
 <p>A single run can still be over once in a while, when two readers build the same thing at the same moment: the gate counts again and refuses only what is over both times.</p>
 <p>Where the parent commit is over as well, what the change adds on top is refused. A count without a budget is held at 0. A failure reads:</p>
 <pre translate="no"><code>send: files_opened is over its budget
-    budget 155 (up to 170 passes), now 450; grew most: …/session_log.py read_appended: 156, was 15</code></pre>
+    budget 155 (up to 170 passes), now 450; grew most: …/session_lock.py ConversationLock._flock: 320, was 25</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">To</th><th scope="col">Do</th></tr></thead>
 <tbody>

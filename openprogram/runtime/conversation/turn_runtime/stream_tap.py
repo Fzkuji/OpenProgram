@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import weakref
 from typing import TYPE_CHECKING, Callable, Mapping
 from dataclasses import dataclass
 
@@ -67,7 +68,16 @@ def naming_reply_row(on_event: "EventCallback", session_id: str, user_msg_id: st
     return emit
 
 
-@dataclass
+#: The taps of the replies streamed in this process now, by conversation and reply.
+_streaming: "weakref.WeakValueDictionary[tuple[str, str], StreamTap]" = weakref.WeakValueDictionary()
+
+
+def is_streamed_here(session_id: str, reply_id: str) -> bool:
+    """Whether a turn of this process sends the text of this reply as it arrives."""
+    return (session_id, reply_id) in _streaming
+
+
+@dataclass(eq=False)
 class StreamTap:
     callback: Callable[[dict], None]
     flush: Callable[[], None]
@@ -75,6 +85,17 @@ class StreamTap:
     # What the reply belonged to before its first task call
     # (``state.messages.task_blocks``): ``{"task", "step"}`` or None.
     initial: dict | None = None
+    # For a turn that records its steps itself (``production_driver.safe_points``):
+    # the blocks of a response that ended, what ended a call, and that the
+    # call is on record now. ``end_block``: nothing more joins the open text.
+    settle: Callable[[list[dict]], list[dict]] | None = None
+    take_end: Callable[[str], dict | None] | None = None
+    call_recorded: Callable[[str], None] | None = None
+    end_block: Callable[[], None] | None = None
+    #: The turn goes on from the responses this reply has.
+    go_on: Callable[[], None] | None = None
+    #: How many blocks belong to responses that ended; -1 while the turn records none.
+    settled: Callable[[], int] = lambda: -1
 
     def __call__(self, env: dict) -> None:
         self.callback(env)
@@ -83,13 +104,23 @@ class StreamTap:
 def final_blocks(tap: StreamTap, ordered: list[dict], cancel_event) -> list[dict]:
     """The blocks a reply's terminal write keeps.
 
-    The loop's ordered blocks win: on a Stop they hold every response that
+    A turn that records each response as it ends keeps what it recorded, and
+    of a response that a Stop cut the text that was shown, marked ``partial``:
+    it is sent on unsigned, its reasoning not at all (``context.session_dag.render``).
+
+    Of any other, the loop's ordered blocks win: on a Stop they hold every response that
     ended, signed as it was, and the cut one's text marked ``partial``
     (``turn_tally._keep_stopped_response``). The tap's trace stands in
     when they hold nothing. Either way each block is stamped with the task
     and step it belongs to, from the task calls the tap saw
     (``state.messages.task_blocks``).
     """
+    settled = tap.settled()
+    if settled >= 0:
+        cut = [block for block in tap.blocks[settled:] if block.get("type") != "tool" or block.get("result") is not None]
+        if cancel_event is not None and cancel_event.is_set():
+            cut = [{**block, "partial": True} if block.get("type") in ("text", "thinking") else block for block in cut]
+        return [*tap.blocks[:settled], *cut]
     chosen = ordered or tap.blocks
     task_blocks.stamp(chosen, task_blocks.effects_of(tap.blocks), tap.initial)
     return chosen
@@ -138,7 +169,7 @@ def make_stream_tap(
     store = default_db()
     writer = SessionNodeWriter(store, req.session_id)
     # A resumed execution reuses its placeholder and its earlier display trace.
-    node = next((n for n in store.get_nodes(req.session_id) if n.id == assistant_msg_id), None)
+    node = store.get_node(req.session_id, assistant_msg_id)
     existing = (node.metadata or {}) if node else {}
     extra = existing.get("extra") or {}
     if isinstance(extra, str):
@@ -167,6 +198,14 @@ def make_stream_tap(
     # A resumed execution continues its reply's numbering.
     stream_seq = int(extra.get("stream_seq") or 0) if isinstance(extra, dict) else 0
     dirty = False
+    # The blocks before this one belong to responses that ended.
+    settled = -1
+    # The last text block has ended: the next text is another block.
+    block_ended = False
+    # Calls of a response that ended, whose card stands before the call starts.
+    not_begun: set[str] = set()
+    # What ended a call, until the turn records it in one step with what it needs itself.
+    ends: dict[str, dict] = {}
 
     from openprogram.state.memory.policy import stamp as _memory_stamp
 
@@ -180,8 +219,8 @@ def make_stream_tap(
     # sent again (a ``retry`` frame with ``restart``) is cut back to here.
     response_start = _tail()
 
-    # What the log already holds of this reply, so each later write records
-    # only what was added (``session_log.apply_stream_changes``): the first
+    # What the record already holds of this reply, so each later write records
+    # only what was added (``record_nodes.grow_node``): the first
     # write is the whole trace, then the open block's new text, or the
     # blocks from the first one that changed. Rewriting the whole trace on
     # every delta made a long reply's log grow with the square of its size.
@@ -212,6 +251,13 @@ def make_stream_tap(
             tail=len(last["text"]) if last is not None and last.get("type") in ("text", "thinking") else None,
         )
 
+    def _stored(block: dict) -> dict:
+        """A copy: the store keeps it, and the block here goes on changing."""
+        if block.get("type") == "tool" and block.get("tool_call_id") in ends:
+            # Its end is recorded whole, with the call's node, in a moment.
+            return {key: value for key, value in block.items() if key not in ("result", "is_error", "outcome")}
+        return dict(block)
+
     def _stream_change(output: str) -> dict:
         count, previous = len(blocks), persisted["count"]
         start = min(count, previous, *(() if persisted["changed_from"] is None else (persisted["changed_from"],)))
@@ -231,8 +277,7 @@ def make_stream_tap(
                 persisted["split"] = tail
         if start < max(count, previous):
             change["from"] = start
-            # Copies: the store keeps the change, and the blocks here go on changing.
-            change["blocks"] = [dict(block) for block in blocks[start:]]
+            change["blocks"] = [_stored(block) for block in blocks[start:]]
         if output.startswith(persisted["output"]):
             if len(output) > len(persisted["output"]):
                 change["output_tail"] = output[len(persisted["output"]):]
@@ -303,9 +348,11 @@ def make_stream_tap(
                 output = markers_as_names(reply_text(blocks))
             fast_append_delta = None
             if persisted["written"]:
-                store.update_stream_progress(
-                    req.session_id, assistant_msg_id, change=_stream_change(output), quiet=quiet,
-                    output=output, metadata=_memory_stamp(req))
+                change = _stream_change(output)
+                if len(change) > 1:     # a frame of something the record has already is no write of its own
+                    store.update_stream_progress(
+                        req.session_id, assistant_msg_id, change=change, quiet=quiet,
+                        output=output, metadata=_memory_stamp(req))
             else:
                 fields = {
                     "output": output,
@@ -313,7 +360,7 @@ def make_stream_tap(
                         **_memory_stamp(req),
                         "extra": json.dumps({
                             **extra,
-                            "blocks": blocks, "stream_seq": stream_seq,
+                            "blocks": [_stored(block) for block in blocks], "stream_seq": stream_seq,
                         }, default=str),
                     },
                 }
@@ -328,6 +375,57 @@ def make_stream_tap(
             _changed(max(len(blocks) - 1, 0))
             _log.warning("failed to persist chat progress for session %s", req.session_id, exc_info=True)
 
+    def settle(given: list[dict]) -> list[dict]:
+        """A response ended with these blocks. They take the place of what was streamed of it."""
+        nonlocal settled, dirty, fast_append_delta, response_start, block_ended
+        start = max(settled, 0)
+        while start < len(blocks) and blocks[start].get("type") == "steering":
+            start += 1
+        cards = {block["tool_call_id"]: block for block in blocks[start:]
+                 if block.get("type") == "tool" and block.get("tool_call_id")}
+        # A search the provider ran has its card since it began.
+        ended = [{**owner, **cards.get(block.get("tool_call_id"), {}), **{key: value for key, value in block.items() if value is not None}}
+                 if block.get("type") == "tool" else {**block, **owner} for block in given]
+        for block in ended:
+            if block.get("type") == "tool" and not block.get("provider_executed"):
+                block.setdefault("result", None)
+                block.setdefault("is_error", False)
+                not_begun.add(str(block["tool_call_id"]))
+        del blocks[start:], block_utf16_lens[start:], block_item_ids[start:], open_has_bracket[start:]
+        for block in ended:
+            blocks.append(block)
+            _sync_block_caches_on_append()
+        settled, response_start = len(blocks), _tail()
+        # The turn writes them with the end of the response.
+        fast_append_delta, dirty, block_ended = None, False, True
+        persisted.update(count=len(blocks), tail=None, changed_from=None, split=None, output=markers_as_names(reply_text(blocks)),
+                         written=persisted["written"] or "task_initial" not in extra)
+        return [dict(block) for block in ended]
+
+    def go_on() -> None:
+        nonlocal settled, block_ended
+        settled, block_ended = len(blocks), True
+        not_begun.update(str(block["tool_call_id"]) for block in blocks if block.get("type") == "tool"
+                         and block.get("tool_call_id") and block.get("result") is None and not block.get("provider_executed"))
+
+    def take_end(tool_call_id: str) -> dict | None:
+        return ends.pop(tool_call_id, None)
+
+    def call_recorded(tool_call_id: str) -> None:
+        """Its result is on record; the card may say more, such as the view of an app."""
+        ends.pop(tool_call_id, None)
+        flush()
+
+    def end_block() -> None:
+        nonlocal block_ended
+        block_ended = True
+
+    def finish() -> None:
+        """Nothing more comes: write what is left, also of a call whose end no step recorded."""
+        for tool_call_id in list(ends):
+            record_call(store, req, assistant_msg_id, tool_call_id, **ends.pop(tool_call_id))
+        flush()
+
     def _owns(payload: dict) -> bool:
         # Runtime children share this callback but own different rows.
         if payload.get("session_id") not in (None, req.session_id):
@@ -336,6 +434,26 @@ def make_stream_tap(
             None, req.user_msg_id, assistant_msg_id.removesuffix("_reply"),
             assistant_msg_id,
         )
+
+    def _records_itself(evt: dict) -> bool:
+        """Whether the turn records the end of this call as one of its steps. It does not of one that a Stop cut."""
+        return settled >= 0 and bool(evt.get("tool_call_id")) and evt.get("outcome") != "cancelled" and not evt.get("provider_executed")
+
+    def _end_of(evt: dict) -> dict:
+        """What the record of a call needs of the event of its end (``record_call``)."""
+        meta = _tool_args_by_id.get(evt["tool_call_id"], {})
+        return {
+            "name": meta.get("tool") or evt.get("tool") or "",
+            "sent": meta.get("input") or {},
+            # What the model read, so every later request sends
+            # the same bytes; the frame's ``result`` is a preview.
+            "result": str(evt.get(STORED_RESULT_KEY, evt.get("result")) or ""),
+            "programs": agentic_tool_names,
+            "is_error": bool(evt.get("is_error")),
+            "outcome": evt.get("outcome"),
+            "details": evt.get(STORED_DETAILS_KEY),
+            "media": evt.get(STORED_MEDIA_KEY),
+        }
 
     def _on_event_persist(env: dict) -> None:
         nonlocal dirty, stream_seq
@@ -355,7 +473,7 @@ def make_stream_tap(
         on_event(env)
 
     def _persist(env: dict) -> None:
-        nonlocal dirty, response_start, extra_dirty_chars, fast_append_delta
+        nonlocal dirty, response_start, extra_dirty_chars, fast_append_delta, settled, block_ended
         if not placeholder_inserted:
             return
         try:
@@ -370,6 +488,8 @@ def make_stream_tap(
                                    "text":payload.get("content", ""), "timestamp":payload.get("timestamp")})
                     _sync_block_caches_on_append()
                     response_start = _tail()
+                    if settled >= 0:
+                        settled = len(blocks)
                     dirty = True
                     flush()
                 return
@@ -405,7 +525,8 @@ def make_stream_tap(
                 fast_append_delta = None
                 if etype in {"thinking", "text"}:
                     delta = evt.get("text") or ""
-                    was_open = bool(blocks and blocks[-1].get("type") == etype)
+                    was_open = bool(blocks and blocks[-1].get("type") == etype and not block_ended and len(blocks) > settled)
+                    block_ended = False
                     if was_open:
                         offset = block_utf16_lens[-1]
                     else:
@@ -441,7 +562,14 @@ def make_stream_tap(
                     )
                 elif etype == "tool_use":
                     tid = evt.get("tool_call_id")
-                    if not tid or not any(b.get("type") == "tool" and b.get("tool_call_id") == tid for b in blocks):
+                    if tid in not_begun:
+                        # Its card came with the end of the response.
+                        not_begun.discard(tid)
+                        if evt.get("task_effect") is not None:
+                            index = max(at for at, b in enumerate(blocks) if b.get("type") == "tool" and b.get("tool_call_id") == tid)
+                            _apply_effect(index, evt["task_effect"])
+                        _start_segment(evt.get("tool"))
+                    elif not tid or not any(b.get("type") == "tool" and b.get("tool_call_id") == tid for b in blocks):
                         card = {
                             "type": "tool", "tool": evt.get("tool"),
                             "tool_call_id": tid,
@@ -461,10 +589,17 @@ def make_stream_tap(
                         block = blocks[index]
                         if (block.get("type") == "tool"
                                 and block.get("tool_call_id") == evt.get("tool_call_id")):
-                            _changed(index)
+                            if not _records_itself(evt) or any(
+                                    key in evt for key in (STORED_RESULT_KEY, "full_output", "mcp_app")):
+                                _changed(index)     # else the call's node says all of it
                             block.update(result=evt.get("result"),
                                          is_error=bool(evt.get("is_error")),
                                          outcome=evt.get("outcome"))
+                            if settled >= 0 and not evt.get("provider_executed"):
+                                if evt.get("outcome") == "cancelled":
+                                    block["outcome"] = "cancelled"
+                                else:       # the call's node says it
+                                    del block["outcome"]
                             if evt.get("full_output"):
                                 block["full_output"] = evt["full_output"]
                             if isinstance(evt.get("mcp_app"), dict):
@@ -495,6 +630,9 @@ def make_stream_tap(
                     # Local tools run after a response ended; the next one starts here.
                     response_start = _tail()
                 dirty = True
+                if etype == "tool_result" and _records_itself(evt):
+                    ends[evt["tool_call_id"]] = _end_of(evt)
+                    return
                 flush(quiet=etype in {"thinking", "text"})
             if etype == "text_end" and evt.get("citations"):
                 for index in range(len(blocks) - 1, -1, -1):
@@ -521,20 +659,7 @@ def make_stream_tap(
                 tid = evt.get("tool_call_id")
                 if not tid:
                     return
-                meta = _tool_args_by_id.get(tid, {})
-                record_call(
-                    store, req, assistant_msg_id, tid,
-                    name=meta.get("tool") or evt.get("tool") or "",
-                    sent=meta.get("input") or {},
-                    # What the model read, so every later request sends
-                    # the same bytes; the frame's ``result`` is a preview.
-                    result=str(evt.get(STORED_RESULT_KEY, evt.get("result")) or ""),
-                    programs=agentic_tool_names,
-                    is_error=bool(evt.get("is_error")),
-                    outcome=evt.get("outcome"),
-                    details=evt.get(STORED_DETAILS_KEY),
-                    media=evt.get(STORED_MEDIA_KEY),
-                )
+                record_call(store, req, assistant_msg_id, tid, **_end_of(evt))
         except Exception:
             # Event-tap boundary: this runs inside the provider's stream
             # callback, so raising here would abort a turn that is
@@ -545,4 +670,7 @@ def make_stream_tap(
                 req.session_id, exc_info=True,
             )
 
-    return StreamTap(_on_event_persist, flush, blocks, initial)
+    tap = _streaming[req.session_id, assistant_msg_id] = StreamTap(
+        _on_event_persist, finish, blocks, initial, settle=settle, take_end=take_end,
+        call_recorded=call_recorded, end_block=end_block, go_on=go_on, settled=lambda: settled)
+    return tap

@@ -7,7 +7,7 @@
  * call logic folded away at the bottom.
  */
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronRight, Info, Pin, Wrench } from "lucide-react";
 
 import { ApplicationIcon } from "@/components/applications/application-icon";
@@ -80,7 +80,11 @@ export function ProgramDetail({
 }) {
   const { text } = useTranslation();
   const [logicOpen, setLogicOpen] = useState(false);
-  useEffect(() => { setLogicOpen(false); }, [path]);
+  const [logicOf, setLogicOf] = useState(path);
+  if (logicOf !== path) {
+    setLogicOf(path);
+    setLogicOpen(false);
+  }
 
   const application = entry.program_kind === "application";
   const title = text(entry.title || entry.name, entry.title_zh || entry.title || entry.name);

@@ -2,8 +2,8 @@
 
 A delete keeps one thing: the delete mark in ``.deleted/``, which is what
 stops the id from coming back. Its lock files and the file history only it
-wrote go with it, and a store that opens removes the lock files of ids it
-has no conversation for.
+wrote go with it, and the first look at the conversations after a start
+removes the lock files of ids there is no conversation for.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import pytest
 
 from openprogram.host._platform import locking
 from openprogram.state.store.session.files import session_lock
+from openprogram.state.store.session.files.placement import is_deleted
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.shadow_git import store as shadow
 
@@ -23,13 +24,6 @@ def _store(root: Path) -> SessionStore:
     for session_id in ("kept", "gone"):
         store.create_session(session_id, "main")
         store.append_message(session_id, {"id": "u1", "role": "user", "content": "hi"})
-    return store
-
-
-def _swept(store: SessionStore) -> SessionStore:
-    """``store`` once the removals its opening started have finished."""
-    if store._leftover_sweep is not None:
-        store._leftover_sweep.join(timeout=30)
     return store
 
 
@@ -53,7 +47,7 @@ def test_delete_removes_the_lock_files_and_keeps_the_mark(tmp_path: Path) -> Non
     assert "gone.lock" not in names and ".operations-gone.lock" not in names
     assert "kept.lock" in names
     assert not goal.exists()
-    assert (root / ".deleted" / "gone").is_file()
+    assert is_deleted(root, "gone")
     assert store.get_session("gone") is None
 
 
@@ -90,7 +84,7 @@ def test_a_conversation_lock_taken_after_its_file_was_removed_is_on_the_path(
         assert session_lock.lock_file_current(lock._handle, lock.path)
 
 
-def test_opening_a_store_sweeps_lock_files_of_ids_it_does_not_have(tmp_path: Path) -> None:
+def test_the_first_look_sweeps_lock_files_of_ids_the_store_does_not_have(tmp_path: Path) -> None:
     root = tmp_path / "sessions"
     store = _store(root)
     locks = root / ".locks"
@@ -102,19 +96,15 @@ def test_opening_a_store_sweeps_lock_files_of_ids_it_does_not_have(tmp_path: Pat
                  locks / ".operations-kept.lock", locks / ".migration-probed.lock",
                  locks / "held.lock", kept_goal, stray_goal):
         path.touch()
-    registry = {name for name in _lock_names(root) if name.startswith(".")
-                and not name.startswith((".operations-", ".migration-probed"))}
-    assert registry  # the store's own registry locks
     del store
 
     with open(locks / "held.lock", "a+", encoding="utf-8") as holder:
         locking.flock(holder.fileno(), locking.LOCK_EX | locking.LOCK_NB)
-        _swept(SessionStore(root))
+        SessionStore(root).reconcile_index()
         locking.flock(holder.fileno(), locking.LOCK_UN)
 
     names = _lock_names(root)
     assert {"kept.lock", "gone.lock", ".operations-kept.lock", "held.lock"} <= names
-    assert registry <= names
     assert not {"probed.lock", ".operations-probed.lock", ".migration-probed.lock"} & names
     assert kept_goal.exists() and not stray_goal.exists()
 
@@ -172,50 +162,36 @@ def test_deleting_a_conversation_releases_its_file_history(shadow_root, monkeypa
     assert not (shadow_root.parent / "projects" / ".locks" / "gone.lock").exists()
 
 
-def test_opening_the_store_releases_history_a_stopped_delete_left(shadow_root, monkeypatch) -> None:
+def test_the_first_look_releases_history_a_stopped_delete_left(shadow_root, monkeypatch) -> None:
     from openprogram.runtime import lower_layers
     from openprogram.state.store.session import default_store, session_store
-    from openprogram.state.store.session.files.placement import record_delete_intent
 
-    projects = shadow_root.parent / "projects"
-    record_delete_intent(projects, "gone", {"session_id": "gone"})
+    mark = shadow_root.parent / "conversations" / ".deleted" / "gone"
+    mark.parent.mkdir(parents=True)
+    mark.touch()
     left = _repo(shadow_root, "left", ["gone"])
     live = _repo(shadow_root, "live", ["gone", "kept"])
 
     monkeypatch.setattr(session_store.shared, "_default_store", None)
     lower_layers.register()
-    _swept(default_store())
+    default_store().reconcile_index()
 
     assert not left.exists()
     assert shadow._owners(live) == {"kept"}
 
 
-def test_the_sweep_is_not_run_by_the_thread_that_opens_the_store(tmp_path: Path, monkeypatch) -> None:
-    """A store can be opened on a server's event loop: opening lists the
-    leftovers and a thread of its own removes them."""
-    import threading
-
+def test_opening_a_store_removes_nothing_and_a_start_looks_once(tmp_path: Path, monkeypatch) -> None:
+    """A store can be opened on a server's event loop; the reconciler's thread looks for leftovers."""
     root = tmp_path / "sessions"
     _store(root)
     (root / ".locks" / "probed.lock").touch()
-    removers: list[str] = []
-    remove = session_lock.remove_lock_file
-    monkeypatch.setattr(session_lock, "remove_lock_file",
-                        lambda path: removers.append(threading.current_thread().name) or remove(path))
 
     store = SessionStore(root)
-    # A lock file made after the store opened is not a leftover of this pass.
-    (root / ".locks" / "later.lock").touch()
-    _swept(store)
-
-    assert removers == ["openprogram-leftover-sweep"]
-    assert "probed.lock" not in _lock_names(root) and "later.lock" in _lock_names(root)
-
-
-def test_a_store_with_nothing_left_over_starts_no_sweep(tmp_path: Path) -> None:
-    root = tmp_path / "sessions"
-    _store(root)
-    assert SessionStore(root)._leftover_sweep is None
+    assert "probed.lock" in _lock_names(root)
+    store.reconcile_index()
+    assert "probed.lock" not in _lock_names(root)
+    monkeypatch.setattr(session_lock, "stale_lock_files", lambda *_args: pytest.fail("looked again"))
+    store.reconcile_index()
 
 
 def test_a_live_conversation_keeps_its_folder_when_its_idle_lock_file_is_swept(tmp_path: Path) -> None:

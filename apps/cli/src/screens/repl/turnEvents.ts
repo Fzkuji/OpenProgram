@@ -2,7 +2,7 @@
 import type { Dispatch, SetStateAction } from 'react';
 import type { BackendClient, ChatResponseData, WsEnvelope } from '../../ws/client.js';
 import type { ChatRefusal } from '../../ws/wire.generated.js';
-import type { Turn } from '../../components/Turn.js';
+import type { TranscriptRows } from './transcriptRows.js';
 import type { Activity } from './types.js';
 import { terminalStatus, type TurnLifecycle } from './turnLifecycle.js';
 import { refused, runningActivity } from './sentMessage.js';
@@ -12,7 +12,7 @@ interface RunningTaskEnvelopeCtx {
   conversationId?: string;
   turn: TurnLifecycle;
   setActivity: Dispatch<SetStateAction<Activity | null>>;
-  setStreaming: Dispatch<SetStateAction<Turn | null>>;
+  transcript: Pick<TranscriptRows, 'close'>;
   finishTurn: () => void;
 }
 
@@ -31,7 +31,7 @@ export function handleCommandSnapshot(
   if (terminalStatus(snapshot.status)
     && (!stop || !Number.isSafeInteger(snapshot.status_version))) return;
   if (ctx.turn.observe(snapshot) && terminalStatus(snapshot.status)) {
-    ctx.setStreaming(null);
+    ctx.transcript.close();
     ctx.finishTurn();
   }
 }
@@ -47,7 +47,7 @@ export function handleRunningTaskEnvelope(
   const turn = ctx.turn;
   if (ev.type === 'running_task_clear') {
     if (turn.clears(ev.data)) {
-      ctx.setStreaming(null);
+      ctx.transcript.close();
       ctx.finishTurn();
     }
     return true;
@@ -63,21 +63,20 @@ export function handleRunningTaskEnvelope(
       return true;
     }
     if (ev.data.run_active === false && turn.busy) {
-      ctx.setStreaming(null);
+      ctx.transcript.close();
       ctx.finishTurn();
     }
     if (!ev.data.run_active || !ev.data.run_task) return true;
     // Reconnecting can skip both the previous clear and a new admission.
     // The ordered read describes the actual current slot.
     if (ev.data.run_task.execution_id && turn.executionId && ev.data.run_task.execution_id !== turn.executionId) {
-      ctx.setStreaming(null);
+      ctx.transcript.close();
       ctx.finishTurn();
     }
   }
   const task = ev.type === 'run_state' ? { ...ev.data.run_task, session_id: sid } : ev.data;
   if (turn.running(task)) {
     ctx.setActivity(runningActivity);
-    ctx.setStreaming(streaming => streaming ? { ...streaming, executionId: task.execution_id } : streaming);
   }
   return true;
 }
@@ -112,7 +111,7 @@ export function handleAdmission(
     if (repeated) {
       reload(data.session_id);
     } else if (terminalStatus(data.status) && Number.isSafeInteger(data.status_version) && data.status_version! >= 0) {
-      c.setStreaming(null);
+      c.transcript.close();
       c.finishTurn();
       reload(data.session_id, undefined, true);
     } else {

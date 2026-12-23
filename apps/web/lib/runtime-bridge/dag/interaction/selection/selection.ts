@@ -17,7 +17,7 @@
  * draws, and is dropped on a session switch.
  */
 
-import { runtimeState } from "../../../state";
+import { useSessionStore } from "@/lib/session-store";
 import { repaintMinimap } from "../view/minimap";
 import { _svg } from "../../render/shapes";
 
@@ -62,7 +62,7 @@ export function select(ids: string[], mode: SelectMode = "replace"): void {
     ids.forEach((id) => (cur.has(id) ? cur.delete(id) : cur.add(id)));
     next = Array.from(cur);
   }
-  _selectionSession = runtimeState.currentSessionId;
+  _selectionSession = useSessionStore.getState().currentSessionId;
   if (next.length === _selected.length && next.every((id, i) => id === _selected[i])) {
     return;
   }
@@ -89,7 +89,7 @@ function canvasHost(): HTMLElement | null {
 export function paintSelection(): void {
   const host = canvasHost();
   if (!host) return;
-  const sid = runtimeState.currentSessionId;
+  const sid = useSessionStore.getState().currentSessionId;
   let pruned = _selectionSession !== sid && _selected.length > 0;
   if (pruned) _selected = [];
   _selectionSession = sid;

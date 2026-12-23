@@ -1,7 +1,7 @@
 {
   "system_prompt": 1864,
-  "tool_schemas": 8641,
-  "total": 10505,
+  "tool_schemas": 8712,
+  "total": 10576,
   "resident_tools": 20,
   "per_tool": {
     "agent": 1033,
@@ -16,7 +16,7 @@
     "list": 160,
     "list_agents": 388,
     "open_work": 212,
-    "read": 360,
+    "read": 431,
     "read_conversation": 476,
     "remind": 343,
     "send_file": 281,

@@ -1,5 +1,5 @@
 "use client";
-import { isLive } from "@/lib/chat/transcript/row-status";
+import { isLive } from "@/lib/chat/transcript/model/row-status";
 import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { ArrowUpRight, Download, Folder } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";

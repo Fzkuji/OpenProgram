@@ -274,7 +274,7 @@ test("compact strip renders mixed order, separate remove, loading and error", as
 });
 
 test("submit keeps draft when an attachment is loading or failed", async () => {
-  const { setSocket } = await import("../../../../lib/runtime-bridge/state.ts");
+  const { setSocket } = await import("../../../../lib/net/ws/socket.ts");
   const frames = [];
   setSocket({
     readyState: 1,

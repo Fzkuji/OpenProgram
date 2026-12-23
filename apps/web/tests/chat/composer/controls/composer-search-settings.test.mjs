@@ -21,7 +21,7 @@ registerHooks({
    '@/components/ui/search-input': 'export const SearchInput = () => null',
    './owner-auth-bootstrap.ts': 'export const waitForOwnerAuthBootstrap = async () => {}; export const adoptOwnerAuthToken = async () => {}',
    './auth/owner-auth-bootstrap.ts': 'export const waitForOwnerAuthBootstrap = async () => {}; export const adoptOwnerAuthToken = async () => {}',
-   '@/lib/runtime-bridge/state': 'export const getSocket = () => globalThis.searchSocket',
+   '@/lib/net/ws/socket': 'export const getSocket = () => globalThis.searchSocket',
   };
   if (s.endsWith('.module.css')) return {url:'data:text/javascript,export default {}',shortCircuit:true};
   if(c.parentURL?.endsWith('/settings/search-providers/index.tsx') && ['./detail','./item'].includes(s)) {

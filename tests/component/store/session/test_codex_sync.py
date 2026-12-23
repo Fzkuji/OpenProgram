@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 
 from openprogram.runtime.harnesses.codex.engine import _synced_since
-from openprogram.runtime.harnesses.handoff import plan_thread
+from openprogram.runtime.harnesses.handoff import plan_thread, write_record
 from openprogram.state.store import SessionStore
 from openprogram.state.store.session.external_import import codex_sync, codex_threads
 
@@ -70,7 +70,7 @@ def store(tmp_path):
 
 
 def _sync(codex, store, tmp_path):
-    return codex_sync.sync(home=codex.home, store=store, ledger_root=tmp_path / "ledger", agent_id="main")
+    return codex_sync.sync(home=codex.home, store=store, agent_id="main")
 
 
 def _texts(store, session_id) -> list[str]:
@@ -140,8 +140,7 @@ def test_turns_made_in_the_app_arrive_and_our_own_do_not_twice(codex, store, tmp
 
 def test_a_thread_started_here_gets_only_the_apps_later_turns(codex, store, tmp_path) -> None:
     store.create_session("local_mine", "main", title="Mine")
-    store.update_session_dict("local_mine", "harness_threads", lambda _current: {
-        "codex-harness": {"main": {"thread_id": "ours", "seen": None, "at": 1}}})
+    write_record(store, "local_mine", "codex-harness", "main", {"thread_id": "ours", "seen": None, "at": 1})
     codex.thread("ours", [_turn("t1", "asked here", "answered", 1)], originator="OpenProgram")
     [result] = _sync(codex, store, tmp_path)
     assert (result["session_id"], result["status"]) == ("local_mine", "unchanged")
@@ -178,7 +177,7 @@ def test_compression_after_sync_preserves_the_live_session(codex, store, tmp_pat
     import os
     import zstandard
     from openprogram.state.store.session.external_import import app_removals, service
-    from openprogram.state.store.session.external_import.ledger import Ledger
+    from tests.support.sources import entry_of
     from openprogram.state.store.session.external_import.live import Follower
 
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
@@ -189,7 +188,7 @@ def test_compression_after_sync_preserves_the_live_session(codex, store, tmp_pat
     root = tmp_path / "ledger"
     follower = Follower(claude_homes=[], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=codex.home, antigravity_homes=[], cursor_homes=[], hermes_homes=[],
-                        store=store, ledger_root=root)
+                        store=store)
     rollout = codex.home / "sessions" / "rollout-old.jsonl"
     packed = rollout.with_name(rollout.name + ".zst")
     packed.write_bytes(zstandard.ZstdCompressor().compress(rollout.read_bytes()))
@@ -197,7 +196,7 @@ def test_compression_after_sync_preserves_the_live_session(codex, store, tmp_pat
     rollout.unlink()
     follower.wake(everything=True)
     assert not store.get_session(sid).get("archived")
-    assert Ledger(root).load().get("codex", "old")["path"] == str(packed)
+    assert entry_of(store, "codex", "old")["path"] == str(packed)
     assert _texts(store, sid) == ["asked long ago", "answered"]
 
     # An older build followed the stale path and archived it. Only undo automatic archives.

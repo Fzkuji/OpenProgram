@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openprogram.state.store.session.reading.summaries import summary_covers_ids
+from openprogram.state.store.session.reading.summaries import is_summary
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.runtime.context.token_accounting.tokens import estimate_message_tokens
 
@@ -75,7 +75,7 @@ def bounded_tail(graph: Any, read_ids: list[str], max_tokens: int) -> tuple[list
             order.append(step)
         members[step].append(node_id)
 
-    summaries = {nid for nid in step_of if summary_covers_ids(graph.nodes[nid]) is not None}
+    summaries = {nid for nid in step_of if is_summary(graph.nodes[nid])}
     kept: set[str] = set(summaries)
     charged: set[str] = set()  # replies already paid for by a later call of theirs
     used = 0

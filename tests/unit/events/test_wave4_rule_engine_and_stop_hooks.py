@@ -320,12 +320,12 @@ def test_canonical_turn_stop_resets_safepoint_turn_on_continuation():
 
     class _MockHook:
         def __init__(self):
-            self.journal = SimpleNamespace(state=SimpleNamespace(turn={"user_message_id": "u1"}))
+            self.record = SimpleNamespace(state=SimpleNamespace(turn={"user_message_id": "u1"}))
             self.reset_calls = 0
 
         def reset_turn(self):
             self.reset_calls += 1
-            self.journal.state.turn = {}
+            self.record.state.turn = {}
 
     assert hasattr(_AgentSafePointHook, "reset_turn")
     hook = _MockHook()
@@ -338,7 +338,7 @@ def test_canonical_turn_stop_resets_safepoint_turn_on_continuation():
     seen_hooks: list[dict] = []
 
     def _run_turn(next_req, on_event=None, cancel_event=None, execution_context=None):
-        seen_hooks.append(dict(hook.journal.state.turn))
+        seen_hooks.append(dict(hook.record.state.turn))
         return tr_types.TurnResult(final_text="ok2", user_msg_id="u2", assistant_msg_id="a2")
 
     try:

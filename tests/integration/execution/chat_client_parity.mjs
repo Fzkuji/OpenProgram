@@ -71,7 +71,6 @@ async function browser() {
   globalThis.WebSocket = window.WebSocket = Socket;
   const { createElement } = requireApp("web")("react");
   const { useWS } = await web("lib/net/ws/use-ws.ts");
-  const { runtimeState } = await web("lib/runtime-bridge/state.ts");
   const { selectRow, useSessionStore } = await web("lib/session-store/index.ts");
   const { sendChatMessage } = await web("components/chat/composer/submit/send-chat-message.ts");
   const { stopSession } = await web("components/chat/composer/submit/use-chat-submit.ts");
@@ -91,13 +90,12 @@ async function browser() {
   // The Worker announces its capabilities before it reads a connection's first command.
   const open = () => { socket.onopen?.(); socket.receive(trace.handshake); };
   await settle();
-  runtimeState.currentSessionId = sid;
   open();
   await settle();
   if (!messages("load_session").length) {
     requestSessionLoad({ action: "load_session", session_id: sid, history_version: HISTORY_PROTOCOL }, true);
   }
-  answerLoad(trace.web_open, messages("load_session").at(-1), frame => socket.receive(frame));
+  answerLoad(trace.turns_open, messages("load_session").at(-1), frame => socket.receive(frame));
   await settle();
   return {
     submit: async (text) => {
@@ -168,7 +166,7 @@ async function terminal() {
   await view.settle();
   assert.equal(instances.size, 1);
   const [ink] = instances.values();
-  answerLoad(trace.cli_open, messages("load_session").at(-1), deliver);
+  answerLoad(trace.turns_open, messages("load_session").at(-1), deliver);
   await view.settle();
   return {
     submit: async (text) => { await view.type(text); await view.type(KEYS.enter); },
@@ -201,7 +199,7 @@ function feed(frame) {
 }
 async function show(turn, start = 0, end = turn.frames.length) {
   for (let i = start; i < end; i++) {
-    if (app === "web" ? turn.skip_web.includes(i) : turn.frames[i].type === "transcript_update") continue;
+    if (turn.skip.includes(i)) continue;
     feed(turn.frames[i]);
   }
   await view.settle();
@@ -246,7 +244,7 @@ async function resync(turn, after) {
         feed(turn.replay);
       }
       if (command.action === "load_session") {
-        answerLoad(app === "web" ? turn.web_loaded : turn.loaded, command, feed);
+        answerLoad(turn.turns_loaded, command, feed);
       }
       if (command.action === "get_run_state") answerRunState(turn, command);
       if (command.action === "list_branches") for (const frame of turn.branches) feed(frame);

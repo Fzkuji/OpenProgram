@@ -16,7 +16,7 @@ import pytest
 
 from openprogram.state import attachments as att
 from openprogram.state.messages import attachment_markers as lexicon
-from openprogram.state.store.session.files.session_log import SessionLog
+from tests.support.conversations import keep_conversation
 
 
 SID = "local_s1"
@@ -26,9 +26,7 @@ SID = "local_s1"
 def home(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Path:
     state = tmp_path / "home" / ".openprogram"
     home = tmp_path / "home"
-    repo = state / "projects" / "default" / "chats" / SID
-    repo.mkdir(parents=True)
-    SessionLog(repo).write_meta({"id": SID, "project_id": "default"})
+    keep_conversation(state, SID)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", None)
@@ -113,8 +111,7 @@ def test_a_symlink_from_the_home_folder_into_ssh_is_refused(home):
 
 def test_a_conversation_that_delivers_to_a_chat_platform_keeps_the_narrow_roots(home):
     from openprogram.programs.tools.interaction import send_file as sf
-    repo = home / ".openprogram" / "projects" / "default" / "chats" / SID
-    SessionLog(repo).write_meta({"id": SID, "project_id": "default", "channel": "wechat"})
+    keep_conversation(home / ".openprogram", SID, channel="wechat")
     deck = _write(home / "op-verify-deck.pptx")
     assert "outside the directories" in sf._send_file_impl(str(deck))
     call = {"tool": "send_file", "input": json.dumps({"path": str(deck)}),
@@ -129,9 +126,7 @@ def test_a_platform_contacts_conversation_stays_narrow_after_its_binding_is_clea
     # Unbinding (or evicting) clears ``channel`` but the contact's next
     # message is routed back here and its reply goes to them.
     from openprogram.programs.tools.interaction import send_file as sf
-    repo = home / ".openprogram" / "projects" / "default" / "chats" / SID
-    SessionLog(repo).write_meta({"id": SID, "project_id": "default", "channel": "",
-                                 "source": "wechat", "peer_id": "wxid_stranger"})
+    keep_conversation(home / ".openprogram", SID, channel="", source="wechat", peer_id="wxid_stranger")
     deck = _write(home / "op-verify-deck.pptx")
     assert "outside the directories" in sf._send_file_impl(str(deck))
 

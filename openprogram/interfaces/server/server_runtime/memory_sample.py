@@ -198,43 +198,13 @@ def _strings(objects: list) -> list[str]:
     return lines
 
 
-def _sessions_in_memory() -> list[str]:
-    """Cached sessions by the call that read them in, with their size."""
-    try:
-        from openprogram.state.store.session.session_store import shared
-        store = shared._default_store
-        if store is None:
-            return ["the session store was never opened"]
-        with store._lock:
-            held = dict(store._sessions)
-            openers = dict(store._opened_by)
-    except Exception:  # noqa: BLE001 - a diagnostic never fails the sample
-        return ["the session store could not be read"]
-    seen: set[int] = set()
-    sizes: collections.Counter[str] = collections.Counter()
-    counts: collections.Counter[str] = collections.Counter()
-    largest = []
-    for session_id, pair in held.items():
-        size = deep_size(pair, seen)
-        opener = openers.get(session_id, "?")
-        sizes[opener] += size
-        counts[opener] += 1
-        largest.append((size, session_id))
-    lines = [f"{_megabytes(sum(sizes.values()))} in {len(held)} sessions, by the call that read them in:"]
-    lines += [f"{_megabytes(size)}  {counts[opener]:5d}  {opener}" for opener, size in sizes.most_common(20)]
-    lines += ["the largest:"] + [f"{_megabytes(size)}  {session_id}"
-                                for size, session_id in sorted(largest, reverse=True)[:8]]
-    return lines
-
-
 def _run_tables_in_memory() -> list[str]:
     """Sessions whose run tables are loaded, by the call that read them in."""
     try:
         from openprogram.runtime.execution.store import run_tables
         lines = []
-        for tables in list(run_tables._tables_by_root.values()):
-            with tables.lock:
-                loaded = dict(tables._loaded_by)
+        for tables in run_tables.all_tables():
+            loaded = tables.opened_by()
             callers = collections.Counter(loaded.values())
             lines.append(f"{len(loaded)} sessions, by the call that read them in:")
             lines += [f"{count:5d}  {caller}" for caller, count in callers.most_common(20)]
@@ -250,7 +220,6 @@ def take_sample() -> str:
     lines = [f"process {_megabytes(process_size()).strip()}; {len(objects)} tracked objects",
              "", "By type (size of the objects themselves, count, type):", *_by_type(objects),
              "", "By module-level name (what it reaches, then what nothing listed alphabetically before it reaches):", *_by_holder("openprogram"),
-             "", "Sessions held in memory:", *_sessions_in_memory(),
              "", "Run tables in memory:", *_run_tables_in_memory(),
              "", "Largest strings:", *_strings(objects)]
     return "\n".join(lines) + "\n"

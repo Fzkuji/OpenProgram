@@ -33,7 +33,6 @@ def records(tmp_path, monkeypatch):
         extra={'tool_use':{'arguments':{'command':'pytest'}}})
     monkeypatch.setattr(session_database,'default_db',lambda:db)
     yield db,add,owner
-    db._save_index()
 
 
 def read(gate, **args):

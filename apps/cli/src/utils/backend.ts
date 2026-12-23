@@ -10,6 +10,10 @@
  * docs/reference/design/cli/single-port.html).
  */
 import { spawn } from 'child_process';
+import { createHmac, randomBytes } from 'crypto';
+import { readFile } from 'fs/promises';
+import { join } from 'path';
+import { tuiStateDir } from './stateDir.js';
 
 export function backendBase(): string {
   return (
@@ -24,12 +28,37 @@ export function backendBase(): string {
 
 /**
  * Owner token for the backend, handed down by the Python launcher through
- * the environment (openprogram/interfaces/cli/ink.py). Empty when
- * the TUI was started
- * without a verified backend endpoint.
+ * the environment (openprogram/interfaces/cli/ink.py) and renewed there
+ * (`renewBackendToken`). Empty when the TUI was started without a verified
+ * backend endpoint.
  */
 export function backendToken(): string {
   return process.env.OPENPROGRAM_BACKEND_TOKEN ?? '';
+}
+
+/**
+ * Take the token of a Worker that started again: it writes a new one at every
+ * start. As at launch (`resolve_backend_endpoint`), the token is used only once
+ * the listener has proven that it holds the same one; until then the old one stays.
+ */
+export async function renewBackendToken(): Promise<void> {
+  const current = backendToken();
+  if (!current) return;
+  try {
+    const token = (await readFile(join(tuiStateDir(), 'web', 'token'), 'ascii')).trim();
+    const key = Buffer.from(token, 'base64url');
+    if (token === current || key.length !== 32) return;
+    const nonce = randomBytes(32);
+    const answer = await fetch(`${backendBase()}/api/auth/challenge?nonce=${nonce.toString('base64url')}`, {
+      redirect: 'error', signal: AbortSignal.timeout(1000),
+    });
+    const { proof } = await answer.json() as { proof?: unknown };
+    // The message of `create_owner_challenge_proof`, which ends with an empty revision.
+    const expected = createHmac('sha256', key).update('openprogram-web-challenge-v1\0').update(nonce).update('\0').digest('base64url');
+    if (proof === expected) process.env.OPENPROGRAM_BACKEND_TOKEN = token;
+  } catch {
+    // No Worker yet: the next attempt to connect asks again.
+  }
 }
 
 /** Authorization + Origin headers for one backend request, or {} when

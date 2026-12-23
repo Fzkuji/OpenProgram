@@ -10,7 +10,7 @@ import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import type { GNode } from "../../types";
-import { runtimeState } from "../../../state";
+import { branchRows } from "@/lib/chat/branch-lists";
 import { translateText } from "@/lib/i18n";
 import { _branchColor, _svg, _textWidth } from "../shapes";
 import { TILE_R, taskLabel } from "../tiles";
@@ -122,7 +122,7 @@ export function drawBadges(
   thread: ThreadModel | null = null,
 ): void {
   const rows: GNode[] =
-    ((sessionId && runtimeState._branchesByConv[sessionId]) as GNode[]) || [];
+    branchRows(sessionId) as unknown as GNode[];
   // Branch badges come ONLY from list_branches' active rows. Merging
   // erases the badge (git semantics) — a merged branch's name lives on
   // in the merge node's tooltip, not as a lane pill (rendering.md §5).

@@ -28,34 +28,54 @@ def _write_skill(root: Path, rel: str, description: str, body: str = "body\n") -
 
 @pytest.fixture()
 def sources(tmp_path, monkeypatch):
-    """Point all filesystem source roots at throwaway directories."""
+    """Point all filesystem source roots at throwaway directories; the
+    running conversation belongs to a project whose skills are ``project``."""
+    from openprogram.state.store.project import current
+
     roots = {
-        name: tmp_path / name
-        for name in ("remote_cache", "user", "project")
+        "remote_cache": tmp_path / "remote_cache",
+        "user": tmp_path / "user",
+        "project": tmp_path / "work" / "skills",
     }
     for p in roots.values():
-        p.mkdir()
+        p.mkdir(parents=True)
     monkeypatch.setattr(L, "remote_cache_dir", lambda: roots["remote_cache"])
     monkeypatch.setattr(L, "user_dir", lambda: roots["user"])
-    monkeypatch.setattr(L, "project_dir", lambda cwd=None: roots["project"])
+    monkeypatch.setattr(current, "current_folder", lambda session_id=None: tmp_path / "work")
     monkeypatch.setattr(L, "_PLUGIN_SKILL_DIRS", {})
     return roots
 
 
+def _write_trusted(roots: dict, rel: str, description: str, body: str = "body\n") -> Path:
+    """A skill of the project whose text the person has trusted."""
+    from openprogram.extensions.skills.trust import trust
+
+    md = _write_skill(roots["project"], rel, description, body)
+    trust(next(s for s in L.all_skills(_work(roots)) if s.path == str(md)))
+    return md
+
+
+def _work(roots: dict) -> Path:
+    return roots["project"].parent
+
+
 def test_one_entry_per_name_across_sources(sources):
-    for root in ("remote_cache", "user", "project"):
+    for root in ("remote_cache", "user"):
         _write_skill(sources[root], "deploy", f"from {root}")
-    skills = L.list_skills()
+    _write_trusted(sources, "deploy", "from project")
+    skills = L.list_skills(_work(sources))
     assert [s.name for s in skills] == ["deploy"]
     assert L.format_skills_for_prompt(skills).count("<skill>") == 1
 
 
 def test_only_external_skill_sources_are_registered(sources):
-    assert [source for source, _ in L._source_dirs()] == [
+    assert [source for source, _ in L._source_dirs(_work(sources))] == [
         "remote-cache",
         "user",
         "project",
     ]
+    # Without a project there is none: the process's own folder is no source.
+    assert [source for source, _ in L._source_dirs()] == ["remote-cache", "user"]
     assert "bundled" not in L.SOURCES
 
 
@@ -71,8 +91,11 @@ def test_the_more_local_source_wins(sources, present, winner):
     """What the user wrote beats what was installed for them, and the more
     specific location beats the more general one."""
     for root in present:
-        _write_skill(sources[root], "deploy", f"from {root}")
-    (skill,) = L.list_skills()
+        if root == "project":
+            _write_trusted(sources, "deploy", "from project")
+        else:
+            _write_skill(sources[root], "deploy", f"from {root}")
+    (skill,) = L.list_skills(_work(sources))
     assert skill.description == f"from {winner}"
 
 
@@ -100,14 +123,14 @@ def test_plugin_source_is_discovered(tmp_path, sources, monkeypatch):
 
 def test_hierarchical_names_come_from_the_directory(sources):
     _write_skill(sources["remote_cache"], "anthropic-skills/docx", "word files")
-    _write_skill(sources["project"], "docx", "our own")
-    names = sorted(s.name for s in L.list_skills())
+    _write_trusted(sources, "docx", "our own")
+    names = sorted(s.name for s in L.list_skills(_work(sources)))
     assert names == ["anthropic-skills/docx", "docx"]
 
 
 def test_listing_carries_name_description_and_path(sources):
-    md = _write_skill(sources["project"], "deploy", "ship it")
-    block = L.format_skills_for_prompt(L.list_skills())
+    md = _write_trusted(sources, "deploy", "ship it")
+    block = L.format_skills_for_prompt(L.list_skills(_work(sources)))
     assert "<name>deploy</name>" in block
     assert "<description>ship it</description>" in block
     assert f"<location>{md}</location>" in block
@@ -116,8 +139,8 @@ def test_listing_carries_name_description_and_path(sources):
 def test_listing_caps_the_description_but_never_the_skill_count(sources):
     long_desc = "x" * (L.MAX_LISTING_DESC_CHARS + 500)
     for i in range(40):
-        _write_skill(sources["project"], f"skill-{i:02d}", long_desc)
-    block = L.format_skills_for_prompt(L.list_skills())
+        _write_trusted(sources, f"skill-{i:02d}", long_desc)
+    block = L.format_skills_for_prompt(L.list_skills(_work(sources)))
     assert block.count("<skill>") == 40, "every skill is listed; no silent cutoff"
     assert "…" in block
     assert long_desc not in block
@@ -144,8 +167,8 @@ def test_the_listing_stays_within_its_budget_and_keeps_every_name(count):
 
 
 def test_listing_escapes_xml(sources):
-    _write_skill(sources["project"], "deploy", "handles <tags> & \"quotes\"")
-    block = L.format_skills_for_prompt(L.list_skills())
+    _write_trusted(sources, "deploy", "handles <tags> & \"quotes\"")
+    block = L.format_skills_for_prompt(L.list_skills(_work(sources)))
     assert "&lt;tags&gt;" in block
     assert "&amp;" in block
 
@@ -187,8 +210,6 @@ def test_chat_and_exec_render_the_same_block(sources, monkeypatch):
 
     rt = Runtime.__new__(Runtime)
     rt._skills_config = True
-    rt._skills_cache_key = None
-    rt._skills_prompt_block = ""
 
     assert components._build_skills(None) == rt._skills_block().strip("\n")
     assert "<name>summarize</name>" in rt._skills_block()
@@ -196,7 +217,7 @@ def test_chat_and_exec_render_the_same_block(sources, monkeypatch):
 
 def test_disabled_skills_drop_out_of_the_chat_listing(sources):
     _write_skill(sources["remote_cache"], "summarize", "summarize a document")
-    _write_skill(sources["project"], "deploy", "ship it")
+    _write_trusted(sources, "deploy", "ship it")
     from openprogram.runtime.context.prompt_assembly import components
 
     block = components._build_skills({"skills": {"disabled": ["summarize"]}})
@@ -226,7 +247,7 @@ def _run_skill_tool(**args) -> str:
 
 
 def test_skill_tool_loads_a_body(sources):
-    md = _write_skill(sources["project"], "deploy", "ship it", body="step one\n")
+    md = _write_trusted(sources, "deploy", "ship it", body="step one\n")
     out = _run_skill_tool(name="deploy")
     assert "step one" in out
     assert str(md.parent) in out
@@ -238,7 +259,7 @@ def test_skill_tool_resolves_a_short_name(sources):
 
 
 def test_skill_tool_reports_a_bad_name(sources):
-    _write_skill(sources["project"], "deploy", "ship it")
+    _write_trusted(sources, "deploy", "ship it")
     assert "no skill named" in _run_skill_tool(name="nope")
     assert "pass a skill name" in _run_skill_tool(name="")
 

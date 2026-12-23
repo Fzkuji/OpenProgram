@@ -1,7 +1,7 @@
 """What an Agent turn was resolved against, and whether it still resolves.
 
 A resumed turn must keep its model, prompt, tools and permissions. The resolved
-values are saved once, in the turn's journal, and compared here before resuming.
+values are saved once, in the turn's record, and compared here before resuming.
 """
 from __future__ import annotations
 

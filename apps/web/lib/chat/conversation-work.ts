@@ -192,7 +192,7 @@ export function useConversationWork(active: boolean, sessionId: string | null) {
       controller?.abort();
       const current = new AbortController();
       controller = current;
-      const startedAt = activityReadStart();
+      const startedAt = activityReadStart(sessionId);
       jsonFetch<ConversationWork>(`${base(sessionId)}/work`, { signal: current.signal })
         .then(data => {
           rememberActivityRead("work", sessionId, data, startedAt);

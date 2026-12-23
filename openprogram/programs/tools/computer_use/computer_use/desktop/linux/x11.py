@@ -25,7 +25,6 @@ OWN_APPS = frozenset({"ai.openprogram.desktop", "openprogram"})
 
 MAX_NODES = 1500
 MAX_DEPTH = 60
-MAX_IMAGE_SIDE = 1568
 SETTLE_MIN = 0.3
 SETTLE_MAX = 1.5
 BUSY_MAX = 5.0

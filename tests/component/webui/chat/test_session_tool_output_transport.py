@@ -202,7 +202,7 @@ def _load_rows(ws) -> list[dict]:
 def test_a_client_that_does_not_fold_call_trees_gets_only_the_conversation(
     session_with_tool_outputs,
 ):
-    # The terminal CLI sends no history_version and turns every row into a turn.
+    # A client that sends no history_version turns every row into a turn.
     store, _ = session_with_tool_outputs
     _append_call_row(store, "tree-root", "assistant-1", "root output")
     _append_call_row(store, "tree-step", "tree-root", "step output")
@@ -336,9 +336,9 @@ def test_a_broken_chain_is_still_walked_over_the_same_rows_and_logged(
 
     store, _ = session_with_tool_outputs
     # A later chat row with no edge at all is what the store refuses to walk.
-    # Its append path rejects that, so the row goes straight into the index.
-    _, index = store._open("session-1")
-    index.append(Call(id="cut-off", role=ROLE_USER, output="newer"), predecessor=None, caller=None)
+    # Its append path rejects that, so the row goes straight into the record.
+    _, conversation = store._open("session-1")
+    conversation.add(Call(id="cut-off", role=ROLE_USER, output="newer"))
     store.set_head("session-1", "cut-off")
     ws = FakeWS()
 
@@ -574,20 +574,18 @@ def test_ten_thousand_node_session_loads_recent_page_without_recursion(
     store, _ = session_with_tool_outputs
     sid = "long-session"
     store.create_session(sid, "main")
-    _, index = store._open(sid)
+    _, conversation = store._open(sid)
     count = 10_000
-    # Exercise the production store's warm index without 10,000 unrelated
-    # filesystem writes; storage persistence has separate component coverage.
-    for i in range(count):
-        pred = str(i - 1) if i else None
-        node = Call(
-            id=str(i),
-            role=ROLE_LLM if i % 2 else ROLE_USER,
-            output=f"message {i}",
-            predecessor=pred,
-            created_at=float(i + 1),
-        )
-        index.append(node, predecessor=pred, caller=None)
+    # One transaction: 10,000 are not what this is about.
+    with conversation.writing():
+        for i in range(count):
+            conversation.add(Call(
+                id=str(i),
+                role=ROLE_LLM if i % 2 else ROLE_USER,
+                output=f"message {i}",
+                predecessor=str(i - 1) if i else None,
+                created_at=float(i + 1),
+            ))
     store.set_head(sid, str(count - 1))
     from openprogram.interfaces.server import server
 

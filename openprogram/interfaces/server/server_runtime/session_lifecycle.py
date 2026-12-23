@@ -8,7 +8,6 @@ import uuid
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 
 from .. import server as state
 from .run_slots import (
@@ -217,8 +216,12 @@ def _get_or_create_session(session_id: str = None,
         try:
             from openprogram.runtime.context.session_database import default_db
             _db = default_db()
-            _hydrated = (_db.get_branch_outline(session_id) or []) if hydrate_messages else []
             _sess = _db.get_session(session_id)
+            if _sess is None:
+                from openprogram.operations.utility_host import conversations
+                if conversations.convert_now(session_id):
+                    _sess = _db.get_session(session_id)
+            _hydrated = (_db.get_branch_outline(session_id) or []) if _sess and hydrate_messages else []
             _hydrated_head = _sess.get("head_id") if _sess else None
         except Exception:
             _hydrated = []
@@ -929,16 +932,7 @@ def _running_branch_at(session_id: str, *, target_head: str | None,
 
 
 def _operation_refusal(session_id: str) -> dict | None:
-    """Refused on every branch: a session move, or a conversation-wide operation."""
-    try:
-        from openprogram.state.store.session.files.migration import session_hold_active
-        from openprogram.state.paths import get_state_dir
-        if session_hold_active(Path(get_state_dir()) / "projects", session_id):
-            return {"code": "session_migration", "kind": "branch",
-                    "error": "This conversation is being moved; try again in a moment."}
-    except Exception:
-        return {"code": "session_migration", "kind": "branch",
-                "error": "This conversation is being moved; try again in a moment."}
+    """Refused on every branch: a conversation-wide operation."""
     with state._running_tasks_lock:
         wide = conversation_wide_operation(session_id)
     if wide is None:
@@ -1030,15 +1024,13 @@ def _branch_names(session_id: str) -> tuple[dict[str, str], str | None]:
     """Each recorded branch's name, and the selected branch's id."""
     try:
         from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.session.branch_config import branch_record
         row = default_db().get_session(session_id) or {}
     except Exception:
         return {}, None
     names = {}
-    for key, ref in (row.get("branch_refs") or {}).items():
-        if not isinstance(ref, dict):
-            continue
-        label = ref.get("name") or ref.get("label")
-        name = label.get("name") if isinstance(label, dict) else label
+    for key in row.get("branch_refs") or {}:
+        name = branch_record(row, key).get("name")
         if isinstance(name, str) and name:
             names[key] = name
     return names, row.get("active_branch_id")
@@ -1088,13 +1080,6 @@ def _try_reserve_run_locked(session_id: str, msg_id: str, *, kind: str = "reply"
     The slot records which branch was selected when it was taken: the
     operation stays on that branch if the person switches away before it
     writes (``switch_branch`` moves the slot with it)."""
-    try:
-        from openprogram.state.store.session.files.migration import session_hold_active
-        from openprogram.state.paths import get_state_dir
-        if session_hold_active(Path(get_state_dir()) / "projects", session_id):
-            return False
-    except Exception:
-        return False
     if key and key.startswith("send:") and repeated_request_refusal(session_id, key):
         return False
     if state._is_selected_run_active(session_id):

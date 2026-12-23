@@ -13,7 +13,7 @@ from openprogram.interfaces.acp.server import _tool_kind
 from openprogram.programs._host.context import ProgramContext
 from openprogram.programs.tools.code import ptc_execute as ptc_tool_mod
 from openprogram.runtime.agent_registry import builtin_agents
-from openprogram.runtime.execution.agent_journal import _READ_ONLY_TOOLS
+from openprogram.runtime.execution.turn_record import READ_ONLY_TOOLS
 
 
 def test_program_context_and_plugin_loader_lsp_servers_lifecycle(tmp_path):
@@ -71,7 +71,7 @@ def test_program_context_and_plugin_loader_lsp_servers_lifecycle(tmp_path):
 def test_builtin_agents_journal_and_acp_expose_new_lsp_tools():
     for tool_name in ("lsp_hover", "lsp_symbols", "lsp_call_hierarchy"):
         assert tool_name in builtin_agents._CODE_READ
-        assert tool_name in _READ_ONLY_TOOLS
+        assert tool_name in READ_ONLY_TOOLS
         assert _tool_kind(tool_name) == "read"
 
     for aid in ("explorer", "bug-reproducer", "pr-producer", "pr-verifier"):

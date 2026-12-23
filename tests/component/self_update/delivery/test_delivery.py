@@ -50,27 +50,26 @@ def test_runner_retries_interrupted_delivery_once(store_fixture, tmp_path, monke
     from openprogram.runtime.jobs.runner import JobRunner
     from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase
     from openprogram.state.store import SessionStore
-    from openprogram.state.store.session.files.session_log import SessionLog
+    from openprogram.state.store.session.conversation import Conversation
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "profile")
     monkeypatch.setattr('openprogram.runtime.jobs.runner.shared._broadcast', lambda *a, **k: None)
     updates = SelfUpdateStore()
     updates.create(replace(_request(), session_id="p1", origin_assistant_id="a1"))
     updates.transition("su_test", UpdatePhase.ABORTED)
-    original_write = SessionLog.append_records if failure == "history" else SelfUpdateStore._write_json
+    original_write = Conversation.add if failure == "history" else SelfUpdateStore._write_json
     failures = []
 
     def interrupted_write(self, *args, **kwargs):
-        relevant = (any((data.get("payload") or {}).get("metadata", {}).get("source") == "self_update_result"
-                        for _type, data in args[0])
+        relevant = (args[0].metadata.get("source") == "self_update_result"
                     if failure == "history" else args[0].name == "delivery.json")
         if relevant and not failures:
             failures.append(failure)
             raise OSError("interrupted result persistence")
         return original_write(self, *args, **kwargs)
 
-    monkeypatch.setattr(SessionLog if failure == "history" else SelfUpdateStore,
-                        "append_records" if failure == "history" else "_write_json", interrupted_write)
+    monkeypatch.setattr(Conversation if failure == "history" else SelfUpdateStore,
+                        "add" if failure == "history" else "_write_json", interrupted_write)
     runner = JobRunner(max_workers=1)
     try:
         assert failures == [failure]

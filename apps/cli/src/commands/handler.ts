@@ -45,8 +45,8 @@ export interface SlashContext {
   showWelcome: () => void;
   /** Print details for the current agent. */
   showAgentInfo: () => void;
-  /** Export the current transcript to a markdown file. */
-  exportTranscript: (filename?: string) => string;
+  /** Export the whole transcript to a markdown file. */
+  exportTranscript: (filename?: string) => Promise<string>;
   /** Get the most recent assistant reply text (for /copy). */
   lastAssistantText?: () => string | null;
   /** Copy the given text to the system clipboard. */
@@ -129,6 +129,8 @@ type McpServer = {
   enabled: boolean;
   ready: boolean;
   error: string | null;
+  /** What is known of the error's cause. */
+  error_detail?: string | null;
   tool_count: number;
   tools?: string[];
 };
@@ -143,7 +145,7 @@ type SettingRow = {
 const mcpState = (server: McpServer): string => {
   if (!server.enabled || server.error === 'disabled') return 'disabled';
   if (server.ready) return 'ready';
-  return server.error ? `error: ${server.error}` : 'starting';
+  return server.error ? `error: ${server.error_detail || server.error}` : 'starting';
 };
 
 /**
@@ -612,13 +614,10 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     }
 
     case 'export': {
-      const filename = args[0];
-      try {
-        const path = ctx.exportTranscript(filename);
-        ctx.pushSystem(`Exported transcript → ${path}`);
-      } catch (e) {
-        ctx.pushSystem(`Export failed: ${(e as Error).message}`);
-      }
+      ctx.exportTranscript(args[0]).then(
+        (path) => ctx.pushSystem(`Exported transcript → ${path}`),
+        (e: Error) => ctx.pushSystem(`Export failed: ${e.message}`),
+      );
       return true;
     }
 
@@ -965,21 +964,23 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       if (verb === 'edit') {
         const [field, ...values] = args.slice(2);
         if (!name || !field || !values.length) {
-          ctx.pushSystem('Usage: /mcp edit <name> <command|timeout|enabled|url|env> <value…>');
+          ctx.pushSystem('Usage: /mcp edit <name> <command|timeout|tool-timeout|enabled|url|env> <value…>');
           return true;
         }
         let body: Record<string, unknown> | null = null;
         if (field === 'command') body = { type: 'local', command: values };
-        if (field === 'timeout') body = { timeout_seconds: Number(values[0]) };
+        const seconds = Number(values[0]);
+        if (field === 'timeout') body = { timeout_seconds: seconds };
+        if (field === 'tool-timeout') body = { tool_timeout_seconds: seconds };
         if (field === 'enabled' && /^(true|false)$/i.test(values[0]!)) {
           body = { enabled: values[0]!.toLowerCase() === 'true' };
         }
-        if (field === 'url') body = { type: 'remote', url: values.join(' ') };
+        if (field === 'url') body = { url: values.join(' ') };
         if (field === 'env') {
           const split = values[0]!.indexOf('=');
           if (split > 0) body = { env: { [values[0]!.slice(0, split)]: values[0]!.slice(split + 1) } };
         }
-        if (!body || (field === 'timeout' && (!Number.isFinite(body.timeout_seconds) || Number(body.timeout_seconds) <= 0))) {
+        if (!body || (field.endsWith('timeout') && !(Number.isFinite(seconds) && seconds > 0))) {
           ctx.pushSystem(`Invalid MCP edit field/value: ${field} ${values.join(' ')}`);
           return true;
         }

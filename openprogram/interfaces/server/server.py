@@ -177,7 +177,7 @@ WELCOME_STATS_SESSION_LIMIT = 48
 
 # Conversation storage (in-memory). The conv dict owns runtime +
 # metadata; the ``messages`` array is a derived view of SessionDB's
-# active branch — see _get_messages / _invalidate_messages below.
+# active branch.
 # Execution traces are DAG nodes in SessionDB, not a conv field.
 _sessions: dict[str, dict] = {}
 
@@ -190,29 +190,9 @@ _user_pinned_provider: Optional[str] = None
 _user_pinned_model: Optional[str] = None
 _sessions_lock = threading.Lock()
 
-# Active-branch message cache (session_id → list[dict]). Populated on
-# demand by _get_messages, invalidated whenever advance_head /
-# set_head / a fresh dispatcher turn writes to SessionDB.
-#
-# Why a cache: WS bootstrap + every chat-history broadcast reads the
-# branch list multiple times. With a thousand-message session,
-# walking the predecessor CTE every time costs ~5ms; cached it's free.
-# Why bounded LRU: webui keeps tens to hundreds of conversations
-# warm; a single un-bounded dict would creep into RAM. 64 sessions
-# × ~1MB serialized chat = ~64MB — comfortable on any modern host.
-import collections as _collections   # noqa: E402
-
-_msg_cache_lock = threading.Lock()
-_MSG_CACHE_CAP = 64
-_msg_cache: "_collections.OrderedDict[str, list[dict]]" = _collections.OrderedDict()
-
-
 _HEAD_UNSET = object()
 
 from .server_runtime.session_persistence import (  # noqa: F401 -- server namespace, read as server.<name>
-    _get_messages,
-    _invalidate_messages,
-    _hydrate_messages_from_db,
     _set_active_head,
     _emit_running_task_event,
     _emit_branch_running_task_event,
@@ -636,10 +616,7 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
                 if ":" in clean_proj:
                     clean_proj = clean_proj.split(":", 1)[1]
                 try:
-                    from openprogram.state.store.project import project_store as _ps
-
-                    if _ps.get_project(clean_proj) is not None and _ps.project_for_session(session_id) is None:
-                        _ps.bind_session(session_id, clean_proj)
+                    await asyncio.to_thread(_make_in_project, session_id, clean_proj)
                 except Exception:
                     logger.debug("mesh turn project bind skipped for %s", session_id, exc_info=True)
 
@@ -760,6 +737,16 @@ def _mesh_transport():
     mesh = transport.MeshTransport(before_start=name_dispatcher, synchronise=synchronise)
     transport.install(mesh)
     return mesh
+
+
+def _make_in_project(session_id: str, project_id: str) -> None:
+    """Make a conversation in a project. Its first turn does so; from then on its project is moved, not named there."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import project_store
+
+    store = default_db()
+    if project_store.get_project(project_id) is not None and not store.is_created(session_id):
+        store.create_session(session_id, "main", project_id=project_id)
 
 
 def create_app(*, owner_auth=None, port: int = 18100):
@@ -1336,6 +1323,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.state.memory.checkpoints import run_checkpoints
             from openprogram.state.store.project.discovery import run_discovery
             from openprogram.host._platform.background_passes import follow
+            from openprogram.operations.utility_host import conversations
             from openprogram.operations.utility_host.service import follow as follow_in_utility_host
             from openprogram.state.store.session.external_import.live import run as follow_app_conversations, use_process
 
@@ -1364,6 +1352,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     on_projects_changed=projects_changed), "answer"),
                 lambda: follow("auto-archive", run_auto_archive_loop(checkpoint_stop)),
                 lambda: follow("index-refresh", index_refresh.run(checkpoint_stop)),
+                lambda: follow("conversation-records", conversations.run(checkpoint_stop, broadcast_external_changes)),
             ]
 
         async def _start_background_loops() -> None:

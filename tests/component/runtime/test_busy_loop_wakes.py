@@ -155,7 +155,7 @@ def test_a_runs_live_tree_goes_out_when_its_nodes_are_written(monkeypatch) -> No
 
     from openprogram.host._platform import changes
     from openprogram.runtime.execution.projections import dag
-    from openprogram.state.store.session.files.session_log import RECORDS_TOPIC
+    from openprogram.state.store.session.change_notices import RECORDS_TOPIC
     from openprogram.state.store.session.graph import branches
 
     tree = {"path": "fn", "name": "f", "status": "running", "children": []}

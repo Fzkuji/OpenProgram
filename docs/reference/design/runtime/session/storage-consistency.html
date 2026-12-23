@@ -1,94 +1,47 @@
 <title>Storage consistency</title>
-<meta name="description" content="Registry, branch-record, merged-head, lock-scope and removal contracts of SessionStore.">
+<meta name="description" content="How SessionStore keeps the list, branch records, stored values and locks right for several threads and processes.">
 <h1 id="session-storage-consistency">Storage consistency</h1>
-<p>Data model: <a href="storage.html">Session storage</a>.</p>
+<p>Data model: <a href="storage.html">Session storage</a>. Tables and files: <a href="conversation-record.html">Conversation record</a>.</p>
 
-<h2 id="registry">Registry</h2>
-<p>A conversation's log is the only source of its metadata. <code translate="no">.chats-index.json</code> holds one derived row per listed conversation, so a list opens no log.</p>
+<h2 id="registry">The list</h2>
+<p>A conversation's record is the only source of its fields. The list is <code translate="no">catalog.sqlite</code> (<a href="conversation-catalog.html">Conversation catalog</a>), so listing opens no record. <code translate="no">SessionStore</code> adds these rules.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Row</th><td><code translate="no">_project_row</code> makes the whole row from the metadata when <code translate="no">_store_meta</code> has written it, under the conversation's write lock. The key and <code translate="no">id</code> are the folder's name. Branch records come from disk (<a href="#branch-records">Branch records</a>).</td></tr>
+<tr><th scope="row">Row</th><td>After each write, <code translate="no">_note_written</code> has the catalog make the whole row from the record. When that fails, the write is still done; the row follows when the record is closed or at the next comparison.</td></tr>
 <tr><th scope="row"><code translate="no">updated_at</code></th><td>The last appended message. Rename, pin, read markers, branch markers and HEAD keep it.</td></tr>
-<tr><th scope="row"><code translate="no">preview</code></th><td>Not in the metadata. Appending a user message sets it; every other write keeps it. A row made without one takes it from <a href="#conversation-facts">the stored values</a>, or else reads the last user message backwards, at most 1 MB, without folding the history.</td></tr>
-<tr><th scope="row"><code translate="no">status</code></th><td><code translate="no">running</code> is shown only for a run of this process. A <code translate="no">running</code> found in a log or in the file reads as <code translate="no">idle</code>; nothing is written back.</td></tr>
-<tr><th scope="row">Listed</th><td>A row has <code translate="no">created_at</code> or <code translate="no">updated_at</code>. Drafts and deleted ids have no row.</td></tr>
+<tr><th scope="row"><code translate="no">preview</code></th><td>What a person asked last on the selected branch, read from the record.</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td><code translate="no">running</code> is shown only for a run of this process. A <code translate="no">running</code> found in the catalog reads as <code translate="no">idle</code>; nothing is written back.</td></tr>
+<tr><th scope="row">Listed</th><td>A conversation with <code translate="no">created_at</code>. A draft and a deleted one are in no list.</td></tr>
+<tr><th scope="row">Order</th><td>Descending <code translate="no">updated_at</code>. An explicit historical timestamp given at creation is kept.</td></tr>
+<tr><th scope="row">Lost or damaged file</th><td>The next list makes every row again from the records.</td></tr>
 </tbody>
 </table>
 
-<h3 id="registry-processes">Several processes, one file</h3>
-<p>The Worker, a one-shot CLI and a Worker of the previous version share the file.</p>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
-<tbody>
-<tr><th scope="row">Write</th><td>Under the <code translate="no">chats-index</code> file lock: read the file, apply only the rows this process changed and the ids it deleted, replace the file by rename. Other rows stay as found. A row whose log has grown since is made again from the log.</td></tr>
-<tr><th scope="row">Read</th><td><code translate="no">list_sessions()</code> checks the file's inode, time and size at most once a second. When they differ, a background thread reads the metadata of each differing row; the log decides, not the file. The list in progress does not wait.</td></tr>
-<tr><th scope="row">Announce</th><td>Rows that now show something else are signalled as <code translate="no">session_rows</code>; the server sends each as <code translate="no">session_updated</code>, a removed one as <code translate="no">session_deleted</code>. A change that a write of this process took into its row is signalled by the next read or sweep.</td></tr>
-<tr><th scope="row">PostgreSQL</th><td>The same changed rows are upserted into <code translate="no">session_registry</code>, followed by the invalidation message.</td></tr>
-</tbody>
-</table>
-
-<h3 id="registry-sweep">Reconciliation with the logs</h3>
-<p><code translate="no">reconcile_index()</code> finds what no process recorded: a process killed between the log and the registry, or a row a previous version put back. The job reconciler calls it after the first list is served, then at most once every 60 s.</p>
+<h3 id="registry-processes">Several processes, one list</h3>
+<p>Every process writes the rows of its own writes into the one catalog, so a list is current for all of them. A process also tells its clients what others changed:</p>
 <ol>
-<li>Each conversation's log sizes are compared with those its row was made from. Metadata is read only where they differ. A sweep that read 16 or more writes what it compared to <code translate="no">.chats-read.json</code>, with the row's digest and the log's time: the first sweep of the next process starts from it instead of reading every conversation. An entry of other code, of another row or of a changed log is not used.</li>
-<li>A row that differs from its metadata is replaced, unless this process changed it after the read.</li>
-<li>The first sweep writes its time to <code translate="no">.chats-reconciled.json</code> in the store root. It adds no conversation: one without a row is only counted in the Worker log.</li>
-<li>Later, a conversation without a row is added when it was created after that time.</li>
+<li><code translate="no">list_sessions()</code> asks the catalog for the rows changed since this process last looked, and leaves out those it wrote itself.</li>
+<li>The rest is signalled as <code translate="no">session_rows</code>. The server sends each as <code translate="no">session_updated</code>, a removed one as <code translate="no">session_deleted</code>, and search indexes them again.</li>
 </ol>
 
-<h3 id="failure-compatibility">Failure and compatibility</h3>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
-<tbody>
-<tr><th scope="row">File missing or damaged</th><td>A store that opens makes every row again from metadata, without folding history; one already open writes its rows. The file is written again.</td></tr>
-<tr><th scope="row">Killed before the deferred write</th><td>The next sweep restores the row; appends wait at most 5 s for the write.</td></tr>
-<tr><th scope="row">Disk failure</th><td>Warns; memory keeps serving; the changed ids stay pending for the next write.</td></tr>
-<tr><th scope="row">Previous version</th><td>Reads the same file and fields. A row it writes back from memory is corrected from the log at the next read or sweep.</td></tr>
-<tr><th scope="row">Returned rows</th><td>Copies. Caller changes do not reach the registry.</td></tr>
-<tr><th scope="row">Creation</th><td>An explicit historical timestamp is kept.</td></tr>
-<tr><th scope="row">Sorting</th><td>Descending <code translate="no">updated_at</code>; absent counts as zero.</td></tr>
-</tbody>
-</table>
-
-<details id="mechanisms">
-<summary>Mechanisms and rejected alternatives</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
-<tbody>
-<tr><th scope="row">Locks</th><td>Order: conversation lock, <code translate="no">chats-index</code> file lock, in-memory state lock. A separate write lock keeps the saves of one process in order. File I/O runs outside the state lock.</td></tr>
-<tr><th scope="row">Rows</th><td>Replaced, never changed in place, so a save or a sweep can tell whether a row changed while it worked.</td></tr>
-<tr><th scope="row">Replacement</th><td><code translate="no">atomic_write_text</code></td></tr>
-<tr><th scope="row">Rejected</th><td>Choosing between two versions of a row by <code translate="no">updated_at</code>: metadata writes do not move it, so an old title could win. Writing the whole registry from memory: it undoes other processes' rows. A registry write per append. A database.</td></tr>
-</tbody>
-</table>
-</details>
-
-<details id="registry-acceptance">
-<summary>Registry acceptance</summary>
-<table class="stack">
-<thead><tr><th scope="col">Entry</th><th scope="col">Scenario</th><th scope="col">Result</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">update_session</code></th><td>Rename, pin or mark read</td><td>Timestamps and list order unchanged</td></tr>
-<tr><th scope="row"><code translate="no">append_message</code></th><td>Append content</td><td>Metadata and row advance together; the list uses the new time</td></tr>
-<tr><th scope="row"><code translate="no">list_sessions</code></th><td>Change a returned row</td><td>Next list unaffected</td></tr>
-<tr><th scope="row">Two processes</th><td>One creates or renames while the other lists and writes</td><td>Shown within 3 s; the other's next write keeps the new title</td></tr>
-<tr><th scope="row">Two processes</th><td>One opens the store while the other runs a turn</td><td>The running row is unchanged in memory and in the file</td></tr>
-<tr><th scope="row">Kill</th><td>Between the log write and the registry write</td><td>Listed after the next sweep</td></tr>
-<tr><th scope="row">First sweep</th><td>Conversations the list does not show</td><td>Counted, not added</td></tr>
-<tr><th scope="row">500 conversations</th><td>First sweep; sweep with nothing changed</td><td>Under 1 s; under 200 ms</td></tr>
-</tbody>
-</table>
-</details>
+<h3 id="registry-sweep">After a process that was killed</h3>
+<p><code translate="no">reconcile_index()</code> looks only at conversations whose writer ended without closing them, or in which something is unfinished; the catalog names them. The job reconciler calls it after the first list is served, then at most once every 60 s.</p>
+<ol>
+<li>Finish deletions that were interrupted.</li>
+<li>Once for each start: remove the lock files of conversations that are gone, and release their file history.</li>
+<li>Make the row of each named conversation again.</li>
+<li>Signal what other processes changed.</li>
+</ol>
 
 <h2 id="branch-records">Branch records</h2>
-<p>A branch record (<code translate="no">meta["branches"][tip]</code>: name, auto-name state, turn count, archive flag) has several writers that can land at once: <code translate="no">close_agent</code> archiving a running agent, the turn it cut off finishing (<code translate="no">carry_branch_entry</code>, <code translate="no">bump_branch_turns</code>), the background auto-namer (<code translate="no">set_branch_name</code>), a rename from the Web, a delete. Each one changes only the fields it owns, on the record as it is on disk.</p>
+<p>A branch record (<code translate="no">meta["branches"][tip]</code>: name, auto-name state, turn count, archive flag) has several writers that can land at once: <code translate="no">close_agent</code> archiving a running agent, the turn it cut off finishing (<code translate="no">carry_branch_entry</code>, <code translate="no">bump_branch_turns</code>), the background auto-namer (<code translate="no">set_branch_name</code>), a rename from the Web, a delete. Each one changes only the fields it owns.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">How</th></tr></thead>
 <tbody>
-<tr><th scope="row">One merge point</th><td>Every writer of a conversation's fields, not only of branch records, reads them from the log inside the session write lock, changes its own, and hands the result to <code translate="no">_store_meta</code>, which writes it and gives the cached index the same.</td></tr>
-<tr><th scope="row">The cache is never written</th><td>A cached copy may have missed another writer, so it only answers reads. A goal paused, a title or a setting changed while an append waits for the lock stays as it was set. An append also takes in other processes' messages before it decides whether it moves the head.</td></tr>
-<tr><th scope="row">Switch and rewind</th><td>A branch switch and a rewind name their change instead of carrying copies of the maps: <code translate="no">compare_and_set_head</code> applies <code translate="no">branch_checkout</code> (<code translate="no">apply_checkout</code>) and <code translate="no">branch_record_moves</code> to the record it read inside the lock. Whole <code translate="no">branches</code>, <code translate="no">branch_refs</code> or <code translate="no">active_branch_id</code> values in its update are dropped, including ones in an intent journaled before this rule.</td></tr>
+<tr><th scope="row">One merge point</th><td>Every writer of a conversation's fields, not only of branch records, reads them inside the write transaction (<code translate="no">_update_meta</code>), changes its own and writes them back in the same transaction.</td></tr>
+<tr><th scope="row">A write that waited</th><td>What it read before it had the lock is not used. A goal paused, a title or a setting changed meanwhile stays as it was set, and an append decides on the head it finds then.</td></tr>
+<tr><th scope="row">Switch and rewind</th><td>A branch switch and a rewind name their change instead of carrying copies of the maps: <code translate="no">compare_and_set_head</code> applies <code translate="no">branch_checkout</code> (<code translate="no">apply_checkout</code>) to the fields it read inside the write. Whole <code translate="no">branches</code>, <code translate="no">branch_refs</code> or <code translate="no">active_branch_id</code> values in its update are dropped.</td></tr>
 <tr><th scope="row">One name source</th><td>Every reader, the branch list for selected and unselected branches alike, takes a branch's name from its record at its tip (<code translate="no">branch_record</code>). A tip record always wins over a parked copy, and a background run carries its unselected branch's record along.</td></tr>
 <tr><th scope="row">Record follows the tip</th><td>Every message a branch adds moves its record in the same write: <code translate="no">follow_line</code> for the selected branch (inside <code translate="no">advance_branch</code>), <code translate="no">carry_branch</code> and <code translate="no">point_branch</code> for another. A record already at the new tip is merged into it, its own fields winning.</td></tr>
 <tr><th scope="row">Late tip</th><td>A write addressed to a tip the branch has moved past (the message its latest turn extended, or that turn's user message) goes to the branch's record now (<code translate="no">_record_tip</code>). Settings and the worktree binding are keyed by branch id and never move.</td></tr>
@@ -98,15 +51,13 @@
 </tbody>
 </table>
 <details>
-<summary>Why the archive was lost</summary>
-<p>The old writers merged the record in the cache, then wrote the whole cache. In between, a writer that reads <code translate="no">meta.json</code> under the lock (the finished turn's <code translate="no">update_branch_fields</code>) replaced the cache with the disk copy, which did not hold the archive yet. The archive's own write then saved a cache without it, and the auto-namer later opened a fresh record.</p>
-<p>Branch settings (<code translate="no">update_branch_config</code>), the worktree binding (<code translate="no">update_session</code>) and the Goal (<code translate="no">update_session_dict</code> with a version check) were already read-modify-write on disk under the lock.</p>
-<p>Names were lost the same way on a branch switch. The switch read the whole <code translate="no">branches</code> and <code translate="no">branch_refs</code> maps before the lock, overwrote the target's record with the copy parked when it was left, and wrote both maps back with the HEAD move.</p>
-<p>So a rename of an unselected branch, which the list did not show because it read only the parked copy, lost its name and lock on the switch; automatic names too.</p>
-<p>A rename while a turn ran lost the branch's turn count. The selected branch's record stayed at the old tip until the turn ended, the rename opened a second record at the tip on screen, and the turn's end carried that one.</p>
-<p>A Worker that hung between moving a branch's ref and its record left two rows: one at the old position named by a raw id, one at the reply with a name and no branch id.</p>
-<p>Loading does not repair the pair. A ref behind a continuation is also what a rewind leaves, and the reader cannot tell the two apart without guessing. Ref and record now move under one lock.</p>
-<p>Acceptance: archiving 60 tips while two threads write the session and count turns loses none; two stores on one folder (two processes) archiving and naming the same tips keep both fields; a late un-archive, a late name and a late turn count after a delete change nothing.</p>
+<summary>Acceptance</summary>
+<ul>
+<li>Archiving 60 tips while two threads write the session and count turns loses none.</li>
+<li>Two processes that archive and name the same tips keep both fields.</li>
+<li>A late un-archive, name or turn count after a delete changes nothing.</li>
+</ul>
+<p>Loading does not repair a ref whose record is at another message: a rewind leaves the same picture, and the reader cannot tell the two apart.</p>
 </details>
 
 <h2 id="merged-heads">Atomic merged-head updates</h2>
@@ -114,7 +65,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Property</th><th scope="col">Requirement</th></tr></thead>
 <tbody>
-<tr><th scope="row">Atomicity</th><td>Read from disk, deduplicate, append and write in one <code translate="no">_update_meta</code> section under the session write lock.</td></tr>
+<tr><th scope="row">Atomicity</th><td>Read, deduplicate, append and write in one <code translate="no">_update_meta</code> transaction.</td></tr>
 <tr><th scope="row">Order</th><td>Existing order kept; new, nonempty, stripped IDs follow in input order.</td></tr>
 <tr><th scope="row">Idempotency</th><td>Repeats add nothing. No new value, no disk write.</td></tr>
 </tbody>
@@ -122,13 +73,13 @@
 <details>
 <summary>Scope and acceptance</summary>
 <ul>
-<li>Two concurrent callers with different heads: both present in memory and after reload.</li>
+<li>Two concurrent callers with different heads: both present.</li>
 <li>Whitespace and duplicates keep normalization and idempotency.</li>
 </ul>
 </details>
 
 <h2 id="conversation-facts">Values that need the messages</h2>
-<p>Some values of a list need every message of a conversation. <code translate="no">checkpoint/facts.json</code> keeps them beside the log, so a list reads one small file per conversation. The file is derived: deleting it loses nothing.</p>
+<p>Some values of a list need every message of a conversation. <code translate="no">facts.json</code> in the conversation's folder keeps them, so a list reads one small file per conversation. The file is derived: deleting it loses nothing.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Content</th></tr></thead>
 <tbody>
@@ -136,25 +87,21 @@
 <tr><th scope="row"><code translate="no">last_person_at</code></th><td>When a person last wrote on the selected branch</td></tr>
 <tr><th scope="row"><code translate="no">branches</code></th><td>The rows of <code translate="no">list_branches</code>, each with its number of messages, their characters and the last text</td></tr>
 <tr><th scope="row"><code translate="no">memory</code></th><td>The turns memory may still write, as groups of [the workspace that wrote them, imported, the fields its policy check reads, count]. <code translate="no">waiting_counts</code> (<code translate="no">state/memory/waiting_turns.py</code>) applies the live settings to them when a number is asked for</td></tr>
-<tr><th scope="row">Validity</th><td>Versions, the offset and last bytes read of each log as in the other checkpoints, a digest of the metadata the values depend on, a signature of <code translate="no">context/commits</code>, and a CRC</td></tr>
+<tr><th scope="row">Validity</th><td><code translate="no">FACTS_VERSION</code>, the stamp of the record, the last change of a node, a digest of the fields the values depend on, and a CRC</td></tr>
 </tbody>
 </table>
-<p>The file is accepted when all of these hold. Otherwise the conversation is read and every value is worked out again; none is adjusted.</p>
+<p>The file is accepted when the record still has the stamp it was made at. For a conversation nobody has open the catalog knows the stamp, so its record is not opened. After a later write it is accepted when all of these hold:</p>
 <ol>
-<li>Every log still has the bytes that were read.</li>
-<li>No line added since contains <code translate="no">"node.</code>, and none is damaged.</li>
-<li>HEAD, the branch records and names, merged heads, what a rewind hides and the Agent are unchanged. A new title or a read marker reads no message.</li>
-<li><code translate="no">context/commits</code> holds the same commits.</li>
+<li>No node changed, and no text is arriving that was not there.</li>
+<li>HEAD, the branch records and names, merged heads and the Agent are unchanged. A new title or a read marker reads no message.</li>
 <li>No rewind is unfinished.</li>
 </ol>
-<p>Only a read of the files writes it, with the positions that read reached and under the conversation's process lock.</p>
-<p>Every write forgets those positions, so a conversation changed in memory is answered from memory and nothing is stored: a value stored with the wrong position would be believed.</p>
-<p>An answer made while a context commit could not be opened is given and not stored: the commit may tell of a merge.</p>
+<p>Otherwise the conversation is read and every value is worked out again; none is adjusted. The stamps are taken before the messages are read, so a write meanwhile makes the file invalid.</p>
 <p>A chain that is broken, or a turn that names no speaker, gives an unknown value and not a smaller one.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Call</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">conversation_facts(id)</code></th><td>The accepted file, else reads the conversation without keeping it in memory</td></tr>
+<tr><th scope="row"><code translate="no">conversation_facts(id)</code></th><td>The accepted file, else reads the conversation</td></tr>
 <tr><th scope="row"><code translate="no">facts_for(ids, wait)</code></th><td>The accepted files; what is missing is worked out for at most <code translate="no">wait</code> seconds, never more than one, and is unknown after that. <code translate="no">wait=0</code> reads no message. <code translate="no">set_facts_refresher</code> lets a process give this work to another one</td></tr>
 </tbody>
 </table>
@@ -165,16 +112,14 @@
 <tr><th scope="row">Memory status</th><td><code translate="no">pending_turns</code>, the sum of <code translate="no">memory</code>. Null until every conversation has been worked out once in this process; then <code translate="no">pending_turns_unknown</code> counts the conversations left out, and the page says "at least". When none of those still missing was worked out for 60 seconds, they no longer hold the number back. Callers at the same time share one reading</td></tr>
 <tr><th scope="row">Idle memory pass</th><td>A conversation whose groups show nothing left to write is skipped. Unknown: it is read</td></tr>
 <tr><th scope="row">Always-on inbox</th><td><code translate="no">last_person_at</code> answers a decision. Unknown: the time this process last saw a person write there, else the decision stays listed</td></tr>
-<tr><th scope="row"><code translate="no">list_agents</code></th><td>The branch lines. A conversation in memory is read there; one that started agents is read to match a job to its branch, and not kept. Unknown: only the selected branch is listed, from the metadata</td></tr>
+<tr><th scope="row"><code translate="no">list_agents</code></th><td>The branch lines. A conversation that started agents is read to match a job to its branch. Unknown: only the selected branch is listed, from the metadata</td></tr>
 </tbody>
 </table>
 <details>
 <summary>Limits and acceptance</summary>
 <ul>
-<li>Bytes changed in place before the recorded offset, with the same length and the same last 32 bytes, are not noticed. The fold's checkpoint has the same limit.</li>
 <li><code translate="no">FACTS_VERSION</code> is raised when a function the values are made by can answer differently. A test compares the source of those functions with the version.</li>
-<li>The previous version ignores the file. What it writes makes the file invalid like any other write.</li>
-<li>After each of a random series of messages, repeated messages, patches, streamed text, deletions, branches, merges, archived branches, rewinds, damaged lines and late lines of another process, the values equal those worked out from a copy of the logs alone.</li>
+<li>After each of a random series of messages, repeated messages, patches, streamed text, deletions, branches, merges, archived branches and rewinds, the values equal those worked out from the record alone.</li>
 </ul>
 </details>
 
@@ -183,64 +128,54 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Files</th><td>Changes nothing but the checkpoints and the search index, which can be deleted: no registry write, no startup cleanup, no removal of leftovers</td></tr>
-<tr><th scope="row">Locks</th><td>Takes the conversation's process lock only, never its flock, so it waits for no write of the owner</td></tr>
+<tr><th scope="row">Files</th><td>Changes nothing but the catalog, the search index and <code translate="no">facts.json</code>, which can be deleted: no cleanup, no removal of leftovers</td></tr>
+<tr><th scope="row">Locks</th><td>Takes no lock of the owner, so it waits for none of its writes</td></tr>
 <tr><th scope="row">Writes</th><td>Every method that changes a conversation raises <code translate="no">ReadOnlyStoreError</code></td></tr>
-<tr><th scope="row">Unfinished rewind</th><td>Not replayed. The conversation cannot be read (<code translate="no">UnfinishedRewindError</code>) until its owner has opened it</td></tr>
+<tr><th scope="row">Unfinished rewind</th><td>Not finished here. The conversation cannot be read (<code translate="no">UnfinishedRewindError</code>) until its owner has opened it</td></tr>
 </tbody>
 </table>
 
 <h2 id="lock-scope">Store lock scope</h2>
-<p>Slow I/O for one session must not block others.</p>
+<p>Slow I/O for one conversation must not block others.</p>
 <table class="stack">
-<thead><tr><th scope="col">Resource</th><th scope="col">Lock</th><th scope="col">Requirement</th></tr></thead>
+<thead><tr><th scope="col">Work</th><th scope="col">Lock</th><th scope="col">Requirement</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">_locations</code>, <code translate="no">_sessions</code>, LRU order</th><td><code translate="no">_lock</code></td><td>Memory only: no directory scan, atomic write, fsync or recursive delete.</td></tr>
-<tr><th scope="row">Load, rebuild, delete and invalidate one session</th><td>The conversation's process lock (<code translate="no">conversation_lock</code>)</td><td>Same session serialized; different sessions concurrent. One lock per conversation per process, shared by every store; it is the first half of the write lock. No transaction layer.</td></tr>
-<tr><th scope="row"><code translate="no">locations.json</code> publication</th><td><code translate="no">_locations_write_lock</code></td><td>Capture under the state lock, write after release. An old snapshot cannot overwrite a newer one.</td></tr>
-<tr><th scope="row"><code translate="no">SessionMemoryIndex</code> persistence</th><td><code translate="no">_persist_lock</code>, then <code translate="no">idx._lock</code></td><td>Lock order and stale-rebuild semantics kept. No I/O under <code translate="no">idx._lock</code>.</td></tr>
+<tr><th scope="row">Writes of one conversation</th><td>The conversation's process lock (<code translate="no">conversation_lock</code>), then its flock</td><td>One writer at a time; different conversations at the same time. One lock per conversation per process, shared by every store</td></tr>
+<tr><th scope="row">Reads</th><td>None of these</td><td>Each call opens the record and reads one committed state, also while the conversation is being written or deleted</td></tr>
+<tr><th scope="row">What the store knows of its own rows and runs</th><td><code translate="no">_index_lock</code></td><td>Memory only: no file work inside it</td></tr>
+<tr><th scope="row">First comparison of the catalog; working out facts</th><td><code translate="no">_catalog_lock</code>, <code translate="no">_facts_refresh_lock</code></td><td>One at a time for each store</td></tr>
 </tbody>
 </table>
-<details>
-<summary>Scope and acceptance</summary>
-<p>File formats, LRU capacity, deletion semantics, cross-process stale detection and Windows behaviour do not change.</p>
-<ul>
-<li>While A blocks in <code translate="no">read_meta</code> or <code translate="no">list_history</code>, B's cached read finishes in bounded time.</li>
-<li>While A's recursive delete blocks, B's read does not wait.</li>
-<li>Concurrent first loads publish one cached object; loading cannot republish a deleted one.</li>
-<li>After concurrent location updates for two sessions, reloaded <code translate="no">locations.json</code> holds both.</li>
-</ul>
-</details>
+<p><code translate="no">tests/component/store/session/test_session_store_lock_scope.py</code> holds one conversation in a write and in a deletion while another is written and listed.</p>
 
 <h2 id="lock-order">Conversation lock order</h2>
 <p>Every path takes a conversation's locks in one order, and no path holds one while waiting on a model, the network or another conversation's lock.</p>
 <ol>
 <li>The process lock: a reentrant lock per conversation, shared by the store, the server and the job, event and checkpoint helpers of this process.</li>
 <li>The flock on <code translate="no">projects/.locks/&lt;id&gt;.lock</code>, through <code translate="no">session_interprocess_lock</code>, which takes step 1 first. The holder keeps one descriptor; nested acquisitions in its thread count on it instead of opening a second descriptor, which would wait on the first.</li>
-<li>Inner locks: the index's <code translate="no">_persist_lock</code> and <code translate="no">_lock</code>, the store's maps, registry files, the rewind intent lock and the workspace lock.</li>
+<li>Inner locks: <code translate="no">record.lock</code> with the write transaction, the store's own locks, the catalog, and the workspace lock.</li>
 </ol>
-<p>A rewind, and a revert or reapply of a turn's files, holds steps 1 and 2 from looking up its idempotency key, through its plan and intent, to its outcome, and recovery replays the journal under them, so recovery never replays a rewind still being applied.</p>
+<p>A rewind, and a revert or reapply of a turn's files, holds steps 1 and 2 from looking up its idempotency key, through its plan and intent, to its outcome. Recovery holds them too, so it never takes back a rewind still being applied.</p>
 <p>A second request with the same key waits for the first and returns its recorded outcome, committed or failed: it never plans against the state the first one left, never reads an unfinished intent as one needing recovery, and never applies a second time.</p>
-<p>A rewind or a revert also applies inside its recovery scope: when its conversation leaves the store cache while it holds the workspace lock, the reopen its head check makes does not replay its own intent, which would take the workspace lock a second time and wait on itself.</p>
+<p>A rewind or a revert applies inside its recovery scope (<code translate="no">_rewind_recovery_scope</code>): when it opens its conversation again, that does not recover its own unfinished operation.</p>
 <p>Both waits are bounded (60 s by default, shorter where a caller passes a timeout): past it, <code translate="no">SessionLockTimeout</code> names the conversation and the holder, a thread of this process or another process, and the request fails instead of blocking a Worker thread.</p>
 <details>
 <summary>Why, and acceptance</summary>
-<p>The branch-record merge put more writes under the flock, and two paths took the halves in opposite orders: a branch switch held the store's lock and waited for the flock, while the page load held the flock and waited for the store's lock to read the conversation. A run's admission did the same.</p>
-<p>Every later request on that conversation queued behind the pair and the Worker stopped answering.</p>
+<p>Two paths that take the two locks in opposite orders wait for each other, and every later request on that conversation waits behind them.</p>
 <table class="stack">
 <thead><tr><th scope="col">Scenario</th><th scope="col">Must hold</th></tr></thead>
 <tbody>
-<tr><th scope="row">Sixteen threads on one conversation with five branches: turns on two branches, renames, a model change, a branch deleted, concurrent switches, a rewind plan, page loads, run admissions, cache misses</th><td>All finish, 200 runs in a row; a watchdog fails the test with the stuck stacks instead of hanging it</td></tr>
+<tr><th scope="row">Sixteen threads on one conversation with five branches: turns on two branches, renames, a model change, a branch deleted, concurrent switches, a rewind plan, page loads, run admissions</th><td>All finish, 200 runs in a row; a watchdog fails the test with the stuck stacks instead of hanging it</td></tr>
 <tr><th scope="row">A conversation held by a stuck thread</th><td>The next writer gets an error naming it within its wait; other conversations are not held up</td></tr>
 <tr><th scope="row">An error between acquire and release (a refused switch, a stale plan)</th><td>Releases the lock</td></tr>
-<tr><th scope="row">Two processes and two threads append to one conversation</th><td>Every message lands; a process killed while it holds the flock frees it for a writer already waiting; a revert whose conversation leaves the cache mid-apply commits</td></tr>
+<tr><th scope="row">Two processes and two threads append to one conversation</th><td>Every message lands; a process killed while it holds the flock frees it for a writer already waiting; a revert that opens its conversation again mid-apply commits</td></tr>
 <tr><th scope="row">Two rewinds, or two reverts, with one key</th><td>While the first is paused before or after writing its intent, the second waits and then returns the first's committed outcome; after the first committed or failed, the second returns that outcome; files and head change once</td></tr>
 </tbody>
 </table>
 </details>
 
 <h2 id="off-the-event-loop">Not on the event loop</h2>
-<p>The Worker's event loop serves every connection, so no request is to wait for a conversation's lock on it: the work that reads or writes a conversation runs in a worker thread, so a conversation held by a turn, a cold first load or another process delays the request that needs it and nothing else.</p>
+<p>The Worker's event loop serves every connection, so no request is to wait for a conversation's lock on it: the work that reads or writes a conversation runs in a worker thread. A conversation held by a turn or another process, or a slow disk, delays the request that needs it and nothing else.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
 <tbody>
@@ -253,7 +188,7 @@
 <tr><th scope="row">A site that is missed</th><td>The server hands its loop down to the lock (<code translate="no">watch_event_loop</code>; the store never imports the server). A lock taken on that loop logs a warning, once per call site with its stack (<code translate="no">_note_event_loop_acquisition</code>), so the site is found and moved.</td></tr>
 </tbody>
 </table>
-<p>Taking a run slot waits for the lock with the store's own budget (<code translate="no">admission_lock_wait</code>, 60 s), not a quarter of a second: a holder does file work only, and the first load of a large conversation can take longer than that.</p>
+<p>Taking a run slot waits for the lock with the store's own budget (<code translate="no">admission_lock_wait</code>, 60 s), not a quarter of a second: a holder does file work only, and on a slow disk that can take longer.</p>
 <p>A lock still not had then is answered <code translate="no">conversation_locked</code> (retryable, nothing started, the text kept for the next send); only a slot that is held is <code translate="no">run_active</code>, which a client answers by queueing the message behind a turn.</p>
 <p>A turn nobody typed takes the slot through <code translate="no">run_slot.reserve</code>, whose <code translate="no">lock_wait</code> bounds the wait (<code translate="no">0</code>: none at all). Each caller answers a lock not had in its own way:</p>
 <table class="stack fixed">
@@ -268,15 +203,15 @@
 <details>
 <summary>Why, and acceptance</summary>
 <p>Page loads, run-state probes, branch switches, renames and settings read a conversation inside <code translate="no">async def</code> handlers. A turn holding the conversation, or another process writing it, froze every connection for up to the lock's 60 s wait.</p>
-<p>Slot admission waited only 0.25 s and read a timeout as a running turn, so a send to a cold, large conversation was refused <code translate="no">run_active</code> and re-queued behind a turn that did not exist.</p>
+<p>Slot admission waited only 0.25 s and read a timeout as a running turn, so a send to a conversation held that long was refused <code translate="no">run_active</code> and re-queued behind a turn that did not exist.</p>
 <p>Codex keeps one writer lock file per thread (<code translate="no">~/.codex/thread-writer-locks</code>) and serves its clients from an async runtime; a request waiting for a thread's writer waits in its own task. The same rule here: the loop never waits for a conversation.</p>
 <table class="stack fixed">
-<caption>With the conversation's lock held on another thread</caption>
+<caption>With the conversation held on another thread</caption>
 <thead><tr><th scope="col">Requests</th><th scope="col">Must hold</th></tr></thead>
 <tbody>
 <tr><th scope="row">Load, run state, branch switch, rename, full tool output, Sandbox, mark read</th><td>Each waits for it while a 10 ms heartbeat on the loop never stalls past a quarter of a second; the same read made on the loop stalls it for the whole hold</td></tr>
 <tr><th scope="row">Routes a page calls on opening a conversation: context coverage, context breakdown, branch tokens, session tokens</th><td>The same</td></tr>
-<tr><th scope="row">Attach branch, the stream resubscribe, project binding and move, extra folders, flags, context commits, node deletion, channel binding, compact, the in-place fork, export, rewind points</th><td>The same; noting a queued message (<code translate="no">goal_queue</code>) never waits at all</td></tr>
+<tr><th scope="row">Attach branch, the stream resubscribe, project binding and move, extra folders, flags, past requests, node deletion, channel binding, compact, the in-place fork, export, rewind points</th><td>The same; noting a queued message (<code translate="no">goal_queue</code>) never waits at all</td></tr>
 <tr><th scope="row">A Stop of a turn that never started</th><td>Writes its cancelled reply while the conversation is held, with the loop's heartbeat under a quarter of a second</td></tr>
 <tr><th scope="row">Five copies of one Stop to a running owner</th><td>One command, delivered once, in under a second, also when the owner takes 50 ms to answer</td></tr>
 <tr><th scope="row">Forty requests waiting on one held conversation</th><td>Another conversation's run state answered in under half a second; with the loop's default pool it times out</td></tr>
@@ -287,21 +222,12 @@
 </table>
 </details>
 
-<h2 id="cache-snapshot">Cache snapshot freshness</h2>
-<ol>
-<li>Warm rebuilds and first loads capture the disk fingerprint before reading history and metadata.</li>
-<li>The rebuilt index records that captured fingerprint, never a newer one.</li>
-<li>A concurrent atomic replacement changes the fingerprint, so the next public read rebuilds.</li>
-<li>A writer changes a node in the index and appends its log line under the conversation's write lock, the lock a rebuild runs under. A rebuild by another thread of the same process cannot fall between the two and drop the node from that process's index while its line reaches disk.</li>
-<li>For memory source marks, the writer tries the conversation lock without waiting and rechecks the sources under the lock. <code translate="no">merge_node_metadata_batch</code> appends one checksummed <code translate="no">node.patch</code> record for the batch. Only after <code translate="no">fsync</code> succeeds does it update the in-memory index.</li>
-</ol>
-<details>
-<summary>Acceptance</summary>
-<p>Two real <code translate="no">SessionStore</code> instances. A write lands after a reader loads the prior snapshot and before it marks synchronization; the next <code translate="no">get_nodes</code> or <code translate="no">get_session</code> sees the new value, on cached and first-load paths. Cancellation retry keeps its deadline and observes the actual cancelled file.</p>
-</details>
+<h2 id="cache-snapshot">Reads see the last write</h2>
+<p>A call first asks the record what changed since the last one, and lets go of the messages kept in memory that did. A write of any process is therefore seen by the next call. A view that is kept, such as an open transcript, holds the stamp it was made at and asks for the changes since (<code translate="no">changes</code>).</p>
+<p>For memory source marks, the writer tries the conversation lock without waiting and checks the sources again under it. <code translate="no">merge_node_metadata_batch</code> then writes the marks of the whole batch in one transaction.</p>
 
 <h2 id="windows-removal">Windows session directory removal</h2>
-<p>Explicit deletion, expired-session cleanup and capacity cleanup share one platform adapter (<code translate="no">openprogram/host/_platform/filesystem.py</code>).</p>
+<p>Folders of conversations are removed with <code translate="no">remove_tree</code> (<code translate="no">openprogram/host/_platform/filesystem.py</code>), also the ones in <code translate="no">conversations-before/</code>, which may hold a Git repository. How a deletion waits for open files: <a href="conversation-record.html#removing">Removing</a>.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Failure</th><th scope="col">Action</th></tr></thead>
 <tbody>
@@ -311,24 +237,24 @@
 </table>
 <details>
 <summary>Acceptance</summary>
-<p>Public reopen and <code translate="no">delete_session</code> with a read-only Git object; the directory is really gone, not only absent from the index. Native Windows CI is required. Follows the <a href="https://docs.python.org/3/library/shutil.html#rmtree-example">shutil read-only removal recipe</a> with Python 3.11-compatible callbacks.</p>
+<p><code translate="no">tests/unit/core/test_remove_tree.py</code>, on Windows itself. Follows the <a href="https://docs.python.org/3/library/shutil.html#rmtree-example">shutil read-only removal recipe</a>.</p>
 </details>
 
 <h2 id="implementation-status">Implementation status</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Source</th><th scope="col">Responsibility</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>Registry rows, their file and reconciliation, merged heads and store locks</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_node_writer.py</code></th><td>One activity timestamp per append, shared by metadata and index</td></tr>
-<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_index_consistency.py</code></th><td>Ordering, copies, concurrent writes, rows made from logs, sweeps</td></tr>
-<tr><th scope="row"><code translate="no">tests/component/store/session/test_registry_two_processes.py</code></th><td>Two real processes on one store</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>Rows of the list, reconciliation, stored values, merged heads and store locks</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/session_node_writer.py</code></th><td>One activity timestamp per append, shared by the message and the fields</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_index_consistency.py</code></th><td>Ordering, copies, concurrent writes, a lost catalog</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_two_processes_on_one_store.py</code></th><td>Two real processes on one store</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_conversation_facts.py</code></th><td>The stored values and when they are accepted</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_read_only_store.py</code></th><td>What a read-only store leaves alone</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/jobs/runner/recovery.py</code></th><td>When the sweep runs</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/session/listing.py</code></th><td>Sends the rows that changed to the windows</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/files/session_lock.py</code></th><td>The conversation lock: process lock, flock holder record, bounded waits</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_stress.py</code></th><td>Many threads on one conversation; a stuck conversation errors</td></tr>
-<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_processes.py</code></th><td>Two processes on one conversation; a killed holder; a revert that misses the cache</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_processes.py</code></th><td>Two processes on one conversation; a killed holder; a revert that opens its conversation again</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/</code>, <code translate="no">openprogram/interfaces/server/routes/</code></th><td>Store work of the handlers in worker threads</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/session_lifecycle.py</code></th><td>Slot admission waits for the lock; <code translate="no">conversation_locked</code> apart from <code translate="no">run_active</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/conversation_work.py</code></th><td>A conversation's lane in the lanes' own pool</td></tr>

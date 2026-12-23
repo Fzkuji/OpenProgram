@@ -8,6 +8,7 @@ from ._support import (
     ExecutionStore,
     SimpleNamespace,
     _admitted,
+    _conversation_of,
     _hold_canonical_agent_process,
     asyncio,
     threading,
@@ -104,7 +105,7 @@ def test_startup_recovers_the_turn_of_a_process_that_is_gone(tmp_path):
 
 
 
-def test_a_live_owner_is_this_process_or_one_that_recorded_how_to_find_it():
+def test_a_live_owner_is_this_process_or_one_that_recorded_how_to_find_it(monkeypatch):
     import os
     from openprogram.host._platform.processes import process_start_token
     from openprogram.runtime.execution import process_owner
@@ -115,6 +116,11 @@ def test_a_live_owner_is_this_process_or_one_that_recorded_how_to_find_it():
         {"process_owner": {**parent, "started": process_start_token(os.getppid())}})
     assert not process_owner.process_owner_may_be_alive({"process_owner": {**parent, "started": "an earlier start"}})
     assert not process_owner.process_owner_may_be_alive({"process_owner": {"instance": "an-earlier-process"}})
+    # The Worker before this one runs no turn any more, though its process may still be ending.
+    worker = {"process_owner": {**parent, "started": process_start_token(os.getppid()), "worker": True}}
+    assert not process_owner.process_owner_may_be_alive(worker)
+    monkeypatch.setattr("openprogram.host.worker.lock.this_process_is_the_worker", lambda: False)
+    assert process_owner.process_owner_may_be_alive(worker)
     assert not process_owner.process_owner_may_be_alive({})
 
 
@@ -242,13 +248,55 @@ def test_a_run_stopped_while_pausing_recovers_at_startup(tmp_path):
             target=ExecutionStatus.PAUSING, reason_code="pause.user",
         )
     from openprogram.runtime.execution.control import recovery as recovery_module
-    original = recovery_module.journal_head
-    recovery_module.journal_head = lambda *a, **k: (SimpleNamespace(has_decision=True), ())
+    original = recovery_module.turn_head
+    recovery_module.turn_head = lambda *a, **k: (SimpleNamespace(has_decision=True), ())
     original_publish = recovery_module.publish_position
     recovery_module.publish_position = lambda *a, **k: False
     try:
         RuntimeControlService(store, attempts, DriverRegistry()).recover_startup()
     finally:
-        recovery_module.journal_head = original
+        recovery_module.turn_head = original
         recovery_module.publish_position = original_publish
     assert store.get_execution(execution.execution_id).status.value in {"interrupted", "paused"}
+
+
+def test_a_turn_that_dies_while_pausing_goes_on_from_its_last_step_not_from_an_earlier_checkpoint(tmp_path):
+    """The checkpoint of an earlier pause is still the head. From there a call that has finished would run again."""
+    from openprogram.runtime.execution.control import RuntimeControlService
+    from openprogram.runtime.execution.driver import DriverRegistry
+    from openprogram.runtime.execution.recovery.restart import publish_position, turn_head
+    from openprogram.runtime.execution.turn_record import TURN_REF, TurnRecord, load_turn
+
+    store, execution = _admitted(tmp_path, execution_id="exec-dies-while-pausing")
+    _conversation_of(execution.session_id, "dies-while-pausing")
+    attempts = AttemptStore(store)
+    service = RuntimeControlService(store, attempts, DriverRegistry())
+    leased, reserved = attempts.lease(execution.execution_id, expected_version=execution.status_version, owner_id="gone")
+    attempts.activate(leased.attempt_id, generation=leased.generation, expected_execution_version=reserved.status_version)
+    turn = {"user_message_id": "dies-while-pausing", "assistant_message_id": "dies-while-pausing_reply", "base_history_head_id": "dies-while-pausing"}
+    record = TurnRecord(execution.session_id, execution.execution_id)
+
+    def step(call):
+        record.record_decision({
+            "role": "assistant", "api": "fake", "provider": "fake", "model": "fake", "timestamp": 1, "stop_reason": "toolUse",
+            "content": [{"type": "toolCall", "id": call, "name": "bash", "arguments": {}}]}, action_id=call, turn=turn)
+        record.record_tool_started(call, "bash", {})
+        record.record_tool_result(call, {
+            "role": "toolResult", "tool_call_id": call, "tool_name": "bash", "timestamp": 1,
+            "content": [{"type": "text", "text": "done"}]}, is_error=False, outcome="completed", repeat_failures={})
+
+    step("c1")
+    with store._transaction() as connection:
+        current = store._require_execution(connection, execution.execution_id)
+        assert publish_position(service, connection, current, turn_head(service, connection, current), 60)
+    step("c2")
+    with store._transaction() as connection:
+        current = store._require_execution(connection, execution.execution_id)
+        store._transition_execution(connection, execution.execution_id, expected_version=current.status_version,
+                                    target=ExecutionStatus.PAUSING, reason_code="pause.user")
+    recovered = service.recover_owner_loss(execution.execution_id, continuable=True).execution
+    assert recovered.status is ExecutionStatus.PAUSED
+    place = service.checkpoints.get(recovered.checkpoint_head_id).state_refs[TURN_REF]
+    state = load_turn(execution.session_id, place)
+    assert [decision.action_id for decision in state.decisions] == ["c1", "c2"]
+    assert [result["tool_call_id"] for result in state.tool_results()] == ["c2"]

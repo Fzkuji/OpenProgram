@@ -7,6 +7,7 @@ from threading import Event
 
 import pytest
 
+from openprogram.state.store.session.conversation import Conversation
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 
@@ -91,16 +92,16 @@ def _second_arrives(monkeypatch, store, session_id):
     return arrived
 
 
-@pytest.mark.parametrize("pause_at", ["_build_plan", "_cas_for_intent"])
+@pytest.mark.parametrize("pause_at", ["_build_plan", "compare_and_set_head"])
 def test_same_key_while_first_runs_waits_and_replays(tmp_path, monkeypatch, pause_at):
-    """First paused before its intent is written, or after it while moving HEAD."""
+    """First paused before it is noted, or after its files while moving HEAD."""
     from openprogram.runtime.conversation.rewinds import rewind
     from openprogram.runtime.conversation.rewinds.rewind import plan_rewind
 
     store, session_id, target = _three_turn_session(tmp_path, monkeypatch)
     plan = plan_rewind(session_id, "u2")
     asked = _second_arrives(monkeypatch, store, session_id)
-    entered, release = _pause_first_call(monkeypatch, rewind, pause_at)
+    entered, release = _pause_first_call(monkeypatch, rewind if pause_at == "_build_plan" else store, pause_at)
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(_apply, session_id, plan)
         assert entered.wait(timeout=30)
@@ -135,12 +136,11 @@ def test_same_key_after_first_committed_replays(tmp_path, monkeypatch):
 
 
 def test_same_key_after_first_failed_returns_its_outcome(tmp_path, monkeypatch):
-    from openprogram.runtime.conversation.rewinds import rewind
     from openprogram.runtime.conversation.rewinds.rewind import plan_rewind
 
     store, session_id, target = _three_turn_session(tmp_path, monkeypatch)
     plan = plan_rewind(session_id, "u2")
-    original = rewind._cas_for_intent
+    original = store.compare_and_set_head
     refused = []
 
     def refuse_first(*args, **kwargs):
@@ -149,7 +149,7 @@ def test_same_key_after_first_failed_returns_its_outcome(tmp_path, monkeypatch):
             return False
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(rewind, "_cas_for_intent", refuse_first)
+    monkeypatch.setattr(store, "compare_and_set_head", refuse_first)
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _value: _apply(session_id, plan), range(2)))
 
@@ -221,23 +221,23 @@ def test_head_cas_and_set_head_share_cross_process_lock(tmp_path, monkeypatch):
         predecessor = node_id
     first.set_head(session_id, "u2")
     second = SessionStore(root)
-    first_git, _first_index = first._open(session_id)
-    entered_write = Event()
-    release_write = Event()
-    original_write = first_git.write_meta
+    entered_write, release_write = Event(), Event()
+    original_write = Conversation.write_meta
 
-    def delayed_write(meta):
-        entered_write.set()
-        assert release_write.wait(timeout=30)
-        return original_write(meta)
+    def delayed_write(self, meta):
+        if not entered_write.is_set():      # the first, inside its transaction
+            entered_write.set()
+            assert release_write.wait(timeout=30)
+        return original_write(self, meta)
 
-    monkeypatch.setattr(first_git, "write_meta", delayed_write)
+    monkeypatch.setattr(Conversation, "write_meta", delayed_write)
     with ThreadPoolExecutor(max_workers=2) as executor:
         cas = executor.submit(
             first.compare_and_set_head, session_id, "u2", "a1",
         )
         assert entered_write.wait(timeout=30)
         ordinary = executor.submit(second.set_head, session_id, "u1")
+        assert not wait([ordinary], timeout=0.3).done
         release_write.set()
         assert cas.result(timeout=30) is True
         ordinary.result(timeout=30)

@@ -29,13 +29,10 @@ from .load import _session_io
 def _user_node(db, session_id: str, message_id: str):
     """The session's node ``message_id``, or None; raises when it is not a user message."""
     from openprogram.interfaces.server.ws_errors import OperationError
-    for node in db.get_nodes(session_id):
-        if node.id != message_id:
-            continue
-        if not node.is_user():
-            raise OperationError("not_a_user_message", scope="session")
-        return node
-    return None
+    node = db.get_node(session_id, message_id)
+    if node is not None and not node.is_user():
+        raise OperationError("not_a_user_message", scope="session")
+    return node
 
 
 def _patch_open_views(_s, session_id: str, message_id: str, chapter) -> None:

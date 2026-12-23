@@ -273,8 +273,7 @@ def run_merge_via_worker_or_local(
     out = {
         "session_id": target_sid,
         "target_assistant_id": result.target_assistant_id,
-        "commit_id": result.commit_id,
-        "commit_parents": list(result.commit_parents),
+        "merged_from": result.merged_from,
         "final_text": result.final_text,
         "failed": result.failed,
         "error": result.error,

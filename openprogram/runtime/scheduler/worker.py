@@ -352,8 +352,8 @@ def _take_up_finished_run(session_id: str) -> None:
     try:
         from openprogram.runtime.execution import default_store
 
-        default_store().tables.take_up_other_process_turns(session_id)
-    except Exception:  # noqa: BLE001 - the next start reads the log anyway
+        default_store().tables.ensure_session(session_id)
+    except Exception:  # noqa: BLE001 - whoever asks for it next reads it
         _LOG.warning("finished run in %s not read back", session_id, exc_info=True)
 
 
@@ -1078,14 +1078,14 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             if _previous_run_active(str(entry.get("id")), spec.get("session_id") or ""):
                 return _skip_firing(entry, spec, log_fh)
             from openprogram.runtime.conversation.process_runner import _link_registration_modules
-            from openprogram.state.store.session.files.session_log import is_main_writer
+            from openprogram.host.worker import lock
             notices = multiprocessing.Queue()
             answers = multiprocessing.Queue()
             window_id = _browser_window() if spec["job_authority"].get("authority_tier") == "owner" else ""
             proc = multiprocessing.Process(
                 target=_run_prompt_job,
                 args=(spec, log_path, event, _link_registration_modules(), notices, answers, window_id,
-                      {"id": str(entry.get("id")), "title": str(entry.get("title") or "")}, is_main_writer()),
+                      {"id": str(entry.get("id")), "title": str(entry.get("title") or "")}, lock.this_process_is_the_worker()),
                 name=f"openprogram-cron-{entry.get('id', 'noid')}",
             )
             proc.start()

@@ -285,8 +285,8 @@ def crashed(name: str, way: str) -> dict:
     chat, cut_off = Chat(name, way, ["a"]), Path(FOLDER, "cut off")
     if not cut_off.exists():
         chat.send("bypass")
-        log = chat.store.function_log(chat.execution_id)
-        assert _wait(lambda: _lines("a") and not log.unresolved(), 60), chat.status()
+        steps = chat.store.function_steps(chat.execution_id)
+        assert _wait(lambda: _lines("a") and not steps.unresolved(), 60), chat.status()
         cut_off.write_text(chat.execution_id)
         os.kill(_lines("a")[0][1], signal.SIGKILL)
         os.kill(os.getpid(), signal.SIGKILL)
@@ -306,8 +306,8 @@ def crashed(name: str, way: str) -> dict:
 def paused(name: str, way: str) -> dict:
     chat = Chat(name, way, ["a"])
     chat.send("bypass")
-    log = chat.store.function_log(chat.execution_id)
-    assert _wait(lambda: _lines("a") and not log.unresolved(), 60), chat.status()
+    steps = chat.store.function_steps(chat.execution_id)
+    assert _wait(lambda: _lines("a") and not steps.unresolved(), 60), chat.status()
     between = chat.pause_and_go_on()
     _wait(lambda: chat.over() or chat.records() == {"a": "running"}, 60)
     at_work = chat.records()

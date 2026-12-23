@@ -1,23 +1,26 @@
 """``SessionStore(read_only=True)``: a second process reads the conversations another one owns.
 
-It changes no byte but the checkpoints, which anyone may delete: no registry, no
-lock file, no cleanup, no replayed rewind.
+It changes no conversation: no write to a record, no lock file, no cleanup, no
+replayed rewind. The catalog, the search index and ``facts.json`` are derived,
+anyone may delete them, and it keeps them up to date like every reader.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import json
 import multiprocessing as mp
 import os
+import sqlite3
 import threading
 import traceback
 from pathlib import Path
 
 import pytest
 
-from openprogram.state.store.session.files.session_log import SessionLog
+from openprogram.state.store.record import close_all
 from openprogram.state.store.session.session_store import ReadOnlyStoreError, SessionStore, UnfinishedRewindError
-from openprogram.state.store.snapshot.checkpoint import CheckpointStore, manifest
+from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+from tests.support.rewinds import note_rewind
 
 WATCHDOG = 60.0
 
@@ -37,22 +40,22 @@ def _turns(store: SessionStore, sid: str, count: int = 2) -> None:
             before = name
 
 
-def _stop_a_rewind(store: SessionStore, sid: str) -> Path:
-    path = CheckpointStore(store._session_dir(sid))._rewind_intent_path("key")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    manifest.save(path, {
-        "version": 1, "transaction_id": "rewind_test", "idempotency_key": "key", "turn_ids": [],
-        "expected_head_id": "a1", "target_head_id": "a0", "target_msg_id": "u1", "status": "prepared",
-        "actions": [], "conflicts": [], "unavailable": [], "error": None})
-    return path
+def _stop_a_rewind(store: SessionStore, sid: str) -> None:
+    note_rewind(store._session_dir(sid))
 
 
-def _bytes(folder: Path) -> dict[str, str]:
-    """Every file and folder of the profile with its content, except the derived checkpoints."""
+def _held(folder: Path) -> dict[str, str]:
+    """What the profile holds but the derived files: each file with its bytes, of a record all rows."""
     found = {}
     for path in sorted(folder.rglob("*")):
         name = path.relative_to(folder).as_posix()
-        if "/checkpoint" not in name:
+        if path.name.startswith(("catalog.sqlite", "search.sqlite")) or path.name == "facts.json":
+            continue
+        if path.name == "record.sqlite":
+            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+                tables = [table for table, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+                found[name] = repr([db.execute(f'SELECT * FROM "{table}"').fetchall() for table in sorted(tables)])
+        elif not path.name.startswith("record.sqlite"):
             found[name] = "folder" if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
     return found
 
@@ -69,47 +72,39 @@ READS = {
     "conversation_facts": lambda store: store.conversation_facts("plain"),
     "facts_for": lambda store: store.facts_for(["plain", "stopped"]),
     "session_workdir": lambda store: store.session_workdir("plain"),
-    "read_run_rows": lambda store: store.read_run_rows("plain"),
     "close": lambda store: store.close(),
 }
 
 
-def test_opening_and_reading_beside_a_store_that_writes_changes_no_byte(root, tmp_path):
+def test_opening_and_reading_beside_a_store_that_writes_changes_nothing(root, tmp_path):
     owner = SessionStore(root)
     for sid in ("plain", "stopped", "large"):
         _turns(owner, sid)
-    owner.update_session("plain", unread=True)  # Its registry row waits for the deferred save.
-    # What a start of the owner would clean up: a lock without a conversation, a shell without a log.
-    (tmp_path / "locks").mkdir(exist_ok=True)
-    (root / "shell").mkdir()
-    index = json.loads((root / ".chats-index.json").read_text())
-    index["shell"] = {"id": "shell", "title": "x", "created_at": 1.0}
-    (root / ".chats-index.json").write_text(json.dumps(index))
+    # What the first look of the owner would clean up.
+    (root / ".locks" / "nobody.lock").touch()
     _stop_a_rewind(owner, "stopped")
-    before = _bytes(tmp_path)
+    before = _held(tmp_path)
     store = SessionStore(root, read_only=True)
-    assert _bytes(tmp_path) == before
+    assert _held(tmp_path) == before
     for name, read in READS.items():
         read(store)
-        assert _bytes(tmp_path) == before, name
-    assert (root / "default" / "chats" / "plain" / "checkpoint" / "facts.json").exists()
+        assert _held(tmp_path) == before, name
     assert owner.get_messages("plain") == SessionStore(root, read_only=True).get_messages("plain")
     owner.close()
 
 
-def test_a_store_without_a_registry_or_a_folder_writes_neither(root, tmp_path):
+def test_a_store_without_a_folder_writes_no_conversation_and_a_lost_catalog_is_made_again(root, tmp_path):
     missing = SessionStore(root, read_only=True)
-    assert missing.list_sessions() == [] and missing.get_messages("s") == [] and not root.exists()
-    missing.close()
+    assert missing.list_sessions() == [] and missing.get_messages("s") == []
+    assert not [path for path in tmp_path.rglob("*") if path.name.startswith("record.sqlite")]
     owner = SessionStore(root)
     _turns(owner, "s")
-    owner.close()
-    (root / ".chats-index.json").unlink()
-    before = _bytes(tmp_path)
-    store = SessionStore(root, read_only=True)
-    assert [row["id"] for row in store.list_sessions()] == ["s"]
-    store.close()
-    assert _bytes(tmp_path) == before
+    close_all()
+    for path in Path(owner.catalog.path).parent.glob("catalog.sqlite*"):
+        path.unlink()
+    before = _held(tmp_path)
+    assert [row["id"] for row in SessionStore(root, read_only=True).list_sessions()] == ["s"]
+    assert _held(tmp_path) == before
 
 
 def test_an_unfinished_rewind_is_reported_and_left_to_the_owner(root, tmp_path):
@@ -118,13 +113,13 @@ def test_an_unfinished_rewind_is_reported_and_left_to_the_owner(root, tmp_path):
     held = SessionStore(root, read_only=True)
     held.get_messages("s")
     _stop_a_rewind(owner, "s")
-    before = _bytes(tmp_path)
+    before = _held(tmp_path)
     for store in (held, SessionStore(root, read_only=True)):
         for read in (store.get_messages, store.get_session, store.list_branches, store.conversation_facts):
             with pytest.raises(UnfinishedRewindError, match="did not finish"):
                 read("s")
         assert store.facts_for(["s"]) == {"s": None}
-    assert _bytes(tmp_path) == before and CheckpointStore(owner._session_dir("s")).has_unfinished_rewind()
+    assert _held(tmp_path) == before and CheckpointStore(owner._session_dir("s")).has_unfinished_rewind()
     # The owner's next open replays it, and the conversation can be read again.
     finished = SessionStore(root).get_branch("s")
     assert not CheckpointStore(owner._session_dir("s")).has_unfinished_rewind()
@@ -195,4 +190,3 @@ def test_what_the_owner_writes_later_is_read(root):
     owner.append_message("s", {"id": "u2", "role": "user", "content": "later", "predecessor": "a1"})
     assert store.get_messages("s")[-1]["id"] == "u2"
     assert store.conversation_facts("s")["preview"] == "later"
-    assert SessionLog(owner._session_dir("s")).read_meta()["head_id"] == "u2"

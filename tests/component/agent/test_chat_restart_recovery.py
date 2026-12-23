@@ -327,7 +327,7 @@ def test_a_goal_goes_on_with_the_turn_a_restart_starts(runtime, monkeypatch, end
         with monkeypatch.context() as stopping:
             stopping.setattr(run_control, "is_worker_stopping", lambda: True)
             ExecutionEventEffects(store, after=0).drain()
-        store.tables = RunTables(type(store.tables.log)(store.tables.log.root))
+        store.tables = RunTables(store.tables.records)
     ExecutionEventEffects(store).catch_up()
     assert goals.load_goal("goal-chat")["status"] == "active"
 

@@ -14,7 +14,7 @@ const makeCtx = (overrides: Partial<SlashContext> = {}): SlashContext => ({
   toggleBell: vi.fn(() => true),
   showWelcome: vi.fn(),
   showAgentInfo: vi.fn(),
-  exportTranscript: vi.fn(() => '/tmp/out.md'),
+  exportTranscript: vi.fn(async () => '/tmp/out.md'),
   ...overrides,
 });
 
@@ -429,6 +429,18 @@ describe('handleSlash', () => {
     expect(ctx.pushSystem).toHaveBeenCalledWith(`Usage: /mcp ${verb} <name>`);
   });
 
+  it('/mcp says why a server is not connected', async () => {
+    vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ servers: [{
+      name: 'remote', enabled: true, ready: false, error: 'mcp_server_unavailable', tool_count: 0,
+      error_detail: 'HTTP 503 Service Unavailable (https://mcp.example)',
+    }] }) }));
+    const ctx = makeCtx();
+    handleSlash('/mcp', ctx);
+    await vi.waitFor(() => expect(ctx.pushSystem).toHaveBeenCalledWith(
+      expect.stringContaining('HTTP 503 Service Unavailable (https://mcp.example)')));
+  });
+
   it('/mcp reports an empty server list', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
@@ -526,6 +538,21 @@ describe('handleSlash', () => {
         }),
       );
     });
+  });
+
+  it('/mcp edit changes one field, and the kind of a remote server stays', async () => {
+    vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = makeCtx();
+    handleSlash('/mcp edit demo tool-timeout 900', ctx);
+    handleSlash('/mcp edit demo url https://mcp.example/mcp', ctx);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { tool_timeout_seconds: 900 }, { url: 'https://mcp.example/mcp' }]);
+    handleSlash('/mcp edit demo tool-timeout soon', ctx);
+    expect(ctx.pushSystem).toHaveBeenLastCalledWith('Invalid MCP edit field/value: tool-timeout soon');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('/mcp remove deletes the named server', async () => {

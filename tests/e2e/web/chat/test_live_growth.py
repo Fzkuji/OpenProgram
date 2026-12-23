@@ -25,7 +25,7 @@ import {seedWholeRead} from './lib/runtime-bridge/session/session-history-loader
 import {applyReadToView} from './lib/chat/transcript/apply-read';
 import {applyTranscriptUpdate,repairSessionViews} from './lib/runtime-bridge/session/transcript-updates';
 import {applyChatWsMessage} from './lib/net/ws/chat-stream';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 const qc=new QueryClient({defaultOptions:{queries:{retry:false,staleTime:Infinity}}});qc.setQueryData(['agents'],[]);
 const ID='grow',PAGE=25;
 let total=0,revision=1,branch='';
@@ -64,7 +64,7 @@ window.away=()=>{const a=area();return a.scrollHeight-a.scrollTop-a.clientHeight
 window.placeOf=id=>{const e=document.querySelector(`[data-msg-slot="${id}"]`);return e&&e.getBoundingClientRect().top-area().getBoundingClientRect().top;};
 window.inView=()=>{const box=area().getBoundingClientRect();return [...document.querySelectorAll('[data-msg-slot]')].filter(e=>{const r=e.getBoundingClientRect();return r.height&&r.bottom>box.top+1&&r.top<box.bottom-1;}).map(e=>({id:e.dataset.msgSlot,drawn:!!e.querySelector('.message')}));};
 window.held=()=>{const s=useSessionStore.getState();return {rows:s.messageOrder[ID].length,stored:Object.keys(s.rowsByView[ID]).length,slots:document.querySelectorAll('[data-msg-slot]').length,drawn:document.querySelectorAll('[data-msg-slot] .message').length,nodes:document.getElementById('chatMessages').getElementsByTagName('*').length,...useSessionHistory.getState().pages[ID]};};
-runtimeState.currentSessionId=ID;runtimeState.conversations[ID]={id:ID};
+useSessionStore.setState({ currentSessionId: ID });
 useSessionStore.setState({currentSessionId:ID,activeChatKey:ID});
 window.open_(40);
 createRoot(document.getElementById('messages-mount')).render(<QueryClientProvider client={qc}><MessageList/></QueryClientProvider>);

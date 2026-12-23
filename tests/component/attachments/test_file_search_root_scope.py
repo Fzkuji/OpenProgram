@@ -16,9 +16,9 @@ from fastapi.testclient import TestClient
 
 from openprogram.state import attachments
 from openprogram.state.messages import attachment_markers as lexicon
-from openprogram.state.store.session.files.session_log import SessionLog
-from openprogram.state.store.session.files.migration import migrate_session
+from openprogram.state.store.record.record import record_at
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.conversations import keep_conversation
 
 
 @pytest.fixture
@@ -162,48 +162,22 @@ def test_read_reports_binary_so_the_viewer_shows_a_download_card(client, project
                       params={"path": str(blob)}).json()["binary"] is True
 
 
-def test_raw_rebases_legacy_session_attachment_after_real_migration(
-    tmp_path, monkeypatch,
-):
-    """Historical markers remain immutable while the raw boundary follows
-    the copied session attachment into its canonical repo.
-
-    This uses the production migration entry point. The source is removed by
-    migration, so a route that only checks its old absolute path returns 404.
-    """
+def test_raw_finds_an_attachment_a_message_names_in_its_former_folder(tmp_path, monkeypatch):
+    """A message keeps the path it was written with; the file is in the conversation's folder now."""
     project = tmp_path / "project"
     state = tmp_path / "state"
-    source = project / ".openprogram" / "sessions" / "s1"
-    old_attachment = source / "workdir" / "attachments" / "report.pdf"
-    old_attachment.parent.mkdir(parents=True)
-    log = SessionLog(source)
-    log.write_meta({"id": "s1"})
-    marker = lexicon.format_marker(
-        "report.pdf", old_attachment, len(b"legacy"), mime="application/pdf",
-    )
-    log.write_history(1, "user", "u1", {"id": "u1", "role": "user", "content": marker})
-    old_attachment.write_bytes(b"legacy")
-
+    old_attachment = project / ".openprogram" / "sessions" / "s1" / "workdir" / "attachments" / "report.txt"
     monkeypatch.setenv("OPENPROGRAM_PROJECT_ROOT", str(project))
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
-    monkeypatch.setattr(
-        "openprogram.state.store.session.files.migration._live_jobs", lambda _sid: False,
-    )
-    store = SessionStore(state / "projects")
-    result = migrate_session(store, {
-        "session_id": "s1",
-        "project_id": "p1",
-        "source": str(source),
-        "source_unavailable": False,
-    })
-    assert result == "done"
-    assert not source.exists()
-    dest = state / "projects" / "p1" / "chats" / "s1"
-    current_attachment = dest / "workdir" / "attachments" / "report.pdf"
-    assert current_attachment.read_bytes() == b"legacy"
-    assert str(old_attachment) in (dest / "main.jsonl").read_text()
+    dest = keep_conversation(state, "s1")
+    SessionStore(state / "projects").append_message("s1", {"id": "u1", "role": "user", "content": lexicon.format_marker(
+        "report.txt", old_attachment, len(b"legacy"), mime="text/plain")})
+    with record_at(dest).write() as w:      # as the converter leaves it
+        [(node,)] = w.sql("SELECT n FROM node WHERE id='u1'").fetchall()
+        current_attachment = dest / "files" / w.file(
+            node, b"legacy", name="report.txt", attrs={"use": "attachment", "path": str(old_attachment)})
 
-    # A stale source copy may still exist after migration. The public route
+    # A stale source copy may still exist. The public route
     # must prefer the canonical session attachment rather than serving it.
     old_attachment.parent.mkdir(parents=True, exist_ok=True)
     old_attachment.write_bytes(b"stale-source")
@@ -218,6 +192,8 @@ def test_raw_rebases_legacy_session_attachment_after_real_migration(
     assert response.status_code == 200
     assert response.content == b"legacy"
 
+    # The read tool takes the path as given while it is there.
+    old_attachment.unlink()
     import asyncio
     from openprogram.runtime.execution.run_control import (
         reset_current_session_id,
@@ -252,7 +228,7 @@ def test_raw_rebases_legacy_session_attachment_after_real_migration(
     })
     assert wrong_session.status_code == 403
     wrong_session_traversal = client.get("/api/file-raw", params={
-        "path": str(old_attachment.parent / ".." / "attachments" / "report.pdf"),
+        "path": str(old_attachment.parent / ".." / "attachments" / "report.txt"),
         "session_id": "other",
     })
     assert wrong_session_traversal.status_code == 403
@@ -265,14 +241,14 @@ def test_raw_rebases_legacy_session_attachment_after_real_migration(
     except OSError as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
     escaped = client.get("/api/file-raw", params={
-        "path": str(source / "workdir" / "attachments" / "link.pdf"),
+        "path": str(link),
         "session_id": "s1",
     })
     assert escaped.status_code == 403
 
     root_outside = tmp_path / "outside-attachments"
     root_outside.mkdir()
-    (root_outside / "report.pdf").write_bytes(b"private-root")
+    (root_outside / current_attachment.name).write_bytes(b"private-root")
     shutil.rmtree(current_attachment.parent)
     try:
         current_attachment.parent.symlink_to(root_outside, target_is_directory=True)
@@ -373,25 +349,21 @@ def test_file_paths_without_a_chat_checks_absolute_paths_only(client, project):
 
 
 @pytest.fixture
-def many_projects(tmp_path, monkeypatch):
-    """150 projects; one conversation, in the project ``p075``."""
+def conversation(tmp_path, monkeypatch):
+    """The folder of one conversation, beside 150 projects."""
     state = tmp_path / "state"
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
-    projects = state / "projects"
+    folder = keep_conversation(state, "local_s")
     for number in range(150):
-        (projects / f"p{number:03}" / "chats").mkdir(parents=True)
-    repo = projects / "p075" / "chats" / "local_s"
-    (repo / "agents").mkdir(parents=True)
-    (repo / "main.jsonl").write_text("", encoding="utf-8")
-    return projects
+        (state / "projects" / f"p{number:03}").mkdir(parents=True)
+    return folder
 
 
-def test_the_path_check_does_not_resolve_every_projects_folder(many_projects, monkeypatch):
+def test_the_path_check_does_not_resolve_every_projects_folder(conversation, monkeypatch):
     from openprogram.interfaces.server.routes.files import file_search
 
-    repo = many_projects / "p075" / "chats" / "local_s"
-    monkeypatch.setattr(file_search, "_chat_root", lambda *_: repo)
-    kept = [repo / f"f{number}.txt" for number in range(60)]
+    monkeypatch.setattr(file_search, "_chat_root", lambda *_: conversation)
+    kept = [conversation / f"f{number}.txt" for number in range(60)]
     for path in kept[:30]:
         path.write_text("x", encoding="utf-8")
     counted = {"resolve": 0, "is_relative_to": 0}
@@ -408,42 +380,22 @@ def test_the_path_check_does_not_resolve_every_projects_folder(many_projects, mo
     assert counted["resolve"] < 60 + 90 and counted["is_relative_to"] < 60
 
 
-def test_a_linked_projects_folder_counts_as_what_it_leads_to(many_projects, tmp_path):
-    outside = tmp_path / "outside"
-    (outside / "chats").mkdir(parents=True)
-    (outside / "chats" / "note.txt").write_text("x", encoding="utf-8")
-    linked_chats = many_projects / "p001" / "chats"
-    linked_chats.rmdir()
-    linked_chats.symlink_to(outside / "chats")
-    (many_projects / "zz-linked").symlink_to(outside)
-    (many_projects / "zz-broken").mkdir()
-    (many_projects / "zz-broken" / "chats").symlink_to(tmp_path / "gone")
-    roots = attachments._chats_roots(many_projects.parent)
-    # 149 plain folders, and the same place once for each of the two links.
-    assert len(roots) == 151 and roots.count((outside / "chats").resolve()) == 2
-    assert linked_chats not in roots
-    # A link inside a chats folder still leads out of it.
+def test_a_link_leads_out_of_the_folder_of_conversations(conversation, tmp_path):
+    roots = attachments._chats_roots(tmp_path / "state")
+    assert roots == [conversation.parent.resolve()]
     secret = tmp_path / "secret.txt"
     secret.write_text("x", encoding="utf-8")
-    (many_projects / "p002" / "chats" / "s").symlink_to(secret)
-    assert attachments.resolve_within(many_projects / "p002" / "chats" / "s", roots) is None
-    # A chats folder that becomes a link is seen by the next request.
-    linked_chats.unlink()
-    linked_chats.mkdir()
-    assert linked_chats.resolve() in attachments._chats_roots(many_projects.parent)
+    (conversation / "s").symlink_to(secret)
+    assert attachments.resolve_within(conversation / "s", roots) is None
 
 
-def test_a_conversation_is_found_only_while_one_project_holds_it(many_projects, tmp_path):
-    first = many_projects / "p075" / "chats" / "local_s"
-    assert attachments._session_repo_candidates("local_s") == [first.resolve()]
-    moved = many_projects / "p140" / "chats" / "local_s"
-    shutil.copytree(first, moved)
+def test_a_conversation_is_found_only_where_conversations_are_kept(conversation, tmp_path):
+    assert attachments._session_repo_candidates("local_s") == [conversation.resolve()]
+    assert attachments._session_repo_candidates("../local_s") == []
+    # A folder outside does not count, whatever leads to it.
+    shutil.move(conversation, tmp_path / "elsewhere")
     assert attachments._session_repo_candidates("local_s") == []
-    shutil.rmtree(first)
-    assert attachments._session_repo_candidates("local_s") == [moved.resolve()]
-    # A folder outside the projects does not count, whatever leads to it.
-    shutil.move(moved, tmp_path / "elsewhere")
-    moved.symlink_to(tmp_path / "elsewhere")
+    conversation.symlink_to(tmp_path / "elsewhere")
     assert attachments._session_repo_candidates("local_s") == []
 
 

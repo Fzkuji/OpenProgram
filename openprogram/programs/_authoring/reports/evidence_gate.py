@@ -219,11 +219,11 @@ class EvidenceGate:
         db = default_db()
         if session_read_violation(db, sid):
             return
-        node = next((m for m in db.get_messages(sid) if m.get('id') == mid), None)
+        node = next(iter(db.get_messages_by_id(sid, [mid])), None)
         if (node and original_owner(node) and node.get('content') == getattr(request, 'user_text', None)
                 and node.get('principal_id') == getattr(request, 'principal_id', None)
                 and len(node['content']) <= MAX_TEXT_CHARS):
-            raw = next((n for n in db.get_nodes(sid) if n.id == mid), None)
+            raw = db.get_node(sid, mid)
             identity = self._add(sid, node, node['content'], 'owner_statement', raw, current_owner=True)
             self.current_owner_source = identity
             consume_sources([node])
@@ -285,7 +285,8 @@ class EvidenceGate:
             )
             if canonical != _text(result) or session_read_violation(db, sid) or not allowed():
                 return result
-            raw_nodes = {n.id: n for n in db.get_nodes(sid)}
+            raw_nodes = await asyncio.to_thread(lambda: {node.id: node for given in consumed
+                                                         if (node := db.get_node(sid, given.get('id'))) is not None})
             if session_read_violation(db, sid) or not allowed():
                 return result
             for node in consumed:
@@ -367,11 +368,11 @@ class EvidenceGate:
                 sid, original, raw_snapshot = self.originals[identity]
                 if session_read_violation(db, sid) or not allowed():
                     raise MissingEvidence('Original source access is no longer available')
-                current = next((m for m in db.get_messages(sid) if m.get('id') == original['id']), None)
+                current = next(iter(db.get_messages_by_id(sid, [original['id']])), None)
                 if current != original:
                     raise UnsupportedReport('Original source changed after the actual read')
                 if raw_snapshot is not None:
-                    raw = next((n for n in db.get_nodes(sid) if n.id == original['id']), None)
+                    raw = db.get_node(sid, original['id'])
                     if raw is None or json.loads(encode(raw.to_dict())) != raw_snapshot:
                         raise UnsupportedReport('Original execution metadata changed after the actual read')
         revalidate()

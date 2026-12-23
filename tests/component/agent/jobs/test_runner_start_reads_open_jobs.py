@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
 
 import pytest
 
 from openprogram.runtime.execution import ExecutionStatus
-from openprogram.runtime.execution.store.run_tables import RunTables
+from openprogram.runtime.execution.store import run_tables
+from openprogram.runtime.execution.store.run_tables import RunRecords, RunTables
 from openprogram.runtime.jobs import runner as runner_module
-from openprogram.runtime.jobs.resource_governance import tables as governance_tables
 from openprogram.runtime.jobs.runner import JobRunner, shared
 from openprogram.runtime.jobs.store import load_job, save_job
 from openprogram.runtime.jobs.types import Job, JobStatus
@@ -56,24 +57,19 @@ def test_a_restart_does_not_close_ended_jobs_again(ended, monkeypatch):
 
 
 def test_a_start_reads_the_run_rows_of_an_ended_job_once(ended, monkeypatch):
-    """They were read before the dispatcher, let go, and read again by the first pass."""
-    from openprogram.models.usage.ledger import UsageLedger
-    from openprogram.runtime.jobs.resource_governance import ResourceGovernor
-    from openprogram.state.store import default_store
+    from openprogram.runtime.execution.store.run_records import RunRecords
 
-    forgotten = []
-    forget = RunTables.forget_finished_sessions
-    monkeypatch.setattr(RunTables, "forget_finished_sessions",
-                        lambda self, idle, **now: forgotten.append(idle) or forget(self, idle, **now))
+    asked, read = [], RunRecords.read
+    monkeypatch.setattr(RunRecords, "read", lambda records, session_id, tables, after: (
+        asked.append((session_id, after)), read(records, session_id, tables, after))[1])
+    monkeypatch.setattr(run_tables, "_tables_by_root", weakref.WeakValueDictionary())
     second = JobRunner(max_workers=1)
     try:
         second._reconcile_pass()
-        assert forgotten == [shared._FINISHED_SESSION_MEMORY_SECS]
+        whole = [session_id for session_id, after in asked if after == 0]
+        assert whole.count("p1") <= 1
     finally:
         second.shutdown()
-    # A process without a runner asks about none of them again.
-    ResourceGovernor(UsageLedger(default_store().root_path.parent / "usage.db"))._tables()
-    assert forgotten[1:] == [0.0]
 
 
 def test_an_ended_job_whose_claim_was_not_released_is_closed(ended, monkeypatch):
@@ -136,22 +132,13 @@ def test_an_ended_execution_that_still_holds_an_admission_is_closed_before_the_d
         second.shutdown()
 
 
-def test_a_request_gets_the_run_tables_while_job_conversations_are_read():
+def test_a_request_gets_the_run_tables_while_conversations_are_read(tmp_path, monkeypatch):
     """The lock is free between two conversations for long enough to be taken."""
     read = []
-
-    class Tables:
-        lock = threading.RLock()
-        handle = type("Handle", (), {
-            "rows": staticmethod(lambda *_a, **_k: [{"session_id": f"s{i}"} for i in range(60)])})
-
-        def ensure_session(self, session_id):
-            with self.lock:
-                time.sleep(0.005)
-                read.append(session_id)
-
-    tables = Tables()
-    reader = threading.Thread(target=governance_tables.load_job_sessions, args=(tables,))
+    tables = RunTables(RunRecords(tmp_path))
+    monkeypatch.setattr(tables.records, "left_open", lambda: [f"s{i}" for i in range(60)])
+    monkeypatch.setattr(tables, "_follow", lambda session_id: (time.sleep(0.005), read.append(session_id)))
+    reader = threading.Thread(target=tables.take_up_open)
     reader.start()
     waits = []
     while reader.is_alive():
@@ -160,4 +147,4 @@ def test_a_request_gets_the_run_tables_while_job_conversations_are_read():
             waits.append(len(read) - before)
         time.sleep(0.01)
     reader.join()
-    assert max(waits) <= 10
+    assert len(read) == 60 and max(waits) <= 10

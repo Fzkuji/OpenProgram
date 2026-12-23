@@ -334,8 +334,7 @@ async function loadTranscript() {
   const MessageList = (props) => createElement(QueryClientProvider, { client }, createElement(List, props));
   const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
   const { loadSessionData } = await import("../../../../lib/runtime-bridge/session/conversations.ts");
-  const { runtimeState } = await import("../../../../lib/runtime-bridge/state.ts");
-  return { createElement, render, MessageList, useSessionStore, loadSessionData, runtimeState };
+  return { createElement, render, MessageList, useSessionStore, loadSessionData };
 }
 const transcript = loadTranscript();
 

@@ -113,7 +113,7 @@
 <tbody>
 <tr><th scope="row">去处</th><td>pi-mono 只有会话 JSONL 和 <code translate="no">AGENTS.md</code>，摘要是被放弃内容唯一的去处。这里事实归 Topic 文件；DAG 上的节点没有脚注和块 ID，检索不到。</td></tr>
 <tr><th scope="row">又多一处</th><td><code translate="no">context/summary</code> 的压缩摘要已挂在 DAG 上，服务上下文窗口。再加一种就多一个要找的地方。</td></tr>
-<tr><th scope="row">没有离开事件</th><td>head 移动和切换分支都不是事件。写 head 的地方分散在 <code translate="no">set_head</code>、<code translate="no">append_message</code>、<code translate="no">SessionNodeWriter.append</code>、<code translate="no">update_session</code> 和回退，<code translate="no">SessionMemoryIndex.set_head</code> 直接丢弃旧值。照抄要新增事件并保留旧 head，而这件事放到会话结束时一样管用。</td></tr>
+<tr><th scope="row">没有离开事件</th><td>head 移动和切换分支都不是事件。写 head 的地方分散在 <code translate="no">set_head</code>、<code translate="no">append_message</code>、<code translate="no">SessionNodeWriter.append</code>、<code translate="no">update_session</code> 和回退，记录只保留新值。照抄要新增事件并保留旧 head，而这件事放到会话结束时一样管用。</td></tr>
 <tr><th scope="row">主动放弃</th><td>不用猜：回退把片段标为 <code translate="no">rewound</code>，节点留在图里，离开对话路径。</td></tr>
 <tr><th scope="row">空闲条件</th><td><code translate="no">should_incremental_write</code> 在有待写内容且最后一条消息超过一小时时也会触发，离开的分支都满足。非 head 分支先查 token 阈值，所以一轮的重试被跳过。</td></tr>
 </tbody>

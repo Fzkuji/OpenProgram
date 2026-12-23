@@ -82,7 +82,6 @@ interface Project extends EditableProject {
   path_replaced?: boolean;
   location_state?: string;
   location_revision?: number;
-  migration_error?: string;
   session_count: number;
   unarchived_session_count?: number;
   session_ids?: string[];

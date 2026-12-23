@@ -29,7 +29,15 @@ test("readers mounting after the answer arrived reuse it: a new conversation cos
   await listSessionProjects("s1"); // the user row's reader
   await listSessionProjects("s1"); // the reply's reader, after the first transcript update
   await Promise.all([listSessionProjects(""), listSessionProjects("")]); // the sidebar on a new session id
-  assert.deepEqual(globalThis.listRequests.map(([, p]) => p.session_id), ["s1", ""]);
+  assert.deepEqual(globalThis.listRequests.map(([, p]) => p.session_id), ["s1"], "the plain list has the same projects");
+});
+
+test("the plain list asked for in the same moment as a conversation's is taken from that one answer", async () => {
+  globalThis.listReply = (payload) => ({ projects: [{ id: "a" }], session_id: payload.session_id, current_project_id: "a" });
+  const [plain, own] = await Promise.all([listSessionProjects(""), listSessionProjects("s1")]);
+  assert.deepEqual(globalThis.listRequests.map(([, p]) => p.session_id), ["s1"]);
+  assert.equal(own.current_project_id, "a");
+  assert.deepEqual(plain, { projects: [{ id: "a" }], session_id: null, current_project_id: null });
 });
 
 test("a project change or a reconnect drops the kept answer; its age does not", async (t) => {

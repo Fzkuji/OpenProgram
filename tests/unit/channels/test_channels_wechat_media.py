@@ -17,7 +17,9 @@ from openprogram.interfaces.channels.inbound._message import Attachment
 from openprogram.interfaces.channels.delivery._transport import SendResult
 
 KEY = bytes(range(16))
-PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" * 20
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmM"
+    "IQAAAABJRU5ErkJggg==")
 
 
 @pytest.fixture(autouse=True)

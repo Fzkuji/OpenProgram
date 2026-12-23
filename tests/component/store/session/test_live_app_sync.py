@@ -11,10 +11,13 @@ from pathlib import Path
 import pytest
 
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.external_import import claude_code
+from openprogram.state.store.session.external_import import claude_code, shown
 from openprogram.state.store.session.external_import.claude_live import LiveTranscripts, registry
 from openprogram.state.store.session.external_import.codex_live import LiveRollouts
 from openprogram.state.store.session.external_import.live import Follower
+from openprogram.state.store.session.external_import.shown import everything
+from openprogram.state.store.record.schema import INPUT
+from tests.support.sources import entry_of
 
 
 def _record(uuid, parent, kind, content, second, **extra):
@@ -39,52 +42,57 @@ def _write(path: Path, records, mode="w"):
         fh.write("".join(json.dumps(r) + "\n" for r in records))
 
 
-def _shape(session):
-    return [(t.fingerprint(), t.turn_id) for t in session.turns], session.title
+def _whole(path):
+    return everything(claude_code.parse(path))
 
 
-def test_a_growing_transcript_reads_as_a_whole_reading_would(tmp_path) -> None:
+def _new_ones(news):
+    """What of each turn is given: the message, how many blocks are here already, and the text of the rest."""
+    return [(turn.text, turn.skip, "".join(block.get("text") or "" for block in turn.blocks)) for turn in news.turns]
+
+
+def test_a_growing_transcript_gives_what_was_added_and_the_position_of_a_whole_reading(tmp_path) -> None:
     path = tmp_path / "cli-1.jsonl"
-    live = LiveTranscripts()
-    records, parent = [], None
+    live, position, parent = LiveTranscripts(), {}, None
     for index in range(5):
         turn = _turn(index, parent)
         parent = turn[-1]["uuid"]
         _write(path, turn, "a")
-        records += turn
-        session = live.read(path)
-        assert _shape(session) == _shape(claude_code.parse(path))
-    # Only the last turns are kept whole; the earlier ones are known by their fingerprints.
-    assert [t.stub for t in session.turns] == [True, True, True, False, False]
-    assert session.turns[-1].reply_text() == "answer 4"
+        news, whole = live.read(path, position), _whole(path)
+        assert news.position == whole.position and news.title == whole.title
+        assert _new_ones(news) == [(f"question {n}", int(n < index), "" if n < index else f"answer {n}")
+                                   for n in (index - 1, index) if n >= 0]
+        position = news.position
+    # The turns before the last one written here are let go; what tells them from others stays.
+    [followed] = [live._follow(path)]
+    assert (followed.fold.session.first, len(followed.fold.session.turns)) == (3, 2)
 
 
-def test_turns_that_came_since_the_last_reading_are_all_given_whole(tmp_path) -> None:
+def test_turns_that_came_since_the_last_reading_are_all_given(tmp_path) -> None:
     """Else a conversation that rests for a while would be read from its start after each rest."""
     path = tmp_path / "cli-1.jsonl"
     _write(path, _turn(0, None) + _turn(1, "a0") + _turn(2, "a1"))
     live = LiveTranscripts()
-    live.read(path)
+    position = live.read(path, {}).position
     for index in range(3, 7):  # looked at after each, as one being answered in its app is
         _write(path, _turn(index, f"a{index - 1}"), "a")
         live.activity(path, {})
-    session = live.read(path)
-    assert [turn.stub for turn in session.turns] == [True, True, False, False, False, False, False]
-    assert _shape(session) == _shape(claude_code.parse(path))
-    assert [turn.stub for turn in live.read(path).turns] == [True] * 5 + [False] * 2
+    news = live.read(path, position)
+    assert news.first == 2 and [turn.skip for turn in news.turns] == [1, 0, 0, 0, 0]
+    assert news.position == _whole(path).position
 
 
 def test_a_rewind_reads_the_transcript_whole_again(tmp_path) -> None:
     path = tmp_path / "cli-1.jsonl"
     _write(path, _turn(0, None) + _turn(1, "a0") + _turn(2, "a1"))
     live = LiveTranscripts()
-    live.read(path)
+    position = live.read(path, {}).position
     # The person went back to after the first turn and asked something else.
     _write(path, [_record("u9", "a0", "user", "another question", 30),
                   _record("a9", "u9", "assistant", [{"type": "text", "text": "another answer"}], 31)], "a")
-    session = live.read(path)
-    assert _shape(session) == _shape(claude_code.parse(path))
-    assert [t.user_text for t in session.turns] == ["question 0", "another question"]
+    news = live.read(path, position)
+    assert news.whole and news == _whole(path)
+    assert [turn.text for turn in news.turns] == ["question 0", "another question"]
 
 
 def test_what_a_session_is_doing_follows_its_last_records(tmp_path) -> None:
@@ -168,7 +176,7 @@ def test_a_turn_being_answered_in_the_app_is_written_running_then_done(tmp_path,
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     app = _App(tmp_path)
     follower = Follower(claude_homes=[app.claude_home], claude_app=app.claude_app, dsh_home=tmp_path / "dsh", antigravity_homes=[], cursor_homes=[], hermes_homes=[],
-                        codex_home=tmp_path / "codex", store=store, ledger_root=tmp_path / "ledger")
+                        codex_home=tmp_path / "codex", store=store)
     _write(app.transcript, _turn(0, None))
     app.status("idle")
     changed, _ = follower.wake(everything=True)
@@ -315,8 +323,7 @@ def test_an_antigravity_turn_is_written_running_then_done(tmp_path, store, monke
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     app = _Antigravity(tmp_path)
     follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
-                        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[], store=store,
-                        ledger_root=tmp_path / "ledger")
+                        codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[], store=store)
     app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
                _step(1, "MODEL", "PLANNER_RESPONSE", 1, tool_calls=[{"name": "run_command", "args": {}}])])
     changed, activity = follower.wake(everything=True)
@@ -410,12 +417,11 @@ def test_a_deepseek_harness_log_is_read_only_as_it_grows(tmp_path) -> None:
 
 def test_other_apps_calls_are_written_as_openprograms_own_tools() -> None:
     from openprogram.state.store.session.external_import.model import ExternalSession, ToolBlock, Turn
-    from openprogram.state.store.session.external_import.tool_names import name_tools
 
     def named(agent, name, args, result=None):
         turn = Turn(user_text="go", blocks=[ToolBlock("c1", name, args, result)])
-        [block] = name_tools(ExternalSession(agent=agent, source_id="x", path=Path("x"), turns=[turn])).turns[0].blocks
-        return block.name, block.arguments, block.result
+        [block] = everything(ExternalSession(agent=agent, source_id="x", path=Path("x"), turns=[turn])).turns[0].blocks
+        return block["name"], json.loads(block["input"]), block["result"]
 
     assert named("antigravity", "run_command", {"CommandLine": "ls", "Cwd": "/w"}) == (
         "bash", {"command": "ls", "workdir": "/w"}, None)
@@ -440,13 +446,13 @@ def test_other_apps_calls_are_written_as_openprograms_own_tools() -> None:
     assert named("cursor", "task_v2", {"prompt": "p"})[0] == "task_v2"
 
 
-def test_a_conversation_synced_with_its_apps_tool_names_is_named_again_once(tmp_path, store, monkeypatch) -> None:
+def test_a_conversation_shown_by_an_earlier_rule_is_corrected_in_place_once(tmp_path, store, monkeypatch) -> None:
     from openprogram.state.store.session.external_import import service
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     app = _Antigravity(tmp_path)
     follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
-                        store=store, ledger_root=tmp_path / "ledger")
+                        store=store)
     app.write([_step(0, "USER_EXPLICIT", "USER_INPUT", 0, content="<USER_REQUEST>\nls\n</USER_REQUEST>"),
                _step(1, "MODEL", "PLANNER_RESPONSE", 1, tool_calls=[{"name": "run_command", "args": {"CommandLine": "ls"}}]),
                _step(2, "MODEL", "GENERIC", 2, content="a.py"),
@@ -454,15 +460,22 @@ def test_a_conversation_synced_with_its_apps_tool_names_is_named_again_once(tmp_
     follower.wake(everything=True)
     [session_id] = [s["id"] for s in store.list_sessions(limit=10)]
     [tool] = [n for n in store.get_nodes(session_id) if n.metadata and n.metadata.get("tool_call_id")]
-    assert (tool.name, tool.input) == ("bash", {"command": "ls"})
-    # As a sync before the names were written: the app's names, not yet repaired.
-    store.update_node(session_id, tool.id, name="run_command", input={"CommandLine": "ls"})
-    row = store.get_session(session_id)
-    store.update_session(session_id, imported_from={**row["imported_from"], "named": False})
+    assert (tool.name, json.loads(tool.input)) == ("bash", {"command": "ls"})
+    # As written before the names were OpenProgram's own: the app's names, by an earlier rule.
+    conversation = store._open(session_id)[0]
+    with store._head_file_lock(conversation), conversation.writing() as w:
+        reply, call = w.find(tool.caller), w.find(tool.id)
+        w.correct(call, name="run_command", bodies={INPUT: '{"CommandLine": "ls"}'}, revised=True)
+        w.set(reply, attrs={"import_digest": "of another rule"})
+    monkeypatch.setattr(shown, "RULES", shown.RULES + 1)
+    follower.wake(everything=True)
+    assert [n.name for n in store.get_nodes(session_id) if n.id == tool.id] == ["run_command"]     # nothing to read
+    app.write([_step(4, "USER_EXPLICIT", "USER_INPUT", 4, content="<USER_REQUEST>\nthanks\n</USER_REQUEST>"),
+               _step(5, "MODEL", "PLANNER_RESPONSE", 5, content="Any time.")])
     follower.wake(everything=True)
     [tool] = [n for n in store.get_nodes(session_id) if n.metadata and n.metadata.get("tool_call_id")]
-    assert (tool.name, tool.input) == ("bash", {"command": "ls"})
-    assert store.get_session(session_id)["imported_from"]["named"] is True
+    assert (tool.name, json.loads(tool.input)) == ("bash", {"command": "ls"})
+    assert len(store.get_messages(session_id)) == 5 and len(store.list_branches(session_id)) == 1
 
 
 def test_a_conversation_deleted_in_its_app_is_archived_here_and_comes_back_with_it(tmp_path, store, monkeypatch) -> None:
@@ -478,10 +491,9 @@ def test_a_conversation_deleted_in_its_app_is_archived_here_and_comes_back_with_
                _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="Done.")])
     follower = Follower(claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
-                        store=store, ledger_root=tmp_path / "ledger")
+                        store=store)
     follower.wake(everything=True)
-    from openprogram.state.store.session.external_import.ledger import Ledger
-    session_id = Ledger(tmp_path / "ledger").load().get("antigravity", "conv-1")["session_id"]
+    session_id = entry_of(store, "antigravity", "conv-1")["session_id"]
     kept = shutil.copytree(app.home / "brain" / "conv-1", tmp_path / "kept")
     shutil.rmtree(app.home / "brain" / "conv-1")
     follower.wake(everything=True)
@@ -535,13 +547,13 @@ def test_follower_marks_projects_changed_on_create_and_relocate_and_watches_suba
     tmp_path, store, monkeypatch
 ) -> None:
     from openprogram.state.store.project import project_store as _projects
-    from openprogram.state.store.session.external_import import codex_sync, service
+    from openprogram.state.store.session.external_import import placing, service
 
     monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
     target = tmp_path / "target-project"
     target.mkdir()
     proj = _projects.resolve_project(target)
-    monkeypatch.setattr(codex_sync, "_folder_project", lambda cwd: proj.id if cwd == str(target) else None)
+    monkeypatch.setattr(placing, "folder_project", lambda cwd: proj.id if cwd == str(target) else None)
 
     app = _Antigravity(tmp_path)
     sub = app.sub([_step(0, "MODEL_PARENT", "USER_INPUT", 2, content="inspect")])
@@ -552,7 +564,7 @@ def test_follower_marks_projects_changed_on_create_and_relocate_and_watches_suba
     follower = Follower(
         claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
-        store=store, ledger_root=tmp_path / "ledger",
+        store=store,
     )
     changed, _ = follower.wake(everything=True)
     assert changed is True and follower.projects_changed is True
@@ -609,7 +621,7 @@ def test_antigravity_syncs_when_transcript_grows_without_advancing_mtime(tmp_pat
     follower = Follower(
         claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
-        store=store, ledger_root=tmp_path / "ledger",
+        store=store,
     )
     changed, _ = follower.wake(everything=True)
     assert changed is True
@@ -649,7 +661,7 @@ def test_antigravity_tool_output_and_subagent_updates_refresh_stored_turn(tmp_pa
     follower = Follower(
         claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
         codex_home=tmp_path / "codex", antigravity_homes=[app.home], cursor_homes=[], hermes_homes=[],
-        store=store, ledger_root=tmp_path / "ledger",
+        store=store,
     )
     changed, _ = follower.wake(everything=True)
     assert changed is True
@@ -714,7 +726,7 @@ def test_windows_msix_claude_desktop_sessions_are_discovered_and_synced(tmp_path
 
     follower = Follower(
         claude_homes=[claude_home], dsh_home=tmp_path / "dsh", codex_home=tmp_path / "codex",
-        antigravity_homes=[], cursor_homes=[], hermes_homes=[], store=store, ledger_root=tmp_path / "ledger",
+        antigravity_homes=[], cursor_homes=[], hermes_homes=[], store=store,
     )
     assert (pkg_3p / "claude-code-sessions") in follower.roots()
     changed, _ = follower.wake(everything=True)
@@ -734,7 +746,7 @@ def _two(tmp_path, store):
                                 "model": "claude-test", "lastActivityAt": 1000}))
     follower = Follower(claude_homes=[app.claude_home], claude_app=app.claude_app, dsh_home=tmp_path / "dsh",
                         codex_home=tmp_path / "codex", antigravity_homes=[], cursor_homes=[], hermes_homes=[],
-                        store=store, ledger_root=tmp_path / "ledger")
+                        store=store)
     follower.wake(everything=True)
     assert len(follower.sessions_changed) == 2
     return app, other, follower
@@ -789,12 +801,11 @@ def test_opening_a_conversation_reads_it_again_only_when_its_files_moved(tmp_pat
 
     app, _other, follower = _two(tmp_path, store)
     key = ("claude-code", "cli-1")
-    [opened] = [entry["session_id"] for name, entry in live.known(tmp_path / "ledger").items()
-                if name == "claude-code:cli-1"]
+    opened = entry_of(store, *key)["session_id"]
     read = []
-    sync = live.app_sync.sync
-    monkeypatch.setattr(live.app_sync, "sync", lambda **kw: read.extend(
-        (item.agent, item.id) for item in kw["found"]) or sync(**kw))
+    sync = live.bring.sync
+    monkeypatch.setattr(live.bring, "sync", lambda found, **kw: read.extend(
+        (item.agent, item.id) for item in found) or sync(found, **kw))
 
     # Opened as it stands: nothing of it is read again.
     assert follower.wake(paths=[], refresh=[opened])[0] is False
@@ -817,11 +828,11 @@ def test_only_a_conversation_dear_to_read_twice_in_a_row_rests(tmp_path, store, 
     monkeypatch.setattr(live.time, "thread_time", lambda: clock[0])
     cost = [0.0]
 
-    def sync(**_kw):
+    def sync(_found, **_kw):
         clock[0] += cost[0]
         return []
 
-    monkeypatch.setattr(live.app_sync, "sync", sync)
+    monkeypatch.setattr(live.bring, "sync", sync)
     rests = []
     for cost[0] in (0.0, 0.5, 0.01, 0.5, 0.5):
         follower._sync({key: item}, {})
@@ -873,15 +884,8 @@ def test_the_loop_names_what_changed_and_stops_at_once(tmp_path, store) -> None:
         return time.monotonic() - began
 
     took = asyncio.run(follow())
-    entries = {entry["source_id"]: entry["session_id"] for entry in _entries(tmp_path / "ledger")}
-    assert told == [{entries["cli-2"]}]
+    assert told == [{entry_of(store, "claude-code", "cli-2")["session_id"]}]
     assert took < 1.0
-
-
-def _entries(ledger_root: Path) -> list[dict]:
-    from openprogram.state.store.session.external_import.ledger import known
-
-    return [{"source_id": key.split(":", 1)[1], **entry} for key, entry in known(ledger_root).items()]
 
 
 def test_a_long_turn_writes_only_the_calls_that_are_new(tmp_path, store, monkeypatch) -> None:
@@ -896,34 +900,21 @@ def test_a_long_turn_writes_only_the_calls_that_are_new(tmp_path, store, monkeyp
     _write(app.transcript, [_record("u1", "a0", "user", "question 1", 3), *call(0, "u1"), *call(1, "r0")], "a")
     follower._rests.clear()
     follower.wake(paths=[str(app.transcript)])
-    touched = []
-    update = store.update_node
-    monkeypatch.setattr(store, "update_node", lambda sid, node, **fields: touched.append(node) or update(sid, node, **fields))
+    [session_id] = follower.sessions_changed
+
+    def calls():
+        """What is stored of each call, and when it was last written."""
+        return dict(store._open(session_id)[0].ask(lambda db: db.execute(
+            "SELECT id, changed FROM node WHERE role='code'").fetchall()))
+
+    before = calls()
     _write(app.transcript, call(2, "r1"), "a")
     follower._rests.clear()
     follower.wake(paths=[str(app.transcript)])
     [session_id] = follower.sessions_changed
     outputs = {m.get("content") for m in store.get_messages(session_id)}
-    assert not [node for node in touched if "t0" in node or "t1" in node], touched
+    assert len(before) == 2 and before.items() <= calls().items() and len(calls()) == 3
     assert {"out 0", "out 1", "out 2"} <= {n.output for n in store.read_index(session_id, lambda i: list(i.nodes_by_id.values()))}, outputs
-
-
-def test_a_running_replys_json_is_made_of_what_stands_and_what_is_new() -> None:
-    from openprogram.state.store.session.external_import import writer
-
-    def tool(index, result):
-        call = {"tool": "bash", "tool_call_id": f"t{index}", "input": '{"command": "ls"}', "result": result, "is_error": False}
-        return {"type": "tool", **call}, {"id": f"t{index}", **call}
-
-    def whole(blocks, calls):
-        return json.dumps({"tool_calls": calls, "blocks": blocks}, ensure_ascii=False, default=str)
-
-    text = {"type": "text", "text": "看一下 \"files\""}
-    (b0, c0), (b1, c1), (b1_done, c1_done), (b2, c2) = tool(0, "a"), tool(1, None), tool(1, "b"), tool(2, None)
-    reply = None
-    for blocks, calls in (([], []), ([text, b0, b1], [c0, c1]), ([text, b0, b1_done, text, b2], [c0, c1_done, c2]), ([b2], [c2])):
-        reply = writer._reply(reply, blocks, calls)
-        assert reply.extra == whole(blocks, calls)
 
 
 def test_a_grown_turn_is_searched_for_secrets_only_where_it_grew(tmp_path, monkeypatch) -> None:
@@ -937,12 +928,10 @@ def test_a_grown_turn_is_searched_for_secrets_only_where_it_grew(tmp_path, monke
     searched = []
     search = sanitize._without_secrets
     monkeypatch.setattr(sanitize, "_without_secrets", lambda text: searched.append(text) or search(text))
-    first = sanitize.remove_secrets(live.read(path), start=1)
-    assert first.turns[1].reply_text() == "the first answer holds [secret removed]"
+    first = live.read(path, {})
+    assert first.turns[1].blocks[0]["text"] == "the first answer holds [secret removed]"
     searched.clear()
     _write(path, [_record("a2", "a1", "assistant", [{"type": "text", "text": f"more: {secret}"}], 4)], "a")
-    second = sanitize.remove_secrets(live.read(path), start=1)
-    assert second.turns[1].reply_text() == "the first answer holds [secret removed]\n\nmore: [secret removed]"
+    second = live.read(path, first.position)
+    assert [block["text"] for block in second.turns[0].blocks] == ["\n\nmore: [secret removed]"]
     assert [text for text in searched if "answer holds" in text] == []
-    # What is followed stays as it was read.
-    assert secret in live.read(path).turns[1].reply_text()

@@ -32,6 +32,7 @@ class FakeExtension:
         self.selected = 0
         self.calls = []
         self.failing = {}
+        self.screenshot, self.inner_width = "aGk=", 0
 
     def _page(self, url):
         return {"key": f"k{next(self._keys)}", "url": url, "title": url.split("//")[-1].strip("/")}
@@ -75,11 +76,13 @@ class FakeExtension:
             function = arguments.get("function", "")
             if function.endswith("visibilityState"):
                 return _reply('### Result\n"visible"')
+            if function.endswith("innerWidth"):
+                return _reply(f"### Result\n{self.inner_width}")
             if "HTMLSelectElement" in function:
                 return _reply('### Result\n"select"')
             return _reply("### Result\ntrue")
         if name == "browser_take_screenshot":
-            return _reply("### Result\nscreenshot", image="aGk=")
+            return _reply("### Result\nscreenshot", image=self.screenshot)
         page = self.pages[self.selected]
         return _reply(f"### Page\n- Page URL: {page['url']}\n- Page Title: {page['title']}\nran {name}")
 
@@ -296,6 +299,25 @@ def test_a_connection_left_with_no_attached_tab_sends_nothing(connect, monkeypat
         assert result.text.startswith("MACHINE_UNREACHABLE: ") and "lost its attached tab" in result.text
         assert result.json_data == {"action_dispatched": False}
     assert "browser_click" not in [name for name, _ in fake.acts()]
+
+
+def test_a_point_of_a_screenshot_playwright_mcp_made_smaller_is_that_point_of_the_page(connect):
+    """It returns at most 1.15 megapixels and does not say so: a page of 2000x1200 comes at 1417x850."""
+    import base64
+    import io
+
+    from PIL import Image
+    chrome, fake = connect("chrome", "https://a.test/", "https://b.test/")
+    first, second = [row["tab"] for row in _run(chrome, [("list_tabs", {})]).json_data["tabs"]]
+    out = io.BytesIO()
+    Image.new("RGB", (1000, 600)).save(out, "PNG")
+    fake.screenshot, fake.inner_width = base64.b64encode(out.getvalue()).decode(), 2000
+    _run(chrome, [("get_state", {})], {"tab": first})
+    _run(chrome, [("click", {"x": 500, "y": 300})], {"tab": first})
+    # The scale is that of the tab the screenshot is of.
+    _run(chrome, [("click", {"x": 500, "y": 300})], {"tab": second})
+    clicks = [arguments for name, arguments in fake.calls if name == "browser_mouse_click_xy"]
+    assert [(click["x"], click["y"]) for click in clicks] == [(1000, 600), (500, 300)]
 
 
 def test_a_tab_lost_while_selecting_or_after_create_tab_is_coded(connect, monkeypatch):

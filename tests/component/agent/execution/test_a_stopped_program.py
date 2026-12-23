@@ -189,7 +189,7 @@ def test_the_end_of_a_program_leaves_the_turn_its_own_stop(processes):
 def test_a_run_that_was_only_its_process_has_no_owner_after_it(processes):
     call = _Call("t1")
     _running(processes, 1)
-    assert run_control.owner_is_alive(EXECUTION)
+    assert wait_until(lambda: run_control.owner_is_alive(EXECUTION), timeout=10)     # registered just after its process
 
     processes.all[1].finish({"ok": True, "text": "done"})
     call.wait()

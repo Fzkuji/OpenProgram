@@ -480,7 +480,7 @@ def _raise_open_file_limit() -> None:
 
     launchd starts the worker with a soft limit of 256. Directory size
     scans, the file tree, sockets and session stores share that budget,
-    and running out makes every later open fail (projects.json included).
+    and running out makes every later open fail (a project.json included).
     macOS rejects a soft limit above OPEN_MAX (10240) even when the hard
     limit is unlimited.
     """
@@ -907,15 +907,17 @@ def _stop_web_server_and_wait_port_free(port: int, *, timeout: float = 6.0) -> b
 
 
 def _flush_durable_state_before_unlock() -> None:
-    """Flush deferred SessionStore index writes and async event_log queue while worker.lock is held."""
-    try:
-        from openprogram.state.store.session.session_store import shared as _ss_shared
+    """Close the conversations' records and end the event log's queue while worker.lock is held.
 
-        store = getattr(_ss_shared, "_default_store", None)
-        if store is not None:
-            store._flush_index()
+    A record that is closed is on disk, its row in the catalog is current, and
+    the next start has nothing to look at.
+    """
+    try:
+        from openprogram.state.store.record import close_all
+
+        close_all()
     except Exception as exc:  # noqa: BLE001
-        worker_print(f"session index flush skipped: {exc}")
+        worker_print(f"closing the conversations skipped: {exc}")
     try:
         from openprogram.runtime.events.event_log import stop_async_writer
 
@@ -951,8 +953,8 @@ def _bound_exit(grace: float | None = None, *, item_grace: float | None = None,
     whoever stopped it killed it. Passes stop at their next item once the
     worker stops (``stopping.requested``); this is the backstop for what
     did not. It waits up to ``item_grace`` for an item in progress: an
-    import cut off is finished by the next pass (the ledger's journal, ids
-    made from the source), but a whole one is not written again. What is
+    import cut off is made whole again by the next pass (each conversation is one
+    transaction), but one that is done is not written again. What is
     still running is named in the log with what it is doing.
     """
     grace = EXIT_GRACE_SECONDS if grace is None else grace
@@ -1013,6 +1015,14 @@ def _before_bind():
     from .lifecycle import clear_stop_request
     clear_stop_request()
 
+    from openprogram.state.paths import get_state_dir
+    if (get_state_dir() / "projects" / "projects.json").exists():     # of an earlier version
+        try:
+            from openprogram.operations.convert_records import convert_projects
+            worker_print(f"projects: {convert_projects(get_state_dir())} have a file of their own")
+        except Exception as exc:  # noqa: BLE001 - tried again with the first conversation that is converted
+            worker_print(f"projects not converted: {type(exc).__name__}: {exc}")
+
     # This process now owns the profile: read the sessions that were still
     # running before anything can ask about them.
     try:
@@ -1024,13 +1034,6 @@ def _before_bind():
     except Exception as exc:  # noqa: BLE001
         execution_store = None
         worker_print(f"execution store unavailable: {type(exc).__name__}: {exc}")
-
-    try:
-        from openprogram.state.store.session.files.migration import run_startup_migration
-        run_startup_migration()
-        worker_print("session migration: ready")
-    except Exception as exc:  # noqa: BLE001
-        worker_print(f"session migration deferred: {exc}")
 
     # File events from the operating system, for every loop that waits on
     # a change instead of looking every few seconds (host/_platform/changes).
@@ -1209,11 +1212,11 @@ def run_foreground() -> int:
             worker_print(f"self-update watchdog failed to start: {type(exc).__name__}")
 
     if not trial:
-        # Full tool outputs in the profile's shared folder that no
-        # conversation names any more go once a day.
+        # Old whole outputs of runs outside any conversation go once a day.
         try:
             from openprogram.state.store.session.files.tool_output_collection import start_daily
-            start_daily()
+            from openprogram.operations.convert_records import waiting
+            start_daily(waiting)
         except Exception as exc:  # noqa: BLE001
             worker_print(f"tool output collection failed to start: {type(exc).__name__}")
 

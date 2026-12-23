@@ -153,7 +153,7 @@ def test_a_reply_that_cannot_be_written_at_the_end_is_written_by_the_event_threa
     refused = []
 
     def refuse_first(self, *args):
-        if len(refused) < 2:
+        if len(refused) < 3:
             refused.append(True)
             raise OSError(28, "No space left")
         return write(self, *args)
@@ -162,11 +162,12 @@ def test_a_reply_that_cannot_be_written_at_the_end_is_written_by_the_event_threa
     monkeypatch.setattr(event_effects.EndingProjection, "_write_failed_reply", refuse_first)
     _send(real_agent_chat)
 
-    assert len(refused) == 1 and _replies(real_agent_chat) == []
+    # With the ending, and again when it was settled right after.
+    assert len(refused) == 2 and _replies(real_agent_chat) == []
     [execution] = _executions(real_agent_chat)
     assert real_agent_chat.store.ending_owed(execution.execution_id) == execution.status_version
     _assert_one_error_reply(real_agent_chat, frames, "Disk quota exceeded")
-    assert len(refused) == 2
+    assert len(refused) == 3
     assert real_agent_chat.store.ending_owed(execution.execution_id) is None
 
 

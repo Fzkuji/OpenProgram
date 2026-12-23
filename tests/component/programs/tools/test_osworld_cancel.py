@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +14,7 @@ from openprogram.programs.tools.computer_use.computer_use import errors
 from openprogram.programs.tools.computer_use.computer_use.contract import Call
 from openprogram.programs.tools.computer_use.computer_use.providers.screen import osworld
 
-from tests.support.screen_targets import machine
+from tests.support.screen_targets import PNG, machine
 
 
 class Cancelled(Exception):
@@ -30,6 +31,9 @@ def test_a_cancelled_call_stops_waiting_for_a_machine_that_hangs(monkeypatch):
 
         def __exit__(self, *exc):
             return False
+
+        def get(self, url):    # the screenshot that says how its points are scaled
+            return SimpleNamespace(content=PNG, raise_for_status=lambda: None)
 
         def post(self, url, content, headers):
             stopped.set()

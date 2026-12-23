@@ -5,9 +5,9 @@ It sends ids to the ``index.refresh`` job and holds no text. What is due:
 * a conversation that changed, at once; it is due again only after :data:`REREAD_FACTOR`
   times what reading it took, unless a query asks: a followed app writes every second;
 * one a turn runs in, at most every :data:`RUNNING_SECONDS`, and once when the turn ends.
-  Its streamed text does not count as a change, so its files are looked at instead;
+  The stamp of its record says whether something was finished in it;
 * once the first page is served and then every :data:`SWEEP_SECONDS`, every conversation of
-  the registry: other processes write too. The job skips those whose rows and facts hold;
+  the list: other processes write too. The job skips those whose rows and facts hold;
 * what a query or a reader of facts misses, before the rest. They wait for it a moment.
 
 One thread sends one call after another and rests between calls nobody waits for as long as
@@ -44,11 +44,6 @@ RETRY_SECONDS = 5.0
 
 
 def _call(args: dict[str, Any]) -> dict[str, Any]:
-    from openprogram.state.relational import configured_relational_dialect
-
-    if configured_relational_dialect() == "postgres":
-        # The database takes the writes; a second process would only add its connections.
-        return reading.refresh_here(**args)
     from .service import bulk
 
     return bulk.call("index.refresh", args)
@@ -82,7 +77,7 @@ class IndexRefresh:
         self._failures = 0
         #: The conversations with a turn at the last look, and their files when they were sent.
         self._turns: frozenset[str] = frozenset()
-        self._files: dict[str, str] = {}
+        self._stamps: dict[str, int] = {}
         #: Why conversations could not be read, so that each reason is logged once.
         self._unread: dict[str, str] = {}
 
@@ -190,15 +185,15 @@ class IndexRefresh:
             for session_id in self._turns - turns:
                 self._ended.add(session_id)
                 self._held.pop(session_id, None)
-                self._files.pop(session_id, None)
+                self._stamps.pop(session_id, None)
                 self._add(session_id, now)
             self._turns = turns
             for session_id in dirty:
                 self._add(session_id, now)
             for session_id in turns - self._due.keys():
                 if now >= self._held.get(session_id, 0.0):
-                    files = reading.session_fingerprint(store, session_id)
-                    if files != self._files.get(session_id):
+                    stamp = store.stamp_of(session_id)
+                    if stamp != self._stamps.get(session_id):
                         self._add(session_id, now)
             for session_id in deleted:
                 self._due.pop(session_id, None)
@@ -207,9 +202,9 @@ class IndexRefresh:
             self._deleted.update(deleted)
             if now >= self._sweep_at:
                 self._sweep_at = now + SWEEP_SECONDS
-                listed = [str(row["id"]) for row in store.list_sessions(limit=None, include_archived=True)]
-                self._sweep = deque(listed)
-                self._deleted |= store.get_search_index().fingerprints().keys() - set(listed)
+                stamps = store.catalog.stamps()
+                self._sweep = deque(str(row["id"]) for row in store.list_sessions(limit=None, include_archived=True))
+                self._deleted |= set(store.get_search_index().due(stamps)) - stamps.keys()
 
     def _next(self) -> tuple[list[str], list[str], Optional[float]]:
         """The ids of the next call and the deleted ones, or how long to wait for some."""
@@ -218,7 +213,7 @@ class IndexRefresh:
             due = [session_id for session_id, at in self._due.items() if at <= now]
             ids = [session_id for session_id in due if session_id in self._asked]
             if not ids and now >= self._rest_until:
-                # The registry names the newest conversation first.
+                # The list names the newest conversation first.
                 ids = due or [self._sweep.popleft() for _ in range(min(BATCH, len(self._sweep)))]
             del ids[BATCH:]
             if ids or (self._deleted and now >= self._rest_until):
@@ -242,7 +237,7 @@ class IndexRefresh:
 
         store = self._get_store()
         for session_id in self._turns & self._sent:
-            self._files[session_id] = reading.session_fingerprint(store, session_id)
+            self._stamps[session_id] = store.stamp_of(session_id)
         root = str(store.root_path) if store._explicit_root else None
         began = time.monotonic()
         answer: dict[str, Any] = {}

@@ -16,8 +16,8 @@ from openprogram.runtime.execution.projections.activity_runs import (
     run_events,
 )
 from openprogram.runtime.jobs.types import Job, JobStatus
-from openprogram.state.store.session.memory_index import SessionMemoryIndex
 from openprogram.state.store.session.nodes import Call
+from tests.support.conversations import loose_conversation
 
 SESSION = "local_monitor"
 HOUR = 3600.0
@@ -87,7 +87,7 @@ class ExecutionReads:
 
 def monitor():
     """Eight runs: the shapes the stored monitor conversation really holds."""
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     t = T0
     add(index,
         Call(id="u_empty", role="user", created_at=t, predecessor="ROOT", output="Watch the page.",
@@ -339,7 +339,7 @@ def test_steps_are_bounded_flagged_and_skip_hidden_nodes():
 def test_a_step_is_the_call_as_the_model_made_it_and_read_it():
     """A Program keeps its own record of what it ran with and returned; the chat's card does not show that either."""
     sent = json.dumps({"program": "report", "args": {"topic": "a"}})
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="Done."),
         Call(id="s_read", role="code", name="report", created_at=T0 + 1, caller="a", input={"topic": "a"},
@@ -363,7 +363,7 @@ def test_a_step_is_the_call_as_the_model_made_it_and_read_it():
 
 
 def _live_sub_agent_run(caller, *extra_nodes):
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="u", role="user", created_at=T0, predecessor="ROOT", output="Go."),
         Call(id="a", role="llm", created_at=T0 + 1, predecessor="u", output=""),
@@ -400,7 +400,7 @@ def test_a_sub_agent_of_another_run_stays_out():
 
 
 def test_attempts_sit_where_they_ended_and_a_live_one_where_it_began():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="u", role="user", created_at=T0, predecessor="ROOT", output="Go."),
         Call(id="a", role="llm", created_at=T0 + 1, predecessor="u", output="Done.",
@@ -417,7 +417,7 @@ def test_attempts_sit_where_they_ended_and_a_live_one_where_it_began():
 
 
 def _failed_source_with(child):
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="u", role="user", created_at=T0, predecessor="ROOT", output="Go."),
         Call(id="a", role="llm", created_at=T0 + 1, predecessor="u", output="[error] boom"),
@@ -492,7 +492,7 @@ def test_kept_lines_are_bounded():
 
 
 def test_broken_and_cyclic_chains_end_quietly():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index, Call(id="a", role="llm", created_at=T0, predecessor="b", output="x"),
         Call(id="b", role="llm", created_at=T0 - 1, predecessor="a", output="y"),
         Call(id="c", role="llm", created_at=T0 + 1, predecessor="missing", output="z"))
@@ -503,7 +503,7 @@ def test_broken_and_cyclic_chains_end_quietly():
 
 
 def test_summaries_are_not_runs_and_keep_the_history_they_cover():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="u1", role="user", created_at=T0, predecessor="ROOT", output="first"),
         Call(id="a1", role="llm", created_at=T0 + 1, predecessor="u1", output="one"),
@@ -515,19 +515,18 @@ def test_summaries_are_not_runs_and_keep_the_history_they_cover():
     assert [row["id"] for row in list_runs(index, "s", reads, head="a2")["runs"]] == ["a2", "a1"]
 
 
-def test_structural_rewound_and_attach_nodes_are_not_runs():
-    index = SessionMemoryIndex()
+def test_structural_and_attach_nodes_are_not_runs():
+    index = loose_conversation()
     add(index,
         Call(id="a1", role="llm", created_at=T0, predecessor="ROOT", output="kept"),
         Call(id="a2", role="llm", created_at=T0 + 1, predecessor="a1", metadata={"structural": True}),
-        Call(id="a3", role="llm", created_at=T0 + 2, predecessor="a2", metadata={"rewound": True}),
-        Call(id="a4", role="llm", created_at=T0 + 3, predecessor="a3", metadata={"function": "attach"}))
+        Call(id="a4", role="llm", created_at=T0 + 3, predecessor="a2", metadata={"function": "attach"}))
     reads = ExecutionReads()
     assert [row["id"] for row in list_runs(index, "s", reads, head="a4")["runs"]] == ["a1"]
 
 
 def test_reply_and_asked_are_bounded():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index, Call(id="u", role="user", created_at=T0, predecessor="ROOT", output="q" * 9000),
         Call(id="a", role="llm", created_at=T0 + 1, predecessor="u", output="a" * 9000))
     reads = ExecutionReads()
@@ -546,7 +545,7 @@ def test_unknown_run_has_no_events():
 
 
 def test_pairing_uses_the_prompt_then_the_only_healthy_step():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="x"),
         Call(id="s1", role="code", name="agent", created_at=T0 + 1, caller="a", input={"prompt": "first"}),
@@ -563,7 +562,7 @@ def test_pairing_uses_the_prompt_then_the_only_healthy_step():
 def test_sub_agents_take_the_task_of_the_call_they_came_from():
     blocks = [{"type": "tool", "tool_call_id": f"call_{name}", "task": f"T{number}"}
               for number, name in enumerate(("failed", "program", "code"), 1)]
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="x", metadata={"extra": json.dumps({"blocks": blocks})}),
         # An agent call that failed before a sub-agent existed.
@@ -583,7 +582,7 @@ def test_sub_agents_take_the_task_of_the_call_they_came_from():
 
 
 def test_nested_sub_agents_stop_at_the_depth_cap():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index, Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="x"))
     jobs_in_chain = []
     caller = "a"
@@ -603,7 +602,7 @@ def test_nested_sub_agents_stop_at_the_depth_cap():
 
 
 def test_a_forked_sub_agent_does_not_adopt_its_siblings():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="x"),
         Call(id="u_fork", role="user", created_at=T0 + 1, predecessor="a", output="p"),
@@ -646,7 +645,7 @@ def test_a_missed_time_is_a_row_with_its_own_outcome():
 
 
 def test_task_run_ends_at_the_record_time_when_the_node_kept_no_end():
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index, Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="x"))
     reads = ExecutionReads()
     [row] = list_task_runs(index, [{"at": T0 + 5, "status": "result", "text": "t", "tip": "a"}], reads)["runs"]

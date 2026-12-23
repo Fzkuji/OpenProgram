@@ -124,7 +124,7 @@
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">做法</th></tr></thead>
 <tbody>
 <tr><th scope="row">记录的提示只有一个 owner</th><td>只有对话自己的一轮记录并保留它所在分支的提示（<code translate="no">loop_runner.owns_conversation_contract</code>）。Goal 验证和后台 check-in 自己组装提示，既不读也不写</td></tr>
-<tr><th scope="row">可移动的节</th><td>新提示和记录的提示只在 <code translate="no">environment</code>、<code translate="no">agents_md</code>、<code translate="no">memory</code>、<code translate="no">open_work</code> 或 <code translate="no">capabilities</code> 上不同时，原样再发记录的提示，每个变了的节把整节文字放在消息旁（<code translate="no">turn_context.kept_sections</code>）。打开的页面从不进对话自己的提示，而是消息旁的一节。其他变化会重建提示</td></tr>
+<tr><th scope="row">可移动的节</th><td>新提示和记录的提示只在 <code translate="no">environment</code>、<code translate="no">agents_md</code>、<code translate="no">memory</code>、<code translate="no">open_work</code>、<code translate="no">capabilities</code> 或 <code translate="no">mcp_instructions</code> 上不同时，原样再发记录的提示，每个变了的节把整节文字放在消息旁（<code translate="no">turn_context.kept_sections</code>）。打开的页面从不进对话自己的提示，而是消息旁的一节。其他变化会重建提示</td></tr>
 <tr><th scope="row">整节替换，不发补丁</th><td>一节的文字和本请求渲染出的最后一条该节说明不同，或者没有渲染出说明（被压缩、干净历史、有界尾部）而和提示里的该节不同，就发出。消失的节发一条“不再适用”的说明</td></tr>
 <tr><th scope="row">一种存储</th><td>用户节点上的 <code translate="no">turn_context</code> 列表：日期、中断说明、回退说明、各节说明、计划模式说明、Goal 说明、待办提醒、召回的 memory、运行说明，按这个顺序。列表出现之前的节点按旧键以同样顺序渲染；新节点也同时写旧键</td></tr>
 <tr><th scope="row">事件发生时写入</th><td>召回的 memory、运行说明和待发的回退说明在消息存储时写入；各节说明和按视图决定的说明在这一轮第一个请求组装时写入。再次发送的消息保留它的回退说明，其余按同一个视图重新决定</td></tr>

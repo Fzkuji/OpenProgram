@@ -1,16 +1,19 @@
 import { spawn, spawnSync } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 
+import { BackendClient } from '../../src/ws/client.js';
 import {
   backendAuthHeaders,
   backendBase,
   backendFetch,
   isBackendUrl,
+  renewBackendToken,
   webUiUrls,
 } from '../../src/utils/backend.js';
 
@@ -230,6 +233,42 @@ describe('against the real backend listener', () => {
     });
     expect(status).toBe(101);
   }, 40000);
+
+  /** The profile's token file as a Worker that started again has written it. */
+  const withTokenFile = async (written: string, run: () => Promise<void>) => {
+    const state = mkdtempSync(join(tmpdir(), 'token-file-'));
+    mkdirSync(join(state, 'web'));
+    writeFileSync(join(state, 'web', 'token'), written);
+    vi.stubEnv('OPENPROGRAM_STATE_DIR', state);
+    withBackend(port);
+    try {
+      await run();
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(state, { recursive: true });
+    }
+  };
+
+  maybe('comes back with the new token of a Worker that started again', () => withTokenFile(token, async () => {
+    const client = new BackendClient(`ws://127.0.0.1:${port}/ws`);
+    const states: string[] = [];
+    client.onState((state) => { states.push(state); });
+    try {
+      // The first attempt still has the token of the launch, and is refused.
+      client.connect();
+      await vi.waitFor(() => expect(states).toContain('connected'), { timeout: 15000 });
+      expect(states.indexOf('disconnected')).toBeLessThan(states.indexOf('connected'));
+      expect(process.env.OPENPROGRAM_BACKEND_TOKEN).toBe(token);
+      expect((await backendFetch(`http://127.0.0.1:${port}/api/x`)).status).toBe(200);
+    } finally {
+      client.close();
+    }
+  }), 40000);
+
+  maybe('keeps its token when the listener does not hold the one in the file', () => withTokenFile(`B${TOKEN.slice(1)}`, async () => {
+    await renewBackendToken();
+    expect(process.env.OPENPROGRAM_BACKEND_TOKEN).toBe(TOKEN);
+  }), 40000);
 
   maybe('is refused when the Origin is not an effective origin', async () => {
     process.env.OPENPROGRAM_BACKEND_URL = `http://127.0.0.1:${port}`;

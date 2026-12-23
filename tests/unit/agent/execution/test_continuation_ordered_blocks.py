@@ -4,13 +4,13 @@ from __future__ import annotations
 import hashlib
 from types import SimpleNamespace
 
-from tests.support.agent_journal import journal_continuation
+from tests.support.turn_records import recorded_continuation
 from openprogram.runtime.conversation.checkpoint import AgentContinuation, runtime_contract_snapshot
 from openprogram.runtime.conversation.turn_runtime.continuation import (
-    _ordered_block_from_content,
     _seed_continuation_cards,
 )
 from openprogram.runtime.agent.turns.request import TurnRequest
+from openprogram.runtime.execution.turn_record import block_of_item
 from openprogram.state.messages.reply_text import ReplyText, reply_text
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import (
@@ -79,15 +79,15 @@ def _display_cards():
 
 
 def test_ordered_block_from_content_maps_text_thinking_and_tool():
-    assert _ordered_block_from_content(TextContent(text="hello")) == {
+    assert block_of_item(TextContent(text="hello")) == {
         "type": "text", "text": "hello",
     }
     thinking = SimpleNamespace(type="thinking", thinking="plan")
-    assert _ordered_block_from_content(thinking) == {
+    assert block_of_item(thinking) == {
         "type": "thinking", "text": "plan",
     }
     tool = ToolCall(id="call-pre", name="page_tool", arguments={"command": "observe"})
-    mapped = _ordered_block_from_content(tool)
+    mapped = block_of_item(tool)
     assert mapped["type"] == "tool"
     assert mapped["tool_call_id"] == "call-pre"
 
@@ -294,7 +294,7 @@ def test_from_checkpoint_rebuilds_display_from_the_journal():
         tool_call_id="call-1", tool_name="page_tool",
         content=[TextContent(text="Counter: 1")], timestamp=1,
     )
-    continuation = journal_continuation(
+    continuation = recorded_continuation(
         request, decision=last, snapshot=_snapshot(request), tool_results=(last_result,),
         earlier=((earlier, (earlier_result,)),),
     )

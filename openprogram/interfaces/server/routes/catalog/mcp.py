@@ -44,6 +44,7 @@ from openprogram.extensions.mcp.config import (
     parse_entry,
     save_configs_revision,
 )
+from openprogram.extensions.mcp.disclosure import is_masked_address, shown_address, stored_command
 from openprogram.state.files.private import PrivateAtomicWriteError
 
 
@@ -559,24 +560,15 @@ def _register_server_routes(app: FastAPI) -> None:
         replace / delete: a name the body omits keeps its stored value,
         a name carrying a new value replaces it, and a name carrying an
         explicit empty string deletes it. Display masks and redaction
-        sentinels are invalid. See :func:`_merge_secret_map`.
+        sentinels are invalid. See :func:`_merge_secret_map`. An address,
+        also one in ``command``, sent back as the status shows it is the stored one.
         """
         all_cfgs, revision = await asyncio.to_thread(load_configs_with_revision, include_disabled=True)
         match = next((c for c in all_cfgs if c.name == name), None)
         if match is None:
             raise HTTPException(status_code=404,
                                 detail=f"server '{name}' not in config")
-        merged = match.to_storage_dict()
-        for k in ("type", "command", "url",
-                  "enabled", "timeout_seconds", "tool_timeout_seconds", "always_load"):
-            if k in body:
-                merged[k] = body[k]
-        for k in ("env", "headers"):
-            if k in body:
-                merged[k] = _merge_secret_map(merged.get(k) or {}, body[k])
-        if "auth" in body:
-            merged["auth"] = _merge_auth(merged.get("auth") or {}, body["auth"])
-        new_cfg = parse_entry(name, merged)
+        new_cfg = parse_entry(name, _merged_entry(match, body))
         if new_cfg is None:
             raise HTTPException(status_code=400, detail="invalid config")
         new_list = [c if c.name != name else new_cfg for c in all_cfgs]
@@ -688,6 +680,12 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
             if not url.startswith(("http://", "https://")):
                 raise HTTPException(status_code=400,
                                     detail="url must be an http(s) URL")
+            if is_masked_address(url):
+                # As the status of an installed server shows its catalog.
+                url = next((c.source_catalog_url for c in local_configs
+                            if c.source_catalog_url and shown_address(c.source_catalog_url) == url), None)
+                if url is None:
+                    raise HTTPException(status_code=404, detail="no server was installed from this catalog")
             targets = [url]
         else:
             targets = sorted({
@@ -1250,10 +1248,21 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
         actually starts up and returns a ``tools/list``. Doesn't write
         to disk and doesn't touch the live registry.
 
-        Body: same shape as ``POST /api/mcp/servers``.
+        Body: same shape as ``POST /api/mcp/servers``. With ``stored``, the
+        name of a configured server, it is a change of that server as PATCH
+        takes it, so an edit is tested with the credentials it keeps.
         """
         _require_local_request(request)
-        cfg = _parse_body(body)
+        if body.get("stored"):
+            configs = await asyncio.to_thread(load_configs, include_disabled=True)
+            match = next((c for c in configs if c.name == body["stored"]), None)
+            if match is None:
+                raise HTTPException(status_code=404, detail=f"server '{body['stored']}' not in config")
+            cfg = parse_entry(match.name, {**_merged_entry(match, body), "enabled": True})
+            if cfg is None:
+                raise HTTPException(status_code=400, detail="invalid config")
+        else:
+            cfg = _parse_body(body)
         await _loaded_registry()
         folder = await asyncio.to_thread(tempfile.TemporaryDirectory, prefix="openprogram-mcp-test-")
         try:
@@ -1265,6 +1274,7 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
                     "ok": ok,
                     "ready": client.is_ready,
                     "error": "mcp_server_unavailable" if client.error else None,
+                    "error_detail": client.error_detail if client.error else None,
                     "tool_count": len(client.tools),
                     "tools": [t.name for t in client.tools],
                     "sandboxed": cfg.type == "local",
@@ -1278,6 +1288,47 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
                     _log.debug("MCP test client stop failed", exc_info=True)
         finally:
             await asyncio.to_thread(folder.cleanup)
+
+
+def _merged_entry(stored: MCPServerConfig, body: dict) -> dict:
+    """The stored entry of a server with a PATCH body applied to it."""
+    merged = stored.to_storage_dict()
+    for k in ("type", "command", "url",
+              "enabled", "timeout_seconds", "tool_timeout_seconds", "always_load"):
+        if k in body:
+            merged[k] = body[k]
+    if "url" in body and merged["type"] == "local" and "type" not in body:
+        raise HTTPException(status_code=400, detail=f"'{stored.name}' runs a command and has no address")
+    if is_masked_address(body.get("url")):
+        # What the page shows is not the address: unchanged, it stands for the
+        # stored one; changed, its hidden parts cannot be known.
+        if body["url"] != shown_address(stored.url):
+            raise HTTPException(status_code=400, detail="enter the whole address: its hidden parts are not kept when it changes")
+        merged["url"] = stored.url
+    if isinstance(body.get("command"), list):
+        merged["command"] = _command(body["command"], stored.command)
+    _check_tool_timeout(merged.get("tool_timeout_seconds"))
+    for k in ("env", "headers"):
+        if k in body:
+            merged[k] = _merge_secret_map(merged.get(k) or {}, body[k])
+    if "auth" in body:
+        merged["auth"] = _merge_auth(merged.get("auth") or {}, body["auth"])
+    return merged
+
+
+def _command(submitted: list, stored: list[str]) -> list:
+    try:
+        return stored_command(submitted, stored)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="enter the whole address: its hidden parts are not kept when it changes") from None
+
+
+def _check_tool_timeout(value: object) -> None:
+    """None and an empty field mean the default."""
+    if value in (None, ""):
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+        raise HTTPException(status_code=400, detail="tool_timeout_seconds must be a number of seconds above 0")
 
 
 def _merge_secret_map(stored: dict, submitted: object) -> dict:
@@ -1384,6 +1435,11 @@ def _parse_body(body: dict) -> MCPServerConfig:
         entry["url"] = body.get("url")
         entry["headers"] = body.get("headers", {})
         entry["auth"] = body.get("auth") or {"kind": "none"}
+    _check_tool_timeout(entry["tool_timeout_seconds"])
+    if is_masked_address(entry.get("url")):
+        raise HTTPException(status_code=400, detail="enter the whole address")
+    if isinstance(entry.get("command"), list):
+        _command(entry["command"], [])
     cfg = parse_entry(name.strip(), entry)
     if cfg is None:
         raise HTTPException(status_code=400, detail="invalid config")

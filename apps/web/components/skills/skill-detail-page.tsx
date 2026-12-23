@@ -14,7 +14,7 @@ import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { SkillDetail } from "@/lib/abilities/skills-store";
+import { skillQuery, type SkillDetail, type SkillScope } from "@/lib/abilities/skills-store";
 import { useTranslation, type Locale } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import mdStyles from "@/components/files/preview/markdown-preview.module.css";
@@ -38,8 +38,10 @@ function encodePath(name: string): string {
   return name.split("/").map(encodeURIComponent).join("/");
 }
 
-const detailKey = (name: string) => `/api/skills/${encodePath(name)}`;
-const traceKey = (name: string) => `${detailKey(name)}/invoke-trace`;
+const skillPath = (name: string) => `/api/skills/${encodePath(name)}`;
+const traceKey = (name: string) => `${skillPath(name)}/invoke-trace`;
+const fileUrl = (name: string, file: string, scope: SkillScope) =>
+  `${skillPath(name)}/file?path=${encodeURIComponent(file)}${skillQuery(scope).replace("?", "&")}`;
 
 /** The JSON answer; a failed one throws carrying its HTTP status, so a
  *  permanent answer (a skill that is not there answers 404) is not retried. */
@@ -49,8 +51,8 @@ async function readJson(url: string, init?: RequestInit): Promise<unknown> {
   return await r.json();
 }
 
-async function readDetail(name: string): Promise<SkillDetail> {
-  return await readJson(detailKey(name)) as SkillDetail;
+async function readDetail(key: string): Promise<SkillDetail> {
+  return await readJson(key) as SkillDetail;
 }
 
 async function readTrace(name: string): Promise<InvokeTraceEntry[]> {
@@ -90,13 +92,15 @@ function relTime(ms: number, locale: Locale): string {
   return `${Math.floor(d / 365)}y ago`;
 }
 
-export function SkillDetailPage({ name }: { name: string }) {
+export function SkillDetailPage({ name, projectId = "", source = "" }: { name: string } & SkillScope) {
+  const scopeQuery = skillQuery({ projectId, source });
+  const detailKey = skillPath(name) + scopeQuery;
   const { t, text, locale } = useTranslation();
   const router = useRouter();
   const setComposerInput = useSessionStore((s) => s.setComposerInput);
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
   // The kept detail draws at once; it is read again behind it.
-  const [detail, setDetail] = useState<SkillDetail | null>(() => lastKept<SkillDetail>(detailKey(name)) ?? null);
+  const [detail, setDetail] = useState<SkillDetail | null>(() => lastKept<SkillDetail>(detailKey) ?? null);
   const [tab, setTab] = useState<Tab>("skill");
   // Inline editor
   const [editing, setEditing] = useState(false);
@@ -121,8 +125,8 @@ export function SkillDetailPage({ name }: { name: string }) {
     editRequestRef.current += 1;
     setEditing(false);
     setLoadingEdit(false);
-    setDetail(lastKept<SkillDetail>(detailKey(name)) ?? null);
-    readUntilAnswered(detailKey(name), () => readDetail(name), controller.signal)
+    setDetail(lastKept<SkillDetail>(detailKey) ?? null);
+    readUntilAnswered(detailKey, () => readDetail(detailKey), controller.signal)
       .then(setDetail)
       .catch((cause) => {
         if (isAbort(cause)) return;
@@ -130,7 +134,7 @@ export function SkillDetailPage({ name }: { name: string }) {
         routerRef.current.replace("/skills");
       });
     return () => controller.abort();
-  }, [name]);
+  }, [name, detailKey]);
 
   // Invoke trace for the sidebar stats, read again quietly until it answers.
   useEffect(() => {
@@ -159,9 +163,7 @@ export function SkillDetailPage({ name }: { name: string }) {
     setFileError(null);
     (async () => {
       try {
-        const r = await fetch(
-          `/api/skills/${encodePath(detail.name)}/file?path=${encodeURIComponent(openFile)}`,
-        );
+        const r = await fetch(fileUrl(detail.name, openFile, { projectId, source }));
         if (!r.ok) {
           const t = await r.text().catch(() => "");
           throw new Error(`HTTP ${r.status}: ${t.slice(0, 200)}`);
@@ -173,7 +175,7 @@ export function SkillDetailPage({ name }: { name: string }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [openFile, detail]);
+  }, [openFile, detail, projectId, source]);
 
   const backLink = (
     <Button asChild variant="ghost" size="default">
@@ -205,7 +207,7 @@ export function SkillDetailPage({ name }: { name: string }) {
       destructive: true,
     }))) return;
     try {
-      const r = await fetch(`/api/skills/${encodePath(detail.name)}`, { method: "DELETE" });
+      const r = await fetch(detailKey, { method: "DELETE" });
       if (!r.ok) {
         const body = await r.text().catch(() => "");
         throw new Error(`HTTP ${r.status}${body ? `: ${body.slice(0, 200)}` : ""}`);
@@ -227,7 +229,7 @@ export function SkillDetailPage({ name }: { name: string }) {
     setTab("skill");
     let nextText = detail.body;
     try {
-      const r = await fetch(`/api/skills/${encodePath(detail.name)}/file?path=SKILL.md`);
+      const r = await fetch(fileUrl(detail.name, "SKILL.md", { projectId, source }));
       if (r.ok) {
         const data = await r.json() as { content?: unknown };
         if (typeof data?.content === "string" && data.content) nextText = data.content;
@@ -246,7 +248,7 @@ export function SkillDetailPage({ name }: { name: string }) {
   const saveEdit = async () => {
     setSaving(true);
     try {
-      const r = await fetch(`/api/skills/${encodePath(detail.name)}`, {
+      const r = await fetch(detailKey, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: editText }),
@@ -256,11 +258,36 @@ export function SkillDetailPage({ name }: { name: string }) {
         throw new Error(`HTTP ${r.status}: ${t.slice(0, 200)}`);
       }
       // Re-fetch detail so the body/frontmatter on screen reflects the save.
-      const fresh = await readDetail(detail.name);
-      if (fresh) { keep(detailKey(detail.name), fresh); setDetail(fresh); }
+      const fresh = await readDetail(detailKey);
+      if (fresh) { keep(detailKey, fresh); setDetail(fresh); }
       setEditing(false);
     } catch (e) {
       showToast(text(`Save failed: ${e}`, `保存失败：${e}`), { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const untrusted = detail.trusted === false;
+
+  const setTrusted = async (trusted: boolean) => {
+    setSaving(true);
+    try {
+      const r = await fetch(`${skillPath(detail.name)}/trust`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: projectId, source: detail.source, sha256: detail.sha256, trusted }),
+      });
+      if (!r.ok && r.status !== 409) throw new Error(`HTTP ${r.status}`);
+      if (r.status === 409) {
+        showToast(text("The skill changed while you read it. Read the new text first.",
+          "你阅读期间这个技能有改动。请先阅读新的内容。"), { tone: "warn" });
+      }
+      const fresh = await readDetail(detailKey);
+      keep(detailKey, fresh);
+      setDetail(fresh);
+    } catch (e) {
+      showToast(text(`The change was not saved: ${e}`, `没有保存这次修改：${e}`), { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -287,7 +314,17 @@ export function SkillDetailPage({ name }: { name: string }) {
         railToggle={backLink}
         toolbar={
           <>
-            {!editing && (
+            {!editing && untrusted && (
+              <Button size="default" onClick={() => void setTrusted(true)} disabled={saving}>
+                {text("Trust this skill", "信任这个技能")}
+              </Button>
+            )}
+            {!editing && !untrusted && detail.source === "project" && (
+              <Button variant="elevated" size="default" onClick={() => void setTrusted(false)} disabled={saving}>
+                {text("Stop trusting", "取消信任")}
+              </Button>
+            )}
+            {!editing && !untrusted && (
               <Button size="default" onClick={() => {
                 // Preload the composer with the slash command — the
                 // backend expands `/skill X ...` into the SKILL.md
@@ -326,13 +363,28 @@ export function SkillDetailPage({ name }: { name: string }) {
             <Badge variant={detail.enabled ? "success" : "muted"} dot>
               {detail.enabled ? text("Enabled", "已启用") : text("Disabled", "已禁用")}
             </Badge>
+            {untrusted && <Badge variant="warning" dot>{text("Not trusted", "未信任")}</Badge>}
           </div>
           {detail.description && (
             <p className="mb-4 text-fs-sm text-text-secondary">{detail.description}</p>
           )}
 
-          {/* install command card */}
-          <div className="mb-4 overflow-hidden rounded-xl border border-border bg-bg-primary">
+          {untrusted && (
+            <p role="note" className="mb-4 rounded-xl border border-border bg-bg-secondary px-3 py-2 text-fs-sm text-text-primary">
+              {detail.source === "project"
+                ? text(
+                    "This skill comes with the project's folder. No conversation is offered it until you trust the text below. If the text changes later, you are asked again.",
+                    "这个技能来自项目文件夹。在你信任下面的内容之前，不会提供给任何对话。以后内容有改动时，需要你重新信任。",
+                  )
+                : text(
+                    "The text below differs from the version that was installed. No conversation is offered this skill until you trust it.",
+                    "下面的内容与安装时的版本不同。在你信任它之前，不会把这个技能提供给任何对话。",
+                  )}
+            </p>
+          )}
+
+          {/* install command card; a project's skill came with its folder */}
+          {detail.source !== "project" && <div className="mb-4 overflow-hidden rounded-xl border border-border bg-bg-primary">
             <div className="flex items-center justify-between border-b border-border bg-bg-secondary px-3 py-1.5">
               <span className="text-fs-2xs font-semibold uppercase tracking-wide text-text-secondary">{text("Install", "安装")}</span>
               <CopyButton
@@ -350,7 +402,7 @@ export function SkillDetailPage({ name }: { name: string }) {
                 className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-linear-to-l from-bg-primary to-transparent"
               />
             </div>
-          </div>
+          </div>}
 
           {/* tabs: SKILL.md / Files / Versions */}
           <div className={cn(CAPSULE_SCROLLER, "mb-4")}>
@@ -391,6 +443,9 @@ export function SkillDetailPage({ name }: { name: string }) {
                 spellCheck={false}
                 className="min-h-[60vh] font-mono text-fs-xs"
               />
+            ) : untrusted && detail.text !== undefined ? (
+              // As it is in the file: nothing in it may go unseen.
+              <pre className="font-mono text-fs-xs whitespace-pre-wrap break-words text-text-primary">{detail.text}</pre>
             ) : (
               <div className={cn(mdStyles.document, mdStyles.compact)}>
                 <Markdown source={detail.body} escapeRawHtml />

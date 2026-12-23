@@ -42,7 +42,6 @@ globalThis.window = { location: { pathname: "/chat" }, dispatchEvent: (event) =>
 globalThis.launcherSession = { activeChatKey: "chat-a", openFnForm: (fn) => opened.push(fn.name) };
 const opened = [];
 const { useFunctions } = await import("../../lib/abilities/functions-store.ts");
-const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
 const actions = await import("../../lib/abilities/functions-actions.ts");
 
 function reset() {
@@ -51,7 +50,6 @@ function reset() {
   launcherSession.activeChatKey = "chat-a";
   globalThis.launcherTabs = { activeId: "s:chat-a", tabs: [{ id: "s:chat-a", kind: "session", sessionId: "chat-a" }] };
   useFunctions.getState().setFunctions([]);
-  runtimeState.availableFunctions = [];
 }
 
 test("Use resolves an uncached application and publishes it for favorites", async () => {
@@ -62,7 +60,6 @@ test("Use resolves an uncached application and publishes it for favorites", asyn
   await actions.openFunctionForm("weekly_report");
   assert.deepEqual(opened, ["weekly_report"]);
   assert.deepEqual(useFunctions.getState().functions, [application]);
-  assert.deepEqual(runtimeState.availableFunctions, [application]);
 });
 
 test("switching non-session tabs during resolution cancels the old launch", async () => {
@@ -85,11 +82,9 @@ test("a failed refresh preserves the last usable catalog", async () => {
   reset();
   const existing = [{ name: "existing" }];
   useFunctions.getState().setFunctions(existing);
-  runtimeState.availableFunctions = existing;
   globalThis.fetch = async () => Response.json({ error: "unavailable" }, { status: 503 });
   await actions.refreshFunctionsList();
   assert.deepEqual(useFunctions.getState().functions, existing);
-  assert.deepEqual(runtimeState.availableFunctions, existing);
 });
 
 test("an unavailable application produces a visible error", async () => {
@@ -204,7 +199,6 @@ test("an older refresh cannot replace a newer successful catalog", async () => {
   replies[0](Response.json([]));
   await older;
   assert.deepEqual(useFunctions.getState().functions, current);
-  assert.deepEqual(runtimeState.availableFunctions, current);
 });
 
 test("a shared store update supersedes an in-flight HTTP snapshot", async () => {
@@ -220,7 +214,6 @@ test("a shared store update supersedes an in-flight HTTP snapshot", async () => 
   reply(Response.json([]));
   await pending;
   assert.deepEqual(useFunctions.getState().functions, current);
-  assert.deepEqual(runtimeState.availableFunctions, current);
 });
 
 

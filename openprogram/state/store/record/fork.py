@@ -11,23 +11,39 @@ from openprogram.host._platform.filesystem import replace_file, sync_directory
 
 from . import reading
 from .database import Purged, flush_file
+from .files import Files
 from .record import Record, open_record
 from .removal import discard_new, forget_stubs
-from .schema import COLUMNS, NODE_COLUMNS, SIDES
+from .schema import COLUMNS, HELD, NODE_COLUMNS, SIDES
 from .write import now
 
 _PIECE = 4_000_000     # characters and bytes in one read
 
 
-def copy(record: Record, target: str | os.PathLike[str]) -> None:
+class _Gone(Exception):
+    """A purge took files of a copy that is being made: it is begun again."""
+
+
+def copy(record: Record, target: str | os.PathLike[str], *, files: bool = False) -> None:
     """Write the whole record to the one file ``target``, as it is at one moment, for a backup.
 
-    Nobody waits for it, and an older copy at ``target`` stays until this one is whole. What lies in ``files/`` never changes and is copied
-    like any file, after the record. :func:`put_in_place` restores a copy.
+    Nobody waits for it, and an older copy at ``target`` stays until this one is whole. What it names in ``files/``
+    never changes; with ``files=True`` it is linked into the folder beside ``target``, all of the same moment, so that a
+    purge meanwhile takes nothing from the copy. :func:`put_in_place` restores a copy.
     """
+    beside, missing = Files(os.path.dirname(os.path.abspath(target))), set[str]()
     made = Path(f"{os.fspath(target)}.new")
 
     def back_up(db: sqlite3.Connection) -> None:
+        if files:
+            gone = set()
+            for stored, in db.execute("SELECT stored FROM file UNION SELECT key FROM item WHERE space=?", (HELD,)).fetchall():
+                beside.share(stored, record.files)
+                if stored not in missing and not beside.path(stored).exists():
+                    gone.add(stored)
+            if gone:
+                missing.update(gone)    # what is missing once more was lost before
+                raise _Gone
         made.unlink(missing_ok=True)
         with open(made, "xb"):
             pass
@@ -39,7 +55,12 @@ def copy(record: Record, target: str | os.PathLike[str]) -> None:
         finally:
             copied.close()
     try:
-        record.read(back_up, long=True)
+        while True:
+            try:
+                record.read(back_up, long=True)
+                break
+            except _Gone:
+                continue
         with open(made, "rb+") as handle:
             flush_file(handle.fileno())
         replace_file(made, target)
@@ -115,7 +136,7 @@ def _nodes_of(db: sqlite3.Connection, head: int) -> tuple[list[int], set[int]]:
     on = set(chain)
     wanted = reading.belonging(db, [*chain, *(n for n, attrs in db.execute(
         "SELECT n, attrs FROM node WHERE kind='summary' AND status='done' AND hidden IS NULL")
-        if (reading.json_cell(attrs) or {}).get("last") in on)])
+        if (reading.json_cell(attrs) or {}).get("last") in on)], shown_too=True)
     emptied = reading.withdrawn(db).intersection(wanted)
     return [n for n in wanted if n not in emptied], emptied
 

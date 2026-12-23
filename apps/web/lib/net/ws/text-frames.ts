@@ -1,6 +1,6 @@
 /** Text frames waiting for the next paint, placed by offset into every view
  *  holding their row. A frame that shows one was lost asks for one read. */
-import { applyBlockCitations, applyTextFrame, type TextFrame, type ViewRows } from "@/lib/chat/transcript/apply-transcript-update";
+import { applyBlockCitations, applyTextFrame, type TextFrame, type ViewRows } from "@/lib/chat/transcript/model/apply-transcript-update";
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 
 let queued: TextFrame[] = [];

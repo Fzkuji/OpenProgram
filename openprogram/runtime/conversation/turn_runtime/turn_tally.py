@@ -10,9 +10,9 @@ from openprogram.runtime.conversation.event_parsing import (
     extract_usage as _extract_usage,
 )
 from openprogram.runtime.conversation.turn_runtime.continuation import (
-    _ordered_block_from_content,
     _seed_continuation_cards,
 )
+from openprogram.runtime.execution.turn_record import block_of_item
 from openprogram.state.messages.reply_text import ReplyText
 
 _log = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ def _seed_tally_from_continuation(tally: _TurnTally, continuation, ordered_block
 
     A turn that paused and went on is one reply: its usage, like its text,
     covers every provider response the turn got, each counted the way a live
-    response is (``_record_turn_end``). The journal holds one decision per
+    response is (``_record_turn_end``). The record holds one decision per
     response; the last is the one the turn paused on. This is the reply
     row's own count; what a Goal or a budget is charged comes from the
     ledger's receipt of each request, written when that request ended, so
@@ -71,8 +71,8 @@ def _seed_tally_from_continuation(tally: _TurnTally, continuation, ordered_block
         tool_calls=tally.tool_calls,
         reply=tally.reply,
     )
-    journal = getattr(continuation, "journal", None)
-    responses = [decision.message for decision in getattr(journal, "decisions", None) or ()]
+    state = getattr(continuation, "state", None)
+    responses = [decision.message for decision in getattr(state, "decisions", None) or ()]
     if not responses:
         responses = [continuation.assistant_message]
     tiers: list = []
@@ -202,7 +202,7 @@ def _add_response_text(tally: _TurnTally, msg) -> None:
         tally.reply.add({"type": "text", "text": content})
         return
     for blk in content or []:
-        ordered = _ordered_block_from_content(blk)
+        ordered = block_of_item(blk)
         if ordered is not None:
             tally.reply.add(ordered)
 
@@ -215,7 +215,7 @@ def _append_response_blocks(msg, tally: _TurnTally, ordered_blocks_out: list[dic
         # (context/session_dag/render.py), its calls together and its text before them.
         round_start = True
         for blk in getattr(msg, "content", None) or []:
-            ordered = _ordered_block_from_content(blk)
+            ordered = block_of_item(blk)
             if ordered is None:
                 continue
             tool_id = ordered.get("tool_call_id")

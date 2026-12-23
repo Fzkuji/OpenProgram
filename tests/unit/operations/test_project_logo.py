@@ -8,14 +8,12 @@ import pytest
 
 from openprogram.operations import project_logo
 from openprogram.state.store.project import project_store as store
+from tests.support.conversations import save_projects, use_state
 
 
 @pytest.fixture
 def project_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "projects_dir", lambda: tmp_path / "state_projects")
-    monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "state_projects" / "projects.json")
-    monkeypatch.setattr(store, "_snapshot", None, raising=False)
-    (tmp_path / "state_projects").mkdir(parents=True, exist_ok=True)
+    use_state(monkeypatch, tmp_path / "state")
 
     proj_a = tmp_path / "proj_a"
     proj_a.mkdir()
@@ -24,12 +22,10 @@ def project_env(tmp_path, monkeypatch):
     proj_b = tmp_path / "proj_b"
     proj_b.mkdir()
 
-    store._write_registry({
-        "default": {"id": "default", "name": "Home", "path": str(tmp_path), "is_default": True},
-        "a": {"id": "a", "name": "Atlas", "path": str(proj_a), "description": "Vector DB"},
-        "b": {"id": "b", "name": "Beacon", "path": str(proj_b)},
-        "h": {"id": "h", "name": "Hidden", "path": str(proj_b), "hidden": True},
-    })
+    save_projects({"id": "default", "name": "Home", "path": str(tmp_path), "is_default": True},
+                  {"id": "a", "name": "Atlas", "path": str(proj_a), "description": "Vector DB"},
+                  {"id": "b", "name": "Beacon", "path": str(proj_b)},
+                  {"id": "h", "name": "Hidden", "path": str(proj_b), "hidden": True})
     return tmp_path
 
 

@@ -1,9 +1,6 @@
-export interface GoalVerification {
-  id: string;
-  status: "pending" | "met" | "unmet" | "unavailable";
-  reason?: string;
-  requirements?: { id: string; text?: string; verdict?: string; reason?: string; evidence?: string[] }[];
-}
+import type { GoalVerification } from "@/lib/chat/transcript/model/rows";
+
+export type { GoalVerification };
 
 export function verificationSummary(
   value: GoalVerification, status: string | undefined,

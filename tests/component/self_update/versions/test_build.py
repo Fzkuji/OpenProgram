@@ -539,9 +539,10 @@ def test_the_trial_copy_is_part_of_the_space_estimate(layout):
 
 
 def test_the_space_estimate_counts_the_conversations_the_trial_copies(layout):
-    chat = layout.root.parent / "projects" / "default" / "chats" / "chat"
-    chat.mkdir(parents=True)
-    (chat / "main.jsonl").write_bytes(b"x" * 2048)
+    chat = layout.root.parent / "conversations" / "chat"
+    (chat / "files").mkdir(parents=True)
+    (chat / "record.sqlite").write_bytes(b"x" * 1024)
+    (chat / "files" / "picture.png").write_bytes(b"x" * 1024)
     assert builder._trial_copy_bytes(layout.root.parent) == 2048
 
 

@@ -8,12 +8,13 @@ import threading
 import weakref
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
 from . import reading, schema
-from .database import Database, Deleted, NeedsNewer, Watcher
+from .database import WAIT, Database, Deleted, NeedsNewer, Watcher
 from .files import Files, Kept, Packed
 from .nodes import Changes, Message, Node, Operation, Part, Row
 from .schema import FEATURES
@@ -27,6 +28,7 @@ _WINDOWS_NAMES = {"con", "prn", "aux", "nul", *(f"{port}{n}" for port in ("com",
 _PLAIN = frozenset("abcdefghijklmnopqrstuvwxyz0123456789._-")
 
 
+@lru_cache(maxsize=1024)     # asked several times in every read and write
 def folder_name(session_id: str) -> str:
     """The folder of a conversation: its id, with ``%xx`` for what a file system treats specially.
 
@@ -130,10 +132,16 @@ class Record(Database):
 
     def __init__(self, folder: str | os.PathLike[str], *, session_id: str | None = None, create: bool = False) -> None:
         self.files = Files(os.path.abspath(folder))
+        #: What readers keep for each other while this is open.
+        self.kept: Any = None
         super().__init__(os.path.join(folder, RECORD), create=create)
         if create and session_id is not None and self.item("field", "id") is None:
             with self.write(durable=False) as w:
                 w.put("field", "id", session_id)
+
+    def _drop(self) -> None:
+        self.kept = None
+        super()._drop()
 
     @property
     def session_id(self) -> str:
@@ -142,14 +150,14 @@ class Record(Database):
 
     # -- writing ---------------------------------------------------------------
 
-    def write(self, durable: bool = True) -> AbstractContextManager[Write]:
+    def write(self, durable: bool = True, *, wait: float = WAIT) -> AbstractContextManager[Write]:
         """``with record.write() as w:`` writes one fact, see :class:`Write`.
 
         ``durable`` returns once it survives a power failure. Without it that
         takes up to a second: for streamed text, and for what has another
         source to read it from again.
         """
-        return super().write(durable)
+        return super().write(durable, wait=wait)
 
     def packed(self, value: Any) -> Packed:
         """A large value for ``Write.body`` or ``Write.part``, packed before the write so that nobody waits for it."""
@@ -251,11 +259,13 @@ class Record(Database):
 
         Calls come with their seen sides and ``part.seen``, shortened where a
         view says so. ``until`` leaves out the parts of the last message from
-        that ``idx`` on: the request that produced that round.
+        that ``idx`` on, and the summaries written later: the request that
+        produced that round.
         """
         def plan(db: sqlite3.Connection) -> tuple[list[int], Any, dict[int, tuple[str, str | None]]]:
             head = reading.head_of(db, at)
-            numbers = [] if head is None else reading.chain(db, head)
+            later = () if until is None or head is None else reading.summaries_after(db, head, until)
+            numbers = [] if head is None else reading.chain(db, head, without=later)
             end = None if until is None or head is None else (head, until)
             return numbers, end, reading.views(db, self.files, numbers, end)
         numbers, end, states = self.read(plan)

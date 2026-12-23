@@ -325,7 +325,8 @@ def _atomic_write(
         sync_directory(target.parent)
     finally:
         temporary.unlink(missing_ok=True)
-    return PrivateAtomicWriteResult(_revision(target.read_bytes()))
+    with target.open("rb") as written:      # an archive can be larger than the memory
+        return PrivateAtomicWriteResult("sha256:" + hashlib.file_digest(written, "sha256").hexdigest())
 
 
 def _private_atomic_update(

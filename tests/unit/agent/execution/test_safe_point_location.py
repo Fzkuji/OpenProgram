@@ -33,6 +33,7 @@ def test_only_the_point_before_a_request_reads_the_location(monkeypatch):
     hook = loop_runner._safe_point_hook_for(
         SimpleNamespace(session_id="s", user_msg_id="u"), tools=[], assistant_msg_id="a",
         execution_context={"safe_point_hook": lambda kind, payload: seen.update({kind: payload}) or False},
+        caught_up=loop_runner._CaughtUp(None),
     )
 
     async def step():

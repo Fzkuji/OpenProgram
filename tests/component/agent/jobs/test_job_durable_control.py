@@ -15,6 +15,7 @@ import time
 import pytest
 
 from tests.component.agent import async_job_support as _async_job_support
+from tests.support.turn_records import add_reply
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 store_fixture = _async_job_support.store_fixture
@@ -57,6 +58,10 @@ def durable_job(tmp_path, store_fixture, monkeypatch):
         error = None
 
     def one_provider_action(*, request, execution_context, **_kwargs):
+        # A turn writes its reply before the first request; what it does is recorded there.
+        add_reply(store_fixture, request.session_id, {
+            "user_message_id": request.user_msg_id, "assistant_message_id": f"{request.user_msg_id}_reply",
+        })
         hook = execution_context["safe_point_hook"]
         snapshot = {
             "contract_version": 1,
@@ -199,7 +204,7 @@ def test_job_negotiates_the_agent_safe_points(durable_job):
             "agent.tool.action.after",
             "agent.wait.before_tool",
         ],
-        "state_schema_version": 1,
+        "state_schema_version": 2,
     }
     assert runner.get_job(job_id).id == execution.execution_id
 

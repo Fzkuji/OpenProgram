@@ -2,8 +2,8 @@
 
 ``SessionDB`` is now an alias for :class:`SessionStore` (see
 ``openprogram.state.store.session.session_store``). The old SQLite-backed
-``DagSessionDB`` is retired; every conversation lives in its project's
-folder, ``~/.openprogram/projects/<project-id>/chats/<session_id>/``.
+``DagSessionDB`` is retired; every conversation has a folder of its own,
+``~/.openprogram/conversations/<name of its id>/``.
 
 The public method surface used by ``dispatcher``, channels, and the
 WebUI is preserved by ``SessionStore`` — same 22 methods, same
@@ -11,7 +11,8 @@ semantics. See ``docs/design/memory/git-as-entity-memory.md``.
 """
 from __future__ import annotations
 
-from openprogram.state.store.session.session_store import SessionStore, default_store
+from openprogram.state.store.session import session_store
+from openprogram.state.store.session.session_store import SessionStore
 
 
 SessionDB = SessionStore
@@ -23,7 +24,7 @@ def default_db() -> SessionStore:
     context = current_context()
     if context is not None and context.store is not None:
         return context.store.store
-    return default_store()
+    return session_store.default_store()
 
 
 def turn_store(session_id: str) -> SessionStore:

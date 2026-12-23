@@ -11,9 +11,10 @@ are kept; how many bytes went between them is said where they were.
 """
 from __future__ import annotations
 
+import codecs
 import threading
 import time
-from typing import Callable
+from typing import Callable, NamedTuple
 
 HEAD_BYTES = 1024 * 1024
 TAIL_BYTES = 1024 * 1024
@@ -73,6 +74,56 @@ def assemble(rows, start: int = 0) -> tuple[bytes, int, int]:
             parts.append(body[position - at:])
             position = at + len(body)
     return b"".join(parts), position, missing
+
+
+class Increment(NamedTuple):
+    """The output from ``start`` on, for a reader that holds what came before.
+
+    Later output changes nothing before ``next``: the reader keeps
+    ``segments`` and asks from there again. ``open`` is what follows it, the
+    unfinished line, which the next reading replaces.
+    """
+
+    start: int
+    #: ``(position, end, text)`` in order; between two of them output is missing.
+    segments: tuple[tuple[int, int, str], ...]
+    next: int
+    open: str
+    end: int
+
+
+def redrawn_from(at: int, body: bytes) -> int:
+    """Where output that follows this last row can still change it: the start
+    of its unfinished line, or its end when the next output has a row of its own."""
+    return at + (body.rfind(b"\n") + 1 if is_open(body) else len(body))
+
+
+def increment(rows, start: int, settled: int) -> Increment:
+    """``rows`` from ``start`` on, in order, parted at ``settled``."""
+    runs: list[tuple[int, bytearray]] = []
+    unfinished = b""
+    end = start
+    for at, body in rows:
+        begin = max(at, start)
+        body = body[begin - at:]
+        cut = max(0, min(len(body), settled - begin))
+        if cut and not (runs and runs[-1][0] + len(runs[-1][1]) == begin):
+            runs.append((begin, bytearray()))
+        if cut:
+            runs[-1][1].extend(body[:cut])
+        unfinished += body[cut:]
+        end = begin + len(body)
+    segments = []
+    for at, run in runs:
+        stop = at + len(run)
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        text = decoder.decode(bytes(run), final=stop != settled)
+        # A character that ends in the unfinished line belongs to it whole.
+        left = decoder.getstate()[0] if stop == settled else b""
+        settled, unfinished = settled - len(left), left + unfinished
+        if stop - len(left) > at:
+            segments.append((at, stop - len(left), text))
+    return Increment(start, tuple(segments), settled, unfinished.decode("utf-8", errors="replace"), end)
 
 
 class OutputPump:
@@ -153,4 +204,5 @@ class OutputPump:
         return self.error is None and not reader.is_alive() and not writer.is_alive()
 
 
-__all__ = ["HEAD_BYTES", "OutputPump", "TAIL_BYTES", "assemble", "is_open", "omitted", "pieces"]
+__all__ = ["HEAD_BYTES", "Increment", "OutputPump", "TAIL_BYTES", "assemble", "increment", "is_open", "omitted",
+           "pieces", "redrawn_from"]

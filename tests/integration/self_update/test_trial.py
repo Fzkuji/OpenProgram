@@ -34,11 +34,13 @@ def _seed_live_state(state: Path) -> None:
         "providers": {"openai": {"enabled": True, "api_key": SECRET}},
         "execution": {"auto_resume_window_seconds": -1},
     }), encoding="utf-8")
-    from openprogram.state.store.session.files.session_log import encode_record
+    from openprogram.state.store.record import Record
 
-    chat = state / "projects" / "default" / "chats" / "seeded"
-    chat.mkdir(parents=True)
-    (chat / "main.jsonl").write_bytes(encode_record(1, "meta.patch", {"set": {"title": "seeded"}}))
+    record = Record(state / "conversations" / "seeded", session_id="seeded", create=True)
+    with record.write() as w:
+        w.put("field", "title", "seeded")
+    record.rest()
+    record.close()
 
 
 @pytest.fixture(scope="module")

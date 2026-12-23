@@ -1367,8 +1367,8 @@ class CodexCompaction:
 
 
 def _image_file(attachment: Any, session_id: str) -> Optional[str]:
-    """A local file Codex reads an attached image from: its own, or its data kept in the
-    session's private folder (as a steer's images are)."""
+    """A local file Codex reads an attached image from: its own, or its data kept with
+    the conversation's files."""
     if not (isinstance(attachment, dict) and attachment.get("type") == "image"):
         return None
     if attachment.get("path"):
@@ -1376,26 +1376,11 @@ def _image_file(attachment: Any, session_id: str) -> Optional[str]:
     data = attachment.get("data")
     if not isinstance(data, str) or not data:
         return None
-    import base64
-    import hashlib
-    import mimetypes
-    import os
-    from pathlib import Path
     try:
-        from openprogram.host._platform.filesystem import replace_file, restrict_to_user
         from openprogram.runtime.context.session_database import default_db
-        raw = base64.b64decode(data)
-        suffix = mimetypes.guess_extension(str(attachment.get("media_type") or "image/png").partition(";")[0]) or ".png"
-        folder = Path(default_db()._session_dir(session_id)) / "codex-images"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{hashlib.sha256(raw).hexdigest()}{suffix}"
-        if not path.is_file():
-            # Written whole, then moved in: a half-written file is never read as the image.
-            partial = folder / f".{path.name}.{os.getpid()}.{id(raw)}"
-            partial.write_bytes(raw)
-            restrict_to_user(partial)
-            replace_file(partial, path)
-        return str(path)
+        from openprogram.state.store.session.files.media import save
+        kept = save(default_db()._session_dir(session_id), data, str(attachment.get("media_type") or "image/png"))
+        return kept and str(kept["path"])
     except Exception:  # noqa: BLE001 - an image that cannot be kept is skipped, the turn goes on
         _log.warning("attached image not kept for Codex", exc_info=True)
         return None

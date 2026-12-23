@@ -13,7 +13,7 @@ globalThis.WebSocket ??= { OPEN: 1, CONNECTING: 0 };
 
 const { createElement } = await import("react");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
-const { setSocket } = await import("../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
 const {
   TranscriptReadStatus, permanentLoadFailure, transcriptReadSettled,
 } = await import("../../components/chat/messages/list/transcript-read-status.tsx");

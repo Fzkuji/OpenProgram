@@ -37,6 +37,31 @@ author: ...
 <p class="note">冲突时后者覆盖前者。名字是相对来源根目录的路径（<code translate="no">anthropic-skills/docx</code>），重名即同一技能的两个来源。</p>
 <p>系统提示里的列表最多 16,000 个字符，因为每次请求都带着它。每条描述取第一行的前 250 个字符；超出预算时，长描述一起截到同一个更短的长度；这个长度要低于 100 个字符时，先省去文件位置；只有光是名字就占满预算时（约 200 个技能）才省去描述。不会漏掉任何技能：<code translate="no">skill</code> 工具按名字就能找到。</p>
 
+<h3 id="project-skills">项目的技能</h3>
+<p>对话能用哪些技能，由它所属的项目决定。没有项目的对话和主目录项目没有项目来源。Worker 自己所在的文件夹从不读取。命令行用的是启动它的文件夹。</p>
+<p>项目的技能随仓库而来，是别人写的指令。由用户读过之后信任它，没有任何环节代替用户这样做。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">说明</th></tr></thead>
+<tbody>
+<tr><th scope="row">信任就是一条固定记录</th><td><code translate="no">extension-pins.json</code> 按路径记录一个 <code translate="no">SKILL.md</code> 的 SHA-256。文件有任何改动，信任即失效；另一个项目里的同名技能不在内。这条记录不涵盖 <code translate="no">SKILL.md</code> 旁边的文件</td></tr>
+<tr><th scope="row">没有匹配的记录</th><td>技能只出现在界面里，标为未信任：技能页、<code translate="no">/</code> 菜单、<code translate="no">openprogram skills list</code>。它不进入任何提示和命令列表，也不取代其他来源的同名技能</td></tr>
+<tr><th scope="row">给予信任</th><td>在显示原文的技能页上点“信任这个技能”，或在终端运行 <code translate="no">openprogram skills trust &lt;name&gt;</code>，它先打印全文。请求里写明所显示文本的哈希；文件在此之后变过，就返回 409，什么都不信任。API key 和权限受限的登录用户不能给予信任</td></tr>
+<tr><th scope="row">链接</th><td><code translate="no">skills</code> 文件夹或 <code translate="no">SKILL.md</code> 如果是指向项目文件夹之外的链接，就不列出：它可以指向这台电脑上的任何文件夹或文件</td></tr>
+<tr><th scope="row">多个进程</th><td>固定记录和 <code translate="no">skills.json</code> 在文件锁内读写，终端和 Worker 不会丢掉对方的修改</td></tr>
+<tr><th scope="row">在这里编辑</th><td>已信任的技能在它的页面上编辑后仍受信任；编辑不会让未信任的技能变为受信任</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code></th><td>不适用于项目的技能</td></tr>
+<tr><th scope="row">远程缓存</th><td>安装、更新或第一次打开时固定。被其他途径改过的文件需要用户重新信任</td></tr>
+</tbody>
+</table>
+<p>同一个函数 <code translate="no">extension_link.offered_skills</code> 把列表交给提示、程序、<code translate="no">skill</code> 工具和上下文统计：受信任的技能，减去技能页上关闭的（<code translate="no">skills.json</code>）和 Agent 的 <code translate="no">skills</code> 字段拒绝的（<a href="../../extension-gating/README.zh.html">扩展门控</a>）。工具能打开的，就是提示里列出的。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">开销</th><th scope="col"><code translate="no">tests/unit/skills/test_project_skills.py</code> 守住的上限</th></tr></thead>
+<tbody>
+<tr><th scope="row">没有变化时再次列出</th><td>不遍历文件夹，不读固定记录文件；文本逐字节相同，提示前缀因此保持缓存</td></tr>
+<tr><th scope="row"><code translate="no">skill</code> 工具</th><td>至少有一个技能可用时，从一开始就在工具数组里，否则延迟加载。它的定义有 873 个字符（上限 1,000），占默认工具数组的 2.6%；第一次使用省去一次 <code translate="no">tool_search</code> 请求。对话进行中出现第一个可用技能时，工具会加入数组一次</td></tr>
+</tbody>
+</table>
+
 <h2 id="plugin">插件</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">清单形式</th><th scope="col">来自</th></tr></thead>
@@ -96,7 +121,7 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">路径</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/extensions/skills/</code></th><td><code translate="no">loader.py</code> 四来源加载和提示词列表；<code translate="no">tool.py</code> <code translate="no">skill</code> 工具和轨迹；<code translate="no">discovery.py</code> 远程拉取；<code translate="no">watcher.py</code> 按文件事件热重载和 WS 广播；只在拿不到文件事件时每 5 秒查看，另每 300 秒兜底同步</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/extensions/skills/</code></th><td><code translate="no">loader.py</code> 从所有来源加载和提示词列表；<code translate="no">trust.py</code> 哪些技能需要固定记录，以及给予和撤回；<code translate="no">tool.py</code> <code translate="no">skill</code> 工具和轨迹；<code translate="no">discovery.py</code> 远程拉取；<code translate="no">watcher.py</code> 按文件事件热重载和 WS 广播；只在拿不到文件事件时每 5 秒查看，另每 300 秒兜底同步</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/extensions/plugins/</code></th><td><code translate="no">manifest.py</code>、<code translate="no">loader.py</code>、<code translate="no">installer.py</code>、<code translate="no">hooks.py</code>、<code translate="no">marketplace.py</code>、<code translate="no">trust.py</code>、<code translate="no">autoupdate.py</code>、<code translate="no">inspect.py</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/routes/catalog/</code></th><td><code translate="no">skills.py</code>、<code translate="no">plugins.py</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/files/frontmatter.py</code></th><td><code translate="no">SKILL.md</code> 解析，和输出样式、CLI 共用</td></tr>
@@ -110,13 +135,14 @@ author: ...
 <table class="stack">
 <thead><tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">说明</th></tr></thead>
 <tbody>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>合并列表，含来源、启用、分类、optional</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>合并列表，含来源、启用、分类、optional、<code translate="no">trusted</code>。<code translate="no">project_id</code> 或 <code translate="no">session_id</code> 加上那个项目的技能，单个技能的路由也一样</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/_search</code></td><td>给技能页的搜索</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>全文、frontmatter、资源树</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>全文、frontmatter、资源树、<code translate="no">sha256</code>；未信任的还带原文</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file</code></td><td>单个资源文件</td></tr>
-<tr><th scope="row">POST、PUT</th><td><code translate="no">/api/skills</code>、<code translate="no">/api/skills/{name}</code></td><td>在项目或用户下创建；编辑</td></tr>
+<tr><th scope="row">POST、PUT</th><td><code translate="no">/api/skills</code>、<code translate="no">/api/skills/{name}</code></td><td>在用户自己的技能里创建；编辑</td></tr>
 <tr><th scope="row">DELETE</th><td><code translate="no">/api/skills/{name}</code></td><td>只限项目、用户或远程缓存</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/toggle</code></td><td>启用或禁用</td></tr>
+<tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/trust</code></td><td><code translate="no">{project_id, source, sha256}</code> 信任所显示的文本；<code translate="no">trusted: false</code> 撤回对项目技能的信任</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/invoke-trace</code></td><td>最近一次调用的注入记录</td></tr>
 <tr><th scope="row">GET、POST</th><td><code translate="no">/api/skills/discovery/sources</code></td><td>列出或添加远程索引</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/discovery/pull</code></td><td>把一个技能拉入缓存</td></tr>
@@ -156,7 +182,7 @@ author: ...
 <thead class="sr"><tr><th scope="col">路由</th><th scope="col">显示</th></tr></thead>
 <tbody>
 <tr><th scope="row">导航</th><td>在 Abilities 下，和 Programs、MCP 服务端相邻；<code translate="no">/skills</code>、<code translate="no">/plugins</code>、<code translate="no">/mcp</code>、<code translate="no">/programs</code> 时高亮</td></tr>
-<tr><th scope="row"><code translate="no">/skills</code></th><td>按分类列表，optional 折叠；详情含调用轨迹；创建；远程索引</td></tr>
+<tr><th scope="row"><code translate="no">/skills</code></th><td>按分类列表，optional 折叠；当前对话所属项目的技能单独一节；详情含调用轨迹；信任；创建；远程索引</td></tr>
 <tr><th scope="row"><code translate="no">/plugins</code></th><td>已安装、发现、问题三个标签页</td></tr>
 </tbody>
 </table>

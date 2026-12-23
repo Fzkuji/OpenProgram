@@ -11,20 +11,16 @@ from openprogram.interfaces.server.remote_machines import links as remote_links
 from openprogram.interfaces.server.routes import projects as project_routes
 from openprogram.interfaces.server.websocket_actions import project as project_ws
 from openprogram.state.store.project import project_store as store
+from tests.support.conversations import save_projects, use_state
 
 
 @pytest.fixture
 def app_client(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "projects_dir", lambda: tmp_path / "projects")
-    monkeypatch.setattr(store, "_registry_path", lambda: tmp_path / "projects" / "projects.json")
-    monkeypatch.setattr(store, "_snapshot", None, raising=False)
-    (tmp_path / "projects").mkdir(parents=True, exist_ok=True)
+    use_state(monkeypatch, tmp_path)
     proj_dir = tmp_path / "demo"
     proj_dir.mkdir()
-    store._write_registry({
-        "default": {"id": "default", "name": "Home", "path": str(tmp_path), "is_default": True},
-        "demo": {"id": "demo", "name": "Demo", "path": str(proj_dir)},
-    })
+    save_projects({"id": "default", "name": "Home", "path": str(tmp_path), "is_default": True},
+                  {"id": "demo", "name": "Demo", "path": str(proj_dir)})
 
     app = FastAPI()
     project_routes.register(app)

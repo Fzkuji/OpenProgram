@@ -226,16 +226,9 @@ def persist_assistant_message(
                         "tool": blk.get("tool") or _tc.get("tool"),
                         "tool_call_id": _tid,
                         "input": blk.get("input") or _tc.get("input"),
-                        "result": (
-                            _tc.get("result")
-                            if _tc.get("result") is not None
-                            else blk.get("result")
-                        ),
-                        "is_error": (
-                            _tc.get("is_error")
-                            if _tc.get("is_error") is not None
-                            else blk.get("is_error")
-                        ),
+                        # The card's own first: two calls of a reply can have one id.
+                        "result": blk["result"] if blk.get("result") is not None else _tc.get("result"),
+                        "is_error": blk["is_error"] if blk.get("result") is not None and "is_error" in blk else _tc.get("is_error"),
                     }
                     full_output = _tc.get("full_output") or blk.get("full_output")
                     if full_output:

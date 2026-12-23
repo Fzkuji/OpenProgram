@@ -11,7 +11,7 @@
 </ol>
 
 <h2 id="frontend-state-consolidation">前端状态整合</h2>
-<p>store 之外还有两条状态路径：无类型的 <code translate="no">window.dispatchEvent</code> 事件，以及 <code translate="no">apps/web/lib/net/ws/use-ws.ts</code> 把 store 帧重新广播为 CustomEvent（<code translate="no">op:dag-nodes</code>、<code translate="no">op:execution-update</code>、<code translate="no">op:job-status</code> 等）。连同模块级 <code translate="no">runtimeState</code> 一起审查。</p>
+<p>store 之外还有两条状态路径：无类型的 <code translate="no">window.dispatchEvent</code> 事件，以及 <code translate="no">apps/web/lib/net/ws/frames/</code> 把帧重新广播为 CustomEvent（<code translate="no">op:dag-nodes</code>、<code translate="no">op:execution-update</code>、<code translate="no">op:job-status</code> 等）。这些事件一起审查。</p>
 
 <h2 id="repository-structure">仓库结构</h2>
 <p>目标分层：核心（<code translate="no">openprogram/</code>）在底层；Server（<code translate="no">openprogram/interfaces/server</code>）和 CLI（<code translate="no">openprogram/interfaces/cli</code>）依赖它，绝不反向。</p>
@@ -36,7 +36,7 @@
 <thead><tr><th scope="col">范围</th><th scope="col">待验证行为</th><th scope="col">来源或入口</th></tr></thead>
 <tbody>
 <tr><th scope="row">命令投递</th><td>WebSocket 已关闭时不算成功，也不清空草稿</td><td><code translate="no">wsSend</code>、输入框提交</td></tr>
-<tr><th scope="row">压缩</th><td>忙碌、建议、完成、失败、无操作均可见；反应式事件有界面反馈</td><td><code translate="no">loop_runner.py</code>、<code translate="no">models/providers/failures/overflow.py</code>、<code translate="no">chat-handlers.ts</code></td></tr>
+<tr><th scope="row">压缩</th><td>忙碌、建议、完成、失败、无操作均可见；反应式事件有界面反馈</td><td><code translate="no">loop_runner.py</code>、<code translate="no">models/providers/failures/overflow.py</code>、<code translate="no">frames/context.ts</code></td></tr>
 <tr><th scope="row">上下文历史</th><td>压缩保留旧轮次和 DAG head；摘要展开需目视验证</td><td>Context 详情、对话记录</td></tr>
 <tr><th scope="row">控件重叠</th><td>回到最新和斜杠菜单在实际位置可用；需观察，不从 z-index 推断</td><td>聊天界面</td></tr>
 <tr><th scope="row">附件</th><td>不支持或过大的文件给出明确反馈</td><td><code translate="no">image-attach.ts</code></td></tr>

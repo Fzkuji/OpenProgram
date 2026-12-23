@@ -523,6 +523,20 @@ def _write_private_json(path: Path, payload: dict) -> None:
     )
 
 
+def _tool_timeout(name: str, value: Any) -> Optional[float]:
+    """The configured limit; the default for one no call could keep."""
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if 0 < seconds < float("inf"):
+        return seconds
+    _log.warning("server '%s': tool_timeout_seconds must be a number above 0, using the default", name)
+    return None
+
+
 def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
     """Validate + coerce one dict into a :class:`MCPServerConfig`.
 
@@ -536,8 +550,7 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
 
     enabled = bool(entry.get("enabled", True))
     timeout = float(entry.get("timeout_seconds", 30.0))
-    raw_tool_timeout = entry.get("tool_timeout_seconds")
-    tool_timeout = float(raw_tool_timeout) if raw_tool_timeout else None
+    tool_timeout = _tool_timeout(name, entry.get("tool_timeout_seconds"))
     always_load = bool(entry.get("always_load", False))
     source_catalog_url = entry.get("source_catalog_url")
     source_entry_hash = entry.get("source_entry_hash")

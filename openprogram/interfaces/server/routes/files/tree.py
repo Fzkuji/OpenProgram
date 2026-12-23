@@ -415,15 +415,21 @@ def register(app):
     _DRAFT_CACHE_TTL_S = 3.0
     _DRAFT_CACHE_MAX = 32
 
+    def _figures(breakdown: dict) -> dict:
+        """The numbers of the composer's ring, without what the count is made of."""
+        return {key: breakdown[key] for key in ("total_used", "window", "context_window", "basis", "estimated", "model", "error")
+                if key in breakdown}
+
     @app.get("/api/context/draft")
     async def get_draft_context(
         request: Request,
         provider: str = "", model: str = "", agent_id: str = "main",
-        project_id: str = "",
+        project_id: str = "", figures: bool = False,
     ):
         """The /context breakdown of a chat that has no session yet: the
         agent's system prompt and tools against the selected model, with
-        the selected project's memory."""
+        the selected project's memory. ``figures``: only its numbers."""
+        shown = _figures if figures else (lambda breakdown: breakdown)
         from openprogram.runtime.context.token_accounting import session_stats as _cs
 
         actor, _, auth_err = require_route_scope(request, "chat:read")
@@ -441,7 +447,7 @@ def register(app):
             hit = _draft_cache.get(cache_key)
             if hit is not None and now - hit[0] < _DRAFT_CACHE_TTL_S:
                 _draft_cache.move_to_end(cache_key)
-                return JSONResponse(content=hit[1])
+                return JSONResponse(content=shown(hit[1]))
         try:
             bd = await asyncio.to_thread(
                 _cs.compute_draft_breakdown, resolved_agent, provider, model,
@@ -463,11 +469,11 @@ def register(app):
             _draft_cache.move_to_end(cache_key)
             while len(_draft_cache) > _DRAFT_CACHE_MAX:
                 _draft_cache.popitem(last=False)
-        return JSONResponse(content=payload)
+        return JSONResponse(content=shown(payload))
 
     @app.get("/api/sessions/{session_id}/context")
-    async def get_session_context(session_id: str, request: Request, head_id: str | None = None):
-        """Per-category input-token breakdown for the session (Claude Code /context).
+    async def get_session_context(session_id: str, request: Request, head_id: str | None = None, figures: bool = False):
+        """Per-category input-token breakdown for the session (Claude Code /context); with ``figures`` only its numbers.
 
         The breakdown itself is recomputed live by
         ``openprogram.runtime.context.token_accounting.session_stats``; the ``total_used`` /
@@ -477,7 +483,8 @@ def register(app):
         _, auth_err = authorize_session_request(request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
-        return await _conversation_read(session_id, _session_context, session_id, head_id, counting=True)
+        read = (lambda: _figures(_session_context(session_id, head_id))) if figures else (lambda: _session_context(session_id, head_id))
+        return await _conversation_read(session_id, read, counting=True)
 
     def _stored_context(session_id: str, head_id: str | None) -> dict | None:
         """The breakdown of a conversation this process has not opened yet, from
@@ -505,9 +512,7 @@ def register(app):
             conv = _s._sessions.get(session_id) or {}
             if not conv and (known := _stored_context(session_id, head_id)) is not None:
                 return known
-            stored = conv.get("_last_context_breakdown") or (
-                (conv.get("_last_context_stats") or {}).get("breakdown")
-            )
+            stored = conv.get("_last_context_breakdown")
             same_head = bool(
                 stored and (
                     head_id is None

@@ -171,9 +171,8 @@ test("releasing viewports prunes idle notes after this turn, not during remount"
 test("F18 web production has no leftover follow writers", () => {
   const files = [
     "helpers.ts",
-    "session/chat-handlers.ts",
+    "../net/ws/frames/chat.ts",
     "session/conversations.ts",
-    "state.ts",
     "session/session-history-loader.ts",
   ].map((name) => readFileSync(new URL(`../../../../lib/runtime-bridge/${name}`, import.meta.url), "utf8"));
   const joined = files.join("\n");
@@ -441,7 +440,7 @@ test("no reading position is stored: every opening is the latest", () => {
   const sources = [
     "lib/chat/history/chat-scroll.ts",
     "lib/chat/history/history-viewport.ts",
-    "lib/runtime-bridge/session/chat-handlers.ts",
+    "lib/net/ws/frames/chat.ts",
     "components/chat/messages/list/use-chat-area-stick.ts",
     "components/chat/messages/list/use-history-window.ts",
   ].map(read).join("\n");

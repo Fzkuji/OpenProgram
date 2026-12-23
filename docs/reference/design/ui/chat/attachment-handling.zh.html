@@ -16,7 +16,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">限制或例外</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">图片大小</th><td>原图最多保留 32 MiB。发给模型的版本最多 5 MiB，超出时等比缩放。这是应用限制，不是自动发现的模型限制</td></tr>
+<tr><th scope="row">图片大小</th><td>原图最多保留 32 MiB，原样发给 Worker。Worker 给模型的版本每边最多 2,576 像素，并写明原图的尺寸和路径，模型可以按原尺寸读其中一块：<a href="../../context/overview.zh.html#image-size">图片尺寸</a></td></tr>
 <tr><th scope="row">模型不支持图片输入</th><td>这一轮停止，并提示 “The selected model does not support image input. Choose a model that supports images.”</td></tr>
 <tr><th scope="row">浏览器选择、没有本机路径的文件</th><td>由后端保存：单文件 32 MB，单轮 64 MB</td></tr>
 </tbody>

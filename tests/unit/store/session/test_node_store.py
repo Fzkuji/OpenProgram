@@ -109,3 +109,15 @@ def test_a_top_level_call_follows_the_head_or_starts_the_session(sessions, sessi
         pending_id="f1", function_name="work", arguments={}, expose="io",
         store=SessionNodeWriter(sessions, session_id))
     assert node.predecessor == expected
+
+
+def test_the_row_of_a_call_its_reply_already_named_is_that_call(sessions):
+    """A tool row says which call it is by ``tool_use`` or by its id alone; the reply shows one call, not two."""
+    for call, extra in (("c1", {"tool_use": {"tool_call_id": "c1"}}), ("c2", {})):
+        reply = f"reply-{call}"
+        sessions.append_message("s1", {"id": reply, "role": "assistant", "content": "", "predecessor": "ROOT", "extra": {
+            "blocks": [{"type": "tool", "tool": "look", "tool_call_id": call, "input": "{}", "result": "ok"}]}})
+        sessions.append_message("s1", {"id": f"{reply}_t_{call}", "role": "tool", "content": "ok", "predecessor": reply,
+                                       "caller": reply, "function": "look", "extra": extra})
+        graph = SessionNodeWriter(sessions, "s1").load()
+        assert [node.id for node in graph.called_by(reply)] == [f"{reply}_t_{call}"]

@@ -22,6 +22,7 @@ from openprogram.runtime.permissions.refusal import MCP_GATE_REFUSALS
 from openprogram.interfaces.mcp_server.contracts import get_mcp_tools
 from openprogram.interfaces.mcp_server.service import MCPClientContext
 from openprogram.interfaces.mcp_server.tools import json_result
+from tests.support.conversations import HeldStore
 
 # Starting Python and importing the CLI can take tens of seconds when every
 # xdist worker does it at once. The limit only bounds a real hang, below the
@@ -847,7 +848,7 @@ def test_sdk_cancellation_reaches_prompt_handler_without_application_result():
     release = threading.Event()
     audit = []
 
-    class DB:
+    class DB(HeldStore):
         def __init__(self):
             self.rows = {}
 
@@ -1291,7 +1292,7 @@ def test_protocol_prompt_cancel_is_same_connection_only_and_completed_is_false()
     entered = threading.Event()
     release = threading.Event()
 
-    class DB:
+    class DB(HeldStore):
         def get_session(self, session_id):
             return {"id": session_id, "agent_id": "main"}
 

@@ -114,7 +114,7 @@ async def _run_and_reply(ws, session_id: str, parent_msg_id: str | None, prompt:
 
 def _transcript(session_id: str, job_id: str, head_id: str) -> tuple[str, list[dict], dict | None]:
     """The agent's tip and its whole branch, as whole turns and their window."""
-    from openprogram.interfaces.server.transcript import reader
+    from openprogram.interfaces.server.transcript import publisher, reader
     from openprogram.interfaces.server.transcript.turn_index import get_sub_agent_view
     from openprogram.runtime.context.session_database import default_db
 
@@ -131,7 +131,7 @@ def _transcript(session_id: str, job_id: str, head_id: str) -> tuple[str, list[d
     view = get_sub_agent_view(db, session_id, agent_key, head_id)
     if not view.turns:
         return head_id, [], None
-    turns, window = reader.whole_read(db, view)
+    turns, window = publisher.read_for_holder(db, sub_agent_view_key(session_id, agent_key), view, reader.whole_read)
     return window["head_id"] or head_id, turns, window
 
 

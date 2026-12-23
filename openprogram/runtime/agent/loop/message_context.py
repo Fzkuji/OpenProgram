@@ -157,7 +157,11 @@ def _with(item: Any, name: str, value: Any) -> Any:
 
 
 def _durable_message(message: Any) -> dict[str, Any]:
-    """Return JSON data only; checkpoints never retain provider objects."""
+    """Return JSON data only; checkpoints never retain provider objects.
+
+    Keys stay in their order: what a call was given is shown and kept the way
+    the model wrote it.
+    """
     if hasattr(message, "model_dump"):
         try:
             value = message.model_dump(mode="json")
@@ -177,4 +181,4 @@ def _durable_message(message: Any) -> dict[str, Any]:
         value = dict(message)
     else:
         value = {"repr": str(message)}
-    return json.loads(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
+    return json.loads(json.dumps(value, ensure_ascii=False, default=str))

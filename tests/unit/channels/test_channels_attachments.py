@@ -1,5 +1,5 @@
 """Inbound attachment pipeline (_attachments.py) and the base wiring:
-download to the account state dir, small images become TurnRequest
+download to the account state dir, images become TurnRequest
 image blocks, every file becomes an [attachment: ...] note.
 """
 from __future__ import annotations
@@ -17,6 +17,10 @@ from openprogram.interfaces.channels.inbound._message import Attachment, Channel
 from openprogram.interfaces.channels.delivery._transport import SendResult
 from openprogram.interfaces.channels.base import Channel
 from openprogram.host.security.url_policy import URLPolicyError
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmM"
+    "IQAAAABJRU5ErkJggg==")
 
 
 @pytest.fixture(autouse=True)
@@ -162,33 +166,45 @@ def test_telegram_file_id_resolved_via_getfile(
     assert consumers == ["channel.telegram.api", "channel.telegram.attachment"]
 
 
-def test_to_turn_attachments_only_small_images(tmp_path) -> None:
+def test_to_turn_attachments_only_images(tmp_path) -> None:
     img = tmp_path / "a.png"
-    img.write_bytes(b"IMGDATA")
+    img.write_bytes(PNG)
     doc = tmp_path / "b.pdf"
     doc.write_bytes(b"%PDF")
     saved = [
-        {"path": str(img), "name": "a.png", "mime": "image/png", "size": 7},
+        {"path": str(img), "name": "a.png", "mime": "image/png", "size": len(PNG)},
         {"path": str(doc), "name": "b.pdf", "mime": "application/pdf", "size": 4},
     ]
     turn = _attachments.to_turn_attachments(saved)
     assert len(turn) == 1
     assert turn[0]["type"] == "image"
     assert turn[0]["media_type"] == "image/png"
-    assert base64.b64decode(turn[0]["data"]) == b"IMGDATA"
+    assert base64.b64decode(turn[0]["data"]) == PNG
 
     notes = _attachments.attachment_notes(saved)
     assert len(notes) == 2
-    assert notes[0] == format_marker("a.png", img, 7, mime="image/png")
+    assert notes[0] == format_marker("a.png", img, len(PNG), mime="image/png")
     assert notes[1] == format_marker("b.pdf", doc, 4, mime="application/pdf")
 
 
-def test_oversize_image_stays_file_only(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(_attachments, "IMAGE_INLINE_BYTES", 4)
+def test_a_large_image_is_sent_as_the_model_sees_it_and_its_note_says_its_size(tmp_path) -> None:
+    import io
+
+    from PIL import Image
+
     img = tmp_path / "big.png"
-    img.write_bytes(b"12345678")
-    saved = [{"path": str(img), "name": "big.png",
-              "mime": "image/png", "size": 8}]
+    Image.new("RGB", (6000, 3000), "white").save(img)
+    saved = [{"path": str(img), "name": "big.png", "mime": "image/png", "size": img.stat().st_size}]
+    (turn,) = _attachments.to_turn_attachments(saved)
+    with Image.open(io.BytesIO(base64.b64decode(turn["data"]))) as shown:
+        assert max(shown.size) <= 2576
+    assert "6000x3000 px, shown at 2576x1288 px" in _attachments.attachment_notes(saved)[0]
+
+
+def test_an_image_that_cannot_be_read_stays_file_only(tmp_path) -> None:
+    img = tmp_path / "cut.png"
+    img.write_bytes(PNG[:45])
+    saved = [{"path": str(img), "name": "cut.png", "mime": "image/png", "size": 8}]
     assert _attachments.to_turn_attachments(saved) == []
     assert len(_attachments.attachment_notes(saved)) == 1
 
@@ -217,7 +233,7 @@ def test_base_passes_attachments_into_dispatch(
     _access.approve_user("faketg", "acct1", "7")
 
     img = tmp_path / "x.png"
-    img.write_bytes(b"IMG")
+    img.write_bytes(PNG)
     monkeypatch.setattr(
         "openprogram.interfaces.channels.inbound._attachments.download_inbound",
         lambda ch, acct, atts, failed=None: [{"path": str(img), "name": "x.png",

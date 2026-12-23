@@ -4,10 +4,31 @@ import { jsonFetch as jsonReq } from "@/lib/net/fetch-client";
 import { answered, readKept, retrySoon } from "./kept-read";
 
 const SKILLS_KEY = "/api/skills";
-const readSkills = async () => {
-  const skills = await jsonReq<Skill[]>(SKILLS_KEY);
+const readSkills = async (key = SKILLS_KEY) => {
+  const skills = await jsonReq<Skill[]>(key);
   return Array.isArray(skills) ? skills : [];
 };
+
+/** Which skill a request is about besides its name: the project it is of,
+ *  and its source, which tells two skills of one name apart. */
+export interface SkillScope {
+  projectId?: string;
+  source?: string;
+}
+
+/** `scope` as a query string, `""` when it says nothing. */
+export function skillQuery({ projectId, source }: SkillScope): string {
+  const params = new URLSearchParams();
+  if (projectId) params.set("project_id", projectId);
+  if (source) params.set("source", source);
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+/** The page of one skill. */
+export function skillHref(name: string, scope: SkillScope = {}): string {
+  return `/skills/${encodePath(name)}${skillQuery(scope)}`;
+}
 
 export interface Skill {
   name: string;
@@ -20,6 +41,9 @@ export interface Skill {
   source: string;
   path: string;
   enabled: boolean;
+  /** False for one shown here only: a project's skill the person has not
+   *  trusted, or an installed one whose text changed. */
+  trusted?: boolean;
   aliases?: string[];
   path_segments?: string[];
   leaf?: string;
@@ -37,6 +61,10 @@ export interface SkillCompletion {
 export interface SkillDetail extends Skill {
   body: string;
   resources: string[];
+  /** Of the text shown; trusting the skill names it. */
+  sha256?: string;
+  /** The whole SKILL.md, for a skill that is not trusted. */
+  text?: string;
 }
 
 export interface InvokeTraceEntry {
@@ -80,6 +108,12 @@ interface SkillsState {
   discoverySuggested: DiscoverySuggestion[];
   /** The list has come from the server at least once. */
   ready: boolean;
+  /** The project whose skills the list has besides; "" for none. */
+  projectId: string;
+  /** Counts the server's notices that a skill changed. */
+  changes: number;
+  setProject: (projectId: string) => void;
+  skillsChanged: () => void;
   setSelected: (n: string | null) => void;
   fetchSkills: () => Promise<void>;
   fetchDetail: (name: string) => Promise<void>;
@@ -110,18 +144,34 @@ export const useSkills = create<SkillsState>((set, get) => ({
   discoverySources: [],
   discoverySuggested: [],
   ready: false,
+  projectId: "",
+  changes: 0,
+
+  setProject: (projectId) => {
+    if (get().projectId === projectId) return;
+    set({ projectId });
+    void get().fetchSkills();
+  },
+
+  skillsChanged: () => {
+    set((state) => ({ changes: state.changes + 1 }));
+    void get().fetchSkills();
+  },
 
   setSelected: (n) => set({ selected: n }),
 
   // The page and the composer's slash menu both ask as they mount and share
   // one request. A failed read keeps the last list and asks again shortly.
   fetchSkills: async () => {
+    const { projectId } = get();
+    const key = SKILLS_KEY + skillQuery({ projectId });
     try {
-      const skills = await readKept(SKILLS_KEY, readSkills);
-      answered(SKILLS_KEY);
-      set({ skills, ready: true });
+      const skills = await readKept(key, () => readSkills(key));
+      answered(key);
+      // The person may have gone to another project meanwhile.
+      if (get().projectId === projectId) set({ skills, ready: true });
     } catch (e) {
-      retrySoon(SKILLS_KEY, () => { void get().fetchSkills(); }, e);
+      retrySoon(key, () => { void get().fetchSkills(); }, e);
     }
   },
 
@@ -220,7 +270,7 @@ export const useSkills = create<SkillsState>((set, get) => ({
  *  shows the list. */
 export function prefetchSkills(): Promise<void> {
   if (useSkills.getState().ready) return Promise.resolve();
-  return readKept(SKILLS_KEY, readSkills).then(
+  return readKept(SKILLS_KEY, () => readSkills()).then(
     (skills) => { answered(SKILLS_KEY); useSkills.setState({ skills, ready: true }); },
     (cause) => { console.warn("[prefetch] skills", cause); },
   );

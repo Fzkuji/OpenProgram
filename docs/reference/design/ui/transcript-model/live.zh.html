@@ -11,7 +11,7 @@
 <tr><th scope="row">重试帧</th><td><code translate="no">retry</code> 和 <code translate="no">structured_output_retry</code> 留在这个帧上，设置仅客户端的 <code translate="no">retryStatus</code>。回复的下一段输出（文本或思考帧，或工具调用这样的块）和回合结束都会清掉它。</td></tr>
 <tr><th scope="row">引用</th><td><code translate="no">text_end</code> 保留，增加 <code translate="no">row_id</code> 和 <code translate="no">item_id</code>，给那个块设置引用而不碰其文本。</td></tr>
 <tr><th scope="row">分段</th><td>供应商的增量在到达 <code translate="no">stream_tap</code> 之前先合并：<code translate="no">TextBatch</code> 立即发出第一个，之后文字或推理最多每 30 毫秒（<code translate="no">TEXT_BATCH_SECONDS</code>）发一段。任何其他帧、块结束和回合结束都会先发出留着的部分，顺序不变。由其他程序执行的回合（Codex、Claude Code 等）没有可以计时的事件循环，每个增量到达就发。</td></tr>
-<tr><th scope="row">安静路径</th><td>安静路径（<code translate="no">update_stream_progress</code>、<code translate="no">stream_node(quiet=True)</code>）是 <code translate="no">durable=False</code>，不触发观察者。回复第一次写入之后，每次写入都是一行 <code translate="no">node.stream</code>，只含自上次以来新增的部分。进程崩溃不丢失已写入的内容：最多丢失最近 30 毫秒收到的文字，而这些文字还没有显示给任何客户端。断电可能丢失进行中回复的末尾。内存里回复的 <code translate="no">metadata.extra</code> 接受同样的变动，有人读取对话时才整份写出。</td></tr>
+<tr><th scope="row">安静路径</th><td>安静路径（<code translate="no">update_stream_progress</code>）是 <code translate="no">durable=False</code>，不触发观察者。回复第一次写入之后，每次写入只添加自上次以来到达的内容：一段文字写入 <code translate="no">stream</code>，或写入新开始、已结束的部分（<a href="../../runtime/session/conversation-record.zh.html">对话记录</a>）。进程崩溃不丢失已写入的内容：最多丢失最近 30 毫秒收到的文字，而这些文字还没有显示给任何客户端。断电可能丢失进行中回复的末尾。</td></tr>
 <tr><th scope="row">持久写入</th><td>工具、插话和引用的写入保持持久并触发观察者。</td></tr>
 <tr><th scope="row">延迟</th><td>回调是同步的，所以一帧要等自己的持久化完成。距上一段不到 30 毫秒的文字，等到满 30 毫秒再发。</td></tr>
 <tr><th scope="row">持久化失败</th><td>持久化失败不阻塞发送。偏移规则会修复。</td></tr>
@@ -21,7 +21,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">观察者</th><td><code translate="no">SessionLog.append_records</code> 在末尾调用一个观察者，由 <code translate="no">is_main_writer()</code> 把关，所以 fork 出的子进程绝不触发，覆盖 <code translate="no">node.put</code>、<code translate="no">node.patch</code>、<code translate="no">node.delete</code> 和 <code translate="no">meta.patch</code>。观察者只入队（会话、记录类型、id、变更的键）。</td></tr>
+<tr><th scope="row">观察者</th><td>本进程的写入进入记录后调用一个观察者，告知写了什么：<code translate="no">node.put</code>、<code translate="no">node.patch</code>、<code translate="no">node.delete</code> 或 <code translate="no">meta.patch</code>。fork 出的子进程绝不触发。观察者只入队（会话、种类、id、变更的键）。</td></tr>
 <tr><th scope="row">分层</th><td><code translate="no">state</code> 暴露注册钩子；Server 在加载时注册。运行时和状态层不从 interfaces 导入任何东西。</td></tr>
 <tr><th scope="row">排空</th><td>一个发布器线程在解析一个节拍前排空<strong>全部</strong>排队记录，所以插话和它的重挂被一起看到。</td></tr>
 <tr><th scope="row">节拍</th><td>它按视图以 50 ms 前沿节拍合并。状态变化立刻发送。</td></tr>
@@ -37,8 +37,8 @@
 <tr><th scope="row">新的起始行</th><td><code translate="no">turn_upsert</code></td></tr>
 <tr><th scope="row">已持有轮次中新的顶层行</th><td>带 <code translate="no">afterRowId</code> 的 <code translate="no">row_upsert</code>，然后重算派生字段</td></tr>
 <tr><th scope="row">attach、工具或代码节点</th><td>向 <code translate="no">attachCards</code>、<code translate="no">callRoots</code> 或 <code translate="no">runtimeChildren</code> 发 <code translate="no">item_upsert</code></td></tr>
-<tr><th scope="row">未结束回复的非文本块，包括插话</th><td>crc 变化时向 <code translate="no">blocks</code> 发带 <code translate="no">index</code> 的 <code translate="no">item_upsert</code></td></tr>
-<tr><th scope="row">未结束回复的其他字段</th><td>不含 content 和文本块的 <code translate="no">row_patch</code></td></tr>
+<tr><th scope="row">未结束回复的非文本块，包括插话</th><td>向 <code translate="no">blocks</code> 发带 <code translate="no">index</code> 的 <code translate="no">item_upsert</code>；工具调用还向 <code translate="no">tools</code> 发一项，带它在其中的位置，不带块里已有的正文。只读取并发送回复新增的内容（<a href="#open-reply">见下</a>）</td></tr>
+<tr><th scope="row">未结束回复的其他字段</th><td>不含 content、文本块和 <code translate="no">tools</code> 的 <code translate="no">row_patch</code></td></tr>
 <tr><th scope="row">终态回复</th><td>一个 <code translate="no">row_upsert</code>，含重新加载给出的每个字段</td></tr>
 <tr><th scope="row">非未结束行的任何其他变化（章节固定、<code translate="no">reverted</code>、执行效果重写、迟到的工具行）</th><td>来自投影的一个 <code translate="no">row_upsert</code>，位置保持</td></tr>
 <tr><th scope="row">对非未结束行的写入没有改变该行显示的任何内容（一轮开始时会把 <code translate="no">memory_policy</code>、<code translate="no">turn_settings</code> 和 <code translate="no">turn_context</code> 补到已发送的消息上）</th><td>不发。发布器记下每个已结束行上次整行发出时的 crc（<code translate="no">_Sent.whole</code>），投影的 crc 相同就跳过，所以一条发出的消息只到持有者一次，而不是在头半秒内到三次。</td></tr>
@@ -75,6 +75,7 @@
 </tbody>
 </table>
 <h2 id="function-trees">函数运行树</h2>
+<p><code translate="no">live_progress</code> 同时发送的分支图由整个对话构建。构建一次之后，运行在九倍于构建用时的时间内不再构建；结束时的分支图总会发送。</p>
 <p><code translate="no">live_progress</code> 继续构建树并把 <code translate="no">context_tree</code> 持久化到行上。它的 <code translate="no">tree_update</code> 是实时交付的输入，因为在 Agent 方法子进程中，存储写入对父进程是外部的。在 Server 的扇出处，<code translate="no">tree_update</code> 调用 <code translate="no">publisher.notice_tree(session_id, msg_id, tree, function)</code>。发布器由 <code translate="no">msg_id</code> 再由 <code translate="no">&lt;msg_id&gt;_reply</code> 找到行，并由该行确定目标：</p>
 <table class="stack fixed">
 <thead><tr><th scope="col"><code translate="no">msg_id</code> 指向</th><th scope="col">变更</th></tr></thead>
@@ -90,17 +91,29 @@
 <tbody>
 <tr><th scope="row">状态</th><td><code translate="no">status</code> 经 <code translate="no">status.py</code> 取自树根：<code translate="no">running</code>、<code translate="no">completed</code> 映射为 <code translate="no">done</code>、<code translate="no">error</code>。其他根状态不发送。</td></tr>
 <tr><th scope="row">未结束行与节拍</th><td><code translate="no">running</code> 树绝不改变视图已不再记录为未结束的行。节拍会合并。</td></tr>
-<tr><th scope="row">终态树</th><td>终态树立刻发送并带上状态，所以卡片即使在存储写入仍是外部且尚未重建时也能落定。终态 <code translate="no">row_upsert</code> 随下一次外部重建跟上。</td></tr>
+<tr><th scope="row">终态树</th><td>终态树立刻发送并带上状态，所以卡片即使在另一个进程的写入还没读入时也能落定。终态 <code translate="no">row_upsert</code> 随下一次查看记录跟上。</td></tr>
 <tr><th scope="row">冷读与无归属</th><td>冷读从 <code translate="no">context_tree</code> 或 <code translate="no">build_exec_dag_by_id</code> 得到同样的 <code translate="no">_exec_tnode</code> 形状。行尚无归属的树把该会话标记一次外部脏。</td></tr>
+</tbody>
+</table>
+<h2 id="open-reply">未结束回复新增的内容</h2>
+<p>对每个运行中的回复，发布器记住最后一个部分的编号、当时未结束的部分，以及持有者已有每段文字的多少。每次查看只向记录询问该编号之后的部分和当时未结束的部分，所以在有 1,800 次调用的回复里多一次调用，代价与只有十次调用时相同。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">文字</th><td>本进程的轮次自己发送文字帧。其他未结束回复的文字由发布器发送，按偏移量放置。另一个程序的对话在写入过程中被导入时也一样：每次查看只发送新的部分，不会再次发送整个回复。</td></tr>
+<tr><th scope="row">更正</th><td>已结束的部分被替换时，它的节点记下该次写入的戳记，回复从那个部分开始重新跟随；两次查看之间有四次或更多更正时，从第一个部分开始。</td></tr>
+<tr><th scope="row">整行</th><td>片段无法表达时发送一个 <code translate="no">row_upsert</code>：回复已结束、已发送的文字不再是所存内容的开头，或已发送的调用不见了。</td></tr>
+<tr><th scope="row">离开过的客户端</th><td>一次读取会设定发布器所记住的内容，所以回来的客户端与其他客户端持有的相同，期间有部分结束时也一样。<code translate="no">tests/component/webui/transcript/test_open_reply.py</code> 在随机写入之后把两者与冷读比较，并固定多一次调用的计数上限。</td></tr>
 </tbody>
 </table>
 <h2 id="foreign-writes">外部写入</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">吸收</th><td>在下一次打开对话时读入：<code translate="no">_open</code> 比较日志大小，把其他进程追加的行加进索引（<a href="../../runtime/session/storage.zh.html#session-log">会话日志</a>）。它和 <code translate="no">invalidate_cache</code> 会报告外部变化并把该视图的未结束行标脏，<code translate="no">seq</code> 高于视图最大值的节点按新 id 解析。</td></tr>
-<tr><th scope="row">重建频率</th><td>发布器不做过期检查地读取缓存索引，并对每个会话每 2 秒最多读入一次外部写入：其中有些需要把整份日志重新读一遍。窗口内的标记等到窗口结束，绝不跳过，所以一次运行的最后一次外部写入总会读入。</td></tr>
-<tr><th scope="row">一致性</th><td><code translate="no">memory_index.rebuild</code> 填充新容器并在锁下交换，所以无锁读者绝不会看到填到一半的索引。cron 子进程没有轮询者，它们的写入在下一次读取时出现。</td></tr>
+<tr><th scope="row">吸收</th><td>被持有的对话，其记录文件和日志文件受到监视。任一文件的变化通知让发布器向已打开的文件询问最新戳记，这是一次索引读取；戳记更新时，只读取在已知戳记之后变化的节点。本进程读写该对话时也会发现外部写入。</td></tr>
+<tr><th scope="row">频率</th><td>每个对话 0.25 秒内最多一次。窗口内的通知等到窗口结束，绝不跳过，所以一次运行的最后一次写入总会读入。</td></tr>
+<tr><th scope="row">文字</th><td>仍在到达的文字不提高戳记。回复所在的轮次在另一个进程中运行时，发布器读取 <code translate="no">stream</code> 中已发送位置之后的内容，作为文字帧发送，偏移量与本进程的轮次相同。</td></tr>
+<tr><th scope="row">一致性</th><td>每次读取都是记录的一个完整状态，不会看到写了一半的内容。戳记只在它自己的记录内有意义：在同一位置重新建立或恢复的记录从头读取。计划任务的子进程以同样方式被发现。</td></tr>
 </tbody>
 </table>
 <h2 id="head-moves">HEAD 移动</h2>
@@ -126,7 +139,7 @@
 <tr><th scope="row">确认重画什么：侧栏与项目</th><td>侧栏的行（<code translate="no">ConvRow</code>）只在它显示的字段变化时渲染，并通过共享的来源调用列表最新的处理函数。同一时刻读取对话项目列表的各处共用一次 <code translate="no">list_projects</code> 请求（<code translate="no">listSessionProjects</code>）；<code translate="no">project-changed</code> 事件结束共用。</td></tr>
 <tr><th scope="row">运行帧重画什么</th><td>消息列表只读它从运行任务里画出来的东西：是否运行、开始时间、操作的文字。回复通过 <code translate="no">useMessageIds</code> 读取行顺序，并且只在对话有任务时才读（<code translate="no">useRowTasks</code>）；store 自己的顺序数组在视图每次写入时都会被替换，直接读它会让每条回复重画。<code translate="no">setStatusBadge</code> 在字段都没变时保留原来的徽标。背景偏好只在值不同时通知读取方。</td></tr>
 <tr><th scope="row">流出一个词重画什么</th><td>一条回复的末尾。一个文本帧如果只是让某行的最后一个块变长，就原地写进这一行（<code translate="no">writeRowText</code>）：视图的行表、顺序和其他所有行都还是原来的对象，只通知这一行文字的读取方（<code translate="no">row-text.ts</code> 的 <code translate="no">useRow</code>、<code translate="no">subscribeRowText</code>）。新开一个块、结束重试提示或等待偏移的帧改动的不只是文字，像其他改动一样写入视图。</td></tr>
-<tr><th scope="row">它在回复内部重画什么</th><td>只有最后一个块跟随文字（<code translate="no">useOpenText</code>）。它的 Markdown 在空行处切成小段（<code translate="no">streaming-blocks.ts</code> 的 <code translate="no">MarkdownChunks</code>）：每个完整的行只读一次，写完的小段不再解析也不再重画，重画的只有正在写的那一段。写完的步骤保留所在分组摘要要数的事实（<code translate="no">callFacts</code>），所以来一个步骤时每个旧步骤只被读一次，重画的只有它加入的那一组。</td></tr>
+<tr><th scope="row">它在回复内部重画什么</th><td>只有最后一个块跟随文字（<code translate="no">useOpenText</code>）。它的 Markdown 在空行处切成小段（<code translate="no">streaming-blocks.ts</code> 的 <code translate="no">MarkdownChunks</code>）：每个完整的行只读一次，写完的小段不再解析也不再重画，重画的只有正在写的那一段；这一段是长代码块或长列表时，只重画它的末尾（<code translate="no">open-block-writer.ts</code>）。写完的步骤保留所在分组摘要要数的事实（<code translate="no">callFacts</code>），所以来一个步骤时每个旧步骤只被读一次，重画的只有它加入的那一组。</td></tr>
 <tr><th scope="row">很长的文字</th><td>这一栏是一串部分，每个约 40 个块（<code translate="no">markdown-text.tsx</code>）。写完并排好版的部分在视野外时由浏览器跳过（<code translate="no">content-visibility</code>，<code translate="no">written-parts.ts</code>），占位取它排版时的大小，所以在 200 KB 文字末尾写一个词的开销，与在 20 KB 末尾差不多。它仍在文档里：查找、选择、复制和屏幕阅读器都能到达全部文字。宽度改变后重新测量各部分。</td></tr>
 <tr><th scope="row">一个新回合的开销</th><td>一两行，与对话有多长无关：实时到达的回合和从服务器读来的回合填进同一个有上限的窗口。见<a href="reads.zh.html#window-limit">窗口的上限</a>。</td></tr>
 <tr><th scope="row">外壳变化重画什么</th><td><code translate="no">AppShell</code> 在标签或路由变化时重画。它不带属性的子组件都做了记忆：标签栏、视图控件、右侧面板、欢迎页、页面外壳、聚焦对话的输入框。输入框的环境行和控件组也做了记忆，输入框保持它们的属性稳定（回调、思考档位、联网搜索的来源），所以敲一个键只重画输入区，不重画那些标签。右侧面板下的文件树同样做了记忆。</td></tr>
@@ -144,15 +157,15 @@
 <table class="stack">
 <thead><tr><th scope="col">调用位置</th><th scope="col">类别</th><th scope="col">清除</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">use-chat-submit.ts</code> <code translate="no">stopSession</code>；<code translate="no">chat-handlers.ts</code> <code translate="no">wsHandleChatAck</code>（确认之前按下的 Stop）</th><td>覆盖层 <code translate="no">status</code>（<code translate="no">stopOverlay</code>）</td><td><code translate="no">until_terminal</code>，以及来自 <code translate="no">handleExecutionCommandUpdated</code> 的 <code translate="no">until_command_rejected</code></td></tr>
+<tr><th scope="row"><code translate="no">use-chat-submit.ts</code> <code translate="no">stopSession</code>；<code translate="no">frames/chat.ts</code> <code translate="no">wsHandleChatAck</code>（确认之前按下的 Stop）</th><td>覆盖层 <code translate="no">status</code>（<code translate="no">stopOverlay</code>）</td><td><code translate="no">until_terminal</code>，以及来自 <code translate="no">handleExecutionCommandUpdated</code> 的 <code translate="no">until_command_rejected</code></td></tr>
 <tr><th scope="row"><code translate="no">message-actions.tsx</code>（版本切换）</th><td>覆盖层 <code translate="no">siblingIndex</code>；失败时 <code translate="no">overlay_clear</code></td><td><code translate="no">until_read</code></td></tr>
 <tr><th scope="row"><code translate="no">runtime-block.tsx</code>（重试、版本切换）</th><td>覆盖层 <code translate="no">status</code>、<code translate="no">contextTree</code>、<code translate="no">siblingIndex</code>、<code translate="no">siblingTotal</code>；失败时 <code translate="no">overlay_clear</code></td><td><code translate="no">until_row_gone</code></td></tr>
 <tr><th scope="row"><code translate="no">chapter-pin.ts</code> <code translate="no">setTurnChapter</code></th><td>覆盖层 <code translate="no">chapterPinnedAt</code></td><td><code translate="no">until_field_matches</code>，以及服务端回复时 <code translate="no">overlay_clear</code>，因为存下的固定时间永远不等于浏览器的</td></tr>
 <tr><th scope="row"><code translate="no">turn-files-chips.tsx</code></th><td>覆盖层 <code translate="no">turnFiles</code>、<code translate="no">reverted</code></td><td><code translate="no">until_field_matches</code>、<code translate="no">until_row_gone</code></td></tr>
 <tr><th scope="row"><code translate="no">goal-state.ts</code></th><td>覆盖层 <code translate="no">goalVerification</code></td><td><code translate="no">until_field_matches</code></td></tr>
-<tr><th scope="row"><code translate="no">send-chat-message.ts</code> 和 <code translate="no">chat-stream.ts</code>（<code translate="no">appendLocalUserTurn</code>、确认），<code translate="no">chat-handlers.ts</code>（确认前错误、本地命令），<code translate="no">unacked-sends.ts</code>，<code translate="no">user-bubble.tsx</code></th><td>本地用户行</td><td>有类型的本地变化；带其 <code translate="no">clientRequestId</code> 的读取或 <code translate="no">turn_upsert</code> 替换它</td></tr>
+<tr><th scope="row"><code translate="no">send-chat-message.ts</code> 和 <code translate="no">chat-stream.ts</code>（<code translate="no">appendLocalUserTurn</code>、确认），<code translate="no">frames/chat.ts</code>（确认前错误、本地命令），<code translate="no">unacked-sends.ts</code>，<code translate="no">user-bubble.tsx</code></th><td>本地用户行</td><td>有类型的本地变化；带其 <code translate="no">clientRequestId</code> 的读取或 <code translate="no">turn_upsert</code> 替换它</td></tr>
 <tr><th scope="row"><code translate="no">use-function-dispatch.ts</code></th><td>本地 <code translate="no">function_run</code> 行</td><td>带其请求 id 的读取替换它；没有后续读取时在 HTTP 响应时移除，失败时也移除</td></tr>
-<tr><th scope="row"><code translate="no">use-slash-menu.ts</code>、<code translate="no">chat-handlers.ts</code> <code translate="no">handleChatResponse</code>（<code translate="no">appendLocalNotice</code>）</th><td>跟在当时最后一行之后的本地提示</td><td>读取后保留；压缩带着真实结果完成时，压缩提示离开</td></tr>
+<tr><th scope="row"><code translate="no">use-slash-menu.ts</code>、<code translate="no">frames/chat.ts</code> <code translate="no">handleChatResponse</code>（<code translate="no">appendLocalNotice</code>）</th><td>跟在当时最后一行之后的本地提示</td><td>读取后保留；压缩带着真实结果完成时，压缩提示离开</td></tr>
 <tr><th scope="row"><code translate="no">chat-stream.ts</code>（<code translate="no">patchHeldRow</code>）、<code translate="no">assistant-file-cards.tsx</code></th><td>只在帧里的字段 <code translate="no">retryStatus</code>、<code translate="no">autoPreviewFiles</code></td><td>有类型的本地变化；读取后保留（<code translate="no">withFrameOnlyFields</code>）</td></tr>
 <tr><th scope="row"><code translate="no">session-history-loader.ts</code>、<code translate="no">conversations.ts</code>、<code translate="no">sub-agent-transcripts.ts</code>、<code translate="no">transcript-updates.ts</code> <code translate="no">applyFirstRead</code></th><td>读取的应用</td><td><code translate="no">applyReadToView</code></td></tr>
 </tbody>

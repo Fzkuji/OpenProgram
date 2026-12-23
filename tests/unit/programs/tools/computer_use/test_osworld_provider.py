@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from types import SimpleNamespace
 
 import pytest
@@ -43,6 +44,7 @@ class _Server:
         # Raised by the next requests, in order, before an answer.
         self.failures: list[Exception] = []
         self.reply = {"returncode": 0}
+        self.image = PNG
 
     def client(self):
         server = self
@@ -58,7 +60,7 @@ class _Server:
                 server.requests.append(("GET", url[len(URL):]))
                 if server.failures:
                     raise server.failures.pop(0)
-                return _Response(PNG)
+                return _Response(server.image)
 
             def post(self, url, content, headers):
                 if server.failures:
@@ -76,6 +78,8 @@ class _Server:
 @pytest.fixture
 def server(monkeypatch, tmp_path):
     found = _Server()
+    # As after a screenshot of a screen that needs no scaling.
+    monkeypatch.setattr(osworld, "_scales", defaultdict(lambda: 1.0))
     monkeypatch.setattr(osworld.OSWorldScreen, "_client", lambda self: found.client())
     monkeypatch.setattr(osworld, "time", SimpleNamespace(sleep=lambda seconds: None))
     # Requests run in this thread; the thread that lets a cancelled call go is tested as a component.
@@ -100,6 +104,29 @@ def test_get_state_is_a_screenshot(server):
     assert result.images == [PNG] and not result.is_error
     assert result.text.startswith("[device=\"lab\", type=\"screen\"]\nScreenshot of the machine.")
     assert server.requests == [("GET", "/screenshot")]
+
+
+def test_a_large_screen_is_scaled_and_a_point_of_its_picture_is_that_point_of_the_screen(server, monkeypatch):
+    """Unscaled, the provider scales it and the model names points of an image the machine never sees."""
+    import io
+
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (3840, 2160)).save(out, "PNG")
+    server.image = out.getvalue()
+    (shown,) = computer_use(device="lab", type="screen").images
+    width, height = Image.open(io.BytesIO(shown)).size
+    assert (width, height) == (1568, 882)
+    computer_use(device="lab", type="screen", action="click", args={"x": width / 2, "y": height / 2})
+    computer_use(device="lab", type="screen", action="left_click_drag",
+                 args={"start_coordinate": [0, 0], "coordinate": [width, height]})
+    click, drag = server.scripts()
+    assert "pyautogui.click(1920, 1080," in click
+    assert "pyautogui.dragTo(3840, 2160," in drag
+    # Another Worker process continues the conversation: the point is still one of the scaled picture.
+    monkeypatch.setattr(osworld, "_scales", {})
+    computer_use(device="lab", type="screen", action="click", args={"x": width / 2, "y": height / 2})
+    assert "pyautogui.click(1920, 1080," in server.scripts()[-1]
 
 
 @pytest.mark.parametrize("action, args, script", [

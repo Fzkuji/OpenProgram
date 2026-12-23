@@ -6,7 +6,7 @@
 <p>分层沿用 Hermes 的 stable、context、volatile。Hermes 靠写死的 <code translate="no">if</code> 链到达各层，只有两个注册点；这里所有成分都是注册项。</p>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 262" role="img" aria-label="请求从上到下由最稳定到最不稳定。tools 放 L0 工具集和 MCP，之后是断点一。system 放 L0 主提示词、输出风格和智能体指令，之后是断点二，再放 L1 环境、AGENTS.md、记忆、未结事项、能力和计划模式，之后是断点三。messages 放 L1 历史，之后是断点四，最后是不缓存的 L2 本次调用。">
+<svg class="fig-wide" viewBox="0 0 680 262" role="img" aria-label="请求从上到下由最稳定到最不稳定。tools 放 L0 工具集和 MCP，之后是断点一。system 放 L0 主提示词、输出风格和智能体指令，之后是断点二，再放 L1 环境、AGENTS.md、记忆、未结事项、能力、MCP 说明和计划模式，之后是断点三。messages 放 L1 历史，之后是断点四，最后是不缓存的 L2 本次调用。">
   <text class="t-soft" x="0" y="20">最稳定</text>
   <rect class="tile" x="84" y="30" width="596" height="44" rx="6"/>
   <text x="0" y="57">tools</text>
@@ -80,9 +80,10 @@ class ContextComponent:
 <tbody>
 <tr><th scope="row">10</th><td><code translate="no">environment</code>：系统、shell、工作目录、Git 仓库、远程环境、额外目录、渠道格式</td><td>恒</td></tr>
 <tr><th scope="row">20</th><td><code translate="no">agents_md</code>：全局，然后从项目根到 cwd；共享 32 KiB 预算</td><td>有文件</td></tr>
-<tr><th scope="row">30</th><td><code translate="no">memory</code>：<code translate="no">MEMORY.md</code> 导航，然后核心。和 <code translate="no">environment</code>、<code translate="no">agents_md</code>、<code translate="no">open_work</code>、<code translate="no">capabilities</code> 一样是可移动的节：提示词其余部分不变时，对话保留记录提示词时的这一段，之后的版本跟着本轮消息发送（见 L2）</td><td>可读且非空</td></tr>
+<tr><th scope="row">30</th><td><code translate="no">memory</code>：<code translate="no">MEMORY.md</code> 导航，然后核心。和 <code translate="no">environment</code>、<code translate="no">agents_md</code>、<code translate="no">open_work</code>、<code translate="no">capabilities</code>、<code translate="no">mcp_instructions</code> 一样是可移动的节：提示词其余部分不变时，对话保留记录提示词时的这一段，之后的版本跟着本轮消息发送（见 L2）</td><td>可读且非空</td></tr>
 <tr><th scope="row">35</th><td><code translate="no">open_work</code>：智能体还欠什么</td><td>有未结事项</td></tr>
 <tr><th scope="row">40</th><td><code translate="no">capabilities</code>：技能索引、Program 用法、延迟工具名（最多 80 个）</td><td>有其一</td></tr>
+<tr><th scope="row">45</th><td><code translate="no">mcp_instructions</code>：用户设为始终加载的 MCP server 对自己工具的说明，注明是它们的话，合计 8,192 个字符（<a href="../integrations/extensions/mcp-integration.zh.html#instructions">规则</a>）</td><td>本轮工具中有这样的 server</td></tr>
 <tr><th scope="row">90</th><td><code translate="no">plan_mode</code>：只给带自己提示词的轮次；对话自己的一轮放在消息旁（见 L2）</td><td>计划模式开启</td></tr>
 <tr><th scope="row">—</th><td>历史：活动分支</td><td>有历史</td></tr>
 </tbody>
@@ -286,7 +287,7 @@ causes infinite recursion). Use lower-level tools to do the work directly.
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td><code translate="no">context/prompt_assembly/components.py</code> 的 <code translate="no">ContextComponent</code> 和三个注册表：九个核心成分、对话包的 <code translate="no">open_work</code>、Program 片段。对话和函数调用都用 <code translate="no">render_context</code>（<code translate="no">state/store/session/reading/visibility.py</code>）和 <code translate="no">render_dag_messages</code>：顶层 <code translate="no">frame_entry_seq=-1</code>，否则由 <code translate="no">render_range</code> 和 <code translate="no">expose</code> 决定可见范围</td></tr>
+<tr><th scope="row">已实现</th><td><code translate="no">context/prompt_assembly/components.py</code> 的 <code translate="no">ContextComponent</code> 和三个注册表：核心成分、对话包的 <code translate="no">open_work</code>、Program 片段。对话和函数调用都用 <code translate="no">render_context</code>（<code translate="no">state/store/session/reading/visibility.py</code>）和 <code translate="no">render_dag_messages</code>：顶层 <code translate="no">frame_entry_seq=-1</code>，否则由 <code translate="no">render_range</code> 和 <code translate="no">expose</code> 决定可见范围</td></tr>
 <tr><th scope="row">尚未</th><td>YAML 调用树：历史渲染为模型服务消息。处境块和输出契约，目前只有深度上限防止自递归。<code translate="no">cacheable</code> 字段。计算机使用引导和令牌预算提示。<code translate="no">fence_core</code>、空和失败提示行、<code translate="no">&lt;environment&gt;</code> 框架行</td></tr>
 </tbody>
 </table>

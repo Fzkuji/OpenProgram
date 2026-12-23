@@ -80,39 +80,12 @@ def test_sse_formatting_and_last_event_id():
     assert sse == "id: 7\nevent: turn.delta\ndata: line1\ndata: line2\n\n"
 
 
-def test_queued_websocket_session_subscription_filtering():
-    loop = asyncio.new_event_loop()
-    try:
-        qws = QueuedWebSocket(object(), loop)
-        # Default wildcard receives everything.
-        assert qws.accepts_session("s1") is True
-        assert qws.accepts_session(None) is True
-
-        qws.subscribe_sessions(["s1"])
-        assert qws.accepts_session("s1") is True
-        assert qws.accepts_session("s2") is False
-        assert qws.accepts_session(None) is True
-
-        qws.add_session_subscription("s2")
-        assert qws.accepts_session("s2") is True
-        qws.remove_session_subscription("s1")
-        assert qws.accepts_session("s1") is False
-
-        qws.subscribe_sessions(None)
-        assert qws.accepts_session("s1") is True
-        # add_session_subscription while wildcard preserves wildcard
-        qws.add_session_subscription("s1")
-        assert qws.accepts_session("s2") is True
-    finally:
-        loop.close()
-
-
-def test_broadcast_records_replay_buffer_and_filters_subscribed_sockets(monkeypatch):
+def test_broadcast_records_replay_buffer_and_reaches_every_socket(monkeypatch):
     reset_replay_buffer()
     loop = asyncio.new_event_loop()
     try:
         s1_ws = QueuedWebSocket(object(), loop)
-        s1_ws.subscribe_sessions(["s1"])
+        s1_ws.take_text_of(["s1"])
         all_ws = QueuedWebSocket(object(), loop)
 
         class _LegacyFakeWS:
@@ -136,7 +109,7 @@ def test_broadcast_records_replay_buffer_and_filters_subscribed_sockets(monkeypa
         broadcasts._broadcast(msg_s1)
         broadcasts._broadcast(msg_s2)
 
-        assert [w for w, _ in sent if w is s1_ws] == [s1_ws]
+        assert len([w for w, _ in sent if w is s1_ws]) == 2
         assert len([w for w, _ in sent if w is all_ws]) == 2
         assert len([w for w, _ in sent if w is legacy_ws]) == 2
 

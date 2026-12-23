@@ -36,7 +36,7 @@ globalThis.WebSocket = Socket;
 globalThis.fetch = async () => new Response(null, { status: 204 });
 
 const { createElement: h } = await import("react");
-const { runtimeState, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../../lib/net/ws/socket.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
 const { setPendingFirstAck, clearPendingFirstAck } = await import("../../../lib/chat/send/pending-user-text.ts");
@@ -52,11 +52,10 @@ const notices = [];
 window.addEventListener("op:toast", (e) => notices.push(e.detail));
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
 function open(id) {
-  runtimeState.conversations[id] = { id, title: id, messages: [] };
   store().upsertConversation({ id, title: id });
   tabs().openSessionTab(id, id, { newTab: true });
   store().setCurrentConv(id);
-  runtimeState.currentSessionId = id;
+  useSessionStore.setState({ currentSessionId: id });
   store().setComposerInputFor(id, "draft-" + id);
 }
 function setup(id) {
@@ -71,13 +70,11 @@ function setup(id) {
 }
 function retained(id, draft = "draft-" + id) {
   assert.equal(store().conversations[id]?.id, id, "saved conversation remains");
-  assert.equal(runtimeState.conversations[id]?.id, id);
   assert.ok(tabs().tabs.some((t) => t.sessionId === id));
   assert.equal(store().composerDrafts[id], draft);
 }
 function forgotten(id) {
   assert.equal(store().conversations[id], undefined);
-  assert.equal(runtimeState.conversations[id], undefined);
   assert.ok(!tabs().tabs.some((t) => t.sessionId === id));
   assert.equal(store().composerDrafts[id], undefined);
 }
@@ -109,7 +106,7 @@ test("one delete waits for its own terminal receipt, preserving a newly focused 
   retained("new");
   assert.equal(active(), "new");
   assert.equal(store().activeChatKey, "new");
-  assert.equal(runtimeState.currentSessionId, "new");
+  assert.equal(useSessionStore.getState().currentSessionId, "new");
   assert.equal(s.deletions().length, 1);
   assert.equal(wsDispatcherAttached(s), false);
 });
@@ -289,7 +286,6 @@ for (const [kind, key] of [["delete", "d"], ["rename", "r"]]) {
       } else {
         assert.equal(command.title, "Changed");
         assert.equal(store().conversations[id].title, "Changed");
-        assert.equal(runtimeState.conversations[id].title, "Changed");
       }
       retained("other");
       assert.equal(store().conversations.other.title, "other");

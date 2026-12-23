@@ -18,7 +18,6 @@ from openprogram.state.store.session.graph.branches import (  # noqa: F401
     _extract_tool_is_error,
     _extract_llm_meta,
     _extract_tool_input,
-    _attach_embed_stats,
     _spawned_heads,
     build_branches_payload,
 )
@@ -76,8 +75,7 @@ def _checkout_branch(_s, cmd: dict, session_id: str, head_msg_id: str):
     try:
         from openprogram.runtime.context.session_database import default_db
         db = default_db()
-        if (head_msg_id in set((db.get_session(session_id) or {}).get("rewind_hidden_nodes") or [])
-                or head_msg_id in set((db.get_session(session_id) or {}).get("rewind_hidden_heads") or [])):
+        if head_msg_id in db.withdrawn(session_id):
             err = "This version was withdrawn by Rewind; use Undo rewind to recover it."
         elif not db.message_exists(session_id, head_msg_id):
             err = f"unknown message {head_msg_id!r}"
@@ -210,8 +208,8 @@ async def handle_auto_name_branch(ws, cmd: dict):
             from openprogram.runtime.conversation.turn_runtime.titles import (
                 build_branch_name_prompt,
             )
-            prompt = build_branch_name_prompt(
-                await run_for_conversation(session_id, db.get_branch, session_id, head_msg_id) or [])
+            chain = await run_for_conversation(session_id, db.get_branch, session_id, head_msg_id) or []
+            prompt = build_branch_name_prompt(chain)
             from openprogram.interfaces.server import runtime_management as rm
             rm._init_providers()
             rt = rm._chat_runtime
@@ -235,7 +233,8 @@ async def handle_auto_name_branch(ws, cmd: dict):
                     # priority. Lock so Stage-2 auto-naming never overwrites
                     # it (branch-naming.md 优先级与锁).
                     await run_for_conversation(session_id, lambda: db.set_branch_name(
-                        session_id, head_msg_id, cleaned, name_locked=True))
+                        session_id, head_msg_id, cleaned, name_locked=True,
+                        made_from=[m["id"] for m in chain[-6:] if m.get("content")]))
                     name = cleaned
                     ok = True
                 else:
@@ -342,9 +341,6 @@ def _delete_held_branch(_s, session_id: str, head_msg_id: str, owner: str):
             if not _s._set_active_head(session_id, new_head):
                 raise RuntimeError("the branch changed while it was being deleted; try again")
         deleted = db.delete_branch_tail(session_id, tail["start"])
-        # _set_active_head refreshed conv["messages"] for a moved HEAD;
-        # the deleted rows may still sit in a cached list otherwise.
-        _s._invalidate_messages(session_id)
         _s.refresh_context_stats(session_id)
         ok = True
     except Exception as e:
@@ -415,7 +411,7 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
         # don't write another one — it would draw a duplicate edge in
         # the DAG and double up the attach card in chat.
         try:
-            anchor_msgs = db.get_messages(anchor_session_id) or []
+            anchor_msgs = db.transcript_children(anchor_session_id, anchor)
             for m in anchor_msgs:
                 if m.get("function") != "attach":
                     continue
@@ -461,22 +457,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
             _log.debug(
                 "attach preview unavailable for session %s", session_id, exc_info=True)
 
-        # Look up the source branch's current ContextCommit id so the
-        # generator can expand the attach pointer into a copy of that
-        # commit's items on the next turn (see
-        # docs/design/context/context-attach-merge.md, scenario B). Missing /
-        # absent → legacy single-item fallback path in the generator.
-        source_commit_id = None
-        try:
-            from openprogram.state.store.session.context_commit.store import load_commit_for_head
-            src_commit = load_commit_for_head(db, session_id, target_head)
-            if src_commit is not None:
-                source_commit_id = src_commit.id
-        except Exception:
-            # No commit id: the generator uses its single-item fallback.
-            _log.debug(
-                "source context commit unavailable for session %s", session_id, exc_info=True)
-
         attach_node_id = uuid.uuid4().hex[:12]
         attach_msg = {
             "id": attach_node_id,
@@ -497,14 +477,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
                 "head_id": target_head,
                 "label": target_label,
                 "manual": True,
-                # Pinned ContextCommit id at the source branch tip
-                # the moment this attach pointer was written. Used
-                # by generator.py to expand the source commit's
-                # items into the next turn's commit; never updated
-                # afterwards (the attach is frozen to this
-                # moment). None when the source branch had no
-                # commit yet (legacy fallback path).
-                "source_commit_id": source_commit_id,
             },
         }
         # Write the pointer onto the ANCHOR session (where the card is
@@ -523,17 +495,13 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
                 # The attach landed; the source branch just stays listed.
                 _log.warning(
                     "attached branch not marked merged in session %s", session_id, exc_info=True)
-        # The attach row landed in the anchor session's DAG, so both the
-        # cached branch list and conv["messages"] are now missing it.
-        # Re-pin the pre-attach head through _set_active_head to re-read
-        # the branch into the mirror and drop the stale cache — without
-        # this, _save_session later writes the pre-attach message list
-        # back and the card vanishes until a refresh. With no pre-attach head
-        # only the cache/mirror needs re-reading.
+        # The attach row landed in the anchor session's DAG, so
+        # conv["messages"] is now missing it. Re-pin the pre-attach head
+        # through _set_active_head to re-read the branch into the mirror:
+        # without this, _save_session later writes the pre-attach message
+        # list back and the card vanishes until a refresh.
         if head_before:
             _s._set_active_head(anchor_session_id, head_before)
-        else:
-            _s._invalidate_messages(anchor_session_id)
         ok = True
     except Exception as e:  # noqa: BLE001
         error = f"{type(e).__name__}: {e}"

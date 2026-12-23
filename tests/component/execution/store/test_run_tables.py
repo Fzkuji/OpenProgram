@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.runtime.execution.store.run_tables import RowConflict, RunLogFiles, RunTables
+from openprogram.runtime.execution.store.run_tables import RowConflict, RunRecords, RunTables
 
 
 def _tables(tmp_path):
-    return RunTables(RunLogFiles(tmp_path / "runs"))
+    return RunTables(RunRecords(tmp_path / "runs"))
 
 
 def _execution(execution_id, session_id="s1", status="queued", updated_at=1.0):
@@ -35,12 +35,33 @@ def test_a_failed_transaction_leaves_nothing_behind(tmp_path):
             _insert_all(handle, "e1")
             raise ValueError("stop")
     assert tables.handle.count("executions") == 0
-    assert list(tables.log.read("s1")) == []
+    assert tables.records.read("s1", ("executions",), 0)[1] == []
+    assert _tables(tmp_path).handle.count("executions") == 0
+
+
+def test_a_step_after_the_commit_that_fails_keeps_no_other_step_and_no_notice_back(tmp_path):
+    """The rows are committed. A disk that refuses one record must not hide the change from the dispatcher."""
+    from openprogram.host._platform import changes
+
+    tables, done = _tables(tmp_path), []
+
+    def refused():
+        raise OSError("disk")
+
+    with changes.listen("run_tables") as told:
+        with pytest.raises(OSError, match="disk"):
+            with tables.transaction() as handle:
+                _insert_all(handle, "e1")
+                tables.after_commit(refused)
+                tables.after_commit(lambda: done.append("next"))
+        assert told.wait(0) == {"run_tables:executions"}
+    assert done == ["next"] and tables.handle.count("executions") == 1
 
 
 def test_a_change_is_undone_with_its_lookups_and_unique_rules(tmp_path):
     tables = _tables(tmp_path)
     with tables.transaction() as handle:
+        _insert_all(handle, "e1")
         handle.insert("attempts", {
             "attempt_id": "a1", "execution_id": "e1", "generation": 1, "status": "leased",
             "owner_id": "o", "leased_at": 1.0, "updated_at": 1.0,
@@ -59,7 +80,7 @@ def test_a_change_is_undone_with_its_lookups_and_unique_rules(tmp_path):
         })
 
 
-def test_rows_come_back_from_the_log_and_removed_rows_stay_gone(tmp_path):
+def test_rows_come_back_from_the_record_and_removed_rows_stay_gone(tmp_path):
     tables = _tables(tmp_path)
     with tables.transaction() as handle:
         _insert_all(handle, "e1", "e2")
@@ -117,7 +138,7 @@ def test_a_turn_another_process_starts_in_a_loaded_session_is_found(tmp_path):
                       execution_id="theirs")
         handle.delete("executions", execution_id="dropped")
 
-    # Looking it up by id finds it, through the index the other process added to.
+    # Looking it up by id finds it, through the catalog.
     assert worker.handle.get("executions", "theirs") is None
     worker.ensure_execution("theirs")
     assert worker.handle.get("executions", "theirs")["status"] == "running"
@@ -132,6 +153,6 @@ def test_a_turn_another_process_starts_in_a_loaded_session_is_found(tmp_path):
     with run_process.transaction() as handle:
         _insert_all(handle, "next")
         handle.update("executions", {"owner_lease_json": "{}"}, execution_id="next")
-    later.take_up_other_process_turns("s1")
+    later.ensure_session("s1")
     assert later.handle.get("executions", "next")["status"] == "queued"
     assert sorted(row["execution_id"] for row in later.handle.rows("executions")) == ["mine", "next", "theirs"]

@@ -49,9 +49,8 @@ def _entries(db: Any, session_id: str, task_id: str) -> list[str]:
     """The nodes holding this task's entry, newest first. More than one only
     while a run is on its way or after a run was cut off."""
     entries = db.branch_entries(session_id)
-    known = {str(row.get("id")) for row in db.get_messages(session_id)}
     rows = [(float(entry.get("updated_at") or 0), head) for head, entry in entries.items()
-            if entry.get(TASK_FIELD) == task_id and head in known]
+            if entry.get(TASK_FIELD) == task_id and db.message_exists(session_id, head)]
     return [head for _at, head in sorted(rows, reverse=True)]
 
 

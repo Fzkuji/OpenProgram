@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handleChannelTurn, type ChannelTurnPayload } from '../../src/screens/repl/wsHandlers/handleChannelTurn.js';
 import type { WsEventsCtx } from '../../src/screens/repl/useWsEvents.js';
-import type { Turn } from '../../src/components/Turn.js';
 
 describe('handleChannelTurn text boundary', () => {
   it.each([null, 1, { text: 'unexpected' }, ['unexpected']])(
@@ -10,13 +9,13 @@ describe('handleChannelTurn text boundary', () => {
       let background = {
         foreign: { convId: 'foreign', userText: 'previous user', finalText: 'previous reply' },
       };
-      let committed: Turn[] = [];
+      const fromChannel = vi.fn();
       const ctx = {
         conversationId: 'focused',
         setChannelActivityByConv: (update: (rows: typeof background) => typeof background) => {
           background = update(background);
         },
-        setCommitted: (update: (rows: Turn[]) => Turn[]) => { committed = update(committed); },
+        transcript: { fromChannel },
       } as unknown as WsEventsCtx;
       const payload = {
         session_id: 'foreign', user: { text }, assistant: { text },
@@ -26,22 +25,24 @@ describe('handleChannelTurn text boundary', () => {
         userText: 'previous user', finalText: 'previous reply', streaming: false,
       });
       handleChannelTurn({ ...payload, session_id: 'focused' }, ctx, vi.fn());
-      expect(committed).toEqual([]);
+      expect(fromChannel).not.toHaveBeenCalled();
     },
   );
 
   it('retains valid focused messages and explicit empty foreign text', () => {
     let background: Record<string, unknown> = {};
-    let committed: Turn[] = [];
+    const fromChannel = vi.fn();
     const ctx = {
       conversationId: 'focused',
       setChannelActivityByConv: (update: (rows: typeof background) => typeof background) => {
         background = update(background);
       },
-      setCommitted: (update: (rows: Turn[]) => Turn[]) => { committed = update(committed); },
+      transcript: { fromChannel },
     } as unknown as WsEventsCtx;
-    handleChannelTurn({ session_id: 'focused', user: { text: 'hello' }, assistant: { text: 'reply' } }, ctx, vi.fn());
-    expect(committed).toMatchObject([{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'reply' }]);
+    handleChannelTurn({
+      session_id: 'focused', user: { id: 'u', text: 'hello', source: 'wechat', peer_display: 'Ann' }, assistant: { id: 'a', text: 'reply' },
+    }, ctx, vi.fn());
+    expect(fromChannel).toHaveBeenCalledExactlyOnceWith('u', '[wechat:Ann] hello', 'a');
     handleChannelTurn({ session_id: 'foreign', user: { text: '' }, assistant: { text: '' } }, ctx, vi.fn());
     expect(background.foreign).toMatchObject({ userText: '', finalText: '' });
   });

@@ -44,7 +44,7 @@
 <tr><th scope="row">Key names the provider</th><td>The memory interface is pluggable; a shared boolean breaks with a second provider. The name is historical and stays: changing it would orphan marked nodes. Must not collide with a message field, because <code translate="no">_node_to_msg</code> spreads metadata to the top level.</td></tr>
 <tr><th scope="row">Value names the workspace</th><td>Session directories are self-describing and move by copying. A walk stops only on its own workspace id (<code translate="no">store.workspace_id()</code>) or one in <code translate="no">project_layer.written_elsewhere()</code>, so a restored backup keeps its marks and a session copied in from elsewhere is written from the start. A turn is written to one layer only, so switching project writes on or off copies nothing.</td></tr>
 <tr><th scope="row">Source version</th><td><code translate="no">memory_written_source_version</code> is a digest of source identity, attribution, policy and content. Editing a marked message in the same workspace makes that message pending again, even before a newer mark. The status count uses the same check. Existing unversioned marks retain their original meaning.</td></tr>
-<tr><th scope="row">Stored with</th><td><code translate="no">SessionStore.merge_node_metadata_batch</code> prepares the marks together and persists the whole batch in one checksummed <code translate="no">node.patch</code> record. Only then does the session index publish the marks. If a mark fails before the durable write, the installed topics roll back and the entire batch stays pending, even after reopening the session. After <code translate="no">fsync</code> succeeds, a close error is reported in the log. The topics and their marks stay committed together.</td></tr>
+<tr><th scope="row">Stored with</th><td><code translate="no">SessionStore.merge_node_metadata_batch</code> writes the marks of the whole batch in one transaction of the conversation's record. If it fails, the installed topics roll back and the entire batch stays pending, also after a restart. The topics and their marks are committed together.</td></tr>
 </tbody>
 </table>
 
@@ -92,11 +92,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Concern</th><th scope="col">Fact</th></tr></thead>
 <tbody>
-<tr><th scope="row">Memory revision</th><td><code translate="no">workspace_revision</code> hashes the memory workspace, disjoint from <code translate="no">chats</code>, so a mark never reads as a concurrent memory write</td></tr>
-<tr><th scope="row">Index cache</th><td>Another process rebuilds its index once: 14–50 ms for 289 nodes, 4.2 MB (measured). <code translate="no">mark_synced</code> keeps it from repeating</td></tr>
-<tr><th scope="row">Log growth</th><td>One record per marked node. Marks go on the batch, never a full pass, which would be quadratic over a session's life</td></tr>
+<tr><th scope="row">Memory revision</th><td><code translate="no">workspace_revision</code> hashes the memory workspace, disjoint from <code translate="no">conversations/</code>, so a mark never reads as a concurrent memory write</td></tr>
+<tr><th scope="row">Cost of a mark</th><td>One changed row per marked node, in one transaction. Marks go on the batch, never a full pass, which would be quadratic over a session's life</td></tr>
 <tr><th scope="row">Must not move <code translate="no">updated_at</code></th><td>The idle watcher compares that exact value; moving it forces a write and a model call. So the path avoids <code translate="no">append_message</code> and <code translate="no">SessionNodeWriter.append</code></td></tr>
-<tr><th scope="row">Must not claim foreign writes as synced</th><td><code translate="no">_open</code> rebuilds a stale index first; <code translate="no">_mark_own_write</code> absorbs only the process's own append</td></tr>
 </tbody>
 </table>
 

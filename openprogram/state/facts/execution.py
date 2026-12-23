@@ -9,9 +9,8 @@ functions below ask for it.
 
 Without a registered provider the answer is what it is in a process where
 the runtime never ran: no session, no execution, no turn and no Job. The
-two facts with no such neutral answer refuse instead: an unregistered
-:func:`session_has_live_work` reports live work (migration must fail
-closed), and :func:`agent_registry` raises.
+one fact with no such neutral answer refuses instead: an unregistered
+:func:`agent_registry` raises.
 """
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ FACTS = frozenset({
     "current_session_id",
     "current_execution_id",
     "turn_running",
-    "session_has_live_work",
     "agent_registry",
     "session_chat_model",
     "current_job_resource_context",
@@ -71,16 +69,6 @@ def forget_session_runs(session_id: str) -> None:
     provider = _provider("forget_session_runs")
     if provider:
         provider(session_id)
-
-
-def session_has_live_work(session_id: str) -> bool:
-    """Whether any execution, chat turn or Job is still live on the session.
-
-    Unknown is unsafe to migrate through, so an unregistered provider
-    answers True.
-    """
-    provider = _provider("session_has_live_work")
-    return bool(provider(session_id)) if provider else True
 
 
 def agent_registry() -> Any:
@@ -142,7 +130,6 @@ __all__ = [
     "record_current_job_activity",
     "register",
     "session_chat_model",
-    "session_has_live_work",
     "turn_branch",
     "turn_running",
     "unfinished_jobs",

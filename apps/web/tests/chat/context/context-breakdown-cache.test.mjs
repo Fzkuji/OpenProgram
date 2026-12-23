@@ -8,8 +8,11 @@ import {
   hasContextBreakdown,
   readContextBreakdownCache,
   subscribeContextBreakdownCache,
+  readContextParts,
   refreshContextBreakdown,
+  showContextParts,
   warmContextBreakdown,
+  warmContextFigures,
   warmDraftContextBreakdown,
   writeContextBreakdownCache,
 } from "../../../lib/chat/context-breakdown-cache.ts";
@@ -124,24 +127,70 @@ describe("context breakdown cache", () => {
   });
 });
 
-test("opening a conversation reads once, and a finished turn still reads again", async () => {
+/** Runs `body` with a fetch that answers the numbers, or all, and keeps what was asked. */
+async function asked(body) {
   const original = globalThis.fetch;
-  let reads = 0;
-  globalThis.fetch = async () => { reads += 1; return response({ total_used: 1 }); };
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return response({ total_used: 5_000, window: 100_000, ...(String(url).includes("figures=1") ? {} : { tools: [] }) });
+  };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-  try {
-    warmContextBreakdown("focus-session", "h1", { focus: true });
-    await settle();
-    warmContextBreakdown("focus-session", "h1", { focus: true });
-    await settle();
-    assert.equal(reads, 1);
-    warmContextBreakdown("focus-session", "h1");
-    await settle();
-    assert.equal(reads, 2);
-  } finally {
-    globalThis.fetch = original;
-  }
-});
+  try { await body(urls, settle); } finally { globalThis.fetch = original; }
+}
+
+test("the parts are read when the panel opens, and again when they moved on", () => asked(async (urls, settle) => {
+  const whole = "/api/sessions/parts-session/context?head_id=h1";
+  warmContextBreakdown("parts-session", "h1", { focus: true });
+  warmContextBreakdown("parts-session", "h1");
+  assert.deepEqual(urls, [], "no panel shows them");
+  readContextParts("parts-session", "h1");
+  const close = showContextParts("parts-session", "h1");
+  await settle();
+  assert.deepEqual(urls, [whole], "the pointer on the ring and the opening are one read");
+  warmContextBreakdown("parts-session", "h1");
+  await settle();
+  assert.deepEqual(urls, [whole, whole], "a turn that ended under the open panel");
+  close();
+  showContextParts("parts-session", "h1")();
+  assert.equal(urls.length, 2, "nothing moved since");
+  warmContextBreakdown("parts-session", "h1");
+  assert.equal(urls.length, 2);
+  assert.equal(readContextBreakdownCache("parts-session", "h1").total_used, 5_000, "the last parts are shown meanwhile");
+  showContextParts("parts-session", "h1")();
+  assert.equal(urls.length, 3);
+}));
+
+test("parts that moved on while they were read are read again: by the open panel, or at the next opening", () => asked(async (urls, settle) => {
+  readContextParts("moving-session", "h1");
+  warmContextBreakdown("moving-session", "h1");
+  await settle();
+  assert.equal(urls.length, 1, "no panel shows them");
+  const close = showContextParts("moving-session", "h1");
+  assert.equal(urls.length, 2, "the answer was of before the turn ended");
+  warmContextBreakdown("moving-session", "h1");
+  await settle();
+  await settle();
+  assert.equal(urls.length, 3);
+  close();
+  showContextParts("moving-session", "h1")();
+  assert.equal(urls.length, 3);
+}));
+
+test("the ring reads the numbers alone, once; the panel still reads the parts", () => asked(async (urls, settle) => {
+  warmContextFigures("ring-session", "h1");
+  warmContextFigures("ring-session", "h1");
+  readContextParts("ring-session", "h1");
+  await settle();
+  assert.deepEqual(urls, ["/api/sessions/ring-session/context?head_id=h1&figures=1", "/api/sessions/ring-session/context?head_id=h1"]);
+  assert.deepEqual(readContextBreakdownCache("ring-session", "h1").tools, []);
+  warmDraftContextBreakdown("p-ring", "m-ring", null);
+  await settle();
+  warmDraftContextBreakdown("p-ring", "m-ring", null, { parts: true });
+  await settle();
+  warmDraftContextBreakdown("p-ring", "m-ring", null, { parts: true });
+  assert.deepEqual(urls.slice(2), ["/api/context/draft?provider=p-ring&model=m-ring&figures=1", "/api/context/draft?provider=p-ring&model=m-ring"]);
+}));
 
 test("draft breakdown stays cached across navigations until a relevant topic changes", async () => {
   const original = globalThis.fetch;

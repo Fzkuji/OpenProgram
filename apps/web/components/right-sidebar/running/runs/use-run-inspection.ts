@@ -48,7 +48,7 @@ export function useRunInspection(snapshot: ExecutionSnapshot | null, sessionId: 
         dirty.current = false;
         const { executionId: id, sequence: last } = latest.current;
         if (!id) return;
-        const startedAt = activityReadStart();
+        const startedAt = activityReadStart(sessionId);
         try {
           const [replay, state] = await Promise.all([
             getExecutionEvents(id, Math.max(0, last - 50), reads.current?.signal, sessionId),

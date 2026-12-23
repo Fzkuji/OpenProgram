@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTranscriptChanges } from "../../../lib/chat/transcript/apply-transcript-update.ts";
+import { applyTranscriptChanges } from "../../../lib/chat/transcript/model/apply-transcript-update.ts";
 
 const view = (...rows) => ({ order: rows.map((r) => r.id), rows: Object.fromEntries(rows.map((r) => [r.id, r])) });
 const context = { holdsTurn: () => true, atLatest: true };

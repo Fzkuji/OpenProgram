@@ -3,9 +3,10 @@
 A reply is an ordered list of parts. :func:`parts_of` and :func:`calls_of`
 name them the way the conversation's record does
 (``openprogram/state/store/record/``), and every reader of a reply asks here:
-how a reply is stored is known to this file and to what writes it. The stored
-form is ``metadata.extra`` with ``blocks`` and ``tool_calls``, or the same two
-keys on the metadata itself for a reply that was appended whole.
+how a reply is stored is known to this file, to ``record_form.py`` and to what
+writes it. A node read from its record is answered from the parts there. A node
+or row made in memory has ``metadata.extra`` with ``blocks`` and ``tool_calls``,
+or the same two keys on the metadata itself.
 
 Each function takes a node (``Call``) or the message row made from one.
 
@@ -20,8 +21,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from openprogram.state.store.session.files.node_index import UnreadDict
 from openprogram.state.store.session.nodes import MODEL_CALL, ROLE_CODE, call_as_read
+from openprogram.state.store.session.unread import UNREAD, UnreadDict
 
 
 @dataclass(slots=True)
@@ -91,9 +92,23 @@ def _holder(node: Any) -> Mapping[str, Any]:
     return node if isinstance(node, Mapping) else (getattr(node, "metadata", None) or {})
 
 
+def _recorded(node: Any) -> Any:
+    """Where the record has the parts of a node, while nobody set them on the node itself."""
+    source = getattr(node, "_source", None)
+    if source is None or node.role == ROLE_CODE:
+        return None
+    metadata = node.metadata
+    raw = metadata.raw_fields() if isinstance(metadata, UnreadDict) else metadata
+    changed = any(key in raw and raw[key] is not UNREAD for key in ("extra", "blocks"))
+    return None if changed and node.role != "user" else source
+
+
 def extra_of(node: Any) -> dict[str, Any]:
     """All ``extra`` holds, for the code that writes or moves it; empty when it
     has none or cannot be parsed. A reader asks the functions below instead."""
+    source = _recorded(node)
+    if source is not None and isinstance(source.attrs.get("extra") or {}, dict):
+        return source.extra()
     extra = _holder(node).get("extra")
     if isinstance(extra, str) and extra:
         seen = _parsed.get()
@@ -119,6 +134,9 @@ def extra_text(held: dict[str, Any]) -> str:
 def _names(node: Any, key: str) -> bool:
     """Whether ``extra`` can hold ``key`` at all. A reply's ``extra`` is megabytes
     in a long turn: asked for something it does not hold, it is not parsed."""
+    source = _recorded(node)
+    if source is not None:
+        return key in (source.attrs.get("extra") or {}) or key in ("blocks", "round_start")
     extra = _holder(node).get("extra")
     if not isinstance(extra, str):
         return bool(extra)
@@ -129,6 +147,9 @@ def _names(node: Any, key: str) -> bool:
 def _stored(node: Any, key: str) -> list[Any]:
     """``blocks`` or ``tool_calls``. What ``extra`` holds is the newer one: a
     reply appended whole that is written again gets an ``extra``."""
+    source = _recorded(node)
+    if source is not None and key == "blocks":
+        return source.blocks()
     value = extra_of(node).get(key) or _holder(node).get(key)
     return value if isinstance(value, list) else []
 

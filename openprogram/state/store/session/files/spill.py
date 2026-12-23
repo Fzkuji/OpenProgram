@@ -1,7 +1,7 @@
 """Large-node spilling — a WRITE-path concern.
 
 A node whose text blows past the render cap gets its full text written
-once to the session's ``large_nodes/`` dir at the moment it is recorded,
+once to the conversation's ``files/`` at the moment it is recorded,
 and the path stamped on ``metadata.spilled``. Rendering then only reads
 that stamp and cites the file.
 
@@ -107,7 +107,7 @@ def reset_window(token: Any) -> None:
     _window_tokens.reset(window)
 
 
-# Spilling on/off. Off ⇒ nothing is written to large_nodes/ and an
+# Spilling on/off. Off ⇒ no file is written and an
 # over-cap node falls back to plain char truncation with a generic
 # pointer — i.e. the model loses the "read the elided middle by line
 # number" affordance. That contrast is the point of the ablation.
@@ -119,20 +119,13 @@ HEAD_LINES = 60   # lines kept from the top of an over-cap node
 TAIL_LINES = 40   # lines kept from the bottom
 
 
-def large_dir_for(session_directory: Optional[str]) -> Optional[str]:
-    """The ``large_nodes/`` directory inside a session's directory."""
-    if not session_directory:
-        return None
-    return os.path.join(session_directory, "large_nodes")
-
-
 def spill_if_large(text: Any, *, node_key: str,
-                   large_dir: Optional[str]) -> Optional[dict]:
-    """Write ``text`` to ``large_dir`` when it is over cap.
+                   session_dir: Optional[str]) -> Optional[dict]:
+    """Keep ``text`` whole among the files of the conversation when it is over cap.
 
     Returns the ``spilled`` stamp for ``node.metadata`` — ``{"path",
     "total_lines", "total_chars", "cap"}`` — or None when the node is under
-    cap, is too few lines to usefully elide, or no spill dir is known. The
+    cap, is too few lines to usefully elide, or no folder is known. The
     stamp records the cap it was written under, so every later render of
     the node cuts it at the same place whatever the cap is then.
     """
@@ -143,19 +136,19 @@ def spill_if_large(text: Any, *, node_key: str,
     cap = _self.NODE_RENDER_CAP
     if not isinstance(text, str) or len(text) <= cap:
         return None
-    if not large_dir or not node_key:
+    if not session_dir or not node_key:
         return None
     lines = text.splitlines()
     if len(lines) <= (HEAD_LINES + TAIL_LINES):
         return None
+    from openprogram.state.store.record.database import StoreError
+
+    from .held import hold
     try:
-        os.makedirs(large_dir, exist_ok=True)
-        path = os.path.join(large_dir, f"{node_key}.txt")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
-    except OSError:
+        path = hold(session_dir, text.encode("utf-8", "surrogatepass"), name=f"{node_key}.txt", type="text/plain")
+    except (OSError, StoreError):
         return None
-    return {"path": path, "total_lines": len(lines), "total_chars": len(text), "cap": cap}
+    return {"path": str(path), "total_lines": len(lines), "total_chars": len(text), "cap": cap}
 
 
 def bounded_when_made(node: Any) -> bool:
@@ -371,7 +364,6 @@ __all__ = [
     "RECORDED_CAP",
     "SPILL_ENABLED",
     "WINDOW_SHARE",
-    "large_dir_for",
     "spill_if_large",
     "bounded_when_made",
     "never_cut",

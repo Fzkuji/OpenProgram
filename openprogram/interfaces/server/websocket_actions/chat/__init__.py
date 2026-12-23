@@ -13,8 +13,6 @@ from __future__ import annotations
 from .context_usage import _record_context_usage
 from .context_usage import _record_canonical_context_stats
 from .session_agent import _db_agent_id
-from .attachments import _safe_attach_name
-from .attachments import _write_private_json
 from .attachments import MAX_ATTACH_MB
 from .attachments import MAX_ATTACH_BYTES
 from .attachments import MAX_TURN_ATTACH_BYTES
@@ -62,8 +60,6 @@ __all__ = [
     "_record_context_usage",
     "_record_canonical_context_stats",
     "_db_agent_id",
-    "_safe_attach_name",
-    "_write_private_json",
     "MAX_ATTACH_MB",
     "MAX_ATTACH_BYTES",
     "MAX_TURN_ATTACH_BYTES",

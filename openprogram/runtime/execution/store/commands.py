@@ -117,7 +117,7 @@ class CommandsOperations:
         apply_command: bool = False,
         after_transition: Callable[[TableHandle, ExecutionRecord], None] | None = None,
     ) -> tuple[ControlCommand, ExecutionRecord, bool]:
-        with self._transaction() as connection:
+        with self._ending_transaction(execution_id) as connection:
             existing_row = connection.get("commands", command_id)
             if existing_row is not None:
                 command, _ = self._accept_command(
@@ -598,6 +598,10 @@ class CommandsOperations:
             payload={"record": record.to_dict()},
             created_at=now,
         )
+        if ends or clear_owner:
+            from ..event_effects import write_reply_with_ending
+
+            self.tables.before_commit(lambda: write_reply_with_ending(self, record))
         return record
 
 
@@ -612,8 +616,8 @@ class CommandsOperations:
     def list_owed_endings(self, *, session_id: str | None = None) -> list[ExecutionRecord]:
         """Loaded executions whose ending is still owed, oldest first.
 
-        A conversation with one keeps its active marker, so the process that
-        owns the run tables has it loaded from its start."""
+        The catalog names a conversation with one as unfinished, so every
+        process has it loaded from its start."""
         rows = self._connect().rows(
             "executions", where=lambda row: row["ending_owed"] is not None, order=("updated_at", "execution_id"),
             **({} if session_id is None else {"session_id": session_id}),
@@ -625,8 +629,9 @@ class CommandsOperations:
         """Record that the ending written as ``version`` has been applied.
 
         Not a change of the run: no new version and no event. A later ending
-        of the same execution stays owed."""
-        with self._transaction() as connection:
+        of the same execution stays owed. When a power failure takes this,
+        the ending is applied again, which changes nothing."""
+        with self._transaction(durable=False) as connection:
             return connection.update(
                 "executions", {"ending_owed": None}, execution_id=execution_id, ending_owed=version,
             ) == 1

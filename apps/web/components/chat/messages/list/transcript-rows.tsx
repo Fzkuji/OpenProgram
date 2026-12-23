@@ -15,7 +15,8 @@ import { rowRenderKeys } from "@/lib/chat/transcript/row-render-key";
 import { placeMarks } from "@/lib/chat/rewind/rewind-logic";
 import { useRewindAllowed, useRewindDisabled } from "@/lib/chat/rewind/use-rewind-disabled";
 
-import { GoalDetails, useSessionGoal } from "../../badges/goal-chip";
+import { useSessionGoal } from "@/lib/chat/goal-state";
+import { GoalDetails } from "../../badges/goal-chip";
 import { RewindMarkers, useRewindMarks } from "../../rewind/rewind-marker";
 import { DecisionOutputs, useDecisionAnchors } from "../runtime/decision-output";
 import { KeepPlace } from "./keep-place";

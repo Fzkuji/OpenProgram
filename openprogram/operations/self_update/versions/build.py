@@ -229,7 +229,7 @@ def _trial_copy_bytes(state_dir: Path) -> int:
                 continue
     from ..trial.data_copy import recent_conversations
 
-    for chat in recent_conversations(state_dir / "projects"):
+    for chat in recent_conversations(state_dir):
         total += sum(path.stat().st_size for path in chat.rglob("*") if path.is_file() and not path.is_symlink())
     return min(total, TRIAL_COPY_CAP_BYTES)
 

@@ -36,7 +36,6 @@ installLoader({
     "@/components/ui/confirm-dialog": "import { createElement as h } from 'react'; export const ConfirmDialog = () => h('div', { 'data-dialog': 'delete' });",
     "@/components/sidebar/sessions/helpers": "export const wsSend = (payload) => { globalThis.__sent.push(payload); return true; };",
     "@/lib/format-utils/toast": "export const showToast = () => {};",
-    "@/lib/runtime-bridge/state": "export const runtimeState = { conversations: {} };",
     "@/lib/tabs/navigation/open-session": "export const deleteSessionAndRefocus = (id) => globalThis.__deleted.push(id); export const openSession = () => {};",
     "@/lib/tabs/canvas/canvas-fullscreen": "export const canvasFullscreen = () => false; export const setCanvasFullscreen = () => {}; export const subscribeCanvasFullscreen = () => () => {};",
     "@/lib/prefs/transcript-view": "export const setDefaultTranscriptView = () => {}; export const setSessionTranscriptView = () => {}; export const useDefaultTranscriptView = () => 'normal'; export const useTranscriptView = () => 'normal';",

@@ -6,7 +6,6 @@ import base64
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-import time
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -194,11 +193,10 @@ def test_control_plane_daemons_background_jobs_non_blocking(tmp_path: Path):
         )
 
         try:
-            t0 = time.monotonic()
-            report = await daemons.run_once()
-            elapsed = time.monotonic() - t0
+            # The job ends only when this test releases it, so a round that waited for it would not return.
+            report = await asyncio.wait_for(daemons.run_once(), timeout=30)
             await asyncio.wait_for(swarm_started.wait(), timeout=1.0)
-            assert elapsed < 0.25
+            assert not release_swarm.is_set()
             assert report.swarms_dispatched == 1
             assert report.timers_fired >= 1
             assert timer_fired is True

@@ -550,7 +550,7 @@ export async function run(testContext) {
 
       // op: "resolve" must fall back to bridge.webTab.resolve() to wake a
       // sleeping tab when inspect() reports target_id: null.
-      const { setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+      const { setSocket } = await import("../../../lib/net/ws/socket.ts");
       const sent = [];
       const prevWebSocket = globalThis.WebSocket;
       const prevDesktop = globalThis.window.openprogramDesktop;

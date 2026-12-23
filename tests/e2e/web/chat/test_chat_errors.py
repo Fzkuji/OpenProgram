@@ -30,7 +30,7 @@ import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AssistantBubble} from './components/chat/messages/bubbles/assistant-bubble';
 import {useSessionStore,selectRow} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/turn-rows';
+import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
 import {publishedTurn} from './tests/_support/published-turn.mjs';
 window.fetch=async()=>new Response('{}',{headers:{'content-type':'application/json'}});
 const sid='error-test',uid='turn',rid='turn_reply';

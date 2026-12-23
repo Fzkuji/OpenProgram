@@ -138,7 +138,7 @@
 <tr><th scope="row">Queued, running, or waiting for a restart</th><td><code translate="no">request_admitted</code> reports the original execution, message, status and version. When known, <code translate="no">admitted_branch_id</code> identifies the branch that accepted the send.</td></tr>
 <tr><th scope="row">The ID is reused with different input</th><td><code translate="no">request_conflict</code> prevents the second delivery. Review the original message before submitting a corrected draft.</td></tr>
 <tr><th scope="row">Ended, its message or reply stored</th><td>The same, also after a Worker restart, and when they were deleted since: a retry removes the failed turn it replaces</td></tr>
-<tr><th scope="row">Ended without storing the message</th><td><code translate="no">send_not_saved</code> returns the content to its original branch. An explicit new send takes a new ID.</td></tr>
+<tr><th scope="row">Ended without storing the message</th><td>Admission stores the message in its own transaction, so only an earlier version left such a turn. <code translate="no">send_not_saved</code> returns the content to its original branch. An explicit new send takes a new ID.</td></tr>
 <tr><th scope="row">Conversation deleted, or being deleted</th><td><code translate="no">session_deleted</code>, for a first send too. The conversation is not created again, and attachments stored for the send are removed</td></tr>
 </tbody>
 </table>
@@ -149,14 +149,13 @@
 <li>A send without an id is always a new send.</li>
 <li>A local command that starts no execution, such as <code translate="no">/rename</code>, runs again when repeated.</li>
 </ul>
-<h3 id="lost-message">Message lost with the process</h3>
-<p>The Worker admits a turn before it writes the user message, and the process can stop between the two.</p>
+<h3 id="stored-with-turn">Message and turn are stored together</h3>
+<p>The transaction that admits a turn stores its user message (<code translate="no">admit_execution(write_message=)</code>). A process that stops leaves both or neither.</p>
 <ul>
-<li>The restarted turn writes the message from its admission input, under its original id and on its original branch, then runs once.</li>
-<li>That input holds only the text the model reads, so a recovered <code translate="no">/skill</code> message shows the expanded text.</li>
-<li>If the turn is not resumed automatically, the message appears when the paused turn is continued.</li>
+<li>Neither: the send was not accepted, and a repeat under the same id is admitted.</li>
+<li>Both: the restarted turn runs once, and a repeat is answered <code translate="no">request_admitted</code>.</li>
 </ul>
-<p class="note">A Worker that follows these rules lists <code translate="no">repeat_send</code> in its capabilities. Clients repeat an id only to such a Worker. Code: <code translate="no">websocket_actions/chat/turn_repeat.py</code>, <code translate="no">turn_runtime/__init__.py</code>.</p>
+<p class="note">A Worker that follows these rules lists <code translate="no">repeat_send</code> in its capabilities. Clients repeat an id only to such a Worker. Code: <code translate="no">websocket_actions/chat/turn_repeat.py</code>.</p>
 <h3 id="client-request-id">Request id in the web client</h3>
 <p>A message gets its id at the first submit. The id stays with the message in the queue, in the composer it came back to, and on the row that says Not sent.</p>
 <table class="stack fixed">

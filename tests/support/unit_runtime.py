@@ -16,6 +16,14 @@ import pytest
 UNIT_TESTS = Path(__file__).resolve().parents[1] / "unit"
 
 
+def close_conversation_files() -> None:
+    """Close the records and catalogs a test used, as a process does at its end: their one
+    thread runs while any is open, and the folder of the test goes next."""
+    database = sys.modules.get("openprogram.state.store.record.database")
+    if database is not None:
+        database.close_all()
+
+
 def _called_directly_from_unit_test() -> bool:
     caller = inspect.currentframe()
     if caller is None or caller.f_back is None or caller.f_back.f_back is None:
@@ -78,7 +86,11 @@ def reject_unit_background_threads(
         if databases is not None:
             databases.close_all()
 
+        # Those that may still write a conversation first; then the thread of the open files has no more to do.
+        started_threads.sort(key=lambda thread: thread.name == "record-upkeep")
         for thread in started_threads:
+            if thread.name == "record-upkeep":
+                close_conversation_files()
             cancel = getattr(thread, "cancel", None)
             if callable(cancel) and thread.is_alive():
                 cancel()

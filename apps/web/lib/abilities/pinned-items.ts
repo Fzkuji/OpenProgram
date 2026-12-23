@@ -1,6 +1,5 @@
 import type { ApplicationRow } from "@/components/applications/application-rows";
 import { useFunctions } from "@/lib/abilities/functions-store";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import type { AgenticFunction } from "@/lib/session-store";
 import type { FunctionsMeta } from "@/lib/types";
 
@@ -168,17 +167,15 @@ function cloneMeta(meta: Partial<FunctionsMeta> | null | undefined): FunctionsMe
   };
 }
 
-/** Store `meta` in both the reactive functions store and legacy runtimeState. */
+/** Store `meta` in the functions store. */
 export function setProgramsMetaCache(meta: Partial<FunctionsMeta> | null | undefined): FunctionsMeta {
   const fresh = cloneMeta(meta);
   useFunctions.getState().setMeta(fresh);
-  runtimeState.programsMeta = { ...fresh };
   return fresh;
 }
 
 /**
- * Publish updated programs/pinned meta to the React store and runtimeState
- * immediately, then persist via POST /api/programs/meta.
+ * Publish updated programs/pinned meta to the store at once, then persist via POST /api/programs/meta.
  */
 export async function persistProgramsMeta(meta: Partial<FunctionsMeta>): Promise<void> {
   const fresh = setProgramsMetaCache(meta);

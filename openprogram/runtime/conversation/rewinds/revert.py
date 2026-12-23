@@ -77,12 +77,10 @@ def _apply(
         store._open(session_id)[1], journal, owned_turn_ids + [assistant_msg_id],
     )
     # One critical section from the plan to the outcome: a second request
-    # with the same key waits for the first and then replays its intent,
-    # instead of planning against the files the first one restored or
-    # reading its unfinished intent as one that needs recovery. The
-    # recovery scope keeps the head callbacks' opens from replaying this
-    # very intent: a cache miss inside the journal's workspace lock would
-    # otherwise take that lock again and hang.
+    # with the same key waits for the first and then gets its result,
+    # instead of planning against the files the first one restored. The
+    # recovery scope keeps the opens inside from taking back this very
+    # operation: they would wait for the lock of the workspace it holds.
     with store._conversation_write_lock(session_id), store._rewind_recovery_scope(session_id):
         if owned_turn_ids:
             result = _apply_owned_closure(
@@ -115,11 +113,11 @@ def _apply_owned_closure(
     store, journal, session_id, assistant_msg_id, direction, idempotency_key, owned_turn_ids,
 ) -> dict[str, Any]:
     """Plan and apply a turn's file closure; the caller holds the write lock."""
-    key = f"turn-closure:{direction}:{idempotency_key or assistant_msg_id}"
+    key = journal.turn_operation(assistant_msg_id, direction, idempotency_key or assistant_msg_id)
     target_msg_id = f"{direction}:{assistant_msg_id}"
     turn_ids = owned_turn_ids + [assistant_msg_id]
     head_id = (store.get_session(session_id) or {}).get("head_id")
-    existing = journal.read_rewind_intent(key)
+    existing = journal.operations.read(key)
     if existing is None:
         plan = journal.plan_rewind_operation(turn_ids, direction=direction)
         if plan.get("status") != "ready":
@@ -132,9 +130,16 @@ def _apply_owned_closure(
             }
         actions = plan["actions"]
     else:
-        # The journal replays the outcome recorded under this key.
-        head_id = existing.get("expected_head_id")
-        actions = existing.get("actions") or []
+        # The first result is the answer.
+        actions = []
+
+    def commit(end) -> bool:
+        with store._opened_for_write(session_id) as pair:
+            if pair is None or (store.get_session(session_id) or {}).get("head_id") != head_id:
+                return False
+            end()
+        return True
+
     result = journal.apply_rewind_operation(
         turn_ids,
         expected_head_id=head_id,
@@ -142,10 +147,7 @@ def _apply_owned_closure(
         get_head=lambda: (
             (store.get_session(session_id) or {}).get("head_id")
         ),
-        compare_and_set_head=lambda expected, target, rollback=False: (
-            expected == target == head_id
-            and store.compare_and_set_head(session_id, expected, target)
-        ),
+        commit=commit,
         idempotency_key=key,
         target_msg_id=target_msg_id,
         custom_actions=actions,

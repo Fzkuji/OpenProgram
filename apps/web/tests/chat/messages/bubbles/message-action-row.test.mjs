@@ -21,7 +21,6 @@ export const selectViewRows=(view)=>(state)=>state.rowsByView[view]??{};
     export const useSessionStore=Object.assign(sel=>sel(st()),{getState:st});`,
   i18n: 'export const useTranslation=()=>({text:en=>en}); export const translateText=en=>en;',
   toast: 'export const showToast=(m,o)=>globalThis.__row.toasts.push({m,o});',
-  state: 'export const getSocket=()=>null; export const runtimeState=globalThis.__row.runtime;',
   load: 'export const sendRuntimeCommand=p=>{globalThis.__row.sent.push(p);return true;};export const followCheckout=(sid,reply)=>{globalThis.__row.followed=[sid,reply];};',
   handlers: 'export const setRunActive=()=>{};',
   clipboard: 'export const copyText=async t=>{globalThis.__row.copied.push(t);return true;};',
@@ -35,15 +34,15 @@ export const selectViewRows=(view)=>(state)=>state.rowsByView[view]??{};
 };
 const routes = [
   [/\/session-store$/, 'session'], [/\/i18n$/, 'i18n'], [/format-utils\/toast$/, 'toast'],
-  [/runtime-bridge\/state$/, 'state'], [/session\/session-load$/, 'load'],
-  [/session\/chat-handlers$/, 'handlers'], [/lib\/clipboard$/, 'clipboard'],
+  [/session\/session-load$/, 'load'],
+  [/run\/run-slot$/, 'handlers'], [/lib\/clipboard$/, 'clipboard'],
   [/ui\/tooltip$/, 'tooltip'], [/animated-icons$/, 'icons'], [/use-action-icon-animation$/, 'anim'],
   [/net\/ws\/ws-request$/, 'wsRequest'],
   [/rewind\/rewind-actions$/, 'rewindActions'],
 ];
 await build({
   absWorkingDir: web,
-  stdin: {contents: `export { MessageActions } from './components/chat/messages/bubbles/message-actions';`, resolveDir: web},
+  stdin: {contents: `export { MessageActions } from './components/chat/messages/bubbles/message-actions'; export { rowToShow } from './lib/chat/history/row-to-show';`, resolveDir: web},
   bundle: true, format: 'esm', platform: 'node', packages: 'external',
   outfile: join(dir, 'test.mjs'), jsx: 'automatic', tsconfig: join(web, 'tsconfig.json'),
   plugins: [{name: 'stubs', setup(b) {
@@ -56,16 +55,16 @@ await build({
 const {window} = parseHTML('<html><body></body></html>');
 Object.assign(globalThis, {window, document: window.document, HTMLElement: window.HTMLElement,
   Element: window.Element, IS_REACT_ACT_ENVIRONMENT: true});
-const row = globalThis.__row = {toasts: [], sent: [], copied: [], fetches: [], requests: [], reply: null, runtime: {_postCheckoutScrollTo: null}, store: null};
+const row = globalThis.__row = {toasts: [], sent: [], copied: [], fetches: [], requests: [], reply: null, store: null};
 const {createElement: h, act} = await import('react');
 const {createRoot} = await import('react-dom/client');
-const {MessageActions} = await import(pathToFileURL(join(dir, 'test.mjs')));
+const {MessageActions, rowToShow} = await import(pathToFileURL(join(dir, 'test.mjs')));
 
 function reset() {
   Object.assign(row, {toasts: [], sent: [], copied: [], fetches: [], requests: [], composer: [], answers: {}, rewinds: [], forks: []});
   row.reply = (action, payload) => ({session_id: payload.session_id, message_id: payload.message_id,
     chapter: payload.pinned ? {pinned_at: 1_700_000_100} : null, action});
-  row.runtime._postCheckoutScrollTo = null;
+  rowToShow.message = null;
   row.local = [];
   row.store = {currentSessionId: 'S', runningTasks: {}, rowsByView: {}, messageOrder: {},
     setComposerInputFor: (key, text) => row.composer.push([key, text]),
@@ -225,7 +224,7 @@ test('the version arrows switch versions in place', async () => {
     assert.equal(view.button('Next version').disabled, true);
     await view.click('Previous version');
     assert.deepEqual(row.fetches, [{url: '/api/chat/checkout', body: {session_id: 'S', msg_id: 'r2'}}]);
-    assert.equal(row.runtime._postCheckoutScrollTo, 'r2');
+    assert.equal(rowToShow.message, 'r2');
     assert.equal(row.followed[0], 'S', 'the answer switches the page, which reads the branch once');
     assert.deepEqual(row.sent, []);
   } finally { await view.close(); }

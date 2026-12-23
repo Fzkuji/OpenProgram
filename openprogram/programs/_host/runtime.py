@@ -541,7 +541,7 @@ def function(
         counts 1, anything else 0.25). The tool itself never cuts: the
         agent loop bounds every result once, to the smaller of this and
         ``spill.result_cap()``, saving the whole text to the
-        conversation's ``tool_results/<sha256>.txt`` (the profile's
+        conversation's ``files/<sha256>.txt`` (the profile's
         ``tool_results/`` outside a conversation) and naming it in the
         result. A larger value has no effect.
       stream_capacity_chars: bound on the streaming on_update tail

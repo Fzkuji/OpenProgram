@@ -8,7 +8,6 @@ report instead of its transcript.
 """
 from __future__ import annotations
 
-import atexit
 import threading
 import time
 
@@ -29,11 +28,9 @@ def runner_lifecycle(monkeypatch):
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_database as sdb_mod
     from openprogram.runtime.jobs import notices
 
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: s)
     monkeypatch.setattr(notices, "_due", set())
@@ -46,11 +43,7 @@ def store(tmp_path, monkeypatch):
     try:
         yield s
     finally:
-        timer = s._index_timer
-        s._flush_index()
-        if timer is not None:
-            timer.join(timeout=1)
-        atexit.unregister(s._flush_index)
+        s.close()
 
 
 def test_background_agent_reports_back_once_with_only_its_report(store, monkeypatch):

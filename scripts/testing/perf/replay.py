@@ -150,6 +150,8 @@ class Backend:
             return [{"type": "changes_since", "data": {"complete": True, "changes": []}}]
         if action == "list_branches":
             return [world.branches_list(session)]
+        if action == "get_session_glance":
+            return [{"type": "session_glance", "data": {"session_id": session, "request_id": request_id}}]
         if action == "project_file_tree":
             return [world.file_tree(message)]
         recorded = self.ws.get("replies", {}).get(action)

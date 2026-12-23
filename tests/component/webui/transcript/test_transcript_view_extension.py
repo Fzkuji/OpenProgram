@@ -11,7 +11,7 @@ from openprogram.interfaces.server.transcript.turn_index import build_view, get_
 from tests.support.transcript.live_server import live_chat
 from tests.support.transcript.old_shapes import OLD_SHAPES, Rows
 
-_COMPARED = [field.name for field in dataclasses.fields(turn_index.TranscriptView) if field.name not in ("revision", "lock", "fingerprint")]
+_COMPARED = [field.name for field in dataclasses.fields(turn_index.TranscriptView) if field.name not in ("revision", "lock", "stamp", "shapes", "elsewhere")]
 
 
 def _facts(view) -> dict:
@@ -38,8 +38,11 @@ def _view(chat):
 
 def _same_as_rebuild(chat) -> None:
     view = _view(chat)
-    state = chat.sessions.transcript_state(chat.session_id)
-    assert _facts(view) == _facts(build_view(chat.sessions, chat.session_id, state, None))
+    built = build_view(chat.sessions, chat.session_id, None)
+    assert _facts(view) == _facts(built)
+    assert view.stamp == built.stamp
+    # A call placed in its turn is known by its number; every other row by its shape.
+    assert {id: shape for id, shape in built.shapes.items() if id in view.shapes or id not in view.numbers}.items() <= view.shapes.items()
 
 
 def _opened(chat) -> Rows:
@@ -111,7 +114,7 @@ def test_rows_on_a_branch_this_view_never_touches_change_nothing(chat, builds) -
     _same_as_rebuild(chat)
 
 
-@pytest.mark.parametrize("change", ["version", "head_back", "earlier_turn", "summary", "removed"])
+@pytest.mark.parametrize("change", ["version", "head_back", "summary", "removed", "brought_back"])
 def test_what_reaches_further_back_rebuilds(chat, builds, change: str) -> None:
     rows = _opened(chat)
     builds.clear()
@@ -120,16 +123,58 @@ def test_what_reaches_further_back_rebuilds(chat, builds, change: str) -> None:
         chat.sessions.set_head(chat.session_id, "b_again")
     elif change == "head_back":
         chat.sessions.set_head(chat.session_id, "a_reply")
-    elif change == "earlier_turn":
-        rows.add("late", "tool", "out", chain=False, caller="a_reply", function="lookup", predecessor="a_reply", tool_call_id="c1")
     elif change == "summary":
         rows.add("sum", "system", "recap", chain=False, predecessor="a", covers_ids=["a_reply"], kind="compaction")
     else:
-        chat.sessions.delete_nodes(chat.session_id, ["b_reply"])
-        rows.add("c", "user", "next", predecessor="b")
-    view = _view(chat)
+        deletion = chat.sessions.delete_nodes(chat.session_id, ["b_reply"])
+        if change == "brought_back":
+            _view(chat)
+            builds.clear()
+            chat.sessions.restore_deleted_nodes(chat.session_id, deletion["op_id"])
+        else:
+            rows.add("c", "user", "next", predecessor="b")
+    _view(chat)
     assert builds == [chat.session_id], "only a rebuild can place this"
-    assert view is not None
+    _same_as_rebuild(chat)
+
+
+def test_a_call_joins_its_reply_wherever_that_is_without_a_rebuild(chat, builds) -> None:
+    rows = _opened(chat)
+    builds.clear()
+    for caller, call in (("a_reply", "late"), ("late", "inside"), ("b_reply", "newest")):
+        rows.add(call, "tool", "out", chain=False, caller=caller, function="lookup", predecessor=caller, tool_call_id=call)
+        view = _view(chat)
+        assert view.positions[call] == ("a_reply", "b_reply").index("b_reply" if call == "newest" else "a_reply")
+        _same_as_rebuild(chat)
+    builds.clear()
+    chat.sessions.update_node(chat.session_id, "late", output="more")
+    chat.sessions.update_node(chat.session_id, "a", chapter={"pinned_at": 5.0})
+    chat.sessions.state_file(chat.session_id, "todos.json").write_text("[]")
+    _view(chat)
+    assert builds == [], "what is written on a stored message moves nothing"
+
+
+def test_what_a_running_reply_writes_builds_nothing(chat, builds) -> None:
+    rows = _opened(chat)
+    rows.add("c", "user", "c prompt")
+    rows.add("c_reply", "assistant", "", status="running")
+    rows.finish()
+    _view(chat)
+    builds.clear()
+    for at in range(5):
+        block = {"type": "tool", "tool": "lookup", "tool_call_id": f"k{at}", "input": "{}", "result": None}
+        chat.sessions.update_stream_progress(chat.session_id, "c_reply", change={"from": at, "blocks": [block]}, quiet=False)
+        _view(chat)
+    # The first call ends after the last began: its row takes the number it was named under.
+    rows.add("c_reply_t_k0", "tool", "out", chain=False, caller="c_reply", function="lookup", predecessor="c_reply",
+             extra={"tool_use": {"tool_call_id": "k0"}})
+    rows.add("c_reply_t_k4", "tool", "out", chain=False, caller="c_reply", function="lookup", predecessor="c_reply",
+             extra={"tool_use": {"tool_call_id": "k4"}})
+    rows.add("c_reply_t_k2", "tool", "out", chain=False, caller="c_reply", function="lookup", predecessor="c_reply",
+             extra={"tool_use": {"tool_call_id": "k2"}})
+    view = _view(chat)
+    assert builds == [] and view.turns[-1].raw_ids == ("c", "c_reply", "c_reply_t_k0", "c_reply_t_k2", "c_reply_t_k4")
+    _same_as_rebuild(chat)
 
 
 def test_an_attach_row_joins_its_parents_turn_without_a_rebuild(chat, builds) -> None:
@@ -147,7 +192,6 @@ def test_a_reparented_row_rebuilds(chat, builds) -> None:
     builds.clear()
     rows.add("steer", "user", "a steer", chain=False, predecessor="b", steering=True)
     chat.sessions.update_node(chat.session_id, "b_reply", predecessor="steer")
-    assert chat.sessions.transcript_state(chat.session_id)[4] == 1
     _view(chat)
     assert builds == [chat.session_id]
     _same_as_rebuild(chat)
@@ -178,3 +222,21 @@ def test_following_every_old_shape_row_by_row_equals_a_rebuild(chat, name: str) 
     chat.sessions.append_message = appended
     OLD_SHAPES[name](Rows(chat))
     _same_as_rebuild(chat)
+
+
+def test_another_record_with_the_same_name_is_not_followed(tmp_path: Path, builds) -> None:
+    """Stamps of two records say nothing about each other: one made anew, or put back, is read from the start."""
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+    with live_chat(tmp_path / "first") as chat:
+        rows = _opened(chat)
+        held = _view(chat)
+        assert [turn.id for turn in held.turns] == ["a", "b"]
+    with live_chat(tmp_path / "second") as other:
+        assert other.session_id == held.session_id
+        rows = Rows(other)
+        rows.turn("z")
+        rows.finish()
+        builds.clear()
+        view = _view(other)
+        assert builds == [other.session_id] and [turn.id for turn in view.turns] == ["z"]

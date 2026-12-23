@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { rowsOfTurns } from "../../../lib/chat/transcript/turn-rows.ts";
+import { rowsOfTurns } from "../../../lib/chat/transcript/model/turn-rows.ts";
 import { loadRecordings } from "../../_support/transcript-replay.mjs";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));

@@ -15,7 +15,8 @@ This one creates a separate conversation that starts with the history
 from the root up to ``msg_id`` and then runs on its own. It only READS
 the source session, so it works while the source has a turn in flight:
 nothing here consults the source's run state, and the source's nodes,
-HEAD and meta are never written.
+HEAD and meta are never written. The two conversations note each other
+(``note_copy``), so that deleting a message in one names the other.
 
 What is copied, with fresh ids and remapped ``predecessor`` / ``caller``
 edges (the same chain the transcript shows for a checkout at
@@ -37,7 +38,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import shutil
 import time
 import uuid
 from pathlib import Path
@@ -272,7 +272,7 @@ def fork_point(session_id: str, msg_id: str, *, store: Any = None) -> Optional[d
     source = store.get_session(session_id) if session_id else None
     if source is None or not msg_id:
         return None
-    hidden = set(source.get("rewind_hidden_nodes") or []) | set(source.get("rewind_hidden_heads") or [])
+    hidden = store.withdrawn(session_id)
     by_id = {n.id: n for n in store.get_nodes(session_id)}
     cur: Optional[str] = msg_id
     seen: set[str] = set()
@@ -310,21 +310,6 @@ def _carry_checkpoints(store: Any, source: str, target: str, id_map: dict[str, s
             carry_checkpoints(src_dir, dst_dir, id_map, source_session_id=source)
     except Exception:  # noqa: BLE001 — the conversation copy is already complete
         _log.warning("branch %s: checkpoints not carried", target, exc_info=True)
-
-
-def _carry_artifacts(store: Any, source: str, target: str) -> None:
-    """Copy per-session ``media/`` and ``tool_results/`` directories into the branch."""
-    try:
-        src_root = _session_dir_path(store, source)
-        dst_root = _session_dir_path(store, target)
-        if src_root is None or dst_root is None:
-            return
-        for subdir in ("media", "tool_results"):
-            src_sub = src_root / subdir
-            if src_sub.is_dir():
-                shutil.copytree(src_sub, dst_root / subdir, dirs_exist_ok=True)
-    except Exception:  # noqa: BLE001
-        _log.warning("branch %s: session artifacts not carried", target, exc_info=True)
 
 
 def branch_session(
@@ -368,7 +353,7 @@ def branch_session(
     # its live nodes while this reads them.
     nodes = [copy.deepcopy(n) for n in store.get_nodes(session_id)]
     by_id = {n.id: n for n in nodes}
-    hidden = set(source.get("rewind_hidden_nodes") or []) | set(source.get("rewind_hidden_heads") or [])
+    hidden = store.withdrawn(session_id)
     target = None if msg_id in hidden else by_id.get(msg_id)
     if target is None or (target.metadata or {}).get("display") == "root":
         raise BranchSessionError("unknown_message", f"unknown message {msg_id!r} in {session_id!r}")
@@ -466,6 +451,7 @@ def branch_session(
         fields["_auto_titled"] = True
         fields["_title_gen_count"] = max(1, int(extra_meta.get("_title_gen_count") or 0))
 
+    store.note_copy(session_id, msg_id, new_session_id)
     store.create_session(
         new_session_id,
         source.get("agent_id") or "main",
@@ -478,6 +464,9 @@ def branch_session(
         # the project from the folder instead of keeping the source's.
         store.update_session(new_session_id, work_dir=work_dir)
 
+    store.note_copy(session_id, msg_id, new_session_id,
+                    {old: new for old, new in id_map.items() if old != ROOT_ID})
+
     writer = SessionNodeWriter(store, new_session_id, advance_head=False)
     root = by_id.get(ROOT_ID)
     writer.append(Call(
@@ -486,6 +475,14 @@ def branch_session(
         role=ROLE_USER, output="", metadata={"display": "root"},
     ))
     first = chain[0] if chain else None
+    folders = _session_dir_path(store, session_id), _session_dir_path(store, new_session_id)
+
+    def carried(value: Any) -> Any:
+        """A copy of a part of a node, whose files are the new conversation's too."""
+        from openprogram.state.store.session.files.held import carry
+        value = copy.deepcopy(value)
+        return value if value is None or None in folders else carry(*folders, value)
+
     for node in ordered:
         if node.id == ROOT_ID:
             continue
@@ -508,7 +505,6 @@ def branch_session(
             ref_head = info.get("head_id") or ""
             if ref_session == session_id and ref_head in selected:
                 patched = {**info, "session_id": new_session_id, "head_id": id_map[ref_head]}
-                patched.pop("source_commit_id", None)  # a commit of the SOURCE session
             else:
                 patched = {**info, "session_id": ref_session}
             if isinstance(meta.get("attach"), dict):
@@ -520,16 +516,15 @@ def branch_session(
             created_at=node.created_at,
             role=node.role,
             name=node.name,
-            input=copy.deepcopy(node.input),
-            output=copy.deepcopy(node.output),
+            input=carried(node.input),
+            output=carried(node.output),
             caller=new_caller,
             predecessor=new_pred,
             reads=[id_map[r] for r in (node.reads or []) if r in id_map],
-            metadata=meta,
+            metadata=carried(meta),
         ))
 
     _carry_checkpoints(store, session_id, new_session_id, id_map)
-    _carry_artifacts(store, session_id, new_session_id)
     store.set_head(new_session_id, id_map[msg_id])
     store.update_session(new_session_id, status="idle")
     return new_session_id

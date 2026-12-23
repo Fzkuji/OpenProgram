@@ -2,6 +2,7 @@
 from __future__ import annotations
 from ..nodes import with_texts
 from . import shared
+from .node_deletion import note_deletion, numbers_of
 
 #: What the stored facts add to a ``branch_rows`` row (``facts.compute_facts``).
 LINE_FACTS = ("messages", "chars", "last_text")
@@ -62,10 +63,8 @@ def _record_tip(meta: dict, nodes: dict, head: str) -> str:
 
 def branch_nodes(idx, session_id: str, head_msg_id: shared.Optional[str] = None) -> list:
     """The nodes of the visible branch that ends at ``head_msg_id`` (default: the head), oldest first."""
-    head = head_msg_id or idx.head_id
-    hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
-    retired = set(idx.meta.get("rewind_hidden_heads") or [])
-    if not head or head not in idx.nodes_by_id or head in hidden or head in retired:
+    head, hidden = _shown_head(idx, head_msg_id)
+    if head is None:
         return []
 
     # Pure predecessor-edge walk (dag/overview.md). A
@@ -74,32 +73,48 @@ def branch_nodes(idx, session_id: str, head_msg_id: shared.Optional[str] = None)
     # broken data and raises. No caller/seq heuristics.
     def _edge(node):
         pred = shared._node_conv_predecessor(node)
-        if pred:
-            return pred
-        meta = node.metadata or {}
-        if shared.is_spawn_branch_root(meta):
-            return None          # spawn branch root — legal stop
-        if meta.get("display") == "root":
-            return None          # the ROOT node itself
-        if node.role not in (shared.ROLE_USER, shared.ROLE_LLM):
-            return None          # code node opening a run branch
-        if shared._is_first_conv_node(idx, node):
-            return None          # session first node — legal stop
-        if meta.get("covers_ids") is not None:
-            # Compaction summary covering from the very start of the
-            # session: it inherits the first node's empty predecessor
-            # and becomes the new chain terminus — the same exemption
-            # the write invariant grants (§8 above).
-            return None
-        raise shared.BrokenPredecessorChainError(session_id, node.id)
+        if not pred:
+            _require_start(idx, session_id, node)
+        return pred
 
-    chain = idx.get_branch(head, _edge)
-    return [
-        n for n in chain
-        if (n.metadata or {}).get("display") != "root"
-        and not (n.metadata or {}).get("rewound")
-        and n.id not in hidden
-    ]
+    return [node for node in idx.get_branch(head, _edge) if node.id not in hidden and not _is_root(node)]
+
+
+def branch_ids(idx, session_id: str, head_msg_id: shared.Optional[str] = None) -> list[str]:
+    """The ids of :func:`branch_nodes`, read from the edges."""
+    head, hidden = _shown_head(idx, head_msg_id)
+    if head is None:
+        return []
+    ids = [id for id, _n in idx.chain_numbers(head)]
+    if ids and not shared._node_conv_predecessor(first := idx.nodes_by_id[ids[0]]):
+        _require_start(idx, session_id, first)
+    roots = {node.id for node in idx.marked_in_chain(head, "root") if _is_root(node)}
+    return [id for id in ids if id not in hidden and id not in roots]
+
+
+def _shown_head(idx, head_msg_id: shared.Optional[str]) -> tuple[shared.Optional[str], frozenset[str]]:
+    """The head to walk from, None for one that is not shown, and the ids a rewind hides."""
+    head = head_msg_id or idx.head_id
+    hidden = idx.hidden
+    shown = head and head not in hidden and head in idx.nodes_by_id
+    return (head if shown else None), hidden
+
+
+def _is_root(node) -> bool:
+    return (node.metadata or {}).get("display") == "root"
+
+
+def _require_start(idx, session_id: str, node) -> None:
+    """Raise for a message nothing came before that no chain may begin with."""
+    meta = node.metadata or {}
+    if not (shared.is_spawn_branch_root(meta)
+            or meta.get("display") == "root"
+            or node.role not in (shared.ROLE_USER, shared.ROLE_LLM)     # a call that opens a run branch
+            or idx.is_first_message(node)
+            # A summary from the very start of the conversation takes over the
+            # empty predecessor of the first message, as the write rule grants.
+            or meta.get("covers_ids") is not None):
+        raise shared.BrokenPredecessorChainError(session_id, node.id)
 
 
 def branch_rows(idx, merged: set[str]) -> list[dict[str, shared.Any]]:
@@ -110,8 +125,7 @@ def branch_rows(idx, merged: set[str]) -> list[dict[str, shared.Any]]:
     # A branch tip is a conv node (no caller) with no conv-child.
     tips: list[dict[str, shared.Any]] = []
     named = (idx.meta.get("branches") or {})
-    hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
-    hidden_heads = set(idx.meta.get("rewind_hidden_heads") or [])
+    hidden = idx.hidden
 
     def _top_program_run(node: shared.Call) -> bool:
         """A caller-less Program is a conversation-layer action."""
@@ -176,8 +190,6 @@ def branch_rows(idx, merged: set[str]) -> list[dict[str, shared.Any]]:
     for node_idx, node in enumerate(conversation, 1):
         if (node_idx & 511) == 0:
             shared.time.sleep(0)
-        if node.id in hidden_heads:
-            continue
         kids = idx.children_by_predecessor.get(node.id, [])
         def _opens_task_branch(kid_id: str) -> bool:
             """A scheduled task's first message leaves this line without ending it."""
@@ -223,7 +235,7 @@ def branch_rows(idx, merged: set[str]) -> list[dict[str, shared.Any]]:
     only_line = len(referenced) == 1
     for branch_id, ref in refs.items():
         tip = ref.get("head_id")
-        if ref.get("status") == "aborted" or tip in hidden or tip in hidden_heads or tip not in idx.nodes_by_id:
+        if ref.get("status") == "aborted" or tip in hidden or tip not in idx.nodes_by_id:
             continue
         if tip in merged or (only_line and tip in carried_on):
             continue
@@ -257,6 +269,11 @@ def live_heads(head: shared.Optional[str], rows: list[dict[str, shared.Any]]) ->
 
 
 class BranchesOperations:
+    def withdrawn(self, session_id: str) -> frozenset[str]:
+        """The ids of the messages a rewind withdrew, with what they called. Undo of the rewind brings them back."""
+        pair = self._open(session_id)
+        return frozenset() if pair is None else pair[1].hidden
+
     def get_branch(
         self,
         session_id: str,
@@ -273,8 +290,9 @@ class BranchesOperations:
         return [shared._node_to_outline(node, session_id) for node in self._branch_nodes(session_id, head_msg_id)]
 
     def get_branch_ids(self, session_id: str, head_msg_id: shared.Optional[str] = None) -> list[str]:
-        """Walk the same visible branch without materializing message bodies."""
-        return [node.id for node in self._branch_nodes(session_id, head_msg_id)]
+        """The ids of the messages of that branch, by its edges alone: no message is read."""
+        pair = self._open(session_id)
+        return [] if pair is None else branch_ids(pair[1], session_id, head_msg_id)
 
     def _branch_nodes(self, session_id, head_msg_id):
         pair = self._open(session_id)
@@ -299,7 +317,7 @@ class BranchesOperations:
             return None
         _session_log, idx = pair
         head = head_msg_id or idx.head_id
-        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+        hidden = idx.hidden
         chain = []
         current = head
         while current != since_id:
@@ -312,7 +330,6 @@ class BranchesOperations:
         return [
             shared._node_to_msg(n, session_id) for n in chain
             if (n.metadata or {}).get("display") != "root"
-            and not (n.metadata or {}).get("rewound")
             and n.id not in hidden
         ]
 
@@ -391,7 +408,6 @@ class BranchesOperations:
             meta = session_log.read_meta()
             advance_branch(meta, session_id, head_id, idx.nodes_by_id)
             self._store_meta(session_log, idx, meta)
-        self._mark_search_dirty(session_id)
 
 
 
@@ -404,19 +420,21 @@ class BranchesOperations:
         expected_meta: shared.Optional[dict[str, shared.Any]] = None,
         branch_update: shared.Optional[dict[str, shared.Any]] = None,
         meta_update: shared.Optional[dict[str, shared.Any]] = None,
+        withdraw: bool = False,
     ) -> bool:
         """Durable cross-process HEAD CAS, optionally activating a branch ref.
 
         Branch records are changed from the record read inside the lock:
         ``meta_update[BRANCH_CHECKOUT]`` switches branches
-        (``rewind_view.apply_checkout``) and
-        ``meta_update[BRANCH_RECORD_MOVES]`` (``[[from_tip, to_tip], ...]``)
-        moves name records to a branch's new tip. Whole ``branches`` /
-        ``branch_refs`` / ``active_branch_id`` values in ``meta_update``
-        are ignored.
+        (``rewind_view.apply_checkout``). With ``withdraw`` the branch goes
+        back, or forward again, in place: what only led to the head it
+        leaves is withdrawn, what leads to the new one is shown
+        (``rewind_view.move_line``), and its record moves along.
+        Whole ``branches`` / ``branch_refs`` / ``active_branch_id`` values in
+        ``meta_update`` are ignored.
         """
         from ..branch_config import move_branch_record, park_record
-        from ..rewind_view import BRANCH_CHECKOUT, BRANCH_RECORD_MOVES, apply_checkout
+        from ..rewind_view import BRANCH_CHECKOUT, apply_checkout, move_line
         with self._session_lock(session_id):
             pair = self._open(session_id)
             if pair is None:
@@ -437,14 +455,14 @@ class BranchesOperations:
                     updated = dict(durable)
                     meta_update = dict(meta_update or {})
                     checkout = meta_update.pop(BRANCH_CHECKOUT, None)
-                    moves = meta_update.pop(BRANCH_RECORD_MOVES, None) or []
-                    # Branch records change only through the merges below,
-                    # on the records read here inside the lock. A whole map
-                    # in the update is a copy read earlier (an intent
-                    # journaled before this rule) and would put back what
-                    # was written since; it is not applied.
+                    # Branch records change only below, on the records read here
+                    # inside the lock. A whole map in the update is a copy read
+                    # earlier and would put back what was written since.
                     for key in ("branches", "branch_refs", "active_branch_id"):
                         meta_update.pop(key, None)
+                    if withdraw:
+                        # Before the head moves: it says which other branches there are.
+                        move_line(idx, expected_head_id, new_head_id, self.merged_heads(session_id))
                     if checkout is not None:
                         apply_checkout(updated, session_id, checkout.get("target"),
                                        checkout.get("branch_id"), idx.nodes_by_id)
@@ -493,14 +511,11 @@ class BranchesOperations:
                         updated["writer_epoch"] = int(
                             durable.get("writer_epoch") or 0
                         ) + 1
-                    owner = updated.get("active_branch_id")
-                    for move in moves:
-                        if isinstance(move, (list, tuple)) and len(move) == 2:
-                            move_branch_record(updated, move[0], move[1], owner=owner)
+                    if withdraw and expected_head_id and new_head_id and expected_head_id != new_head_id:
+                        move_branch_record(updated, expected_head_id, new_head_id, owner=updated.get("active_branch_id"))
                     if meta_update:
                         updated.update(meta_update)
                     self._store_meta(session_log, idx, updated)
-                    self._mark_search_dirty(session_id)
                     return True
                 finally:
                     pass
@@ -526,33 +541,15 @@ class BranchesOperations:
     def has_persisted_ancestor(
         self, session_id: str, ancestor_id: str, descendant_id: str,
     ) -> bool:
-        """Read the on-disk predecessor chain, without trusting cached nodes."""
+        """Whether ``ancestor_id`` is on the chain that ends at ``descendant_id``."""
         pair = self._open(session_id)
-        if pair is None or not ancestor_id or not descendant_id:
-            return False
-        # A log object of its own: the open conversation's keeps no whole copy of the messages.
-        nodes = {payload.get("id"): payload for payload in shared.SessionLog(pair[0].path).list_history()}
-        visited = set()
-        current = descendant_id
-        while current and current not in visited:
-            visited.add(current)
-            node = nodes.get(current)
-            if node is None:
-                return False
-            if current == ancestor_id:
-                return True
-            current = node.get("predecessor")
-            if not isinstance(current, str):
-                return False
-        return False
+        return pair is not None and pair[1].leads_back(descendant_id, ancestor_id)
 
 
     def list_branches(self, session_id: str) -> list[dict[str, shared.Any]]:
-        """The branches as the list shows them (``branch_rows``). A conversation
-        that is not in memory is answered from its stored facts while they hold."""
-        with self._lock:
-            held = session_id in self._sessions
-        stored = None if held else self._stored_facts(session_id, self._load_locations())
+        """The branches as the list shows them (``branch_rows``), from the stored
+        facts of the conversation while they hold."""
+        stored = self._stored_facts(session_id)
         if stored is not None:
             return [{key: value for key, value in row.items() if key not in LINE_FACTS}
                     for row in stored["branches"]]
@@ -578,20 +575,27 @@ class BranchesOperations:
         wipe the lock, the counters, or the archive flag. An automatic
         name (``auto_named``) follows a turn that was written, so it
         never opens a record for a message that is not there (a branch
-        deleted while its name was being made)."""
+        deleted while its name was being made). ``made_from`` names the
+        messages a generated name was made from: it is purged with them."""
         pair = self._open(session_id)
         if pair is None:
             return
-        _session_log, idx = pair
+        session_log, idx = pair
         auto = bool(fields.get("auto_named"))
+        made_from = fields.pop("made_from", None)
 
         def _mutate(entry: dict):
             if auto and entry.get("name_locked"):
                 # Read on the record inside the lock: a name the person
                 # gave while the label was being made wins.
                 return False
+            if (numbers := numbers_of(session_log, made_from)) is None:
+                return False
             now = shared.time.time()
             entry["name"] = name
+            entry.pop("name_from", None)
+            if numbers:
+                entry["name_from"] = numbers
             entry.setdefault("created_at", now)
             entry["updated_at"] = now
             entry.update(fields)
@@ -819,7 +823,7 @@ class BranchesOperations:
                 cur = shared._node_conv_predecessor(prev)
             if source is None:
                 return False, False
-            hidden = set(meta.get("rewind_hidden_nodes") or [])
+            hidden = idx.hidden
             conv_kids = [
                 k for k in idx.children_by_predecessor.get(source, [])
                 if k not in hidden and (kid := idx.nodes_by_id.get(k)) is not None
@@ -877,7 +881,7 @@ class BranchesOperations:
         if pair is None:
             raise ValueError("Unknown conversation.")
         _session_log, idx = pair
-        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+        hidden = idx.hidden
         node = idx.nodes_by_id.get(head_msg_id)
         if node is None or head_msg_id in hidden:
             raise ValueError("That message is not on any branch.")
@@ -927,84 +931,45 @@ class BranchesOperations:
 
 
     def delete_branch_tail(self, session_id: str, head_msg_id: str) -> int:
-        with self._session_lock(session_id):
-            pair = self._open(session_id)
-            if pair is None:
+        with self._opened_for_write(session_id) as pair:
+            if pair is None or head_msg_id not in pair[1].nodes_by_id:
                 return 0
             session_log, idx = pair
-            old_path = session_log.path
-            with self._head_file_lock(session_log):
-                if session_log.path != old_path:
-                    fingerprint = session_log.stat_fingerprint()
-                    idx.rebuild(
-                        session_log.list_history(),
-                        session_log.read_meta(),
-                        shared._node_conv_predecessor,
-                        shared._node_caller,
-                        skipped_lines=session_log.skipped_lines,
-                    )
-                    session_log.mark_synced(fingerprint, from_fold=True)
-                    session_log.release_fold_cache()
-                self._absorb_foreign_writes(session_log, idx)
-                if head_msg_id not in idx.nodes_by_id:
-                    return 0
-                # Fork point the doomed subtree hangs off — the head fallback
-                # if the session head turns out to live inside the subtree.
-                root_pred = shared._node_conv_predecessor(idx.nodes_by_id[head_msg_id])
-                to_delete = _subtree(idx, head_msg_id)
-                seen: set[str] = set(to_delete)
-
-                session_log.delete_nodes(to_delete)
-                # Drop from index. ID set kept so the
-                # rest of the index stays consistent.
-                with idx._lock:
-                    for nid in to_delete:
-                        node = idx.nodes_by_id.pop(nid, None)
-                        if node is None:
-                            continue
-                        # Remove from sorted list (linear scan; tiny lists in practice)
-                        idx.nodes_by_seq = [n for n in idx.nodes_by_seq if n.id != nid]
-                        # Free the seq so append can reuse it (the collision guard
-                        # in SessionMemoryIndex.append reads this set).
-                        idx._taken_seqs.discard(node.seq)
-                        # Detach from children indices
-                        for parent, kids in list(idx.children_by_predecessor.items()):
-                            if nid in kids:
-                                kids.remove(nid)
-                                if not kids:
-                                    del idx.children_by_predecessor[parent]
-                        for parent, kids in list(idx.children_by_caller.items()):
-                            if nid in kids:
-                                kids.remove(nid)
-                                if not kids:
-                                    del idx.children_by_caller[parent]
-                # Drop named branches for the deleted heads. A branch record whose
-                # tip was deleted is gone with it: kept, it still listed the
-                # branch, pointed at a missing message, and took a message sent
-                # to it. The selected record stays for the caller to move off (a
-                # checkout before the delete). A head inside the deleted subtree
-                # must not survive the deletion — a dangling head renders the
-                # session empty. Fall back to the fork point the subtree hung off
-                # (None = the tail was the whole session). Callers that pick a
-                # smarter new head (the ws handler moves to another named leaf)
-                # overwrite this. All read and written on disk under the lock.
-                meta = session_log.read_meta()
-                branches = dict(meta.get("branches") or {})
-                for nid in to_delete:
-                    branches.pop(nid, None)
-                meta["branches"] = branches
-                refs = dict(meta.get("branch_refs") or {})
-                active_id = meta.get("active_branch_id")
-                dropped = [
-                    key for key, ref in refs.items()
-                    if key != active_id and isinstance(ref, dict) and ref.get("head_id") in seen
-                ]
-                for key in dropped:
-                    refs.pop(key)
-                if dropped:
-                    meta["branch_refs"] = refs
-                if meta.get("head_id") in seen or idx.head_id in seen:
-                    meta["head_id"] = root_pred
-                self._store_meta(session_log, idx, meta)
-        self._mark_search_dirty(session_id)
+            # Fork point the doomed subtree hangs off — the head fallback
+            # if the session head turns out to live inside the subtree.
+            root_pred = shared._node_conv_predecessor(idx.nodes_by_id[head_msg_id])
+            to_delete = _subtree(idx, head_msg_id)
+            seen: set[str] = set(to_delete)
+            head = idx.head_id
+            session_log.delete_nodes(to_delete)
+            with session_log.writing() as w:
+                note_deletion(w, to_delete)
+            # Drop named branches for the deleted heads. A branch record whose
+            # tip was deleted is gone with it: kept, it still listed the
+            # branch, pointed at a missing message, and took a message sent
+            # to it. The selected record stays for the caller to move off (a
+            # checkout before the delete). A head inside the deleted subtree
+            # must not survive the deletion — a dangling head renders the
+            # session empty. Fall back to the fork point the subtree hung off
+            # (None = the tail was the whole session). Callers that pick a
+            # smarter new head (the ws handler moves to another named leaf)
+            # overwrite this. All read and written on disk under the lock.
+            meta = session_log.read_meta()
+            branches = dict(meta.get("branches") or {})
+            for nid in to_delete:
+                branches.pop(nid, None)
+            meta["branches"] = branches
+            refs = dict(meta.get("branch_refs") or {})
+            active_id = meta.get("active_branch_id")
+            dropped = [
+                key for key, ref in refs.items()
+                if key != active_id and isinstance(ref, dict) and ref.get("head_id") in seen
+            ]
+            for key in dropped:
+                refs.pop(key)
+            if dropped:
+                meta["branch_refs"] = refs
+            if meta.get("head_id") in seen or head in seen:
+                meta["head_id"] = root_pred
+            self._store_meta(session_log, idx, meta)
         return len(to_delete)

@@ -205,7 +205,7 @@
 <tr><th scope="row">Continue</th><td>从已保存进度恢复同一执行</td><td>仅在保存状态和能力允许时</td></tr>
 <tr><th scope="row">Step</th><td>运行一个声明的步骤后暂停</td><td>工具动作或声明边界，不是源码行</td></tr>
 <tr><th scope="row">Steer</th><td>为尚未运行的工作添加指令</td><td>已完成工作不变</td></tr>
-<tr><th scope="row">Cancel</th><td>结束该执行和它在等的东西：同步子代理及其下的轮次</td><td>不能撤销已完成的外部操作；托管进程有自己的控制。后台子代理和从保存点建的分支继续运行。由另一个存活进程持有的轮次（定时运行）通过该执行的函数日志收到请求，由它自己停下。</td></tr>
+<tr><th scope="row">Cancel</th><td>结束该执行和它在等的东西：同步子代理及其下的轮次</td><td>不能撤销已完成的外部操作；托管进程有自己的控制。后台子代理和从保存点建的分支继续运行。由另一个存活进程持有的轮次（定时运行）通过对话的记录收到请求，由它自己停下。</td></tr>
 <tr><th scope="row">Fork / Retry</th><td>从允许的保存点创建独立子执行</td><td>原历史保留。Agent 聊天子执行以暂停开始，需要 Continue；其他按调度器。</td></tr>
 </tbody>
 </table>
@@ -331,7 +331,7 @@
 <tr><th scope="row"><code translate="no">execution.auto_resume_window_seconds</code></th><td>默认 <code translate="no">-1</code>，无时间限制（空期限）。<code translate="no">0</code> 关闭自动重启。正数为时长。</td></tr>
 <tr><th scope="row">起算</th><td>有序关闭意图，或被放弃尝试的最后持久活动，不是下次启动。再次重启不延长；已有的有限意图升级后仍有限。</td></tr>
 <tr><th scope="row">有序停止</th><td>先在退出中的 runner 关闭调度和重启协调，再请求本进程拥有的那些轮协作暂停；定时对话在自己的进程里运行，不受影响。竞争的检查点版本在同一尝试和期限内最多重试三次。</td></tr>
-<tr><th scope="row">尝试已结束</th><td>启动恢复采用该轮日志记录的结局，并拒绝未完成的命令。没有记录结局时不发布检查点：运行变为 <code translate="no">interrupted</code>，未完成的暂停被拒绝。</td></tr>
+<tr><th scope="row">尝试已结束</th><td>启动恢复采用该轮记录中的结局，并拒绝未完成的命令。没有记录结局时不发布检查点：运行变为 <code translate="no">interrupted</code>，未完成的暂停被拒绝。</td></tr>
 <tr><th scope="row">自动恢复</th><td>只有重启恢复拥有的暂停</td></tr>
 <tr><th scope="row">保持显式</th><td>用户暂停、取消、未答审批、未解决效果、过期检查点、不兼容运行时契约、没有重启意图的旧暂停记录</td></tr>
 <tr><th scope="row">过期</th><td>保留检查点供手动继续，绝不删除会话数据</td></tr>
@@ -406,19 +406,18 @@
 
 <h2 id="store-schema-ownership">谁拥有运行状态</h2>
 
-<p>运行状态由每个会话的日志折叠成内存表，没有数据库文件。见<a href="../session/storage.zh.html">会话存储</a>。持有 <code translate="no">worker.lock</code> 的进程拥有它启动的运行。</p>
-<p>函数子进程读取表，把变更交给父进程。定时任务的一轮，以及独立的 ACP、MCP 进程里的一轮，属于这些进程自己，这一轮的行写到它们自己的日志。定时任务启动的子 Agent 由 Worker 接纳并运行，只有 Worker 能认领排队的 Job。</p>
+<p>运行的行是所属对话的值，与相关的消息在同一个事务中写入。见<a href="../session/storage.zh.html#run-state">运行状态</a>。运行一轮的进程拥有它，自己写它的行，并写在租约中。</p>
+<p>定时任务的一轮，以及独立的 ACP、MCP 进程里的一轮，属于这些进程自己。定时任务启动的子 Agent 由 Worker 接纳并运行，只有 Worker 能认领排队的 Job。</p>
 
 <h2 id="attempt-leases">尝试和围栏</h2>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">Owner</th><td>激活的执行有一个当前尝试，由 <code translate="no">worker.lock</code> 持有者拥有，没有心跳</td></tr>
-<tr><th scope="row">在别的进程里跑的一轮</th><td>owner 租约记录该进程的 id 和启动时间</td></tr>
-<tr><th scope="row">进程退出，锁被释放</th><td>新 Worker 拿到锁后可关闭日志中仍开放的尝试，除非记录的进程还在运行；这时等该进程退出后读取这一轮的结局</td></tr>
+<tr><th scope="row">Owner</th><td>激活的执行有一个当前尝试，由租约中写明（编号和启动时间）的进程拥有，没有心跳</td></tr>
+<tr><th scope="row">Worker 的租约</th><td>写明属于 Worker。下一个持有 <code translate="no">worker.lock</code> 的进程因此知道前一个 Worker 不再运行任何一轮，即使那个进程还没有完全退出</td></tr>
+<tr><th scope="row">进程退出，锁被释放</th><td>新 Worker 拿到锁后可关闭 record 中仍开放的尝试，除非记录的进程还在运行；这时等该进程退出后读取这一轮的结局</td></tr>
 <tr><th scope="row">有序停止、自更新检查点</th><td>都不碰别的进程拥有的一轮</td></tr>
-<tr><th scope="row">日志记录过某一轮的结束状态，后面的行又写成未结束</th><td>启动时恢复记录的结束状态</td></tr>
 <tr><th scope="row">暂停或停止抢在启动方前面</th><td>启动一轮的每一步都是比较并交换（租约、激活），或是驱动可能拒绝的交接。无论哪一步输了，都由同一个检查重新读取执行，给它看到的控制意图让路。其他情况是启动方自己的失败。</td></tr>
 <tr><th scope="row">启动方输了时看到的情况</th><td>已暂停、没有检查点也没有尝试：什么也不写，之后的 Continue 再启动这一轮。取消中或已取消、没有尝试：由停止自己结束排队中的这一轮。取消中、尝试是启动方自己的且没有驱动收到过：这个尝试报告自己丢失，执行以已取消结束，取消命令生效，尝试以 <code translate="no">cancelled_during_activation</code> 结束。</td></tr>
 <tr><th scope="row">驱动没有启动</th><td>这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，重启不会再接手。Worker 正在停止时按 owner 丢失处理，留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>
@@ -435,13 +434,13 @@
 
 <h2 id="owed-endings">执行的结束如何写到对话</h2>
 
-<p>结束执行的那次提交，同时把它的状态版本写进该执行的 <code translate="no">ending_owed</code> 列。<code translate="no">settle_ending</code> 把结束应用到对话，然后清空这一列。进程在两者之间退出时，这一列仍有值，会话保持“有未完成运行”的标记，下一个 Worker 启动时应用这个结束。</p>
+<p>结束执行的那次提交，同时写下未结束的回复的状态，两者不会只有一个；并把状态版本写进该执行的 <code translate="no">ending_owed</code> 列。<code translate="no">settle_ending</code> 把结束的其余部分应用到对话，然后清空这一列。进程在两者之间退出时，这一列仍有值，目录把该对话记为有未完成内容，下一个 Worker 启动时应用其余部分。</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">部分（按顺序）</th><th scope="col">做什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">活动轮次的关闭函数</th><td>在本进程结束的一轮已经保存了回复，由它的<a href="dispatcher-split.zh.html#completion">关闭函数</a>写状态、把槽位标为收尾中并发送最后一帧。后面两部分检查已有内容并补齐其余；没有关闭函数或它失败时，全部由它们完成。</td></tr>
-<tr><th scope="row">回复行</th><td>未结束的行取执行的状态：完成、<code translate="no">error</code>、已取消或已中断；需要对账时为 <code translate="no">paused</code>。失败或取消的聊天轮次，如果消息已保存却没有回复，就补写一条，带上尝试的错误文字。完成或中断的一轮从不补写。选中的分支只会从消息前移到它的回复。</td></tr>
+<tr><th scope="row">回复行</th><td>那次提交已让未结束的行取得执行的状态；当时没能写入的在这里取得：完成、<code translate="no">error</code>、已取消或已中断；需要对账时为 <code translate="no">paused</code>。失败或取消的聊天轮次，如果消息已保存却没有回复，就补写一条，带上尝试的错误文字。完成或中断的一轮从不补写。选中的分支只会从消息前移到它的回复。</td></tr>
 <tr><th scope="row">对话状态</th><td>失败且未读；停止后为空闲；其他情况下没有别的轮次在运行就是完成。错误帧只发一次，由写下失败行的那次调用发送；关闭函数已执行或在启动时不发。</td></tr>
 <tr><th scope="row">引擎</th><td>Goal 记账，以及关闭没有轮次能报告的定时运行。正在停止的 Worker 保留这个待应用的结束，由下一个 Worker 决定 Goal 是否继续。重启可能用新的一轮来继续的中断轮次，要等这个决定作出：Goal 保持活动，并随新的一轮继续。</td></tr>
 <tr><th scope="row">清空</th><td>按版本比较并交换。不写事件，也不改变版本。</td></tr>
@@ -457,7 +456,7 @@
 <tr><th scope="row">重复应用</th><td>每一部分都先检查已有内容，所以再应用一次不会改变任何东西</td></tr>
 <tr><th scope="row">启动时已超过 7 天</th><td>记日志并清空，不再应用</td></tr>
 <tr><th scope="row">已删除的对话</th><td>不向它写任何内容；引擎仍释放占用的资源</td></tr>
-<tr><th scope="row">早期版本写的行</th><td>没有这一列，表示没有待应用的结束。早期版本读新日志时忽略这一列；没有待应用的结束时，日志行不写这一列。</td></tr>
+<tr><th scope="row">早期版本写的行</th><td>没有这一列，表示没有待应用的结束。保存的行不写取默认值的列，这一列也一样。</td></tr>
 </tbody>
 </table>
 
@@ -487,7 +486,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">execution/agent_journal.py</code></th><td>版本化的 Agent 状态载荷，以会话日志行写入</td></tr>
+<tr><th scope="row"><code translate="no">execution/turn_record.py</code></th><td>轮次做过的事，<a href="../session/conversation-record.zh.html#turn">写在它的回复里</a></td></tr>
+<tr><th scope="row"><code translate="no">execution/function_steps.py</code></th><td>持久化函数的步骤，保存在对话的记录里</td></tr>
 <tr><th scope="row"><code translate="no">execution/admission_input/job_input.py</code></th><td>Job 的严格准入输入封装</td></tr>
 <tr><th scope="row"><code translate="no">execution/run_control/</code></th><td>绑定的会话和执行、取消 token、活动 owner 和宽限期、确切取消和子准入</td></tr>
 <tr><th scope="row"><code translate="no">conversation/run_control</code></th><td>轮次侧：轮次 token、取消事件、活动 exec 运行时</td></tr>
@@ -560,7 +560,7 @@
 <tr><th scope="row">客户端</th><td>客户端只发一次停止。网页在执行自己的帧报告已取消时才提示 "Stopped."，不看命令的应答。网页只知道 id、不知道版本的一轮，按停止会立即发出。</td></tr>
 <tr><th scope="row">Worker 声明的能力</th><td>连接时 Worker 发送 <code translate="no">worker_capabilities</code>：<code translate="no">cancel_ignores_version</code>（停止从不因版本过期被拒）和 <code translate="no">cancel_by_request</code>（停止可以指明一次发送）。终端界面和 <code translate="no">--print</code> 是否补发被拒的停止、是否按发送停止，只看当前连接上的 Worker 声明了什么；旧 Worker 或远程服务器保持原来的做法。</td></tr>
 <tr><th scope="row">还没有 id 时的停止</th><td>客户端还不知道这一轮的执行时按下的停止，指明这次发送：它的 <code translate="no">session_id</code> 和 <code translate="no">client_request_id</code>。准入时把请求 id 和执行一起记下，同一会话里一次发送只准入一个执行。由一个存储事务决定。发送已经准入，就像平常一样停掉它的执行。网页、终端界面和 <code translate="no">--print</code> 都这样发。终端界面的新对话和网页草稿一样，在发出第一条消息时就有了 id。</td></tr>
-<tr><th scope="row">停止标记</th><td>还没准入的发送被停止时，在会话的运行日志里写一条标记，回答 <code translate="no">marked</code>。这次发送准入时取走标记，这一轮在激活时、租约之前就以已取消结束，回复写成"开始前已停止"。标记在 Worker 重启后仍然有效，十分钟后失效。</td></tr>
+<tr><th scope="row">停止标记</th><td>还没准入的发送被停止时，在会话的记录里写一条标记，回答 <code translate="no">marked</code>。这次发送准入时取走标记，这一轮在激活时、租约之前就以已取消结束，回复写成"开始前已停止"。标记在 Worker 重启后仍然有效，十分钟后失效。</td></tr>
 <tr><th scope="row">模型错误与工具结果</th><td>已知模型错误和中止有响应记录。未知工具结果保持未解决，History 标签不会清除它们。</td></tr>
 <tr><th scope="row">分叉</th><td>分叉校验保存点、不可变修订和权限。程序、模型或工具契约变更保留独立审查。</td></tr>
 <tr><th scope="row">Job</th><td>Job 的 <code translate="no">job_id</code> 等于 <code translate="no">execution_id</code>。资源分配与执行状态分离。</td></tr>

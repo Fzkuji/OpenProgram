@@ -19,7 +19,7 @@ from .database import NeedsNewer
 from .files import PACKED_TEXT, is_stored_name
 from .packing import dumps, loads, pack
 from .record import Record, open_record
-from .removal import discard_new
+from .removal import discard_new, without_name
 from .schema import COLUMNS, ENDED, FEATURES, OPEN, OUTPUT, PRINTED, ROLES, SIDES
 from .write import Write, now
 
@@ -28,7 +28,7 @@ _log = logging.getLogger(__name__)
 FORMAT = 1
 LINES = "record.jsonl"
 #: What only this installation can use: its processes, its operations, the transcripts it follows.
-_LOCAL = {"clean", "fork", "op", "source"}
+_LOCAL = {"clean", "fork", "held", "op", "source"}
 _LOCAL_PREFIXES = ("run.", "step.")
 _LOCAL_FIELDS = {"id", "forked_from", "removed"}
 #: What stays of a message that was withdrawn.
@@ -92,9 +92,8 @@ def lines(record: Record, *, withdrawn: bool = False) -> Iterator[dict[str, Any]
                 if values["value"] is None or _is_local(values["space"], values["key"]):
                     continue
                 values["value"] = reading.json_cell(values["value"])
-                if values["space"] == "branch" and values["value"].get("name_from") in left_out:
-                    values["value"] = {key: value for key, value in values["value"].items()
-                                       if key not in ("name", "name_from")}
+                if values["space"] == "branch":
+                    values["value"] = without_name(values["value"], left_out)
                 del values["changed"]
             yield {name: {key: value for key, value in values.items() if value is not None}}
 

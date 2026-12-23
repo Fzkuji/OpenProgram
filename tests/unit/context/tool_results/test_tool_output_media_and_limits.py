@@ -1,6 +1,6 @@
 """What history keeps beside a tool result, and the limits on what a request carries.
 
-* The shared ``tool_results/`` is collected by reference, failing closed.
+* The shared ``tool_results/`` is collected by age.
 * Images a turn sent are kept by content and put back where they were.
 * A long run of images is cut once past 25 MiB, back to 15 MiB.
 * A person's message is never cut; past 1 MiB characters it is refused.
@@ -28,7 +28,7 @@ from openprogram.state.store.session.files import media, tool_output_collection
 # --- the shared tool_results/ -------------------------------------------
 
 
-def _old(path: Path, text: str = "x", age: float = tool_output_collection.GRACE_SECONDS + 60) -> Path:
+def _old(path: Path, text: str = "x", age: float = tool_output_collection.KEPT_SECONDS + 60) -> Path:
     path.write_text(text)
     then = time.time() - age
     os.utime(path, (then, then))
@@ -41,66 +41,21 @@ def _results(tmp_path: Path) -> Path:
     return directory
 
 
-def _session(tmp_path: Path, name: str, record: str) -> Path:
-    folder = tmp_path / "chats" / name
-    folder.mkdir(parents=True)
-    (folder / "history.jsonl").write_text(record)
-    return folder
-
-
-def test_a_named_file_is_kept_and_an_unnamed_old_one_removed(tmp_path):
+def test_an_old_file_goes_and_a_young_one_stays(tmp_path):
     results = _results(tmp_path)
-    kept = _old(results / "aaa.txt")
+    young = _old(results / "young.txt", age=tool_output_collection.KEPT_SECONDS - 60)
     gone = _old(results / "bbb.txt")
-    folder = _session(tmp_path, "s1", json.dumps({"output": f"saved to {kept}"}))
-    assert tool_output_collection.collect(results, [folder]) == [gone]
-    assert kept.exists() and not gone.exists()
+    assert tool_output_collection.collect(results) == [gone]
+    assert young.exists() and not gone.exists()
 
 
-def test_a_file_younger_than_a_day_is_kept_whatever_names_it(tmp_path):
-    results = _results(tmp_path)
-    young = _old(results / "young.txt", age=60)
-    assert tool_output_collection.collect(results, [_session(tmp_path, "s1", "{}")]) == []
-    assert young.exists()
-
-
-def test_when_any_conversation_cannot_be_read_nothing_is_removed(tmp_path, monkeypatch):
-    results = _results(tmp_path)
-    old = _old(results / "ccc.txt")
-    folder = _session(tmp_path, "s1", "{}")
-    (folder / "broken.jsonl").write_bytes(b"{}")
-    read = tool_output_collection._names_in
-
-    def unreadable(path):
-        if path.name == "broken.jsonl":
-            raise PermissionError(path)
-        return read(path)
-
-    monkeypatch.setattr(tool_output_collection, "_names_in", unreadable)
-    assert tool_output_collection.collect(results, [folder]) == []
-    assert tool_output_collection.collect(results, None) == []
-    assert old.exists()
-
-
-def test_a_name_cut_by_a_piece_boundary_is_still_found(tmp_path, monkeypatch):
-    monkeypatch.setattr(tool_output_collection, "_CHUNK_BYTES", 64)
-    monkeypatch.setattr(tool_output_collection, "_OVERLAP_BYTES", 48)
-    results = _results(tmp_path)
-    old = _old(results / "eee-long-name.txt")
-    for padding in range(40, 80):
-        record = "x" * padding + " tool_results/eee-long-name.txt " + "y" * 200 + "\xe4\xb8\xad"
-        folder = _session(tmp_path, f"s{padding}", record)
-        assert "eee-long-name.txt" in tool_output_collection.referenced_names([folder])
-    assert old.exists()
-
-
-def test_a_windows_path_in_a_json_record_names_its_file(tmp_path):
-    results = _results(tmp_path)
-    old = _old(results / "ddd.txt")
-    record = json.dumps({"output": "C:\\Users\\me\\.openprogram\\tool_results\\ddd.txt"})
-    assert "\\\\" in record
-    assert tool_output_collection.collect(results, [_session(tmp_path, "s1", record)]) == []
-    assert old.exists()
+def test_nothing_goes_while_a_conversation_waits_for_its_conversion(tmp_path, monkeypatch):
+    old = _old(_results(tmp_path) / "ccc.txt")
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    waits = [{"id": "s1"}]
+    assert tool_output_collection.collect_profile(lambda state: waits) == [] and old.exists()
+    waits.clear()
+    assert tool_output_collection.collect_profile(lambda state: waits) == [old]
 
 
 # --- media kept by content ------------------------------------------------

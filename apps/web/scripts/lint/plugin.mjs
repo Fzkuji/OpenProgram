@@ -12,6 +12,7 @@ import noShellRouteSubscription from "./rules/no-shell-route-subscription.mjs";
 /** Parts that stay mounted across routes (see components/app-shell.tsx). */
 export const SHELL_FILES = [
   "components/app-shell.tsx",
+  "components/app-core.tsx",
   "components/sidebar/**",
   "components/center-tabs/**",
   "components/right-sidebar/**",

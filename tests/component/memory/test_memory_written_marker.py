@@ -1,8 +1,6 @@
 """Node-level memory write markers and branch-local ingestion."""
 from __future__ import annotations
 
-from openprogram.state.store.session.files.session_log import SessionLog
-import atexit
 import json
 import re
 import threading
@@ -11,17 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.state.memory.writing import WRITTEN_NODE_MARKER as MARKER
+from tests.support.conversations import writes_since
 
-from openprogram.state.memory.writing import (
-    WRITTEN_NODE_MARKER as MARKER,
-)
 LARGE_OUTPUT = "large result line\n" * 4_000
-
-
-def _close_store(store) -> None:
-    """Flush and release the real SessionStore used by a test."""
-    store._flush_index()
-    atexit.unregister(store._flush_index)
 
 
 @pytest.fixture
@@ -36,7 +27,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     try:
         yield db, store.ensure()
     finally:
-        _close_store(db)
+        db.close()
 
 
 def _append(
@@ -324,129 +315,33 @@ def test_shared_prefix_is_written_once_across_live_branches(
         assert sent.count(f"/s/shared#{node_id}") == 1
 
 
-def test_merge_marker_preserves_updated_at_and_reaches_another_store_without_a_rebuild(
-    environment,
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-):
-    from openprogram.runtime.context.session_database import SessionDB
-    from openprogram.state.memory import store
-
-    writer, _memory = environment
-    _append(writer, "visible", "m1", None)
-    reader = SessionDB(writer.root_path)
-    request.addfinalizer(lambda: _close_store(reader))
-    assert reader.get_branch("visible")[0].get(MARKER) is None
-    _git, reader_index = reader._open("visible")
-    rebuilds = 0
-    original = reader_index.rebuild
-
-    def count_rebuild(*args, **kwargs):
-        nonlocal rebuilds
-        rebuilds += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(reader_index, "rebuild", count_rebuild)
-    meta_log = SessionLog(writer.root_path / "default" / "chats" / "visible")
-    before = meta_log.read_meta()["updated_at"]
-    registry_before = writer.list_sessions(limit=10)[0]["updated_at"]
-
-    writer.merge_node_metadata(
-        "visible", "m1", {MARKER: store.workspace_id()}
-    )
-
-    assert meta_log.read_meta()["updated_at"] == before
-    assert writer.get_session("visible")["updated_at"] == before
-    assert writer.list_sessions(limit=10)[0]["updated_at"] == registry_before
-    # The other store reads the appended line alone; the index is not rebuilt.
-    assert reader.get_branch("visible")[0][MARKER] == store.workspace_id()
-    assert rebuilds == 0
-    assert reader.get_branch("visible")[0][MARKER] == store.workspace_id()
-    assert rebuilds == 0
-
-
-def test_batch_metadata_merge_reaches_both_stores_without_a_rebuild(
-    environment,
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-):
+def test_marks_leave_the_time_of_the_conversation_and_reach_another_store(environment):
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.state.memory import store
 
     writer, _memory = environment
     predecessor = None
     for index in range(1, 5):
-        node_id = f"m{index}"
-        message = {
-            "id": node_id,
-            "role": "user",
-            "content": f"content-{index}",
-            "timestamp": 1_700_000_000.0 + index,
-            "keep": f"original-{index}",
-        }
-        if predecessor is not None:
-            message["predecessor"] = predecessor
-        writer.append_message("batch-api", message)
-        predecessor = node_id
-
+        writer.append_message("batch-api", {
+            "id": f"m{index}", "role": "user", "content": f"content-{index}", "timestamp": 1_700_000_000.0 + index,
+            "keep": f"original-{index}", **({"predecessor": predecessor} if predecessor else {})})
+        predecessor = f"m{index}"
     reader = SessionDB(writer.root_path)
-    request.addfinalizer(lambda: _close_store(reader))
-    assert len(reader.get_branch("batch-api")) == 4
-
-    _writer_git, writer_index = writer._open("batch-api")
-    _reader_git, reader_index = reader._open("batch-api")
-    writer_rebuilds = 0
-    reader_rebuilds = 0
-    original_writer_rebuild = writer_index.rebuild
-    original_reader_rebuild = reader_index.rebuild
-
-    def count_writer_rebuild(*args, **kwargs):
-        nonlocal writer_rebuilds
-        writer_rebuilds += 1
-        return original_writer_rebuild(*args, **kwargs)
-
-    def count_reader_rebuild(*args, **kwargs):
-        nonlocal reader_rebuilds
-        reader_rebuilds += 1
-        return original_reader_rebuild(*args, **kwargs)
-
-    monkeypatch.setattr(writer_index, "rebuild", count_writer_rebuild)
-    monkeypatch.setattr(reader_index, "rebuild", count_reader_rebuild)
-    meta_log = SessionLog(writer.root_path / "default" / "chats" / "batch-api")
-    updated_at_before = meta_log.read_meta()["updated_at"]
-    registry_before = writer.list_sessions(limit=10)[0]["updated_at"]
+    assert [row.get(MARKER) for row in reader.get_branch("batch-api")] == [None] * 4
+    before = writer.get_session("batch-api")["updated_at"], writer.list_sessions(limit=10)[0]["updated_at"]
     workspace_id = store.workspace_id()
 
+    writer.merge_node_metadata("batch-api", "m1", {MARKER: workspace_id, "added": 1})
     writer.merge_node_metadata_batch("batch-api", {
-        f"m{index}": {MARKER: workspace_id, "added": index}
-        for index in range(1, 5)
-    })
+        f"m{index}": {MARKER: workspace_id, "added": index} for index in range(2, 5)})
 
-    assert writer_rebuilds == 0
-    assert reader_rebuilds == 0
-    assert meta_log.read_meta()["updated_at"] == (
-        updated_at_before
-    )
-    assert writer.list_sessions(limit=10)[0]["updated_at"] == registry_before
-
-    written = writer.get_branch("batch-api")
-    assert writer_rebuilds == 0
-    assert writer.get_branch("batch-api") == written
-    assert writer_rebuilds == 0
-    assert [row[MARKER] for row in written] == [workspace_id] * 4
-    assert [row["keep"] for row in written] == [
-        f"original-{index}" for index in range(1, 5)
-    ]
-    assert [row["added"] for row in written] == [1, 2, 3, 4]
-
-    external = reader.get_branch("batch-api")
-    assert reader_rebuilds == 0
-    assert reader.get_branch("batch-api") == external
-    assert reader_rebuilds == 0
-    assert [row[MARKER] for row in external] == [workspace_id] * 4
+    assert (writer.get_session("batch-api")["updated_at"], writer.list_sessions(limit=10)[0]["updated_at"]) == before
+    for rows in (writer.get_branch("batch-api"), reader.get_branch("batch-api")):
+        assert [(row[MARKER], row["keep"], row["added"]) for row in rows] == [
+            (workspace_id, f"original-{index}", index) for index in range(1, 5)]
 
 
-def test_write_session_marks_a_batch_without_internal_index_rebuilds(
+def test_write_session_marks_a_batch_in_one_write(
     environment, monkeypatch: pytest.MonkeyPatch,
 ):
     from openprogram.state.memory import store
@@ -461,28 +356,18 @@ def test_write_session_marks_a_batch_without_internal_index_rebuilds(
             db, "batch-write", f"m{index}", predecessor, content="x"
         )
 
-    _git, index = db._open("batch-write")
-    rebuilds = 0
-    original = index.rebuild
-
-    def count_rebuild(*args, **kwargs):
-        nonlocal rebuilds
-        rebuilds += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(index, "rebuild", count_rebuild)
-
+    record = db._open("batch-write")[0]
+    before = record.stamp()
     assert writing.write_session(
         "batch-write", db.get_branch("batch-write"),
         token_threshold=100, force=True,
     ) is True
-    assert rebuilds == 0
+    assert writes_since(db._open("batch-write")[0], before) == 1
 
     marker = store.workspace_id()
     assert [row.get(MARKER) for row in db.get_branch("batch-write")] == [
         marker, marker, marker, marker,
     ]
-    assert rebuilds == 0
 
 
 @pytest.mark.parametrize(
@@ -515,8 +400,8 @@ def test_graphstore_update_keeps_fields_across_an_interleaved_external_append(
     root = tmp_path / "sessions"
     writer = SessionDB(root)
     other = SessionDB(root)
-    request.addfinalizer(lambda: _close_store(writer))
-    request.addfinalizer(lambda: _close_store(other))
+    request.addfinalizer(lambda: writer.close())
+    request.addfinalizer(lambda: other.close())
     writer.append_message("interleaved", {
         "id": "pointer",
         "role": "assistant",
@@ -547,7 +432,7 @@ def test_graphstore_update_keeps_fields_across_an_interleaved_external_append(
     SessionNodeWriter(writer, "interleaved").update("pointer", **update_fields)
 
     reader = SessionDB(root)
-    request.addfinalizer(lambda: _close_store(reader))
+    request.addfinalizer(lambda: reader.close())
     nodes = {row["id"]: row for row in reader.get_messages("interleaved")}
     assert set(nodes) == {"pointer", "unrelated"}
     assert nodes["pointer"]["content"] == expected_output

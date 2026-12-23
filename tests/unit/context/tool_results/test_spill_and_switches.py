@@ -70,7 +70,7 @@ def test_rendering_writes_nothing(store, tmp_path):
     node = _program_value()
     store.spill_large_node("s", node)
 
-    large = tmp_path / "sessions" / "default" / "chats" / "s" / "large_nodes"
+    large = store._session_dir("s") / "files"
     before = sorted(p.name for p in large.iterdir())
 
     g = Graph()
@@ -124,7 +124,7 @@ def test_spill_switch_off_writes_no_file(store, tmp_path, monkeypatch):
     store.spill_large_node("s", node)
 
     assert not (node.metadata or {}).get("spilled")
-    assert not (tmp_path / "sessions" / "default" / "chats" / "s" / "large_nodes").exists()
+    assert not (store._session_dir("s") / "files").exists()
 
     # …and the render falls back to char truncation, not full text.
     text = _rendered(node)

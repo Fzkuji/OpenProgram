@@ -1,4 +1,4 @@
-import type { HistoryDirection } from './history-window';
+import type { HistoryDirection } from '@/lib/chat/transcript/model/history-window';
 import type { HistoryState } from './session-history';
 
 /** Prefetch only around the visible transcript's edges. */

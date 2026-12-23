@@ -39,7 +39,12 @@ export interface ContextBreakdown {
 
 const CACHE_LIMIT = 32;
 const cache = new Map<string, ContextBreakdown>();
-const latestRequest = new Map<string, symbol>();
+/** The newest read of each key: whether it asks for the numbers alone, and whether the parts moved on while it ran. */
+const latestRequest = new Map<string, { figures: boolean; isOld?: boolean }>();
+/** Snapshots whose parts moved on since they were read. They are shown until the open panel reads them again. */
+const old = new Set<string>();
+/** The conversations whose panel is open, each with how many show it. */
+const shown = new Map<string, number>();
 const listeners = new Set<() => void>();
 let draftGeneration = 0;
 const draftGenByKey = new Map<string, number>();
@@ -61,16 +66,19 @@ function notify(): void {
 function publish(key: string, value: ContextBreakdown, latestKey?: string): void {
   cache.delete(key);
   cache.set(key, value);
+  old.delete(key);
   // A subscriber can already be reading this session before it knows the
   // head. Publish both keys within the same capacity limit and notify once.
   if (latestKey) {
     cache.delete(latestKey);
     cache.set(latestKey, value);
+    old.delete(latestKey);
   }
   while (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
+    old.delete(oldest);
   }
   notify();
 }
@@ -136,16 +144,17 @@ export async function refreshContextBreakdown(
   headId: string | null | undefined,
   signal: AbortSignal,
   fetcher: ContextBreakdownFetcher = (url, init) => fetch(url, init),
+  figures = false,
 ): Promise<ContextBreakdown | null> {
   const key = JSON.stringify([sessionId, headId ?? null]);
   const cached = peekContextBreakdownCache(sessionId, headId);
-  const requestToken = Symbol();
+  const requestToken: { figures: boolean; isOld?: boolean } = { figures };
   latestRequest.set(key, requestToken);
   const isCurrent = () => latestRequest.get(key) === requestToken;
-  const qs = headId ? `?head_id=${encodeURIComponent(headId)}` : "";
+  const qs = [headId ? `head_id=${encodeURIComponent(headId)}` : "", figures ? "figures=1" : ""].filter(Boolean).join("&");
   try {
     const response = await fetcher(
-      `/api/sessions/${encodeURIComponent(sessionId)}/context${qs}`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/context${qs && `?${qs}`}`,
       { signal },
     );
     if (signal.aborted || !isCurrent()) return null;
@@ -153,12 +162,16 @@ export async function refreshContextBreakdown(
     if (signal.aborted || !isCurrent()) return null;
     if (data.error) return cached ?? data;
     writeContextBreakdownCache(sessionId, headId, data);
+    if (requestToken.isOld) old.add(key).add(JSON.stringify([sessionId, null]));
     return data;
   } catch (error) {
     if (signal.aborted || !isCurrent()) return null;
     return cached ?? { error: String(error) };
   } finally {
-    if (isCurrent()) latestRequest.delete(key);
+    if (isCurrent()) {
+      latestRequest.delete(key);
+      if (requestToken.isOld && old.has(key) && shown.has(sessionId)) readContextParts(sessionId, headId);
+    }
   }
 }
 
@@ -167,24 +180,56 @@ export async function refreshContextBreakdown(
 const FOCUS_READ_WINDOW_MS = 1500;
 const lastRead = new Map<string, number>();
 
-/** Background read/update for the panel snapshot.
- *
- *  Call on session focus and again when a turn finishes. Skips when the
- *  same branch is already in flight, and for `focus` reads when it was just
- *  read. A cache hit alone is not a skip, because the graph may have moved.
- */
+function justRead(sessionId: string, key: string): boolean {
+  const now = Date.now();
+  if (now - (lastRead.get(key) ?? -Infinity) < FOCUS_READ_WINDOW_MS) return true;
+  lastRead.set(key, now);
+  // The answer for a named head is kept as the conversation's latest too.
+  lastRead.set(JSON.stringify([sessionId, null]), now);
+  return false;
+}
+
+/** What a conversation's context is made of may be another now: called when it is focused, when a
+ *  turn ends and when its count moves. Only an open panel reads it again; without one the next
+ *  opening does. `focus`: not when it was just read. */
 export function warmContextBreakdown(
   sessionId: string | null,
   headId?: string | null,
   { focus = false }: { focus?: boolean } = {},
 ): void {
   if (!sessionId) return;
+  const ofSession = `${JSON.stringify([sessionId]).slice(0, -1)},`;
+  for (const key of cache.keys()) if (key.startsWith(ofSession)) old.add(key);
+  for (const [key, request] of latestRequest) if (key.startsWith(ofSession)) request.isOld = true;
   const key = JSON.stringify([sessionId, headId ?? null]);
-  if (latestRequest.has(key)) return;
-  const now = Date.now();
-  if (focus && now - (lastRead.get(key) ?? -Infinity) < FOCUS_READ_WINDOW_MS) return;
-  lastRead.set(key, now);
+  if (!shown.has(sessionId) || latestRequest.get(key)?.figures === false) return;
+  if (focus && justRead(sessionId, key)) return;
   void refreshContextBreakdown(sessionId, headId, new AbortController().signal);
+}
+
+/** Read the numbers of the ring, for a conversation whose read brought none. */
+export function warmContextFigures(sessionId: string, headId?: string | null): void {
+  const key = JSON.stringify([sessionId, headId ?? null]);
+  if (latestRequest.has(key) || justRead(sessionId, key)) return;
+  void refreshContextBreakdown(sessionId, headId, new AbortController().signal, undefined, true);
+}
+
+/** Read what the context is made of, unless it is here as it is now. */
+export function readContextParts(sessionId: string, headId?: string | null): void {
+  const key = JSON.stringify([sessionId, headId ?? null]);
+  if (latestRequest.get(key)?.figures === false || (cache.get(key)?.tools != null && !old.has(key))) return;
+  void refreshContextBreakdown(sessionId, headId, new AbortController().signal);
+}
+
+/** A panel opened on the conversation: its parts are read, and kept current until it closes. */
+export function showContextParts(sessionId: string, headId?: string | null): () => void {
+  shown.set(sessionId, (shown.get(sessionId) ?? 0) + 1);
+  readContextParts(sessionId, headId);
+  return () => {
+    const left = (shown.get(sessionId) ?? 1) - 1;
+    if (left) shown.set(sessionId, left);
+    else shown.delete(sessionId);
+  };
 }
 
 /** A chat with no session yet: the agent's system prompt and tools against
@@ -206,9 +251,9 @@ export function readDraftContextBreakdown(
 /** A draft's first message was accepted and the draft became a session
  *  (the server adopts the draft's key as the session id). The conversation
  *  and its content are the same, so the draft's estimate stands for the
- *  session until the session's own GET /context, started here, and then
- *  its context_stats replace it: the ring never drops to 0 or loses its
- *  window in between. A session that already has a snapshot keeps it. */
+ *  session until its context_stats replace it: the ring never drops to 0
+ *  or loses its window in between. A session that already has a snapshot
+ *  keeps it. */
 export function adoptDraftContextBreakdown(
   sessionId: string,
   provider?: string,
@@ -222,18 +267,23 @@ export function adoptDraftContextBreakdown(
   warmContextBreakdown(sessionId, null, { focus: true });
 }
 
+/** Read a draft's estimate unless it is here: the numbers of the ring, or with `parts` all the panel shows. */
 export function warmDraftContextBreakdown(
   provider?: string,
   model?: string,
   projectId?: string | null,
+  { parts = false }: { parts?: boolean } = {},
 ): void {
   const key = draftKey(provider, model, projectId);
-  if (latestRequest.has(key)) return;
-  if (cache.has(key) && draftGenByKey.get(key) === draftGeneration) return;
+  const running = latestRequest.get(key);
+  if (running && !(parts && running.figures)) return;
+  const known = cache.get(key);
+  if (known && draftGenByKey.get(key) === draftGeneration && !(parts && known.tools == null)) return;
   const gen = draftGeneration;
-  const token = Symbol();
+  const token = { figures: !parts };
   latestRequest.set(key, token);
   const qs = new URLSearchParams({ provider: provider || "", model: model || "" });
+  if (!parts) qs.set("figures", "1");
   if (projectId) qs.set("project_id", projectId);
   void fetch(`/api/context/draft?${qs}`)
     .then((response) => response.json() as Promise<ContextBreakdown>)

@@ -229,6 +229,7 @@ def _shown_as_unlisted(store, record, unlisted):
     class WithoutRecord:
         path = store.path
         get = staticmethod(lambda _id: None)
+        list = staticmethod(lambda: [])
 
     return next((item.command for item in unlisted.unlisted_commands(WithoutRecord)
                  if item.supervisor_pid == record["supervisor_pid"]), None)

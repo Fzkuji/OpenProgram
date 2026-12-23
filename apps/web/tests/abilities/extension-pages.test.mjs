@@ -16,6 +16,8 @@ installLoader({
       "  skills: globalThis.__skills ?? [],",
       "  ready: true,",
       "  fetchSkills: () => {},",
+      "  projectId: 'p1',",
+      "  setProject: (id) => (globalThis.__projects ??= []).push(id),",
       "  createSkill: async () => {},",
       "  discoverySources: [],",
       "  discoverySuggested: [],",
@@ -28,7 +30,10 @@ installLoader({
       "  deleteSkill: async () => {},",
       "  toggleSkill: (name, enabled) => (globalThis.__toggled ??= []).push([name, enabled]),",
       "});",
+      "export const skillQuery = ({ projectId, source }) => projectId ? `?project_id=${projectId}${source ? `&source=${source}` : ''}` : '';",
+      "export const skillHref = (name, scope = {}) => `/skills/${name}${skillQuery(scope)}`;",
     ].join("\n"),
+    "@/lib/files/files-shared": "export const useCurrentProject = () => globalThis.__project;",
     "@/lib/nav/shallow-nav": "export const pushPath = (path) => (globalThis.__pushed ??= []).push(path);",
   },
   replace: {
@@ -88,6 +93,34 @@ describe("Skills list switches", () => {
     await view.rerender(createElement(SkillsList, { externalFilter: "" }));
     assert.ok(byLabel(view.container, "Disable research"));
     assert.equal(view.container.querySelector("[data-partial]"), null, "a fully enabled folder clears the partial marker");
+  });
+
+  test("a project's skills are listed apart; one that is not trusted opens its text and has no switch", async () => {
+    const project = [
+      { name: "deploy", leaf: "deploy", description: "Ships it", source: "project", path: "/w/skills/deploy/SKILL.md", enabled: true, trusted: false },
+      { name: "review", leaf: "review", description: "Reviews", source: "project", path: "/w/skills/review/SKILL.md", enabled: true, trusted: true },
+    ];
+    globalThis.__skills = [...skills, ...project];
+    globalThis.__project = { id: "p1", name: "Site", path: "/w" };
+    globalThis.__projects = [];
+    globalThis.__pushed = [];
+    view = await render(createElement(SkillsPage, { embedded: true }));
+    assert.deepEqual(globalThis.__projects, ["p1"], "the list is read for the project of the chat");
+    const section = view.container.querySelector("section");
+    assert.match(section.textContent, /Skills of Site/);
+    assert.match(section.textContent, /Not trusted/);
+    assert.equal(byLabel(view.container, "Disable deploy"), null);
+    assert.ok(byLabel(section, "Disable review"));
+    const read = [...section.querySelectorAll("button")].find((el) => el.textContent.trim() === "Read and trust");
+    await click(view, read);
+    assert.deepEqual(globalThis.__pushed, ["/skills/deploy?project_id=p1&source=project"]);
+    // The home project is no project.
+    globalThis.__project = { id: "home", name: "Home", path: "/h", is_default: true };
+    globalThis.__skills = skills;
+    await view.rerender(createElement(SkillsPage, { embedded: true }));
+    assert.deepEqual(globalThis.__projects, ["p1", ""]);
+    assert.equal(view.container.querySelector("section"), null);
+    globalThis.__project = undefined;
   });
 
   test("a folder switch toggles every skill in the folder; the toggle button only expands", async () => {

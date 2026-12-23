@@ -4,6 +4,8 @@ from __future__ import annotations
 import gc
 import json
 import time
+
+import pytest
 from types import SimpleNamespace
 
 
@@ -24,67 +26,26 @@ def test_keyed_locks_weak_reclaim_and_reentrant():
             pass
 
 
-def test_session_state_file_periodic_checkpoint_and_release_guard(tmp_path, monkeypatch):
-    from openprogram.state.store.session.files import session_state_file as ssf
-    from openprogram.state.store.session.session_store.service import SessionStore
-
-    store = SessionStore(tmp_path / "projects")
-    store._open("s1", create_if_missing=True)[0]._ensure_init()  # noqa: SLF001
-    session_dir = store._session_dir("s1")  # noqa: SLF001
-
-    monkeypatch.setattr(ssf, "CHECKPOINT_AFTER_BYTES", 200)
-    writes = []
-    monkeypatch.setattr(
-        ssf, "write_records_checkpoint",
-        lambda d, o, i, f, rr: writes.append((dict(o), list(rr or []))),
-    )
-    store.write_state_line(session_dir, "a.txt", "x" * 120)
-    store.write_state_line(session_dir, "b.txt", "y" * 120)
-
-    files = ssf.read_files(session_dir)
-    assert files == {"a.txt": "x" * 120, "b.txt": "y" * 120}
-    assert len(writes) == 1
-
-    # Appending another batch past CHECKPOINT_AFTER_BYTES refreshes the checkpoint.
-    store.write_state_line(session_dir, "a.txt", "z" * 240)
-    ssf.read_files(session_dir)
-    assert len(writes) == 2
-
-    # When run_rows have been released (None), read_files must not overwrite checkpoint with empty rows.
-    state = ssf._folded_for(session_dir)  # noqa: SLF001
-    with state.lock:
-        state.run_rows = None
-    store.write_state_line(session_dir, "b.txt", "w" * 240)
-    ssf.read_files(session_dir)
-    assert len(writes) == 2
-
-
-def test_read_tracking_append_only_ledger_and_legacy_fallback(tmp_path, monkeypatch):
+def test_the_newest_read_of_a_file_on_the_branch_is_its_baseline(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store.service import SessionStore
     from openprogram.state.store.snapshot import read_tracking
 
     store = SessionStore(tmp_path / "projects")
-    store._open("sess-rt", create_if_missing=True)[0]._ensure_init()  # noqa: SLF001
+    store.create_session("sess-rt", "main")
     target = tmp_path / "file.py"
     target.write_text("v1\n", encoding="utf-8")
 
-    # Seed legacy SessionStateFile entry
-    legacy = store.state_file("sess-rt", read_tracking.LEDGER_FILE)
-    legacy.write_text(json.dumps({
-        "node": "n0", "env": "local",
-        "path": read_tracking.path_key(str(target)),
-        "hash": "legacy-hash", "size": 3, "ts": 10.0,
-    }) + "\n")
-
     monkeypatch.setattr("openprogram.state.store.current.current_store", lambda: store)
-    monkeypatch.setattr(store, "get_branch", lambda sid, anchor: [{"id": "n0", "timestamp": 1.0}, {"id": "n1", "timestamp": 11.0}])
-    monkeypatch.setattr(read_tracking, "current_anchor", lambda: "n1")
+    monkeypatch.setattr(store, "get_branch_ids", lambda sid, anchor: ["n0", "n1"])
+    assert read_tracking.branch_baseline("sess-rt", read_tracking.LOCAL_ENV, str(target)) == (False, None)
 
+    monkeypatch.setattr(read_tracking, "current_anchor", lambda: "n0")
+    read_tracking.record_baseline("sess-rt", read_tracking.LOCAL_ENV, str(target), "old-hash", 3)
+    monkeypatch.setattr(read_tracking, "current_anchor", lambda: "n1")
     tracked, rec = read_tracking.branch_baseline("sess-rt", read_tracking.LOCAL_ENV, str(target))
     assert tracked is True
-    assert rec is not None and rec["hash"] == "legacy-hash"
+    assert rec is not None and rec["hash"] == "old-hash"
 
-    # Writing a new baseline appends to real read_baselines.jsonl (migrating legacy once), not SessionStateFile.
     read_tracking.record_baseline("sess-rt", read_tracking.LOCAL_ENV, str(target), "new-hash", 3)
     real_ledger = store._session_dir("sess-rt") / read_tracking.LEDGER_FILE  # noqa: SLF001
     assert real_ledger.exists()
@@ -98,7 +59,7 @@ def test_always_on_reports_real_file_with_legacy_fallback(tmp_path, monkeypatch)
     from openprogram.state.store.session.session_store.service import SessionStore
 
     db = SessionStore(tmp_path / "projects")
-    db._open("sess-ao", create_if_missing=True)[0]._ensure_init()  # noqa: SLF001
+    db.create_session("sess-ao", "main")
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
 
     legacy = db.state_file("sess-ao", "always_on_reports.jsonl")
@@ -114,21 +75,13 @@ def test_always_on_reports_real_file_with_legacy_fallback(tmp_path, monkeypatch)
     assert [r["id"] for r in rows2] == [rep["id"], "rep0"]
 
 
-def test_run_tables_index_rollback_tail_read_and_event_trimming(tmp_path, monkeypatch):
+def test_run_tables_roll_back_and_trim_their_events(tmp_path, monkeypatch):
     from openprogram.runtime.execution.store import run_tables as rt
 
-    log = rt.RunLogFiles(tmp_path / "runs")
-    tables = rt.RunTables(log)
-
-    # 1. Index rollback when writing the index raises
-    def broken_add(*_args):
-        raise OSError("disk full")
-
-    # New executions go to the index in one batch where the log offers it.
-    monkeypatch.setattr(log, "add_to_index", broken_add)
-    monkeypatch.setattr(log, "add_many_to_index", broken_add)
+    tables = rt.RunTables(rt.RunRecords(tmp_path / "runs"))
     now = time.time()
-    try:
+
+    def add_run():
         with tables.transaction() as handle:
             handle.insert("runs", {
                 "run_id": "run_1", "session_id": "s1", "created_at": now,
@@ -140,25 +93,21 @@ def test_run_tables_index_rollback_tail_read_and_event_trimming(tmp_path, monkey
                 "capabilities_json": "{}", "effect_summary_json": "{}",
                 "created_at": now, "updated_at": now,
             })
-    except OSError:
-        pass
-    else:
-        raise AssertionError("expected OSError")
 
-    assert "exec_1" not in tables._index  # noqa: SLF001
+    # 1. Nothing is left in memory of a change the record did not take
+    def broken_put(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(rt.RunWrite, "put", broken_put)
+        with pytest.raises(OSError, match="disk full"):
+            add_run()
+    assert tables.records.session_of("exec_1") is None
     assert tables.handle.get("executions", "exec_1") is None
 
-    # 2. Incremental tail read
-    log.index_path.write_text(
-        json.dumps({"e": "e1", "s": "s1"}) + "\n" + json.dumps({"e": "e2", "s": "s2"}) + "\n",
-        encoding="utf-8",
-    )
-    delta1 = tables._read_newer_index()  # noqa: SLF001
-    assert delta1["e1"] == "s1" and delta1["e2"] == "s2"
-    with log.index_path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"e": "e3", "s": "s3"}) + "\n")
-    delta2 = tables._read_newer_index()  # noqa: SLF001
-    assert delta2["e3"] == "s3"
+    # 2. The same change is written once the disk takes it
+    add_run()
+    assert tables.records.session_of("exec_1") == "s1"
 
     # 3. Memory execution_events retention preserves LOGGED_EVENT_KINDS
     monkeypatch.setattr(rt, "MAX_MEMORY_EXECUTION_EVENTS", 8)
@@ -166,9 +115,9 @@ def test_run_tables_index_rollback_tail_read_and_event_trimming(tmp_path, monkey
         for seq in range(1, 13):
             handle.insert("execution_events", {
                 "sequence": seq,
-                "execution_id": "exec_x",
+                "execution_id": "exec_1",
                 "execution_sequence": seq,
-                "kind": rt._RESTART_REQUESTED if seq == 2 else "delta",  # noqa: SLF001
+                "kind": rt.RESTART_REQUESTED if seq == 2 else "delta",
                 "payload_json": "{}",
                 "created_at": now,
                 "schema_version": 1,

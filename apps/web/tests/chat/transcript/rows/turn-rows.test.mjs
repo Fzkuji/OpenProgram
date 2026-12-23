@@ -1,7 +1,7 @@
 // A read sends each tool body once, on its block; the store's rows have both.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rowsOfTurns } from "../../../../lib/chat/transcript/turn-rows.ts";
+import { rowsOfTurns } from "../../../../lib/chat/transcript/model/turn-rows.ts";
 
 const call = (id, input, result) => ({ type: "tool", tool: "x", tool_call_id: id, id, input, result });
 const flat = (id) => ({ id, tool: "x", status: "done" });

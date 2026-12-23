@@ -70,36 +70,44 @@ def test_refusals_name_what_runs():
     assert waiting["error"].startswith("Branch “nightly” is waiting for an approval")
 
 
-def test_a_restart_marks_running_operations_cancelled(tmp_path, monkeypatch):
-    root = tmp_path / "projects"
-    operations.record_operation("s1", {"op_id": "op_live", "kind": "compact", "branch_id": None},
-                                root=root)
-    assert [op["op_id"] for op in operations.running_operations("s1", root=root)] == ["op_live"]
+@pytest.fixture
+def conversations(tmp_path, monkeypatch):
+    from openprogram.state.store.session.session_store import SessionStore, shared
 
-    # The process that ran it is gone: the next start marks it cancelled.
-    path = operations.records_path("s1", root)
-    data = json.loads(path.read_text())
-    data["operations"]["op_live"]["pid"] = os.getpid() + 1_000_000
-    path.write_text(json.dumps(data))
-    monkeypatch.setattr("openprogram.host._platform.processes.process_alive", lambda pid: False)
-    assert operations.sweep_interrupted(root, force=True) == 1
-    assert operations.running_operations("s1", root=root) == []
-    interrupted = operations.interrupted_operations("s1", root=root)
-    assert [(op["op_id"], op["status"], op["reason_code"]) for op in interrupted] == [
-        ("op_live", "cancelled", "restart")]
-    # The next operation on that branch replaces the old record.
-    operations.record_operation("s1", {"op_id": "op_next", "kind": "rewind", "branch_id": None},
-                                root=root)
-    operations.finish_operation("s1", "op_next", root=root)
-    assert not path.exists()
+    store = SessionStore(tmp_path / "projects")
+    monkeypatch.setattr(shared, "_default_store", store)
+    for session_id in ("s1", "s2"):
+        store.create_session(session_id, "main")
+    return store
 
 
-def test_new_executions_wait_for_a_rewind_that_restores_files(tmp_path, monkeypatch):
+def test_a_restart_marks_running_operations_cancelled(conversations, monkeypatch):
+    operations.record_operation("s1", {"op_id": "op_live", "kind": "compact", "branch_id": None})
+    assert [op["op_id"] for op in operations.running_operations("s1")] == ["op_live"]
+
+    # The process that ran it is gone: it counts as cancelled.
+    with monkeypatch.context() as later:
+        later.setattr("openprogram.state.store.catalog.catalog.this_process", lambda: "2 another start")
+        later.setattr("openprogram.state.store.catalog.catalog.is_process", lambda process: process.startswith("2 "))
+        assert operations.running_operations("s1") == []
+        assert [(op["op_id"], op["status"], op["reason_code"]) for op in operations.interrupted_operations("s1")] == [
+            ("op_live", "cancelled", "restart")]
+        # The next operation on that branch replaces it.
+        operations.record_operation("s1", {"op_id": "op_next", "kind": "rewind", "branch_id": None})
+        operations.finish_operation("s1", "op_next")
+    assert conversations._open("s1")[0].items("op") == {}
+
+
+def test_a_conversation_without_a_record_gets_none_for_an_operation(conversations):
+    operations.record_operation("new", {"op_id": "op", "kind": "reply", "branch_id": None})
+    operations.finish_operation("new", "op")
+    assert operations.running_operations("new") == [] and not conversations.is_created("new")
+
+
+def test_new_executions_wait_for_a_rewind_that_restores_files(conversations, tmp_path, monkeypatch):
     from openprogram.runtime.execution.model import CapabilitySet
     from openprogram.runtime.execution.store import ExecutionConflict, ExecutionStore
 
-    root = tmp_path / "projects"
-    monkeypatch.setattr(operations, "_root", lambda root_=None: root)
     store = ExecutionStore(tmp_path / "runtime" / "executions.sqlite3")
     store.create_revision(revision_id="rev_1", manifest={"entrypoint": "rev_1", "schema": 1})
 

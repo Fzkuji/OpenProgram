@@ -22,7 +22,7 @@ from openprogram.state.messages import attachment_markers as att
 @pytest.fixture
 def wd(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "state"
-    workdir = root / "projects" / "default" / "chats" / "s1" / "workdir"
+    workdir = root / "conversations" / "s1" / "work"
     workdir.mkdir(parents=True)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: root)
     monkeypatch.setattr(
@@ -83,8 +83,8 @@ def test_a_path_outside_the_sendable_roots_is_not_attached(wd, tmp_path):
 
 
 def test_uploads_keys_folders_and_escaping_links_never_go_out(wd, tmp_path):
-    upload = _make(wd / "attachments" / "brief.pdf")      # the user's own upload
-    steer = _make(wd.parent / "steer-images" / "ab12.png", b"\x89PNG")
+    upload = _make(wd.parent / "files" / f"{'a' * 64}.pdf")      # the user's own upload
+    steer = _make(wd.parent / "files" / f"{'b' * 64}.png", b"\x89PNG")
     key = _make(wd / "server.key", b"-----BEGIN PRIVATE KEY-----")
     folder = wd / "bundle.pdf"
     folder.mkdir()

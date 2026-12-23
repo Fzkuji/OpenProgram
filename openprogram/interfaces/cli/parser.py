@@ -533,7 +533,7 @@ def _add_skills_and_plugins_commands(sub):
     skills_sub = p_skills.add_subparsers(dest="skills_verb", metavar="verb")
     p_sk_list = skills_sub.add_parser("list", help="List discovered skills")
     p_sk_list.add_argument("--dir", "-d", action="append", default=None,
-        help="Override search dir (repeatable). Default: ~/.openprogram/skills + repo skills/")
+        help="Override search dir (repeatable). Default: every source, with this folder's skills/")
     p_sk_list.add_argument("--json", action="store_true", help="Emit JSON")
     p_sk_doc = skills_sub.add_parser("doctor", help="Scan skill dirs for problems")
     p_sk_doc.add_argument("--dir", "-d", action="append", default=None, help="Skill directory to scan (repeatable; default: standard dirs)")
@@ -560,6 +560,10 @@ def _add_skills_and_plugins_commands(sub):
     p_sk_remove = skills_sub.add_parser("remove",
         help="Delete an installed skill (project/user/remote-cache only)")
     p_sk_remove.add_argument("name", help="Skill name")
+
+    p_sk_trust = skills_sub.add_parser("trust",
+        help="Show a skill of this folder's project and trust it, so its conversations can use it")
+    p_sk_trust.add_argument("name", help="Skill name")
 
     # ---- references -------------------------------------------------------
     p_references = sub.add_parser("references",

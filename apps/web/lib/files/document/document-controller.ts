@@ -1,6 +1,7 @@
 import { IndexedDbDocumentDraftStore, type DocumentDraftPending, type DocumentDraftRecord } from "../drafts/file-draft-store";
 import { discardFileDraft, loadFileDraft } from "../drafts/file-drafts";
 import { invalidateFileRead } from "../files-shared";
+import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage";
 import type { DocumentControllerOptions, DocumentHistoryPage, DocumentIdentity, DocumentSnapshot, RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
 
@@ -42,6 +43,14 @@ function identityFor(options: DocumentControllerOptions): DocumentIdentity {
 export const documentIdentityKey = (identity: DocumentIdentity) => identity.kind === "project"
   ? `project:${identity.projectId}:${identity.path}` : `attachment:${identity.sessionId}:${identity.path}`;
 
+/** Text typed just before the page went. IndexedDB does not finish a write
+ *  begun then; localStorage does. The next page moves it to the draft store. */
+interface LeftDraft { text: string; baselineRevision: string; editorId: string; generation: number }
+const leftDraftKey = (identity: DocumentIdentity) => `openprogram.leftDraft.${documentIdentityKey(identity)}`;
+function readLeftDraft(identity: DocumentIdentity): LeftDraft | null {
+  try { return JSON.parse(readLocal(leftDraftKey(identity)) ?? "null") as LeftDraft | null; } catch { return null; }
+}
+
 /** One document's durable draft and serial publication, independent of React. */
 export class DocumentController {
   readonly identity: DocumentIdentity;
@@ -61,6 +70,8 @@ export class DocumentController {
   private localLoaded = false;
   private baselineRevision = "";
   private storageVersion = 0;
+  /** Text the draft store does not hold yet. */
+  private unstored: string | null = null;
   private pending: DocumentDraftPending | undefined;
   private closeRequested = false;
   private persistenceError: string | null = null;
@@ -100,6 +111,7 @@ export class DocumentController {
   }
   release(listener?: DocumentListener): void {
     if (listener) this.listeners.delete(listener);
+    if (!this.listeners.size) this.keepDraft();
     if (!this.listeners.size && !this.state.draft && !this.pending && !this.request && !this.restoreTask && !this.refreshTask && !this.richEditor && this.initialized)
       this.evict();
   }
@@ -130,6 +142,7 @@ export class DocumentController {
     const identity = this.identity;
     const task = this.storageQueue.then(async () => {
       const key = documentIdentityKey(identity);
+      const { generation } = this.state;
       if (!this.state.draft && !this.pending) {
         if (this.storageVersion) await this.store.delete(key, this.storageVersion);
         this.storageVersion = 0;
@@ -143,6 +156,7 @@ export class DocumentController {
         };
         this.storageVersion = await this.store.put(record);
       }
+      if (generation === this.state.generation) this.dropLeftDraft();
       this.persistenceError = null;
     });
     this.storageQueue = task.catch((error) => {
@@ -150,6 +164,24 @@ export class DocumentController {
       this.fail(error);
     });
     return task;
+  }
+
+  private writeDraft(): void { void this.persistCurrent().catch(() => undefined); }
+
+  /** The editor is left or the page hidden: a draft still waiting for the
+   *  pause is stored now. */
+  keepDraft(): void { if (this.timer || this.maxTimer) this.writeDraft(); }
+
+  /** The page goes, maybe before the draft store has answered. */
+  leavePage(): void {
+    if (this.unstored !== null) writeLocal(leftDraftKey(this.identity), JSON.stringify({ text: this.unstored,
+      baselineRevision: this.baselineRevision, editorId: this.editorId, generation: this.state.generation } satisfies LeftDraft));
+    this.keepDraft();
+  }
+
+  private dropLeftDraft(): void {
+    this.unstored = null;
+    if (readLeftDraft(this.identity)?.editorId === this.editorId) removeLocal(leftDraftKey(this.identity));
   }
 
   private async loadLocal(): Promise<void> {
@@ -176,6 +208,14 @@ export class DocumentController {
         this.setState({ draft: blobOf(legacy.draft), generation: 1, status: "dirty" });
       }
     }
+    const left = readLeftDraft(this.identity);
+    // Another window's draft, or a later one, is not replaced.
+    if (left && (!record || (record.editorId === left.editorId && record.generation < left.generation))) {
+      this.baselineRevision = left.baselineRevision;
+      this.editorId = left.editorId;
+      this.setState({ draft: blobOf(left.text), generation: left.generation, status: "dirty" });
+      this.writeDraft();
+    } else if (left) removeLocal(leftDraftKey(this.identity));
     this.localLoaded = true;
   }
 
@@ -235,9 +275,16 @@ export class DocumentController {
     if (this.identity.kind !== "project" || this.state.status === "closed" || this.state.restoring || this.state.renaming) return;
     if (!this.initialized) { this.fail(new Error("Wait for the document to finish loading before editing.")); return; }
     const draft = blobOf(value);
+    this.unstored = typeof value === "string" ? value : null;
     this.setState({ draft, generation: this.state.generation + 1, status: "dirty", error: null });
-    void this.persistCurrent().catch(() => undefined);
-    const save = () => { void this.drain(false).catch(() => undefined); };
+    // The draft reaches the store when typing pauses, or at once when it is
+    // left (keepDraft), closed or saved.
+    const save = () => {
+      // A save on its way takes this draft up only when it is answered, and
+      // after one that failed since the last letter none is sent.
+      if (this.request || this.state.status !== "dirty") this.writeDraft();
+      void this.drain(false).catch(() => undefined);
+    };
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = null; save(); }, this.debounceMs);
     if (!this.maxTimer) this.maxTimer = setTimeout(() => { this.maxTimer = null; save(); }, this.maxDebounceMs);
@@ -327,17 +374,19 @@ export class DocumentController {
       if (this.state.status === "closed") return;
       if (!retry && (this.state.status === "error" || this.state.status === "conflict")) return;
       if (!this.pending && !this.state.draft) { await this.persistCurrent(); return; }
-      if (!revisionValid(this.baselineRevision) && this.identity.kind === "project")
+      if (!revisionValid(this.baselineRevision) && this.identity.kind === "project") {
+        await this.persistCurrent();
         throw new Error("The original document revision is unavailable; the draft was retained.");
-      await this.persistCurrent();
+      }
       while (this.pending || this.state.draft) {
-        if (!this.pending) this.pending = {
+        const waiting = this.pending;
+        const operation = this.pending ??= {
           kind: "content", bytes: this.state.draft!, baseline: this.baselineRevision,
           key: crypto.randomUUID(), editor: this.editorId, close: this.closeRequested,
           generation: this.state.generation,
         };
-        await this.persistCurrent();
-        const operation = this.pending;
+        // One that could not be stored was not sent: the next save starts anew.
+        await this.persistCurrent().catch((error) => { this.pending = waiting; throw error; });
         this.setState({ status: "saving", error: null });
         const result = await this.send(operation);
         this.baselineRevision = result.revision;
@@ -525,6 +574,7 @@ export class DocumentController {
     }
     this.storageVersion = 0;
     this.pending = undefined;
+    this.dropLeftDraft();
     this.persistenceError = null;
     this.legacyDraft = false;
     this.richDirty = false;
@@ -628,6 +678,12 @@ export class DocumentController {
     })().finally(() => { this.finalization = null; });
     return this.finalization;
   }
+}
+if (typeof window !== "undefined") {
+  window.addEventListener?.("pagehide", () => { for (const controller of controllers.values()) controller.leavePage(); });
+  window.document?.addEventListener?.("visibilitychange", () => {
+    if (document.hidden) for (const controller of controllers.values()) controller.keepDraft();
+  });
 }
 /** Freeze affected editors for the entire structured server rename. The
  * caller releases this barrier in finally, including compensation failures. */

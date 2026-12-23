@@ -33,7 +33,6 @@ def _runner_lifecycle(monkeypatch, tmp_path):
     from openprogram.runtime.execution import store as execution_store_mod
     from openprogram.state.store.session.session_store import SessionStore
     from openprogram.state.store.session import session_store
-    from openprogram.runtime.context import session_database as session_db_mod
 
     runner_mod.shutdown_runner()
     isolated_store = SessionStore(tmp_path / "sessions")
@@ -41,7 +40,6 @@ def _runner_lifecycle(monkeypatch, tmp_path):
         "openprogram.state.paths.get_run_state_path",
         lambda: tmp_path / "executions.db",
     )
-    monkeypatch.setattr(session_db_mod, "default_store", lambda: isolated_store)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store",
         lambda: isolated_store,

@@ -68,6 +68,7 @@ from openprogram.state.provider_pools import (
 from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.sandbox.visual_sessions import get_visual_session_store, reset_visual_session_store
+from tests.support.conversations import put_in_project
 
 
 def _make_owner_client(app: FastAPI) -> tuple[TestClient, str]:
@@ -300,7 +301,7 @@ def test_wave23f1_p0_3_4_5_visual_routes_mesh_operator_wait_isolation_and_ws_tak
     ws_b_dir = get_run_state_path().parent / "ws_b_dir"
     ws_b_dir.mkdir(parents=True, exist_ok=True)
     proj_b = _ps.resolve_project(ws_b_dir, name="WS B")
-    _ps.bind_session("sess_ws_b", proj_b.id)
+    put_in_project("sess_ws_b", proj_b.id)
 
     # P0-4: Scoped key cannot open host_kind="mesh_node"
     r_mesh = client.post(

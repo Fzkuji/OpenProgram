@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import atexit
 from contextvars import copy_context
 
 import pytest
@@ -21,7 +20,6 @@ def _runner_lifecycle():
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
-    from openprogram.runtime.context import session_database as sdb_mod
     from openprogram.runtime.jobs import runner as runner_mod
     from openprogram.state import store as store_mod
 
@@ -33,7 +31,6 @@ def store(tmp_path, monkeypatch):
         lambda: tmp_path / "executions.db",
     )
     s = SessionStore(tmp_path / "sessions-git")
-    monkeypatch.setattr(sdb_mod, "default_store", lambda: s)
     monkeypatch.setattr(store_mod, "default_store", lambda: s)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.default_store",
@@ -64,13 +61,6 @@ def store(tmp_path, monkeypatch):
         yield s
     finally:
         runner_mod.shutdown_runner()
-        timer = s._index_timer
-        try:
-            s._flush_index()
-        finally:
-            if timer is not None:
-                timer.join(timeout=1)
-            atexit.unregister(s._flush_index)
 
 
 @pytest.fixture

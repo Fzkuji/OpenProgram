@@ -90,12 +90,7 @@ export function tooltipRows(
   } else if (fn === "attach" || fn === "merge") {
     if (node.attach_manual) rows.push(kv("manual", "true"));
     if (node.attach_label) rows.push(kv("label", String(node.attach_label)));
-    if (detail) {
-      if (node.attach_ref) rows.push(kv("head_id", String(node.attach_ref)));
-      if (node.attach_source_commit_id) {
-        rows.push(kv("source_commit_id", String(node.attach_source_commit_id)));
-      }
-    }
+    if (detail && node.attach_ref) rows.push(kv("head_id", String(node.attach_ref)));
     const out = bodyText(node);
     if (out) rows.push(block("output", out));
   } else {

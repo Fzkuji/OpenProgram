@@ -139,7 +139,6 @@ const stubs = {
   './rail-summary': 'export const RailSummary=()=>null;',
   './sessions/session-detail': 'export const SessionDetail=()=>null;',
   './use-window-globals': 'export const useWindowGlobals=()=>({availableFunctions:[],programsMeta:{}});',
-  '@/lib/runtime-bridge/state': 'export const runtimeState={};',
   '@/lib/tabs/navigation/open-session': 'export const openNewChat=()=>"draft";',
   './use-stable-scroll-end': 'export const useStableScrollEnd=()=>{};',
   './update-badge': 'export const UpdateBadge=()=>null;',

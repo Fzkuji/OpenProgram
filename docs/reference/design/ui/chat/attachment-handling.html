@@ -16,7 +16,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Limit or exception</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Image size</th><td>Original kept up to 32 MiB. The model gets a send version up to 5 MiB; larger images are resized proportionally. These are application limits, not discovered model limits</td></tr>
+<tr><th scope="row">Image size</th><td>Original kept up to 32 MiB and sent to the Worker as it is. The Worker gives the model a version of at most 2,576 pixels a side and names the original's size and path, so the model can read a part in full size: <a href="../../context/overview.html#image-size">Image size</a></td></tr>
 <tr><th scope="row">Model without image input</th><td>The turn stops with “The selected model does not support image input. Choose a model that supports images.”</td></tr>
 <tr><th scope="row">Browser-selected file with no native path</th><td>Saved by the backend: 32 MB per file, 64 MB per turn</td></tr>
 </tbody>

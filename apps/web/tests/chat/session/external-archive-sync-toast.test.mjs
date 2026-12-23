@@ -6,13 +6,6 @@ import { fileURLToPath } from "node:url";
 
 const rootURL = new URL("../../../", import.meta.url);
 const toasts = [];
-const state = {
-  conversations: {
-    "s-1": { id: "s-1", title: "Demo", archived: false },
-  },
-  runningTasks: {},
-  composerSettingsBySession: {},
-};
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -21,10 +14,6 @@ registerHooks({
         "export const showToast = (message, opts) => globalThis.__testToasts.push({ message, opts });",
       "@/lib/i18n":
         "export const translateText = (en) => en; export const getLocale = () => 'en';",
-      "@/lib/runtime-bridge/state":
-        "export const runtimeState = globalThis.__testRuntimeState; export const setCurrentSessionId = () => {}; export const getSocket = () => null;",
-      "@/lib/runtime-bridge/session/mirror":
-        "export const mirrorSetPendingSessionTitle = () => {}; export const mirrorUpsertConv = () => {};",
       "@/lib/runtime-bridge/session/session-store":
         "export const useSessionStore = { getState: () => ({ composerSettingsBySession: {}, runningTasks: {} }) };",
       "@/lib/runtime-bridge/session/unread":
@@ -64,9 +53,10 @@ registerHooks({
 });
 
 globalThis.__testToasts = toasts;
-globalThis.__testRuntimeState = state;
 
-const { handleSessionUpdated } = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { handleSessionUpdated } = await import("../../../lib/net/ws/frames/session-list.ts");
+const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+useSessionStore.getState().upsertConversation({ id: "s-1", title: "Demo", archived: false });
 
 test("handleSessionUpdated shows info toast on deferred archive/unarchive and warn on failed", () => {
   toasts.length = 0;

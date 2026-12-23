@@ -171,18 +171,14 @@ def test_a_deleted_conversation_moves_the_peer_to_a_new_session(
 
 def test_session_deleted_reads_the_store_delete_mark(tmp_path) -> None:
     from openprogram.runtime.context import session_database
-    from openprogram.state.store.session.files.placement import record_delete_intent
 
-    root = tmp_path / "projects"
-    root.mkdir()
-
-    class _Store:
-        root_path = root
+    store = SessionStore(tmp_path / "projects")
+    store.create_session("acct_direct_7", "main")
 
     import unittest.mock as mock
-    with mock.patch.object(session_database, "default_db", lambda: _Store()):
+    with mock.patch.object(session_database, "default_db", lambda: store):
         assert R._session_deleted("acct_direct_7") is False
-        record_delete_intent(root, "acct_direct_7", {"session_id": "acct_direct_7"})
+        store.delete_session("acct_direct_7")
         assert R._session_deleted("acct_direct_7") is True
 
 

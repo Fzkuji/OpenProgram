@@ -137,7 +137,9 @@ def test_generate_a_name_uses_the_shared_context(db, model):
     from openprogram.interfaces.server.websocket_actions.session import lifecycle
 
     _append(db, GITHUB_TURNS)
-    assert lifecycle._llm_rename(SID) == "Update GitHub profile"
+    title, made_from = lifecycle._llm_rename(SID)
+    assert title == "Update GitHub profile"
+    assert made_from == ["u1", "a1", "u2", "a2"]      # the greeting is no part of it
     assert model == [titles.build_title_context(db.get_branch(SID))]
 
 

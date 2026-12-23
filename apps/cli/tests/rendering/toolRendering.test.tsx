@@ -11,10 +11,8 @@ import {
   type ViewLine,
 } from '../../src/components/tools/toolView.js';
 import { ToolExpansionContext, ToolRow } from '../../src/components/tools/ToolRow.js';
-import type { ToolCall, TurnBlock } from '../../src/components/Turn.js';
+import type { ToolCall } from '../../src/components/Turn.js';
 import {
-  attachTodoBoard,
-  completeToolBlocks,
   editStartLine,
   todoBoard,
   changedTask,
@@ -268,37 +266,17 @@ describe('ToolRow', () => {
   });
 });
 
-describe('streaming tool results', () => {
-  const running = (tool: string, callId?: string, input?: string): TurnBlock => ({
-    kind: 'tool', call: { id: `${tool}-${callId}`, tool, status: 'running', callId, input, startedAt: 1 },
-  });
-
-  it('match a result to its call by id, so same-name calls finish correctly', () => {
-    const blocks = [running('bash', 'a'), running('bash', 'b')];
-    const out = completeToolBlocks(blocks, { tool: 'bash', tool_call_id: 'a', result: 'first', full_output: { total_lines: 900 } }, 5);
-    expect(out[0]).toMatchObject({ call: { status: 'done', result: 'first', endedAt: 5, totalLines: 900 } });
-    expect(out[1]).toMatchObject({ call: { status: 'running' } });
-    // Without an id the newest running call of that name takes it.
-    const legacy = completeToolBlocks(blocks, { tool: 'bash', result: 'x', is_error: true });
-    expect(legacy[1]).toMatchObject({ call: { status: 'error' } });
-  });
-
+describe('what a watched call shows beside its row', () => {
   it('locate an edit in its file', () => {
     const input = JSON.stringify({ file_path: '/f', new_string: 'needle' });
     expect(editStartLine(input, () => 'a\nb\nneedle\n')).toBe(3);
     expect(editStartLine(input, () => 'needle needle')).toBeUndefined();
     expect(editStartLine(input, () => { throw new Error('remote'); })).toBeUndefined();
-    const out = completeToolBlocks([running('edit', 'e', input)], { tool: 'edit', tool_call_id: 'e', result: 'ok' }, 2, () => 12);
-    expect(out[0]).toMatchObject({ call: { startLine: 12 } });
   });
 
-  it('put the saved board on the newest todo call', () => {
+  it('read the saved board of the shown agent', () => {
     const board = todoBoard([{ subject: 'A', status: 'pending' }, { nope: 1 }, { subject: 'B' }]);
     expect(board).toEqual([{ subject: 'A', status: 'pending' }, { subject: 'B', status: 'pending' }]);
-    const blocks: TurnBlock[] = [running('task_start', '1'), { kind: 'text', text: 'hi' }, running('task_step', '2')];
-    const out = attachTodoBoard(blocks, board, 'Plan');
-    expect(out[2]).toMatchObject({ call: { board, boardTitle: 'Plan' } });
-    expect(out[0]).toBe(blocks[0]);
     // A `todos_update` frame: the last changed segment of the shown agent.
     const changed = [
       { anchor_id: 'r1', plan_id: 'T1', title: 'Old', state: 'displaced', todos: [{ id: '1', subject: 'X', status: 'dropped' }] },

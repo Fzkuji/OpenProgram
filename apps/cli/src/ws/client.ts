@@ -1,5 +1,8 @@
 import WebSocket from 'ws';
-import { backendAuthHeaders, isBackendUrl } from '../utils/backend.js';
+import { createHistoryFragmentDecoder } from '../../../web/lib/chat/transcript/model/history-fragments.ts';
+import type { WireTurn } from '../../../web/lib/chat/transcript/model/history-window.ts';
+import type { Since, TranscriptUpdate, Window } from '../../../web/lib/chat/transcript/model/wire-types.generated.ts';
+import { backendAuthHeaders, isBackendUrl, renewBackendToken } from '../utils/backend.js';
 import type {
   CancelRequestCommand,
   ChatAckFrame,
@@ -28,7 +31,11 @@ export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
 
 /** What this client sends. The commands of the wire definition come from
  *  `wire.generated.ts`; the others are typed here. */
-export type WsRequest = ChatCommand | (Command & { request_id?: string });
+export type WsRequest = (ChatCommand & ReadsTurns) | (Command & { request_id?: string });
+
+/** Said by a read and by a message: this client takes conversations as turns
+ *  and their changes as numbered updates, as the Web does. */
+interface ReadsTurns { history_version?: 3 }
 
 type Command =
   | ExecutionCommand
@@ -49,7 +56,10 @@ type Command =
   | { action: 'get_running_sessions' }
   | { action: 'list_jobs'; session_id?: string }
   | { action: 'get_job'; job_id: string }
-  | { action: 'load_session'; session_id: string; request_id?: string }
+  // Without a page key it is the read of the conversation with its newest turns.
+  // With `since` its answer names the rows that are as this client holds them.
+  | ({ action: 'load_session'; session_id: string; request_id: string; history_before?: string; history_latest?: true; since?: Since } & ReadsTurns)
+  | { action: 'close_view'; session_id: string; view: string }
   | { action: 'delete_session'; session_id: string }
   | { action: 'search_messages'; query: string; limit?: number; agent_id?: string }
   | { action: 'list_channel_accounts' }
@@ -204,6 +214,11 @@ export interface StreamStep extends TurnFrame {
     next_attempt?: number;
     issues?: Array<Record<string, unknown>>;
   };
+  /** Text and thinking: the row and block the delta belongs to, and its place in it. */
+  row_id?: string;
+  item_id?: string;
+  item_index?: number;
+  offset?: number;
 }
 
 /** A slash command answered without a turn. */
@@ -328,7 +343,8 @@ export interface SessionLoadedEnvelope {
   data: {
     id: string;
     active_branch_id?: string | null;
-    messages: Array<{ role: string; content: string; [k: string]: unknown }>;
+    turns?: TranscriptPage['turns'];
+    window?: TranscriptPage['window'];
     harness?: string;
     harness_agent?: string;
     permission_mode?: PermissionMode;
@@ -343,6 +359,21 @@ export interface SessionLoadedEnvelope {
     [k: string]: unknown;
   };
 }
+
+/** What a read of a conversation carries: its turns and where they stand in it. */
+export interface TranscriptPage { turns?: WireTurn[]; window?: Window }
+
+/** The answer to a page read of `load_session`. */
+export interface SessionHistoryPageEnvelope {
+  type: 'session_history_page';
+  data: TranscriptPage & { id: string; request_id?: string };
+}
+
+export type TranscriptEnvelope =
+  | SessionHistoryPageEnvelope
+  | { type: 'transcript_update'; data: TranscriptUpdate }
+  // Updates of a conversation were lost, or are no longer sent.
+  | { type: 'transcript_gap' | 'view_closed'; data: { session_id: string } };
 
 export interface ModelsListEnvelope {
   type: 'models_list';
@@ -526,6 +557,7 @@ export type WsEnvelope =
   | AgentsListEnvelope
   | SessionsListEnvelope
   | SessionLoadedEnvelope
+  | TranscriptEnvelope
   | StatsEnvelope
   | ModelsListEnvelope
   | ModelSwitchedEnvelope
@@ -660,6 +692,7 @@ export class BackendClient {
       isBackendUrl(this.url) ? { headers: backendAuthHeaders() } : undefined,
     );
     this.ws = socket;
+    const fragments = createHistoryFragmentDecoder();
     const heard = () => { this.heardAt = Date.now(); };
     socket.on('ping', heard);
     socket.on('pong', heard);
@@ -683,13 +716,9 @@ export class BackendClient {
       if (this.closed || this.ws !== socket) return;
       heard();
       try {
-        const parsed = JSON.parse(String(raw));
-        if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
-          this.trackExecutionCursor(parsed as Record<string, unknown>);
-          if (parsed.type === 'worker_capabilities') this.noteCapabilities(parsed);
-          if (parsed.type === 'session_loaded' || (parsed.data ?? parsed).action === 'load_session') this.load = 'answered';
-          for (const l of this.listeners) l(parsed as WsEnvelope);
-        }
+        const wire = String(raw);
+        const parsed = JSON.parse(wire);
+        for (const whole of fragments.receive(wire, parsed)) this.receive(whole === wire ? parsed : JSON.parse(whole));
       } catch {
         // ignore
       }
@@ -705,14 +734,26 @@ export class BackendClient {
       if (this.closed || this.ws) return;
       const baseDelay = this.hasConnected ? 200 : 50;
       const delay = Math.min(5000, baseDelay * Math.pow(2, this.retry++));
-      this.reconnectTimer = setTimeout(() => {
+      const timer = setTimeout(async () => {
+        if (isBackendUrl(this.url)) await renewBackendToken();
+        // Closed or connected by hand meanwhile.
+        if (this.reconnectTimer !== timer) return;
         this.reconnectTimer = null;
-        if (!this.closed) this.connect();
+        this.connect();
       }, delay);
+      this.reconnectTimer = timer;
     });
     socket.on('error', () => {
       // close handler will reconnect
     });
+  }
+
+  private receive(parsed: any): void {
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') return;
+    this.trackExecutionCursor(parsed as Record<string, unknown>);
+    if (parsed.type === 'worker_capabilities') this.noteCapabilities(parsed);
+    if (parsed.type === 'session_loaded' || (parsed.data ?? parsed).action === 'load_session') this.load = 'answered';
+    for (const l of this.listeners) l(parsed as WsEnvelope);
   }
 
   /** Chat admission and session controls never enter the transport reconnect queue. */

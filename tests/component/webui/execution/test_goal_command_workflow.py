@@ -70,7 +70,6 @@ def test_web_goal_set_saves_chat_state_without_forced_workflow(
     )
     monkeypatch.setattr(goal_pkg, "_db", lambda: db)
     server._sessions.clear()
-    server._msg_cache.clear()
     server._get_or_create_session("web-goal", agent_id="main")
 
     calls: list[tuple] = []

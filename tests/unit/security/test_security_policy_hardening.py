@@ -445,3 +445,19 @@ def test_presets_match_real_tools_tilde_and_shell_prefixes(tmp_path, monkeypatch
     assert _verdict(legacy, "read", {"path": os.path.expanduser("~/.ssh/id_rsa")}) == "deny"
     assert _verdict(legacy, "write", {"path": "proj/.env"}) == "deny"
     assert _verdict(legacy, "bash", {"command": "dd if=/dev/zero"}) == "deny"
+
+
+def test_the_audit_reader_finds_what_was_recorded_in_a_conversation(tmp_path, monkeypatch):
+    from openprogram.runtime.permissions.audit import read_security_audit_events
+    from openprogram.state import paths
+    from openprogram.state.store.session.session_store import SessionStore
+
+    store = SessionStore(tmp_path / "projects")
+    store.create_session("app:Draw", "main")
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path)
+    (store._session_dir("app:Draw") / "events.jsonl").write_text(json.dumps({
+        "ts": 2.0, "type": "security.path_violation", "payload": {"tool": "write", "reason": "outside"},
+        "metadata": {"session": "app:Draw"}}) + "\n")
+    [event] = read_security_audit_events(session_id="app:Draw")
+    assert event["session_id"] == "app:Draw" and event["tool"] == "write"
+    assert read_security_audit_events(session_id="other") == []

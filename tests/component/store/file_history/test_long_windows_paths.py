@@ -165,15 +165,3 @@ def test_deleting_a_conversation_removes_its_long_recovery_files(tmp_path):
     blob = _long_blob(root)
     store.delete_session("s1")
     assert not blob.exists() and not root.exists()
-
-
-def test_a_session_moved_out_of_its_project_takes_its_long_recovery_files(tmp_path):
-    from openprogram.state.store.session.files import migration
-
-    source, dest = tmp_path / "project" / "recovery", _deep(tmp_path / "staged", 120) / "recovery"
-    _long_blob(_deep(source, 60))
-    inventory = migration._inventory_tree(source)
-    assert [row["size"] for row in inventory] == [len(KEPT)]
-    migration._copy_tree(source, dest)
-    migration._fsync_tree(dest)
-    migration._verify_inventory(dest, inventory)

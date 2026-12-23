@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterator, Optional
 
-LISTINGS = frozenset({"list_sessions", "iter_session_dirs", "session_ids"})
+LISTINGS = frozenset({"list_sessions", "iter_session_dirs", "session_ids", "conversation_ids"})
 _PASS_ON = frozenset({"list", "sorted", "tuple", "set", "dict", "frozenset", "reversed", "enumerate", "zip", "iter"})
 _VIEWS = frozenset({"items", "keys", "values", "copy"})
 _FILLS = frozenset({"append", "add", "extend", "update", "insert", "setdefault"})

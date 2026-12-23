@@ -37,6 +37,31 @@ author: ...
 <p class="note">A later source overrides on conflict. The name is the path relative to the source root (<code translate="no">anthropic-skills/docx</code>), so a collision means one skill from two sources.</p>
 <p>The listing in the system prompt is at most 16,000 characters, since every request carries it. A description gives at most 250 characters of its first line; past the budget all long ones are cut to one shorter length. Before that length falls under 100 characters the file locations go, and only when the names alone fill the budget (about 200 skills) the descriptions too. No skill is left out: the <code translate="no">skill</code> tool finds each by its name.</p>
 
+<h3 id="project-skills">The skills of a project</h3>
+<p>What a conversation is offered follows its project. A conversation without a project, and the home project, have no project source. The folder the Worker runs in is never read. The command line uses the folder it is started in.</p>
+<p>A project's skill arrives with a repository, so it is an instruction somebody else wrote. The person trusts it after reading it; nothing does so for them.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Trust is a pin</th><td><code translate="no">extension-pins.json</code> records the SHA-256 of one <code translate="no">SKILL.md</code> by its path. Any change of the file ends the trust, and a skill of the same name in another project is not covered. The pin does not cover the files beside <code translate="no">SKILL.md</code></td></tr>
+<tr><th scope="row">Without a matching pin</th><td>The skill appears in the interface only, marked not trusted: the Skills page, the <code translate="no">/</code> menu, <code translate="no">openprogram skills list</code>. It is in no prompt and no command list, and it does not replace a skill of the same name from another source</td></tr>
+<tr><th scope="row">Giving trust</th><td>"Trust this skill" on its page, which shows the raw text, or <code translate="no">openprogram skills trust &lt;name&gt;</code> in a terminal, which prints the text first. The request names the hash of the text that was shown; when the file has changed since, the answer is 409 and nothing is trusted. API keys and signed-in users with limited rights cannot give it</td></tr>
+<tr><th scope="row">Links</th><td>A <code translate="no">skills</code> folder or a <code translate="no">SKILL.md</code> that is a link out of the project's folder is left out: it could name any folder or file of this computer</td></tr>
+<tr><th scope="row">Several processes</th><td>The pins and <code translate="no">skills.json</code> are read and written under a file lock, so a terminal and the Worker do not drop each other's change</td></tr>
+<tr><th scope="row">Editing here</th><td>A trusted skill edited on its page stays trusted; an edit does not make an untrusted one trusted</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code></th><td>Does not apply to a project's skills</td></tr>
+<tr><th scope="row">Remote cache</th><td>Pinned when installed, updated or first opened. A file changed by anything else needs the person's trust again</td></tr>
+</tbody>
+</table>
+<p>One function, <code translate="no">extension_link.offered_skills</code>, gives the list to the prompt, to programs, to the <code translate="no">skill</code> tool and to the context figures: the trusted skills, minus those switched off on the Skills page (<code translate="no">skills.json</code>) and those the Agent's <code translate="no">skills</code> field rejects (<a href="../../extension-gating/README.html">extension gating</a>). What the tool opens is what the prompt lists.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Cost</th><th scope="col">Limit held by <code translate="no">tests/unit/skills/test_project_skills.py</code></th></tr></thead>
+<tbody>
+<tr><th scope="row">Listing again with nothing changed</th><td>No folder walk and no read of the pin file; the same text byte for byte, so the prompt prefix stays cached</td></tr>
+<tr><th scope="row">The <code translate="no">skill</code> tool</th><td>In the tools array from the start when at least one skill is offered, otherwise deferred. Its definition has 873 characters (limit 1,000), 2.6% of the default tools array; the first use saves one <code translate="no">tool_search</code> request. The first skill offered in a running conversation adds the tool to its array once</td></tr>
+</tbody>
+</table>
+
 <h2 id="plugin">Plugins</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Manifest form</th><th scope="col">From</th></tr></thead>
@@ -96,7 +121,7 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Path</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram/extensions/skills/</code></th><td><code translate="no">loader.py</code> four-source loading and prompt listing; <code translate="no">tool.py</code> the <code translate="no">skill</code> tool and trace; <code translate="no">discovery.py</code> remote pull; <code translate="no">watcher.py</code> hot reload on file events and WS broadcast; a 5-second look only where file events are unavailable, a 300-second resync</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/extensions/skills/</code></th><td><code translate="no">loader.py</code> loading from every source and prompt listing; <code translate="no">trust.py</code> which skills need a pin, giving and withdrawing it; <code translate="no">tool.py</code> the <code translate="no">skill</code> tool and trace; <code translate="no">discovery.py</code> remote pull; <code translate="no">watcher.py</code> hot reload on file events and WS broadcast; a 5-second look only where file events are unavailable, a 300-second resync</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/extensions/plugins/</code></th><td><code translate="no">manifest.py</code>, <code translate="no">loader.py</code>, <code translate="no">installer.py</code>, <code translate="no">hooks.py</code>, <code translate="no">marketplace.py</code>, <code translate="no">trust.py</code>, <code translate="no">autoupdate.py</code>, <code translate="no">inspect.py</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/routes/catalog/</code></th><td><code translate="no">skills.py</code>, <code translate="no">plugins.py</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/files/frontmatter.py</code></th><td><code translate="no">SKILL.md</code> parsing, shared with output styles and the CLI</td></tr>
@@ -110,13 +135,14 @@ author: ...
 <table class="stack">
 <thead><tr><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Description</th></tr></thead>
 <tbody>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>Merged list with source, enabled, category, optional</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills</code></td><td>Merged list with source, enabled, category, optional, <code translate="no">trusted</code>. <code translate="no">project_id</code> or <code translate="no">session_id</code> adds the skills of that project, here and on the routes of one skill</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/_search</code></td><td>Search for the Skills page</td></tr>
-<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>Full text, frontmatter, resource tree</td></tr>
+<tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}</code></td><td>Full text, frontmatter, resource tree, <code translate="no">sha256</code>; the raw text of one that is not trusted</td></tr>
 <tr><th scope="row">GET</th><td><code translate="no">/api/skills/{name}/file</code></td><td>One resource file</td></tr>
-<tr><th scope="row">POST, PUT</th><td><code translate="no">/api/skills</code>, <code translate="no">/api/skills/{name}</code></td><td>Create in project or user; edit</td></tr>
+<tr><th scope="row">POST, PUT</th><td><code translate="no">/api/skills</code>, <code translate="no">/api/skills/{name}</code></td><td>Create among the user's own; edit</td></tr>
 <tr><th scope="row">DELETE</th><td><code translate="no">/api/skills/{name}</code></td><td>Project, user or remote cache only</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/toggle</code></td><td>Enable or disable</td></tr>
+<tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/trust</code></td><td><code translate="no">{project_id, source, sha256}</code> trusts the text shown; <code translate="no">trusted: false</code> withdraws it from a project's skill</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/{name}/invoke-trace</code></td><td>Injection record of the last invocation</td></tr>
 <tr><th scope="row">GET, POST</th><td><code translate="no">/api/skills/discovery/sources</code></td><td>List or add remote indexes</td></tr>
 <tr><th scope="row">POST</th><td><code translate="no">/api/skills/discovery/pull</code></td><td>Pull one skill into the cache</td></tr>
@@ -156,7 +182,7 @@ author: ...
 <thead class="sr"><tr><th scope="col">Route</th><th scope="col">Shows</th></tr></thead>
 <tbody>
 <tr><th scope="row">Navigation</th><td>Under Abilities, next to Programs and MCP servers; active on <code translate="no">/skills</code>, <code translate="no">/plugins</code>, <code translate="no">/mcp</code>, <code translate="no">/programs</code></td></tr>
-<tr><th scope="row"><code translate="no">/skills</code></th><td>List by category with optional collapsed, details with invocation trace, create, remote indexes</td></tr>
+<tr><th scope="row"><code translate="no">/skills</code></th><td>List by category with optional collapsed, the skills of the open conversation's project in a section of their own, details with invocation trace, trust, create, remote indexes</td></tr>
 <tr><th scope="row"><code translate="no">/plugins</code></th><td>Installed, Discover, Issues tabs</td></tr>
 </tbody>
 </table>

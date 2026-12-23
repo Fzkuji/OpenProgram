@@ -257,7 +257,7 @@
 <tr><th scope="row">不算移动的写入</th><td>attach 卡片、inbox 和子 agent 路径通过 store 追加后恢复 <code translate="no">head_before</code></td></tr>
 <tr><th scope="row"><code translate="no">TurnWriter</code>（<code translate="no">turn_runtime/turn_writer.py</code>）</th><td>执行一轮的链写入，只有它应用 <code translate="no">advance_head</code>。该包内只有这个文件移动 HEAD，另有 <code translate="no">forced_tool.py</code> 中用户发起的函数运行路径和 <code translate="no">slash_actions.py</code> 的恢复</td></tr>
 <tr><th scope="row">镜像</th><td>webui 的 <code translate="no">conv</code> 镜像和一次性 <code translate="no">load_session</code> 快照只读。React 会话 store 是唯一的实时转录。<code translate="no">save_meta</code> 去掉 <code translate="no">head_id</code>；镜像行不会变成存储</td></tr>
-<tr><th scope="row">存储的 HEAD 落在调用上</th><td>旧会话可能有；调用没有前驱，下一请求将没有历史。<code translate="no">store/session/memory_index.py</code> 的 <code translate="no">_conversation_head</code> 把它读成产生该调用的回复</td></tr>
+<tr><th scope="row">存储的 HEAD 落在调用上</th><td>旧会话可能有；调用没有前驱，下一请求将没有历史。<code translate="no">store/session/conversation.py</code> 的 <code translate="no">Conversation.head_id</code> 把它读成产生该调用的回复</td></tr>
 </tbody>
 </table>
 

@@ -1,6 +1,6 @@
 """Default chat-runtime workdir resolution.
 
-Single seam between the session store (which owns ``workdir/`` inside
+Single seam between the session store (which owns ``work/`` inside
 each session's directory) and the runtime (which forwards a working
 directory to subprocess-spawning providers via ``--cd`` and similar).
 
@@ -17,7 +17,7 @@ from typing import Optional
 
 
 def session_workdir_for(session_id: str) -> Optional[Path]:
-    """Resolve the session's ``workdir/`` directory; ``None`` when the
+    """Resolve the session's ``work/`` directory; ``None`` when the
     session has no directory yet (first-turn race) or the store is
     misconfigured. Callers should treat ``None`` as "leave runtime cwd
     untouched"."""
@@ -55,7 +55,7 @@ def project_workdir_for(session_id: str) -> Optional[Path]:
     explicit at every step.
 
     A bound project whose directory is gone resolves to ``None``: the
-    turn falls back to the session's own ``workdir/`` (see
+    turn falls back to the session's own ``work/`` (see
     ``apply_default_workdir``) and never silently borrows the default
     project's home directory in its place. ``project_path_missing``
     tells the two apart so the UI can show the repair affordance.
@@ -177,12 +177,8 @@ def bound_project_execution_blocked(session_id: str) -> Optional[str]:
     try:
         from openprogram.state.store.project.location import bound_execution_state, refresh_project_location
         from openprogram.state.store.project.project_store import get_project
-        from openprogram.state.store.session.files.migration import session_hold_active
-        from openprogram.state.paths import get_state_dir
         proj = _lookup_main_project(session_id) if _main_project is _DEFAULT_MAIN_PROJECT else _main_project(session_id)
         if proj is not None and not getattr(proj, "is_default", False):
-            if session_hold_active(Path(get_state_dir()) / "projects", session_id):
-                return "migrating"
             refresh_project_location(proj.id)
             proj = get_project(proj.id) or proj
         return bound_execution_state(proj)
@@ -194,7 +190,7 @@ def apply_default_workdir(runtime, session_id: str) -> Optional[Path]:
     """Point ``runtime`` at this session's project cwd.
 
     Bound projects whose folder is missing or replaced do not fall back
-    to HOME, the server cwd, or the session ``workdir/``.
+    to HOME, the server cwd, or the session ``work/``.
     """
     if runtime is None or not session_id:
         return None

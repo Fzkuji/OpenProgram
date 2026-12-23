@@ -28,8 +28,10 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { useSessionStore } from "@/lib/session-store";
 import { type GNode } from "./types";
-import { runtimeState } from "../state";
+import { branchRows } from "@/lib/chat/branch-lists";
+import { setLaneColors } from "./store/lane-colors";
 import { computeGeometry } from "./layout/geometry";
 import { _branchColor, _svg } from "./render/shapes";
 import { attachCanvas, detachCanvas } from "./interaction/view/canvas";
@@ -142,7 +144,7 @@ export function showHistorySkeleton(): void {
 }
 
 function _signatureInput(graph: GNode[], headId: string | null): DagSignatureInput {
-  const sid = runtimeState.currentSessionId;
+  const sid = useSessionStore.getState().currentSessionId;
   return {
     graph,
     headId,
@@ -157,12 +159,7 @@ function _signatureInput(graph: GNode[], headId: string | null): DagSignatureInp
     agentLook: mainAgentShape(),
     branchTags: branchTagsSignature(
       sid
-        ? (runtimeState._branchesByConv[sid] as Array<{
-          head_msg_id?: string;
-          head_id?: string;
-          name?: string;
-          active?: boolean;
-        }>)
+        ? branchRows(sid)
         : null,
     ),
   };
@@ -239,7 +236,7 @@ export function render(graphIn: GNode[], headIdIn: string | null): void {
   // open threads' items stay in the visible graph. View state resets
   // with the session, same as every other fold.
   {
-    const sid = runtimeState.currentSessionId;
+    const sid = useSessionStore.getState().currentSessionId;
     if (sid !== _threadSession) {
       setThreadOpen(Object.create(null));
       setSummaryExpanded(Object.create(null));
@@ -292,7 +289,7 @@ export function render(graphIn: GNode[], headIdIn: string | null): void {
     body.replaceChildren(empty);
     _resetTooltip();
     setLeafOfNode(Object.create(null));
-    _lastRenderedSession = runtimeState.currentSessionId;
+    _lastRenderedSession = useSessionStore.getState().currentSessionId;
     _lastGeomSignature = geomSig;
     return;
   }
@@ -313,7 +310,7 @@ export function render(graphIn: GNode[], headIdIn: string | null): void {
       _colorMap[id] = _branchColor(node, stableLeafOfNode);
     }
   });
-  runtimeState._branchLaneColorMap = _colorMap;
+  setLaneColors(_colorMap);
 
   const headAncestors: Record<string, boolean> = Object.create(null);
   _headAncestors(tree.byId, headId).forEach((id) => {
@@ -397,14 +394,14 @@ export function render(graphIn: GNode[], headIdIn: string | null): void {
     internalSet, internalOwner, _contextSet, _coverageSet,
     sfold.coversOf, threadModel);
 
-  drawBadges(world, tree, pos, stableLeafOfNode, runtimeState.currentSessionId,
+  drawBadges(world, tree, pos, stableLeafOfNode, useSessionStore.getState().currentSessionId,
     fullById, threadModel);
   drawCaptions(world, nodeG);
   paintAgents(nodeG, graphIn);
 
   // 会话切换后的首次绘制淡入（配合 transcript 的 session-enter），
   // 同会话的增量重绘原地替换，不闪。
-  const sess = runtimeState.currentSessionId;
+  const sess = useSessionStore.getState().currentSessionId;
   if (_lastRenderedSession !== sess) svg.classList.add("dag-enter");
   _lastRenderedSession = sess;
 

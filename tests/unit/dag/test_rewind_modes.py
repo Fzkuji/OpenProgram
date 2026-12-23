@@ -300,11 +300,11 @@ def test_evicted_range_offers_conversation_only(store, tmp_path):
 def test_gc_ignores_transaction_directories_and_keeps_legacy_until_over_the_cap(store, tmp_path):
     session = Session(store, "s", checkpoints=False)
     root = session_backup_root(session.journal.session_dir)
-    for name in ("intents", "intent-locks", "checkpoints", "blobs", "t1", "t2"):
+    for name in ("checkpoints", "blobs", "t1", "t2"):
         (root / name).mkdir(parents=True)
     assert gc_evict_old(session.journal.session_dir, max_turns=2) == 0
     assert gc_evict_old(session.journal.session_dir, max_turns=1) == 1
-    assert (root / "intents").is_dir() and (root / "blobs").is_dir()
+    assert (root / "checkpoints").is_dir() and (root / "blobs").is_dir()
     assert len([p for p in ("t1", "t2") if (root / p).exists()]) == 1
 
 

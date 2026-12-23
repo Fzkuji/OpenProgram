@@ -173,19 +173,19 @@ def _fork_user_turn_and_run(
             return {"__error__": ("unknown conv", 404)}
         # conv["messages"] only holds the current head's linear chain.
         # Retry/edit commonly target a sibling that is by definition
-        # off-chain, so look up against the full SessionDB DAG.
+        # off-chain, so look up against the whole conversation.
         from openprogram.runtime.context.session_database import default_db as _db_for_retry
-        msgs = _db_for_retry().get_messages(session_id)
         # Which message the new turn sends is decided in the runtime, so
         # every surface (``--print`` too) forks the same way.
-        from openprogram.runtime.conversation.turn_admission.branch_fork import ForkError, plan_fork
+        from openprogram.runtime.conversation.turn_admission.branch_fork import ForkError, plan_fork, rows_of_fork
         from openprogram.runtime.permissions.authority import (
             local_owner_authority,
             restricted_mesh_peer_authority,
         )
         turn_authority = restricted_mesh_peer_authority() or local_owner_authority()
         try:
-            plan = plan_fork(msgs, pivot_id, new_content, authority=turn_authority)
+            plan = plan_fork(rows_of_fork(_db_for_retry(), session_id, pivot_id), pivot_id, new_content,
+                             authority=turn_authority)
         except ForkError as exc:
             return {"__error__": (str(exc), exc.status)}
         src_user, new_user, new_msg_id = plan.source, plan.message, plan.msg_id
@@ -217,26 +217,27 @@ def _fork_user_turn_and_run(
         )
         from openprogram.runtime.conversation.session_settings.session_config import load_session_run_config
 
-        dispatch_attachments = None
-        if attachments:
+        dispatch_attachments, first_index = None, 1
+        if attachments or (new_content is None and new_user.get("media")):
             from openprogram.interfaces.server.websocket_actions.chat import _persist_attachments, _attachments_for_dispatch
-            new_user["content"] = _persist_attachments(
-                session_id, attachments, str(new_user.get("content") or ""),
-            )
+            from openprogram.state.store.session.files.media import attachments_from_records, records_for_attachments
+            session_dir = _db_for_retry()._session_dir(session_id)  # noqa: SLF001
+            if attachments:
+                new_user["content"] = _persist_attachments(
+                    session_id, attachments, str(new_user.get("content") or ""),
+                )
+            else:
+                # A retry sends the pictures its message sent, where they stood.
+                first_index = min((row["index"] for row in new_user["media"] if isinstance(row, dict)
+                                   and isinstance(row.get("index"), int)), default=1)
+                attachments = attachments_from_records(new_user["media"], session_dir)
             dispatch_attachments = _attachments_for_dispatch(attachments)
             if dispatch_attachments:
                 # Kept so later requests send them again, after the text
                 # (``store.session.media``).
-                from openprogram.state.store.session.files.media import records_for_attachments
-                media = records_for_attachments(
-                    _db_for_retry()._session_dir(session_id), dispatch_attachments, 1)  # noqa: SLF001
+                media = records_for_attachments(session_dir, dispatch_attachments, first_index)
                 if media:
                     new_user["media"] = media
-        elif new_content is None and new_user.get("media"):
-            # A retry sends the pictures its message sent.
-            from openprogram.state.store.session.files.media import attachments_from_records
-            dispatch_attachments = attachments_from_records(
-                new_user["media"], _db_for_retry()._session_dir(session_id)) or None  # noqa: SLF001
         authority = turn_authority
         # A retry or an edit makes a new branch that starts with a copy of
         # the settings the branch it leaves from has now (model, effort,
@@ -265,6 +266,12 @@ def _fork_user_turn_and_run(
             attachments=dispatch_attachments,
             **branch_fields,
         )
+        def write_message() -> None:
+            if new_content is not None or has_assistant_child:
+                if client_request_id:
+                    new_user["client_request_id"] = client_request_id
+                _srv._append_msg(conv, new_user, strict=True)
+
         admission = adapter.admit(
             request,
             trusted_actor=authority,
@@ -272,12 +279,17 @@ def _fork_user_turn_and_run(
             assistant_message_id=f"{new_msg_id}_reply",
             config_snapshot_ref=f"session:{session_id}",
             client_request_id=client_request_id, client_request_fingerprint=fingerprint,
+            write_message=write_message,
         )
     except Exception as exc:
         _srv._release_run_reservation(session_id, new_msg_id)
         if getattr(exc, "code", None) == "request_admitted":
             # The first attempt was admitted after the look above.
             return _refused(repeated_send(session_id, client_request_id, fingerprint, True))
+        if _srv._session_deleted(session_id):
+            return _deleted_fork(session_id)
+        if getattr(exc, "code", None) == "attachment_refused":
+            return {"__error__": (str(exc), 400)}
         return {"__error__": (f"retry admission failed: {type(exc).__name__}: {exc}", 500)}
 
     if _srv._session_deleted(session_id):
@@ -289,10 +301,6 @@ def _fork_user_turn_and_run(
         return _deleted_fork(session_id)
 
     try:
-        if new_content is not None or has_assistant_child:
-            if client_request_id:
-                new_user["client_request_id"] = client_request_id
-            _srv._append_msg(conv, new_user, strict=True)
         _srv._save_session(session_id)
     except BaseException as exc:
         adapter.fail_admission(admission, reason_code="user_persist_failed", failure_text=f"{type(exc).__name__}: {exc}")
@@ -305,7 +313,6 @@ def _fork_user_turn_and_run(
         # is nothing to go back to.
         try:
             _db_for_retry().delete_branch_tail(session_id, str(src_user.get("id")))
-            _srv._invalidate_messages(session_id)
         except Exception:
             _log.warning("could not remove the failed turn %s a retry replaced",
                          src_user.get("id"), exc_info=True)
@@ -782,22 +789,13 @@ def _checkout(_srv, session_id: str, target_id: str, body: dict):
     # pred=<user>. The old gate keyed on ``predecessor`` — the CHAIN
     # edge since the parent/called_by rename — and so rejected every
     # turn except the first.
-    _node = None
-    try:
-        for _n in db.get_nodes(session_id):
-            if _n.id == target_id:
-                _node = _n
-                break
-    except Exception:
-        _node = None
+    _node = db.get_node(session_id, target_id)
     if _node is not None and not is_checkout_target(_node):
         return JSONResponse(
             content={"error": "function-internal node is not a checkout target"},
             status_code=400,
         )
-    session = db.get_session(session_id) or {}
-    hidden = set(session.get("rewind_hidden_nodes") or []) | set(session.get("rewind_hidden_heads") or [])
-    if target_id in hidden:
+    if target_id in db.withdrawn(session_id):
         return JSONResponse(content={"error": "This version was withdrawn by Rewind; use Undo rewind to recover it."}, status_code=409)
     switched = _srv.switch_branch(session_id, target_id, branch_id=body.get("branch_id"))
     if not switched["ok"]:

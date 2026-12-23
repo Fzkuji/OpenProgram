@@ -15,6 +15,7 @@ from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 from openprogram.interfaces.server.websocket_actions import turn_files as tf
 from openprogram.interfaces.server.websocket_actions.turn_files import scope as turn_files_scope
+from tests.support.conversations import put_in_project
 
 
 class FakeWS:
@@ -191,9 +192,7 @@ def test_turn_scope_uses_summary_embedded_on_history_node(store, tmp_path):
     session_id, msg_id = "s_embedded", "u1_reply"
     _seed(store, session_id, msg_id)
     target = tmp_path / "embedded.py"
-    _git, index = store._open(session_id)
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {
             "version": 2,
             "file_count": 1,
@@ -205,7 +204,7 @@ def test_turn_scope_uses_summary_embedded_on_history_node(store, tmp_path):
                 "recoverability": "exact", "unavailable_reason": None,
             }],
         },
-    }
+    })
 
     ws = FakeWS()
     _run(tf.handle_review_scope(ws, {
@@ -232,9 +231,7 @@ def test_turn_scope_reads_journal_when_embedded_summary_is_bounded(store, tmp_pa
         target.write_text("after\n", encoding="utf-8")
         journal.commit_after_edit(msg_id, str(target), operation="edit")
         targets.append(target)
-    _git, index = store._open(session_id)
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {
             "version": 2, "file_count": 12, "added": 12, "removed": 12,
             "files": [{
@@ -243,7 +240,7 @@ def test_turn_scope_reads_journal_when_embedded_summary_is_bounded(store, tmp_pa
                 "recoverability": "exact", "unavailable_reason": None,
             } for target in targets[:3]],
         },
-    }
+    })
 
     ws = FakeWS()
     _run(tf.handle_review_scope(ws, {
@@ -418,19 +415,17 @@ def test_workspace_scope_preserves_rename_identity(store, tmp_path, monkeypatch)
 def test_review_scope_pages_file_rows_and_echoes_request_id(store, tmp_path):
     session_id, msg_id = "s_scope_page", "u1_reply"
     _seed(store, session_id, msg_id)
-    _git, index = store._open(session_id)
     rows = [{
         "path": str(tmp_path / f"f{number}.py"), "op": "modify",
         "added": 1, "removed": 0, "binary": False,
         "diff_state": "available", "recoverability": "exact",
     } for number in range(10_000)]
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {
             "version": 2, "files": rows, "file_count": 10_000,
             "added": 10_000, "removed": 0,
         },
-    }
+    })
     ws = FakeWS()
     _run(tf.handle_review_scope(ws, {
         "session_id": session_id, "assistant_msg_id": msg_id,
@@ -551,7 +546,6 @@ def test_review_recent_sort_uses_mutation_sequence_then_turn_order():
 def test_review_scope_filters_before_paging_and_invalidates_filter_snapshot(store, tmp_path):
     session_id, msg_id = "s_filtered_scope", "u1_reply"
     _seed(store, session_id, msg_id)
-    _git, index = store._open(session_id)
     rows = []
     for number in range(240):
         if number % 3 == 0:
@@ -565,10 +559,9 @@ def test_review_scope_filters_before_paging_and_invalidates_filter_snapshot(stor
             "added": number, "removed": 1, "binary": False,
             "diff_state": "available", "recoverability": "exact",
         })
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {"version": 2, "files": rows, "file_count": len(rows)},
-    }
+    })
 
     first_ws = FakeWS()
     _run(tf.handle_review_scope(first_ws, {
@@ -724,8 +717,8 @@ def _use_as_project(tmp_path, monkeypatch, root):
     """A real project with the conversation "session" in it."""
     from openprogram.state.store.project import project_store
 
-    monkeypatch.setattr(project_store, "_registry_path", lambda: tmp_path / "projects.json")
-    project_store.bind_session("session", project_store.resolve_project(root).id)
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    put_in_project("session", project_store.resolve_project(root).id)
 
 
 def _stage_repo(tmp_path, monkeypatch, name="stage-repo", folder="."):
@@ -1549,14 +1542,12 @@ def test_workspace_snapshot_stops_before_content_budget_overflow(store, tmp_path
 def test_review_scope_rejects_raw_offset_cursor(store, tmp_path):
     session_id, msg_id = "s_raw_cursor", "u1_reply"
     _seed(store, session_id, msg_id)
-    _git, index = store._open(session_id)
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {"version": 2, "files": [{
             "path": str(tmp_path / "one.py"), "rel": "one.py", "added": 1,
             "removed": 0, "diff_state": "available",
         }]},
-    }
+    })
     ws = FakeWS()
     _run(tf.handle_review_scope(ws, {
         "session_id": session_id, "assistant_msg_id": msg_id,
@@ -1594,14 +1585,12 @@ def test_review_scope_snapshot_stales_when_recovery_blob_changes(store, tmp_path
 def test_review_scope_snapshot_ttl_invalidates_cursor(store, tmp_path, monkeypatch):
     session_id, msg_id = "s_ttl_snapshot", "u1_reply"
     _seed(store, session_id, msg_id)
-    _git, index = store._open(session_id)
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {"version": 2, "files": [{
             "path": str(tmp_path / f"{number}.py"), "rel": f"{number}.py",
             "added": 1, "removed": 0,
         } for number in range(120)]},
-    }
+    })
     first_ws = FakeWS()
     _run(tf.handle_review_scope(first_ws, {
         "session_id": session_id, "assistant_msg_id": msg_id,
@@ -1684,14 +1673,12 @@ def test_expired_snapshot_id_rejects_no_cursor_diff_after_rebuild(store, tmp_pat
     session_id, msg_id = "s_ttl_diff_instance", "u1_reply"
     _seed(store, session_id, msg_id)
     target = tmp_path / "tracked.py"
-    _git, index = store._open(session_id)
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {"version": 2, "files": [{
             "path": str(target), "rel": "tracked.py", "added": 1,
             "removed": 0, "diff_state": "available",
         }]},
-    }
+    })
     now = [100.0]
     monkeypatch.setattr(turn_files_scope.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(tf, "_REVIEW_SNAPSHOT_TTL", 5.0)
@@ -1745,15 +1732,13 @@ def test_workspace_review_snapshot_detects_same_tree_new_head(store, tmp_path, m
 def test_review_diff_rejects_filter_mismatch_for_old_snapshot(store, tmp_path):
     session_id, msg_id = "s_diff_filter", "u1_reply"
     _seed(store, session_id, msg_id)
-    _git, index = store._open(session_id)
     target = tmp_path / "tests" / "case.py"
-    index.nodes_by_id[msg_id].metadata = {
-        **(index.nodes_by_id[msg_id].metadata or {}),
+    store.merge_node_metadata(session_id, msg_id, {
         "turn_files": {"version": 2, "files": [{
             "path": str(target), "rel": "tests/case.py", "added": 1,
             "removed": 0, "diff_state": "available",
         }]},
-    }
+    })
     scope = tf._turn_scope(session_id, msg_id, category="Tests")
     ws = FakeWS()
     _run(tf.handle_review_file_diff(ws, {
@@ -2069,10 +2054,9 @@ def test_a_block_beside_the_project_is_reverted_through_the_project_that_holds_i
     assert (answer["status"], back) == ("ready", True), answer
     assert (reverts(library.id, "tracked.py"), reverts(*in_home)) == (1, earlier)
 
-    with project_store._registry_transaction():
-        projects = project_store._read_registry()
-        del projects[library.id]
-        project_store._write_registry(projects)
+    from openprogram.state.store.project import registry
+    with registry.changing():
+        registry.remove(library.id)
     answer, back = revert(18)
     assert (answer["status"], back) == ("ready", True), answer
     assert reverts(*in_home) == earlier + 1

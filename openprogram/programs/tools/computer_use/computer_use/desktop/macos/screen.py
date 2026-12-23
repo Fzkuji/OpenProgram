@@ -57,7 +57,6 @@ _DOCK_LAYER = 20
 _MENU_BAR_LAYERS = frozenset({24, 25})
 # How long an application may take to say what is under a point.
 _AX_TIMEOUT = 0.5
-MAX_IMAGE_SIDE = 1568
 MAX_DRAG_STEPS = 48
 TICKS_PER_PAGE = 10
 LINES_PER_TICK = 3

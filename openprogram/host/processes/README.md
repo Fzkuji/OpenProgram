@@ -6,6 +6,7 @@
 
 - **`channel.py`** — The doorbell between a command's supervisor and whoever waits on it
 - **`command.py`** — Shared subprocess execution utilities
+- **`command_host.py`** — One process that forks the supervisors of a Worker's commands
 - **`group_guard.py`** — A command's process group: its members, when the last one ends, and the
 - **`output.py`** — Moving a command's output into its record
 - **`presentation.py`** — Conservative command labels for process inspection, never execution

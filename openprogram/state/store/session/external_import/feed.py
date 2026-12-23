@@ -6,7 +6,7 @@ again. It runs in the ``follow`` process (``operations/utility_host``), or on
 a thread of the Worker where there is none.
 
 A process that ends in the middle of a pass loses nothing: what it had read is
-not written, what was written is in the ledger, and a new one begins with a
+not written, what was written says so itself (``followed``), and a new one begins with a
 pass over everything.
 """
 from __future__ import annotations
@@ -206,7 +206,7 @@ def _this_process() -> Feed:
     global _feed
     with _feed_lock:
         if _feed is None:
-            from openprogram.state.store.session.files.session_log import forbid_writes
+            from openprogram.state.store.session.change_notices import forbid_writes
             forbid_writes()
             # The Worker has its own; in this process nothing else takes file events.
             file_events.start()

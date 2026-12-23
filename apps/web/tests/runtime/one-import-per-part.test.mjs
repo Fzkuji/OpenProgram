@@ -19,7 +19,7 @@ function sources(folder) {
 }
 
 // What is on demand in both places (the PDF viewer) has nothing read ahead to miss.
-const AHEAD = /^(?:app\/|lib\/abilities\/page-|components\/app-shell\.tsx$)/;
+const AHEAD = /^(?:app\/|lib\/abilities\/page-|components\/app-(?:shell|core)\.tsx$)/;
 
 test("a component a route opens or the shell reads ahead is asked for by one module", () => {
   const callers = new Map();

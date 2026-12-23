@@ -22,7 +22,6 @@ const { createElement } = await import("react");
 const { useFunctionDispatch } = await import("../../components/chat/composer/modes/fn-form/use-function-dispatch.ts");
 const { selectRow, useSessionStore } = await import("../../lib/session-store/index.ts");
 const { useCenterTabs, sessionTabId } = await import("../../lib/tabs/center-tabs-store.ts");
-const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
 
 const fn = { name: "summarize", params: [] };
 let requests;
@@ -48,8 +47,7 @@ beforeEach(() => {
   respond = () => Response.json({ session_id: "real-1" });
   window.location.pathname = "/chat";
   window.openprogramDesktop = { windowId: "win-1" };
-  runtimeState.currentSessionId = null;
-  runtimeState.isRunning = false;
+  useSessionStore.setState({ currentSessionId: null });
   useCenterTabs.setState({
     tabs: [{ id: sessionTabId("local_fn"), kind: "session", title: "", sessionId: "local_fn", draft: true }],
     activeId: sessionTabId("local_fn"),
@@ -70,7 +68,7 @@ async function dispatch({ background = false, isRunning = false } = {}) {
       noEnabledModels: false,
       promptNeedModel() {},
       send: (frame) => { sentFrames.push(frame); return true; },
-      setCurrentConv: (sid) => conversations.push(sid),
+      setCurrentConv: (sid) => { conversations.push(sid); useSessionStore.getState().setCurrentConv(sid); },
     });
     return null;
   }
@@ -129,7 +127,7 @@ describe("function dispatch", () => {
     await dispatch();
     assert.deepEqual(conversations, ["real-1"]);
     assert.deepEqual(replaced, ["/s/real-1"], "the URL is replaced, not pushed");
-    assert.equal(runtimeState.currentSessionId, "real-1");
+    assert.equal(useSessionStore.getState().currentSessionId, "real-1");
     assert.ok(sentFrames.some((frame) => frame.action === "load_session" && frame.session_id === "real-1"));
   });
 
@@ -146,7 +144,7 @@ describe("function dispatch", () => {
     assert.deepEqual(conversations, []);
     assert.deepEqual(replaced, []);
     assert.equal(sentFrames.some((frame) => frame.action === "load_session"), false);
-    assert.equal(runtimeState.isRunning, false);
+    assert.equal(useSessionStore.getState().runningTasks[useSessionStore.getState().currentSessionId], undefined);
   });
 
   test("a page shown from the tab keeps its own URL", async () => {
@@ -172,7 +170,7 @@ describe("function dispatch", () => {
     assert.equal(store.runningTasks.local_fn, undefined);
     assert.ok(placeholderId);
     assert.equal((store.messageOrder.local_fn ?? []).includes(placeholderId), false);
-    assert.equal(runtimeState.isRunning, false);
+    assert.equal(useSessionStore.getState().runningTasks[useSessionStore.getState().currentSessionId], undefined);
   });
 
   test("a dispatch while a run is active is refused without a request", async () => {

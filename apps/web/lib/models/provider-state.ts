@@ -33,6 +33,9 @@ import type {
   QuotaLimitWire,
   Tone,
 } from "@/lib/settings/provider-status.generated";
+import type { FailureCause } from "@/lib/chat/transcript/model/rows";
+
+export type { FailureCause };
 
 export type Text = (en: string, zh: string) => string;
 export type WordTone = Tone | "muted";
@@ -173,17 +176,6 @@ export function triggerMark(
     return { tone: "danger", detail: quotaSummary(p.quota, text, now) };
   }
   return null;
-}
-
-/** What a failed reply's `errorCause` carries (`errors.failure_cause`). */
-export interface FailureCause {
-  cause: "quota_exhausted" | "invalid_key" | "not_available" | "unreachable" | string;
-  http_status?: number | null;
-  provider?: string | null;
-  limit?: string | null;
-  resets_at?: number | null;
-  account?: string | null;
-  other_limits?: { label: string; left_fraction: number | null; resets_at: number | null }[];
 }
 
 export function isQuotaCause(cause: FailureCause | null | undefined): cause is FailureCause {

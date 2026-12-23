@@ -20,7 +20,6 @@ def test_canonical_ws_turn_publishes_measured_context_and_saves(monkeypatch):
     monkeypatch.setattr(session_db, "default_db", lambda: SimpleNamespace(
         get_session=lambda _sid: {"head_id": "reply-head"},
     ))
-    monkeypatch.setattr(srv, "_hydrate_messages_from_db", lambda _sid: [])
     monkeypatch.setattr(srv, "_broadcast_context_stats",
                         lambda _sid, _mid, chat_runtime=None:
                         sent.append((_sid, _mid, chat_runtime)))

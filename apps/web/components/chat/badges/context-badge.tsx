@@ -34,15 +34,14 @@ import {
   type ContextBreakdown,
   hasContextBreakdown,
   peekContextBreakdownCache,
-  readContextBreakdownCache,
+  readContextParts,
   readDraftContextBreakdown,
   subscribeContextBreakdownCache,
-  warmContextBreakdown,
+  warmContextFigures,
   warmDraftContextBreakdown,
-  writeContextBreakdownCache,
 } from "@/lib/chat/context-breakdown-cache";
 import { isCompacting } from "@/lib/chat/run/run-operation";
-import { contextTip, occupancyOf, occupancySnapshot, statsSnapshot } from "@/lib/chat/context-occupancy";
+import { contextTip, occupancyOf, occupancySnapshot } from "@/lib/chat/context-occupancy";
 
 interface ContextBadgeProps {
   /** Active conversation id. The component is keyed on this so a
@@ -94,9 +93,9 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
     Boolean(sid && isCompacting(s.runningTasks[sid])),
   );
 
-  // The transcript can carry the entire snapshot. Its read status controls
-  // fetching, never how the ring looks. A reread may start and finish without
-  // changing any value the badge displays.
+  // The read of the transcript brings the numbers. A pane beside the focused
+  // one applies none of them, and they are read alone. The read status
+  // controls fetching, never how the ring looks.
   useEffect(() => {
     if (!sid) return;
     let live = true;
@@ -104,25 +103,21 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
       const state = useSessionStore.getState();
       if (!live || state.transcriptReadStatus[sid] === "loading") return;
       const head = state.heads[sid] ?? null;
-      const cached = readContextBreakdownCache(sid, head);
-      if (!cached) {
-        const snapshot = statsSnapshot(state.tokens[sid], state.contextWindow[sid]);
-        if (snapshot) writeContextBreakdownCache(sid, head, snapshot);
-      }
-      if (!hasContextBreakdown(sid, head) || cached?.tools == null) {
-        warmContextBreakdown(sid, head, { focus: true });
-      }
+      // Not read yet: its read names the head and may bring the figures.
+      const answered = ["ready", "error"].includes(state.transcriptReadStatus[sid] ?? "");
+      if (head === null && !answered && !state.messageOrder[sid]) return;
+      if (state.tokens[sid]?.total_used == null && !hasContextBreakdown(sid, head)) warmContextFigures(sid, head);
     };
     warm();
     const unsubscribe = useSessionStore.subscribe((next, prev) => {
       const status = next.transcriptReadStatus[sid];
       if (prev.transcriptReadStatus[sid] !== "loading" || !status || status === "loading") return;
       // acceptSessionLoad marks ready before applying the new head and
-      // breakdown. Inspect both after that operation, unless the pane left.
+      // its numbers. Inspect both after that operation, unless the pane left.
       queueMicrotask(warm);
     });
     return () => { live = false; unsubscribe(); };
-  }, [sid, headId, sessionUsage, sessionWindow]);
+  }, [sid, headId, sessionUsage]);
 
   // The shared Popover owns placement (above the ring, right edges aligned,
   // lifted 9px: the row's 10px band gap minus the 1px ring, so it sits on
@@ -155,8 +150,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   // draft estimate of what the first message would carry. When the first
   // message's ack makes the draft a session, chat-stream copies that
   // estimate into the session's snapshot (adoptDraftContextBreakdown), so
-  // the number and window hold until GET /context and context_stats
-  // replace them.
+  // the number and window hold until context_stats replace them.
   // The open panel subscribes to the full breakdown independently. Keep
   // the ring snapshot stable when only categories or another chat change.
   const selectRing = useShallow((cached: ContextBreakdown | null) => {
@@ -172,6 +166,11 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
       warmDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId);
     }
   }, [sid, fallbackProvider, fallbackModel, draftProjectId]);
+
+  const readParts = () => {
+    if (sid) readContextParts(sid, headId);
+    else warmDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId, { parts: true });
+  };
 
   // 永远渲染圆环：还没有 usage 的会话（或还没有会话）显示 0 进度的空环，
   // 而不是整个消失（“圆环不见了”就是以前 return null 造成的）。
@@ -212,6 +211,9 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
         className={
           cn(buttonVariants({ variant: "elevated", size: "icon-sm" })) + " context-ring-badge"
         }
+        // The parts are on their way before the click or the key that shows them.
+        onPointerEnter={readParts}
+        onFocus={readParts}
         onPointerDown={() => { openAtPress.current = panelOpen; }}
         onClick={(event) => {
           const wasOpen = openAtPress.current ?? panelOpen;

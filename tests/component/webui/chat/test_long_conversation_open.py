@@ -1,17 +1,16 @@
-"""Opening a long conversation paints at once, whatever its log weighs.
+"""Opening a conversation whose replies streamed for hours paints at once.
 
-A conversation whose replies streamed for hours had a 731 MB log: every
-streamed delta had rewritten its reply's whole trace. A worker's first open
-of it folded the log three times (nodes, run rows, state files) and
-decompressed every trace version, about 8 s on its own and 13 s beside the
-start-up walk of every other conversation, while later frames on the
-connection waited. The synthetic log here has the measured shape and size.
+Such a conversation had a 731 MB log: every streamed delta had rewritten its
+reply's whole trace, and a worker's first open read all of that three times,
+about 8 s on its own. In a record a piece of a reply is written once, so what
+it weighs is what was said. The conversation here has the measured shape: 280
+turns, 13 replies that were written to 11,013 times, 208 state documents and
+105 run rows.
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import random
 import threading
 import time
 
@@ -19,64 +18,39 @@ import pytest
 
 from openprogram.interfaces.server.websocket_actions import session as ws_session
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.files import session_log, session_state_file
+from tests.support.run_rows import write_run_rows
+from tests.support.store_costs import opened
 
 SID = "long-chat"
-#: The measured log: 731.6 MB; 13 replies patched 11,013 times with a
-#: compressed trace, 577 node versions, 1,585 meta and 208 state lines,
-#: 105 run-row lines and 451 tool results.
-LOG_BYTES = 732 * 1024 * 1024
 REPLIES = 13
 TURNS = 280
+WRITES = 11_013
+PIECE = "a piece of a streamed reply, about as long as one delta of a model. " * 2
 
 
-def _packed(rng: random.Random, size: int) -> str:
-    text = rng.randbytes(size // 2).hex()
-    extra = json.dumps({"blocks": [{"type": "text", "text": text}], "stream_seq": size})
-    return session_log.base64.b64encode(session_log.zlib.compress(extra.encode(), 1)).decode()
-
-
-def _write_amplified_log(root) -> None:
+def _write_streamed(root) -> int:
+    """The conversation, written as a running turn writes it; how many characters it holds."""
     store = SessionStore(root)
     store.create_session(SID, "main")
     previous = None
-    replies = []
     for turn in range(TURNS):
         user, reply = f"u{turn}", f"u{turn}_reply"
-        store.append_message(SID, {"id": user, "role": "user", "content": f"question {turn}",
-                                   "predecessor": previous})
-        store.append_message(SID, {"id": reply, "role": "assistant", "content": f"answer {turn}",
-                                   "predecessor": user})
-        replies.append(reply)
+        store.append_message(SID, {"id": user, "role": "user", "content": f"question {turn}", "predecessor": previous})
+        store.append_message(SID, {"id": reply, "role": "assistant", "content": f"answer {turn}", "predecessor": user})
         previous = reply
-    store.update_session(SID, head_id=previous)
     for turn in range(208):
         store.state_file(SID, "todos.json").write_text(json.dumps([{"content": f"todo {turn}"}]))
     for turn in range(105):
-        store.append_run_rows(SID, [{"table": "executions", "id": f"e{turn}"}])
+        write_run_rows(store, SID, [("executions", {"execution_id": f"e{turn}", "status": "completed"})])
+    for number in range(REPLIES):
+        reply = f"u{TURNS - REPLIES + number}_reply"
+        store.update_stream_progress(SID, reply, change={
+            "from": 0, "blocks": [{"type": "text", "text": PIECE}], "stream_seq": 0})
+        for frame in range(1, WRITES // REPLIES):
+            store.update_stream_progress(SID, reply, change={"text": (0, PIECE), "stream_seq": frame})
+        store.update_node(SID, reply, metadata={"status": "done"})
     store.close()
-
-    rng = random.Random(3)
-    main = root / "default" / "chats" / SID / "main.jsonl"
-    patched = replies[-REPLIES:]
-    # A few versions of each reply's trace, written over and over as the
-    # streaming path did, growing as the reply grew.
-    versions = {reply: [_packed(rng, 8_000 + 24_000 * step) for step in range(1, 9)] for reply in patched}
-    with open(main, "ab") as handle:
-        written = main.stat().st_size
-        n = 0
-        while written < LOG_BYTES:
-            reply = patched[n % REPLIES]
-            packed = versions[reply][min(7, written * 8 // LOG_BYTES)]
-            line = session_log.encode_record(session_log._next_timestamp(), "node.patch", {
-                "id": reply, "set": {"output": f"partial {n}"}, "extra_zlib": packed})
-            handle.write(line)
-            written += len(line)
-            n += 1
-        # Each reply ends on its largest trace.
-        for reply in patched:
-            handle.write(session_log.encode_record(session_log._next_timestamp(), "node.patch", {
-                "id": reply, "set": {"output": "final"}, "extra_zlib": versions[reply][-1]}))
+    return WRITES * len(PIECE)
 
 
 class _WS:
@@ -96,22 +70,18 @@ class _WS:
 def _open_cold(root, monkeypatch) -> tuple[float, _WS]:
     """A worker's first open: a new store and nothing of the session cached."""
     from openprogram.interfaces.server import server
-    store = SessionStore(root)
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
-    with session_log._meta_cache_lock:
-        session_log._meta_cache.clear()
-    session_state_file.forget_directory(store._session_dir(SID))
+    from openprogram.interfaces.server.transcript import publisher
+
     ws = _WS()
-    started = time.perf_counter()
-    try:
-        asyncio.run(ws_session.handle_load_session(ws, {
-            "action": "load_session", "session_id": SID, "request_id": "r", "history_version": 3}))
-    finally:
-        from openprogram.interfaces.server.transcript import publisher
-        publisher.release(ws)
-        with server._sessions_lock:
-            server._sessions.pop(SID, None)
-        store.close()
+    with opened(root, monkeypatch):
+        started = time.perf_counter()
+        try:
+            asyncio.run(ws_session.handle_load_session(ws, {
+                "action": "load_session", "session_id": SID, "request_id": "r", "history_version": 3}))
+        finally:
+            publisher.release(ws)
+            with server._sessions_lock:
+                server._sessions.pop(SID, None)
     assert ws.loaded_at is not None, ws.frames
     return ws.loaded_at - started, ws
 
@@ -121,21 +91,12 @@ def test_a_long_conversation_opens_in_well_under_a_second(tmp_path, monkeypatch)
     from openprogram.interfaces.server import server
     monkeypatch.setattr(server, "_get_provider_info", lambda _sid=None: {})
     monkeypatch.setattr(server, "refresh_context_stats", lambda _sid: None)
-    root = tmp_path / "projects"
-    _write_amplified_log(root)
-    assert (root / "default" / "chats" / SID / "main.jsonl").stat().st_size >= LOG_BYTES
-
-    unpacked = []
-    original = session_log.unpack_extra
-    monkeypatch.setattr(session_log, "unpack_extra", lambda packed: (unpacked.append(1), original(packed))[1])
-    # The first open after this change reads the whole log once; it never
-    # unpacks a trace a later line replaced.
-    first, _ = _open_cold(root, monkeypatch)
-    assert len(unpacked) <= REPLIES
-    assert (root / "default" / "chats" / SID / "checkpoint" / "nodes.json").is_file()
-
-    # Every later cold open reads the checkpoint, not the log: 8 s before.
-    took, ws = _open_cold(root, monkeypatch)
+    said = _write_streamed(tmp_path / "projects")
+    record = next(tmp_path.rglob("record.sqlite"))
+    first, _ = _open_cold(tmp_path / "projects", monkeypatch)
+    # Every delta rewrote the whole trace before; now the file is no larger than what was said.
+    assert record.stat().st_size < 2 * said, (record.stat().st_size, said)
+    took, ws = _open_cold(tmp_path / "projects", monkeypatch)
     assert took < 1.0, f"session_loaded after {took:.2f}s (first open {first:.2f}s)"
     assert ws.frames.index("session_loaded") == 0
 

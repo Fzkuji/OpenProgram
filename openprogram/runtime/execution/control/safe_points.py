@@ -175,7 +175,7 @@ class SafePointsOperations:
         """Reconcile a late lower-priority report against cancellation."""
         completion = None
         unbind = False
-        with self.executions._transaction() as connection:
+        with self.executions._ending_transaction(self.attempts._execution_id_of(attempt_id)) as connection:
             attempt = self.attempts._require(connection, attempt_id)
             self.attempts._validate_generation(attempt, generation)
             execution = self.executions._require_execution(connection, attempt.execution_id)

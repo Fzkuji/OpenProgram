@@ -42,9 +42,11 @@ interface: ``openprogram.interfaces.mcp_server``.
 - **`apps.py`** — MCP Apps: a tool's interactive HTML view, shown in the chat
 - **`client.py`** — Single MCP server client
 - **`config.py`** — Config schema + loader for MCP servers
+- **`disclosure.py`** — What of a server's address and failures is shown
 - **`elicitation.py`** — Client-side MCP 2025-11-25 Elicitation (Form Mode & URL Mode) handler and pending registry
 - **`oauth_flow.py`** — Browser-based OAuth 2.1 PKCE flow plumbing for remote MCP servers
 - **`pinning.py`** — MCP supply-chain tool-poisoning detection and cryptographic digest pinning integration
+- **`progress.py`** — What a running call says of itself (``notifications/progress``), for its row in the chat
 - **`registry.py`** — Manager for the set of MCP servers attached to this worker
 - **`remote_hub.py`** — Another computer's OpenProgram's MCP hub, as a server of OpenProgram's MCP page
 - **`sampling.py`** — Sampling

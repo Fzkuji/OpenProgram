@@ -1133,9 +1133,9 @@ class MCPService:
         if path == "skills":
             skills_payload: list[dict[str, Any]] = []
             try:
-                from openprogram.extensions.skills.loader import list_skills
+                from openprogram.extensions.skills.loader import offered_skills
 
-                for sk in list_skills(workspace_id=ws_id):
+                for sk in offered_skills(workspace_id=ws_id):
                     skills_payload.append(
                         {
                             "name": sk.name,
@@ -1216,17 +1216,17 @@ class MCPService:
             if not skill_name:
                 raise _mcp_error(-32602, "skill name is required")
             try:
-                from openprogram.extensions.skills.loader import list_skills
+                from openprogram.extensions.skills.loader import offered_skills
 
                 matched = next(
-                    (s for s in list_skills(workspace_id=ws_id) if s.name == skill_name),
+                    (s for s in offered_skills(workspace_id=ws_id) if s.name == skill_name),
                     None,
                 )
             except Exception:
                 matched = None
             if matched is None:
                 raise _mcp_error(-32001, f"Unknown skill: {skill_name}")
-            body = getattr(matched, "content", None) or getattr(matched, "description", "") or ""
+            body = getattr(matched, "body", None) or getattr(matched, "description", "") or ""
             return {
                 "contents": [
                     {
@@ -1266,9 +1266,9 @@ class MCPService:
         ]
         seen = {p["name"] for p in prompts}
         try:
-            from openprogram.extensions.skills.loader import list_skills
+            from openprogram.extensions.skills.loader import offered_skills
 
-            for sk in list_skills(workspace_id=ws_id):
+            for sk in offered_skills(workspace_id=ws_id):
                 pname = f"skill:{sk.name}"
                 if pname in seen:
                     continue
@@ -1339,14 +1339,14 @@ class MCPService:
         if clean.startswith("skill:"):
             skill_name = clean[len("skill:") :]
             try:
-                from openprogram.extensions.skills.loader import list_skills
+                from openprogram.extensions.skills.loader import offered_skills
 
-                matched = next((s for s in list_skills(workspace_id=ws_id) if s.name == skill_name), None)
+                matched = next((s for s in offered_skills(workspace_id=ws_id) if s.name == skill_name), None)
             except Exception:
                 matched = None
             if matched is None:
                 raise _mcp_error(-32001, f"Unknown prompt: {clean}")
-            instr = str(getattr(matched, "content", None) or getattr(matched, "description", "") or clean)
+            instr = str(getattr(matched, "body", None) or getattr(matched, "description", "") or clean)
             task = args.get("task", "").strip()
             body = f"{instr}\n\nTask: {task}" if task else instr
             return {
@@ -1382,9 +1382,9 @@ class MCPService:
             elif "skill" in uri or arg_name == "name":
                 ws_id, _org, _own = self._resolve_scope()
                 try:
-                    from openprogram.extensions.skills.loader import list_skills
+                    from openprogram.extensions.skills.loader import offered_skills
 
-                    candidates = [s.name for s in list_skills(workspace_id=ws_id)]
+                    candidates = [s.name for s in offered_skills(workspace_id=ws_id)]
                 except Exception:
                     candidates = []
             elif "workspace_id" in uri or arg_name == "workspace_id":

@@ -6,8 +6,8 @@ In the peer-session model, ``merge`` is the symmetric counterpart of
   * ``attach`` makes a branch's reply visible inside another point
     in the DAG via a pointer node (written by ``run_agent_turn``).
   * ``merge`` aggregates N peer sessions' results into one new turn
-    on a designated target session, recording the ancestry as a
-    multi-parent ContextCommit.
+    on a designated target session. The reply names the branch ends it
+    was made from (``merged_from``).
 
 There's no parent / child between the sessions themselves — those
 labels are just node-level relationships ("this attach node lives
@@ -16,20 +16,16 @@ are equal peers.
 
 Pipeline:
 
-  1. For each input session: load its latest ContextCommit (so the
-     ``commit_parents`` we write can point at a real commit, not a stub),
-     and pull its final assistant text from the session's HEAD chain
-     (one short string we can drop into the merge prompt).
-  2. Build a prompt with ``<session label="...">…</session>`` blocks
-     plus the user's merge instruction.
-  3. Run ``process_user_turn`` on the target session
-     (``history_override=[]`` — the prompt is self-contained).
-  4. Save a fresh ContextCommit on the target with
-     ``commit_parents = [target's prior commit id, *peer commit ids]``.
+  1. For each input session: pull its final assistant text from the
+     session's HEAD chain.
+  2. Put it on the target as an attach row and build a prompt that names
+     the branches, with the user's merge instruction.
+  3. Run a turn on the target session.
+  4. In one write: the reply names the branch ends it was made from, and
+     the target's own branches among them are merged.
 
 The merge result lands on the target session as a regular assistant
-turn; the multi-parent ContextCommit records the lineage so the UI
-timeline can show where the merge drew from.
+turn.
 """
 from __future__ import annotations
 
@@ -48,8 +44,8 @@ _log = logging.getLogger(__name__)
 class MergeTurnResult:
     target_session_id: str = ""
     target_assistant_id: Optional[str] = None
-    commit_id: Optional[str] = None
-    commit_parents: list[str] = field(default_factory=list)
+    merged_from: list[dict] = field(default_factory=list)
+    """The ends of the branches it was made from: ``{session_id, head_id}`` each."""
     final_text: str = ""
     failed: bool = False
     error: Optional[str] = None
@@ -94,36 +90,6 @@ def _peer_final_text(
         # that branch's text as this peer's latest.
         cur = node.predecessor or None
     return "", head
-
-
-def _peer_latest_commit_id(
-    store, sid: str, head_id: Optional[str], *, explicit_head: bool = False,
-) -> Optional[str]:
-    """Best-available ContextCommit id for a peer branch — load the
-    branch-specific commit for ``head_id`` first, falling back to the
-    session-global latest commit ONLY when ``head_id`` is that session's
-    active ``head_id`` (never for an unrelated side branch)."""
-    if not head_id:
-        return None
-    try:
-        from openprogram.state.store.session.context_commit.store import load_commit_for_head
-        c = load_commit_for_head(store, sid, head_id)
-        if c is not None:
-            return c.id
-    except Exception:
-        _log.debug("head commit lookup failed for session %s head %s", sid, head_id, exc_info=True)
-    sess_head = (store.get_session(sid) or {}).get("head_id")
-    if (explicit_head or sess_head) and head_id != sess_head:
-        return None
-    try:
-        from openprogram.state.store.session.context_commit.store import load_latest_commit
-        c = load_latest_commit(store, sid)
-        if c is not None:
-            return c.id
-    except Exception:
-        # No commit id: the peer merges as plain text.
-        _log.debug("latest commit lookup failed for session %s", sid, exc_info=True)
-    return None
 
 
 def _build_prompt(
@@ -184,10 +150,6 @@ def _build_prompt(
     return "\n".join(parts)
 
 
-def _commit_id() -> str:
-    return f"commit_{secrets.token_hex(8)}"
-
-
 def _attach_id() -> str:
     """Mint a short hex id for a merge-temp attach pointer node."""
     return secrets.token_hex(6)
@@ -227,10 +189,6 @@ def process_merge_turn(
     time it is written. ``None`` takes the branch selected now.
     """
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.state.store.session.context_commit.store import save_commit, load_commit_for_head
-    from openprogram.state.store.session.context_commit.types import (
-        ContextCommit, CURRENT_RULES_VERSION,
-    )
 
     store = default_db()
     if store._open(target_session_id) is None:
@@ -283,9 +241,6 @@ def process_merge_turn(
             "text": text,
             "head_id": head_id,
             "label": _label_for(store, sid, head_id),
-            "commit_id": _peer_latest_commit_id(
-                store, sid, head_id, explicit_head=bool(head_id_in),
-            ),
         })
 
     if not resolved:
@@ -399,7 +354,6 @@ def process_merge_turn(
                     "head_id": p.get("head_id"),
                     "label": p.get("label") or "",
                     "manual": False,
-                    "source_commit_id": p.get("commit_id"),
                     "is_base": (base_idx is not None and i == base_idx),
                     "merge_temp": True,
                 },
@@ -447,38 +401,6 @@ def process_merge_turn(
                 error=turn.error,
             )
 
-        parents: list[str] = []
-        prev = load_commit_for_head(store, target_session_id, turn.assistant_msg_id)
-        if prev is not None and prev.id:
-            parents.append(prev.id)
-        for p in peers:
-            if p.get("commit_id"):
-                parents.append(p["commit_id"])
-
-        commit = ContextCommit(
-            id=_commit_id(),
-            session_id=target_session_id,
-            commit_parent=parents[0] if parents else None,
-            commit_parents=parents,
-            created_at=time.time(),
-            head_node_id=turn.assistant_msg_id,
-            rules_version=CURRENT_RULES_VERSION,
-            total_tokens=len(turn.final_text or "") // 4,
-            items=[],
-            summary="merge: " + ", ".join(p["label"] for p in peers),
-        )
-        try:
-            save_commit(store, commit)
-        except Exception as e:  # noqa: BLE001
-            return MergeTurnResult(
-                target_session_id=target_session_id,
-                target_assistant_id=turn.assistant_msg_id,
-                commit_id=None,
-                commit_parents=parents,
-                final_text=turn.final_text or "",
-                failed=True,
-                error=f"save_commit failed: {type(e).__name__}: {e}",
-            )
     finally:
         if attach_node_ids and not keep_terminalized_attaches:
             temp_set = set(attach_node_ids)
@@ -505,7 +427,7 @@ def process_merge_turn(
     }
     if target_head and peer_pairs:
         try:
-            existing = store.get_messages(target_session_id) or []
+            existing = store.transcript_children(target_session_id, target_head)
         except Exception:
             existing = []
         for m in existing:
@@ -540,19 +462,23 @@ def process_merge_turn(
             and hid not in same_session_heads
         ):
             same_session_heads.append(hid)
-    if same_session_heads:
-        try:
-            store.mark_merged(target_session_id, same_session_heads)
-        except Exception:
-            # Cosmetic: merged heads still show as branch tips.
-            _log.warning("merged heads not marked in session %s", target_session_id, exc_info=True)
-
+    merged_from = [{"session_id": p["session_id"], "head_id": p["head_id"]} for p in peers]
+    try:
+        store.mark_merged(target_session_id, same_session_heads, reply_id=turn.assistant_msg_id, merged_from=merged_from)
+    except Exception as e:  # noqa: BLE001
+        _log.warning("merge not recorded in session %s", target_session_id, exc_info=True)
+        return MergeTurnResult(
+            target_session_id=target_session_id,
+            target_assistant_id=turn.assistant_msg_id,
+            final_text=turn.final_text or "",
+            failed=True,
+            error=f"the merge was not recorded: {type(e).__name__}: {e}",
+        )
 
     return MergeTurnResult(
         target_session_id=target_session_id,
         target_assistant_id=turn.assistant_msg_id,
-        commit_id=commit.id,
-        commit_parents=parents,
+        merged_from=merged_from,
         final_text=turn.final_text or "",
         failed=False,
         base_peer=base_idx,

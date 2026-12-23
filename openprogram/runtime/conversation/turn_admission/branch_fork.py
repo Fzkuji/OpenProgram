@@ -60,6 +60,23 @@ def _only_an_error(messages: list[dict[str, Any]], source: dict[str, Any]) -> bo
                    for m in messages)
 
 
+def rows_of_fork(db: Any, session_id: str, pivot_id: str) -> list[dict[str, Any]]:
+    """What :func:`plan_fork` decides by: ``pivot_id`` and the messages before it up to the
+    user's, what follows that one, and what follows its replies."""
+    rows: dict[str, dict[str, Any]] = {}
+    at: Any = pivot_id
+    while at and at not in rows and (found := db.get_messages_by_id(session_id, [at])):
+        rows[at] = found[0]
+        if found[0].get("role") == "user":
+            for reply in db.transcript_children(session_id, at):
+                rows.setdefault(reply["id"], reply)
+                for under in db.transcript_children(session_id, reply["id"]):
+                    rows.setdefault(under["id"], under)
+            break
+        at = found[0].get("predecessor")
+    return list(rows.values())
+
+
 def plan_fork(messages: list[dict[str, Any]], pivot_id: str, new_content: Optional[str],
               *, authority: Optional[dict[str, Any]] = None) -> ForkPlan:
     """The message a retry (``new_content`` ``None``) or an edit of

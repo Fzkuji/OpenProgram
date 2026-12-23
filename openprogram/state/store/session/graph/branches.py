@@ -23,21 +23,15 @@ def _named(value: object) -> Optional[str]:
     return value.strip() or None if isinstance(value, str) else None
 
 
-def _attach_info(m: dict) -> tuple[Optional[str], bool, Optional[str]]:
-    """Returns ``(source_head_id, manual, source_commit_id)`` for an
-    attach pointer row.
+def _attach_info(m: dict) -> tuple[Optional[str], bool]:
+    """Returns ``(source_head_id, manual)`` for an attach pointer row.
 
     Source-head is the branch tip the pointer references.
     ``manual=True`` means the user wrote the attach via the Branches
     panel; ``manual=False`` means it was written by a /task spawn.
-    ``source_commit_id`` (added with the attach-commit-expansion
-    refactor) is the ContextCommit id of the source branch at the
-    moment the attach was created — used by generator.py to expand
-    the attach into items. Missing on legacy attach rows; callers
-    must handle None (fallback to legacy single-item attach).
     """
     attach = _attach(m)
-    return _named(attach.get("head_id")), bool(attach.get("manual")), _named(attach.get("source_commit_id"))
+    return _named(attach.get("head_id")), bool(attach.get("manual"))
 
 
 def _extract_attach_session_id(m: dict) -> Optional[str]:
@@ -104,39 +98,6 @@ def _extract_tool_input(m: dict) -> Optional[str]:
         return None
     sent = call_of(m).seen_input
     return None if sent is None else input_text(sent)
-
-
-def _attach_embed_stats(
-    store, session_id: Optional[str], source_commit_id: Optional[str],
-) -> tuple[Optional[int], Optional[int]]:
-    """Return ``(item_count, total_tokens)`` for the source ContextCommit
-    a manual / spawn attach pointer would expand into.
-
-    The frontend uses these to render the embed preview ("EMBEDS N
-    messages · M tokens") without a follow-up round trip. Returns
-    ``(None, None)`` when the source commit isn't available — frontend
-    falls back to the legacy single-message preview.
-    """
-    if not source_commit_id:
-        return None, None
-    try:
-        from openprogram.state.store.session.context_commit.store import load_commit
-        # Same-session lookup is O(1) (direct file read). Don't fall
-        # back to a global scan — that walks every session log on
-        # disk and freezes the UI when many sessions exist. The
-        # frontend just renders the legacy preview when stats can't
-        # be resolved cheaply.
-        c = load_commit(store, source_commit_id, session_id=session_id)
-    except Exception:
-        return None, None
-    if c is None:
-        return None, None
-    # Skip summarized items — they don't render and so wouldn't make
-    # it into an expanded attach block either.
-    visible = [it for it in c.items if it.state != "summarized"]
-    count = len(visible)
-    tokens = sum(int(it.tokens or 0) for it in visible)
-    return count, tokens
 
 
 def _session_nodes(session_id: str) -> dict:
@@ -322,7 +283,7 @@ def build_branches_payload(session_id: str | None, *, include_graph: bool = True
             sess = db.get_session(session_id)
             active_head = (sess or {}).get("head_id")
             leaves = db.list_branches(session_id)
-            pair = db._open(session_id, settled=False)
+            pair = db._open(session_id)
             nodes, counted = ({}, []) if pair is None else (pair[1].nodes_by_id, pair[1].beside_calls())
             heads = [row["head_msg_id"] for row in leaves]
             spawned = _spawned_heads(session_id, heads, nodes)
@@ -331,7 +292,10 @@ def build_branches_payload(session_id: str | None, *, include_graph: bool = True
             scheduled = scheduled_heads(nodes, heads, kept=in_use, counted=counted)
             if include_graph or len(leaves) > 1:
                 from openprogram.state.store.session.graph.builder import build_session_graph
-                built_graph = build_session_graph(session_id, active_head, include_texts=include_graph)
+                # Which tip is the trunk's does not depend on the calls nothing hangs from.
+                map_nodes, map_rows = (None, None) if include_graph else db.transcript_beside_calls(session_id)
+                built_graph = build_session_graph(session_id, active_head, messages=map_rows, nodes=map_nodes,
+                                                  include_texts=include_graph)
                 if include_graph:
                     graph = built_graph
                 best_depth = -1.0

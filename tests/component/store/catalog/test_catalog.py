@@ -77,6 +77,38 @@ def test_the_preview_is_what_a_person_asked_last_on_the_branch_in_use(root: Path
     assert catalog.conversation("c").preview == "first"
 
 
+def test_a_message_with_long_attributes_is_judged_like_any_other(root: Path, catalog: Catalog) -> None:
+    """Long ones are packed, so no SQL function can look into them."""
+    record = conversation(root, "c", "a person asked")
+    with record.write() as w:
+        node = w.node("goal", "user", predecessor=w.head("main"),
+                      attrs={"display": "runtime", "note": "".join(chr(65 + i * 7 % 57) for i in range(4000))})
+        w.part(node, "text", "the goal goes on")
+        w.advance("main", node)
+    catalog.update(record)
+    row = catalog.conversation("c")
+    assert row is not None and row.preview == "a person asked"
+
+
+def test_what_was_brought_from_another_agent_names_it(root: Path, catalog: Catalog) -> None:
+    catalog.update(conversation(root, "c", imported_from={"agent": "codex"}))
+    row = catalog.conversation("c")
+    assert row is not None and row.more["origin"] == "codex"
+
+
+def test_messages_with_large_attributes_have_a_preview_too(root: Path, catalog: Catalog) -> None:
+    record = conversation(root, "c")
+    large = {"memory": "It likes lists. " * 100}    # compressed in the record
+    with record.write() as w:
+        for text, attrs in (("What did it cost?", large), ("a note of the runtime", {**large, "display": "runtime"})):
+            node = w.node(text, "user", predecessor=w.head("main"), attrs=attrs)
+            w.part(node, "text", text)
+            w.advance("main", node)
+    catalog.update(record)
+    found = catalog.conversation("c")
+    assert found is not None and found.preview == "What did it cost?"
+
+
 def test_the_list_is_ordered_and_filtered(root: Path, catalog: Catalog) -> None:
     for i in range(6):
         catalog.update(conversation(root, f"c{i}", title=f"t{i}", updated=100 + i, archived=i == 2, project=f"p{i % 2}",
@@ -117,6 +149,27 @@ def test_who_follows_the_list_gets_each_change_once(root: Path, catalog: Catalog
 
 
 # -- which state it keeps ------------------------------------------------------
+
+
+def test_who_begins_to_follow_the_list_starts_after_its_last_change(root: Path, catalog: Catalog) -> None:
+    assert catalog.latest() == 0
+    catalog.update(conversation(root, "a"))
+    stamp = catalog.latest()
+    assert catalog.changes(stamp).rows == []
+    catalog.update(conversation(root, "b"))
+    assert [row.id for row in catalog.changes(stamp).rows] == ["b"] and catalog.latest() > stamp
+
+
+def test_a_stamp_at_rest_is_that_of_the_record(root: Path, catalog: Catalog) -> None:
+    """One a process has open may be ahead of its row."""
+    catalog.attach()
+    for id in ("a", "b"):
+        catalog.update(conversation(root, id))
+    record = open_record("a", root=root)
+    fields(record, title="now")
+    assert set(catalog.stamps()) == {"a", "b"} and set(catalog.stamps(at_rest=True)) == {"b"}
+    record.rest()
+    assert set(catalog.stamps(at_rest=True)) == {"a", "b"}
 
 
 def test_an_older_state_never_replaces_a_newer_one(root: Path, catalog: Catalog) -> None:
@@ -382,6 +435,7 @@ def test_what_a_dead_process_left_is_named_until_it_is_settled(root: Path, catal
         for id, process in (("a", dead), ("b", alive), ("c", dead), ("c", alive)):
             w.sql("INSERT INTO open(conversation, process, since) VALUES(?,?,1)", (id, process))
     assert catalog.left_open() == ["a"]     # `c` is written by one that lives; it sees what the dead one left
+    assert catalog.left_open(in_use=True) == ["a", "c"]     # which is not enough for its row
     catalog.settled(open_record("a", root=root))
     catalog.settled(open_record("c", root=root))
     assert _open(catalog) == [("b", alive), ("c", alive)] and catalog.left_open() == []
@@ -442,11 +496,11 @@ def test_what_became_of_the_conversations_of_other_agents(root: Path, catalog: C
     catalog.leave_out("codexer:x", {})
     record = conversation(root, "c")
     with record.write() as w:
-        w.put("source", "codex:a", {})
+        w.put("source", "codex:a", {"turns": 1})
     catalog.update(record)
     catalog.leave_out("codex:a", {})        # it is followed, so nothing changes
     assert {key: (source.fate, source.facts) for key, source in catalog.sources("codex").items()} == {
-        "codex:a": ("followed", None), "codex:empty": ("left_out", {"size": 2})}
+        "codex:a": ("followed", {"turns": 1}), "codex:empty": ("left_out", {"size": 2})}
     with record.write() as w:
         w.put("source", "codex:empty", {})      # it was brought in after all
     catalog.update(record)
@@ -455,6 +509,20 @@ def test_what_became_of_the_conversations_of_other_agents(root: Path, catalog: C
     catalog.compare()       # the mark of the deletion says what it followed
     assert {source.fate for source in catalog.sources("codex").values()} == {"deleted"}
     assert catalog.source("codex:a").conversation == "c" and catalog.source("codex:none") is None
+
+
+def test_a_session_that_only_runs_in_a_conversation_stays_with_the_one_it_came_in_as(root: Path, catalog: Catalog) -> None:
+    brought, native = conversation(root, "brought"), conversation(root, "native")
+    for record, how_far in ((brought, {"turns": 2}), (native, {"engine": True})):
+        with record.write() as w:
+            w.put("source", "codex:both", how_far)
+        catalog.update(record)
+    with native.write() as w:
+        w.put("source", "hermes:own", {"engine": True})
+    catalog.update(native)
+    assert (catalog.source("codex:both").conversation, catalog.source("hermes:own").conversation) == ("brought", "native")
+    assert catalog.conversations_from("BOTH") == ["brought"]
+    assert [catalog.conversation(id).more.get("origin") for id in ("brought", "native")] == ["codex", None]
 
 
 def test_the_projects_come_from_their_files(root: Path, catalog: Catalog) -> None:

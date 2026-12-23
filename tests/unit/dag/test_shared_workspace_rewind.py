@@ -143,7 +143,7 @@ def _checkout_server(monkeypatch, store):
     from openprogram.interfaces.server import server
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     for key, value in {"_is_run_active": lambda sid: False, "_save_session": lambda sid: None,
-                       "_invalidate_messages": lambda sid: None, "refresh_context_stats": lambda sid: None,
+                       "refresh_context_stats": lambda sid: None,
                        "_sessions": {}}.items():
         monkeypatch.setattr(server, key, value)
 
@@ -257,13 +257,9 @@ def test_preview_on_a_cannot_rewind_b(store, monkeypatch):
 
 
 def test_rewind_cas_rejects_same_head_other_branch(store):
-    from openprogram.state.store.session.rewind_recovery import cas_for_intent
     session = Session(store, "s")
     session.turn_edits()
     store.update_session("s", active_branch_id="B")
-    intent = {"expected_head_id": "a1", "target_head_id": "ROOT",
-              "source_branch_id": "A", "target_branch_id": "A",
-              "expected_active_branch_id": "A"}
-    assert not cas_for_intent(store, "s", intent, "a1", "ROOT")
+    assert not store.compare_and_set_head("s", "a1", "ROOT", expected_meta={"active_branch_id": "A"}, withdraw=True)
     assert store.get_session("s")["head_id"] == "a1"
     assert store.get_session("s")["active_branch_id"] == "B"

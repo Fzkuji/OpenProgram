@@ -19,7 +19,7 @@
 
 <ol>
 <li><code translate="no">prepare_command</code> resolves <code translate="no">workdir</code> (worktree, sandbox checks, remote <code translate="no">cd</code> guard).</li>
-<li><code translate="no">session.run</code> checks the session cap, and <code translate="no">processes.start</code> launches the command under a detached supervisor and returns when the supervisor's one line on its stdout says the record runs.</li>
+<li><code translate="no">session.run</code> checks the session cap, and <code translate="no">processes.start</code> launches the command under a detached supervisor, forked by <a href="#command-host">the command host</a>, and returns when the supervisor's one line on its stdout says the record runs.</li>
 <li><code translate="no">collect</code> reads unread output into a 1 MiB head and tail buffer each time the supervisor rings (<a href="#wakeups">wake-ups</a>), until the command ends or the yield time passes.</li>
 <li>Ended: <code translate="no">Process exited with code N</code> plus output, and the record is removed. Running: the record gets <code translate="no">background=True</code> and the reply is <code translate="no">Process running with session ID &lt;id&gt;</code>.</li>
 </ol>
@@ -94,6 +94,44 @@
 </tbody>
 </table>
 
+<h2 id="command-host">The command host</h2>
+
+<p>Every command has a supervisor of its own, a Python process. The start of an interpreter and its imports were nearly all that a short command cost, so <code translate="no">command_host.py</code> does both once: it starts with the first command and forks one supervisor per command from then on.</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">It belongs to the process that starts the commands (the Worker, a CLI run) and hears from it over a socket pair</th><td>No address to find or protect, and never code of another version. A Worker that ends, however it does, closes the socket, and the host ends</td></tr>
+<tr><th scope="row">No command depends on it</th><td>A supervisor leads its own session, holds its own files and reports through the database. It runs on when the host or the Worker ends; the next command starts another host</td></tr>
+<tr><th scope="row">It runs one thread and opens no database</th><td>A fork copies locks as they are, and a database connection must not be shared with a fork</td></tr>
+<tr><th scope="row">The Worker closes it after 5 minutes without a command</th><td>The host cannot decide it alone: a request sent at that moment would be lost. One timer, gone with the host</td></tr>
+<tr><th scope="row">A host that takes no request for 10 seconds is replaced</th><td>Every command of the Worker waits behind it. The old one has a minute to start what it was asked for, then it is killed; its supervisors run on</td></tr>
+<tr><th scope="row">A request goes with one descriptor, and nothing is answered on the socket</th><td>The supervisor says <code translate="no">ready</code> on it. The descriptor closing without a word means that nothing is left of the supervisor; it may have started the command, so the record turns <code translate="no">unknown</code> and nothing is started twice</td></tr>
+<tr><th scope="row">A forked supervisor has the host's command line</th><td><code translate="no">openprogram doctor</code> knows it by the PID in its record, not by its arguments</td></tr>
+</tbody>
+</table>
+
+<p>The supervisor is started with an interpreter of its own:</p>
+
+<ul>
+<li>on Windows, which has no fork;</li>
+<li>in a systemd service, where each command keeps the scope <code translate="no">openprogram-managed-&lt;id&gt;.scope</code>: neither the service's stop nor another command that runs out of memory reaches it;</li>
+<li>in a Worker that uses Postgres or sets <code translate="no">PYTHONSAFEPATH</code> (see <a href="#implementation-status">what it loads</a>);</li>
+<li>for a command on another machine, which is counted there by its process handle;</li>
+<li>when no host could be started.</li>
+</ul>
+
+<table class="stack fixed">
+<thead><tr><th scope="col"><code translate="no">true</code>, median of 20</th><th scope="col">Supervisor and shell, CPU</th><th scope="col">Worker, CPU</th><th scope="col">Wall</th></tr></thead>
+<tbody>
+<tr><th scope="row">An interpreter and a connection per operation</th><td>68 ms</td><td>14 ms</td><td>97 ms</td></tr>
+<tr><th scope="row">One connection each</th><td>54 ms</td><td>6 ms</td><td>53 ms</td></tr>
+<tr><th scope="row">Forked by the host</th><td>9 ms</td><td>3 ms</td><td>10 ms</td></tr>
+</tbody>
+</table>
+
+<p class="note">Measured on one busy computer, so the rows compare with each other only. <code translate="no">tests/component/host/test_command_host.py</code> holds the limit: 40 ms of processor time, no module loaded and one database connection in a forked supervisor.</p>
+
 <h2 id="output">Output</h2>
 
 <p><code translate="no">output.py</code> moves what a command prints into <code translate="no">process_output</code>: rows of at most 64 KiB, keyed by their position in the output. A flush inserts rows at the end and rewrites none, except the last one while it is shorter than 8 KiB or its line is unfinished.</p>
@@ -144,12 +182,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Without a terminal</th><td>The command's shell leads its own process group, with stdin <code translate="no">/dev/null</code>; no second interpreter is started. SIGINT and SIGTERM reach it even when the worker was started with them ignored (a script's <code translate="no">&amp;</code>). The supervisor runs with <code translate="no">python -S</code> in the package's folder and loads only the standard library and what it uses, since every command pays for its start (with Postgres, without <code translate="no">-S</code>: the driver is an installed package; or with <code translate="no">PYTHONSAFEPATH</code>, which keeps the folder out of the search path)</td></tr>
+<tr><th scope="row">Without a terminal</th><td>The command's shell leads its own process group, with stdin <code translate="no">/dev/null</code>; no second interpreter is started. SIGINT and SIGTERM reach it even when the worker was started with them ignored (a script's <code translate="no">&amp;</code>)</td></tr>
+<tr><th scope="row">What a supervisor loads</th><td><a href="#command-host">With an interpreter of its own</a> it runs with <code translate="no">python -S</code> in the package's folder; it and the host load only the standard library and what a supervisor uses (with Postgres, without <code translate="no">-S</code>: the driver is an installed package; or with <code translate="no">PYTHONSAFEPATH</code>, which keeps the folder out of the search path)</td></tr>
 <tr><th scope="row">Windows</th><td>No <code translate="no">group_guard</code>: the supervisor starts the command in a Job Object with stdin on the null device, and runs in a console without a window itself</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>, tty</th><td>Opens a pty as the controlling terminal of its own session, foregrounds its group, sets 30×120 and pumps master and supervisor pipes. Stops reading once its group and every other group of its session (a <code translate="no">set -m</code> job, a setpgid child) are empty, at most two seconds after the group: on macOS no end of output arrives while it holds the terminal, and a fully closed pty drops unread output</td></tr>
 <tr><th scope="row"><code translate="no">group_guard</code>, signals</th><td>Ignores SIGINT and SIGTERM, so an interrupt reaches the command</td></tr>
 <tr><th scope="row">Supervisor</th><td><code translate="no">write</code> adds no newline; <code translate="no">interrupt</code> sends SIGINT to the group (Windows: terminates the tree). Records its doorbell's port and token (never in <code translate="no">public_record</code>) with <code translate="no">running</code></td></tr>
 <tr><th scope="row"><code translate="no">ProcessStore</code></th><td>Records <code translate="no">tty</code>, <code translate="no">sandboxed</code>, <code translate="no">background</code>, <code translate="no">reported</code>, <code translate="no">last_used</code>. <code translate="no">take()</code> returns unread output, with the omission marked in it, and how many bytes were omitted.</td></tr>
+<tr><th scope="row">Connections</th><td>A supervisor keeps one connection to <code translate="no">processes.db</code> from start to end, and a <code translate="no">bash</code> or <code translate="no">write_stdin</code> call keeps one while it runs (<code translate="no">ProcessStore.held</code>); other callers open one per operation. The close of the last connection to a database writes its log back, which would otherwise be paid once per operation. A kept connection is opened again when the file was replaced or an operation failed</td></tr>
 <tr><th scope="row">tty support</th><td>Local backend on macOS or Linux</td></tr>
 </tbody>
 </table>
@@ -165,6 +205,23 @@
 <tr><th scope="row">Tool rows</th><td><code translate="no">write_stdin</code>: "Waited for output", "Interrupted", "Typed". <code translate="no">terminal_use</code> input: "Typed in terminal".</td></tr>
 </tbody>
 </table>
+
+<h3 id="reading-output">Reading the output of a running program</h3>
+
+<p><code translate="no">GET /api/process/{id}?from=N</code> answers with the output from byte <code translate="no">N</code> on. A page asks from the <code translate="no">next</code> of its last answer, so a refresh costs what was printed since, not what is kept: under 4 KB for 1 KB of new output. Without <code translate="no">from</code> the whole kept output is one text.</p>
+
+<table class="stack">
+<thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">segments</code></th><td>Settled text with its positions, <code translate="no">at</code> to <code translate="no">end</code>; between two segments output was omitted. The page adds it to what it holds</td></tr>
+<tr><th scope="row"><code translate="no">open</code></th><td>The unfinished line, which a progress bar can draw again. Each answer replaces it</td></tr>
+<tr><th scope="row"><code translate="no">next</code></th><td>Where <code translate="no">open</code> begins, never inside a character: later output changes nothing before it</td></tr>
+<tr><th scope="row"><code translate="no">from</code></th><td><code translate="no">N</code>, or 0 when the output has no such place; the page then replaces everything</td></tr>
+<tr><th scope="row"><code translate="no">end</code></th><td>The end of the output</td></tr>
+</tbody>
+</table>
+
+<p>The page (<code translate="no">program-output.ts</code>) holds settled text in blocks of about 64 KiB, drops the middle beyond the first and last 1 MiB, and keeps the output of eight programs. Activity draws only the last block and the open line again. The xterm view is written the increment; a redrawn line is erased from the place where it began.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
 

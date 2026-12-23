@@ -10,7 +10,7 @@
 <thead><tr><th scope="col">Part</th><th scope="col">Promise</th></tr></thead>
 <tbody>
 <tr><th scope="row"><a href="agent/unified-agent.html">Agent and Context</a></th><td>Configured calls, history selection, cancellation. <code translate="no">from openprogram import Agent, Context</code> loads no loop, no context engine and no control plane.</td></tr>
-<tr><th scope="row"><a href="dag/overview.html">Session record</a></th><td>Append-only nodes (<code translate="no">user</code>, <code translate="no">llm</code>, <code translate="no">code</code>) joined by <code translate="no">predecessor</code> and <code translate="no">caller</code>: <code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
+<tr><th scope="row"><a href="dag/overview.html">Session record</a></th><td>Nodes whose content and edges are written once (<code translate="no">user</code>, <code translate="no">llm</code>, <code translate="no">code</code>) joined by <code translate="no">predecessor</code> and <code translate="no">caller</code>: <code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
 <tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>The only way Agent and Context read and write a session: <code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
 <tr><th scope="row"><a href="#record">Visibility</a></th><td>Which nodes a call can see: <code translate="no">openprogram/state/store/session/reading/visibility.py</code></td></tr>
 <tr><th scope="row"><a href="#tool-call">Tool call</a></th><td>Hooks, limits, approval and screening around every call: <code translate="no">openprogram/runtime/tool_calls/</code></td></tr>
@@ -34,7 +34,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Question</th><th scope="col">Answered by</th><th scope="col">Can differ between engines</th></tr></thead>
 <tbody>
-<tr><th scope="row">What happened?</th><td>Nodes and edges in the session log</td><td>No</td></tr>
+<tr><th scope="row">What happened?</th><td>Nodes and edges in the session record</td><td>No</td></tr>
 <tr><th scope="row">What can this call see?</th><td><code translate="no">render_context</code>: the head's <code translate="no">predecessor</code> chain, the calls under it, each function's <code translate="no">expose</code>, the summary standing in for compacted turns</td><td>No. It is read from the stored graph.</td></tr>
 <tr><th scope="row">What does an earlier call say?</th><td>The arguments the model sent and the text it read, after screening: <code translate="no">nodes.call_as_read</code>. What a Program ran with and returned stays on its node, for people and for recovery.</td><td>No</td></tr>
 <tr><th scope="row">How does that read, and what fits?</th><td>The context engine: messages, token budget, when to compact and what the summary says</td><td>Yes</td></tr>

@@ -138,6 +138,7 @@ def _quick_entry_targets(recent_limit: int = 5) -> dict:
 
     default_proj = _projects.get_default_project()
     raw_projects = list(_projects.list_projects() or [])
+    owned = _projects.conversations_by_project()
     projects_out = []
     session_to_project: dict[str, tuple[str, str]] = {}
 
@@ -154,7 +155,7 @@ def _quick_entry_targets(recent_limit: int = 5) -> dict:
             "path": ppath,
             "is_default": is_default,
         })
-        for sid in (getattr(p, "session_ids", None) or []):
+        for sid in owned.get(pid, ()):
             session_to_project.setdefault(str(sid), (pid, pname))
 
     # Keep default project first, followed by remaining projects preserving order
@@ -326,7 +327,6 @@ def register(app):
                         _log.warning(
                             "transcript not reloaded after checkout for session %s",
                             session_id, exc_info=True)
-            _s._invalidate_messages(session_id)
             _s._save_session(session_id)
             return True
 
@@ -630,10 +630,9 @@ def register(app):
                 from openprogram.state.store.session.conversation_work import (
                     run_for_conversation,
                 )
-                nodes = await run_for_conversation(session_id, default_db().get_nodes, session_id)
+                node = await run_for_conversation(session_id, default_db().get_node, session_id, fork_of)
             except Exception:
-                nodes = []
-            node = next((n for n in nodes if n.id == fork_of), None)
+                node = None
             if node is not None:
                 anchor = _call_predecessor(node)
         dispatch_options = {

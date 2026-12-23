@@ -26,6 +26,9 @@ SIDES: Final = 16
 #: The ``idx`` in ``stream`` of what a running call prints. No part has it.
 PRINTED: Final = -1
 
+#: The space of files that have their name in ``files/`` and wait for the node that will name them.
+HELD: Final = "held"
+
 ROLES: Final = frozenset({"user", "llm", "code"})
 #: A node in one of these is not over: its ``ended`` is empty.
 OPEN: Final = frozenset({"pending", "running", "suspended"})
@@ -60,7 +63,9 @@ CREATE INDEX node_next ON node(predecessor) WHERE predecessor IS NOT NULL;
 CREATE INDEX node_calls ON node(caller) WHERE caller IS NOT NULL;
 CREATE INDEX node_open ON node(n) WHERE ended IS NULL;
 CREATE INDEX node_summary ON node(n) WHERE kind = 'summary';
+CREATE INDEX node_context ON node(name, n) WHERE name >= 'context/' AND name < 'context0';
 CREATE INDEX node_changed ON node(changed);
+CREATE INDEX node_hidden ON node(n) WHERE hidden IS NOT NULL;
 CREATE TRIGGER node_once BEFORE UPDATE OF n, id, role, kind, predecessor, caller, depth, created ON node
   BEGIN SELECT RAISE(ABORT, 'identity and edges of a node are written once'); END;
 

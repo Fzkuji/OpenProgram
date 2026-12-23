@@ -152,7 +152,7 @@ def test_a_call_with_its_own_prompt_does_not_render_the_notes(tmp_db, lookup_too
 
 
 def _resumed_context(db, request: Context, turn, text: str, monkeypatch) -> Context:
-    """The first request of ``turn`` resumed from its journal, as
+    """The first request of ``turn`` resumed from its record, as
     ``run_loop_blocking`` builds it for a continuation (a Worker restart or
     an approval answered later)."""
     from openprogram.runtime.agent.loop.message_context import _inject_memory_prefetch

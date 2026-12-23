@@ -133,11 +133,11 @@ def pending_send() -> dict:
 def admitted_send(session_id: str, request_id: str, fingerprint: str | None = None) -> dict:
     """The refusal of a send ``request_id`` already admitted, else ``{}``.
 
-    ``send_not_saved``: the execution ended and its message never reached the
-    conversation (its write failed, or it was stopped before a restarted
-    Worker wrote it), so the client keeps the text and sends it again under a
-    new id. While the execution can still run it is ``request_admitted``: the
-    turn writes a missing message itself, and a new send would run it twice.
+    A send's message is stored in the transaction that admits it, so an
+    admitted send is ``request_admitted``. ``send_not_saved`` is for an
+    execution that ended without its message in the conversation, as an
+    earlier version could leave one: the client keeps the text and sends it
+    again under a new id.
     A message that was stored and deleted since (a retry replaces a turn that
     only failed) was sent: it is ``request_admitted`` too."""
     from openprogram.runtime.context.session_database import default_db

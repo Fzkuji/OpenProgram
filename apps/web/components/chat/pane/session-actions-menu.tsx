@@ -30,7 +30,6 @@ import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { deleteSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
 import { wsSend } from "@/components/sidebar/sessions/helpers";
 import { showToast } from "@/lib/format-utils/toast";
@@ -118,8 +117,6 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
 
   function patchConv(fields: Partial<ConvSummary>) {
     if (!sessionId) return;
-    const heavy = runtimeState.conversations[sessionId];
-    if (heavy) Object.assign(heavy, fields);
     const prev = useSessionStore.getState().conversations[sessionId];
     if (prev) upsertConversation({ ...prev, ...fields, id: sessionId });
   }

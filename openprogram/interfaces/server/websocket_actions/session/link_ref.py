@@ -133,22 +133,8 @@ def resolve_external_source_session_ids(candidate_id: str) -> list[str]:
     if not needle:
         return []
     try:
-        from openprogram.state.store.session.external_import.ledger import known
+        from openprogram.state.store.session.external_import.followed import Followed
 
-        entries = known()  # read again only once an import changed it
+        return Followed().conversations_of(needle)
     except Exception:
         return []
-
-    found: list[str] = []
-    seen: set[str] = set()
-    for key, entry in entries.items():
-        if not isinstance(entry, dict) or ":" not in key:
-            continue
-        _, _, source_id = key.partition(":")
-        if source_id.lower() != needle:
-            continue
-        sid = entry.get("session_id")
-        if isinstance(sid, str) and sid and sid not in seen:
-            seen.add(sid)
-            found.append(sid)
-    return found

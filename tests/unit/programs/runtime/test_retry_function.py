@@ -19,6 +19,7 @@ import pytest
 
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER
 from openprogram.interfaces.server.websocket_actions import chat
+from tests.support.conversations import HeldStore
 
 
 def _code(name, input, seq, *, caller="ROOT", predecessor="ROOT"):
@@ -28,7 +29,7 @@ def _code(name, input, seq, *, caller="ROOT", predecessor="ROOT"):
                 caller=caller, metadata={"predecessor": predecessor})
 
 
-class _FakeDB:
+class _FakeDB(HeldStore):
     def __init__(self, nodes):
         self._nodes = nodes
 
@@ -722,7 +723,7 @@ def test_is_top_function_run_keys_on_caller_not_predecessor():
     assert _is_top_function_run(by_id["run1"], by_id)
 
 
-def test_new_run_passes_empty_caller_so_decorator_stamps_head(monkeypatch):
+def test_new_run_passes_empty_caller_so_decorator_stamps_head(monkeypatch, tmp_path):
     # A NEW run (anchor left unset) must pass an EMPTY caller to dispatch,
     # so the Agent method decorator stamps metadata.predecessor with
     # the session's current head — chaining off the previous turn like a
@@ -761,15 +762,9 @@ def test_new_run_passes_empty_caller_so_decorator_stamps_head(monkeypatch):
             return "minimax-cn-coding-plan", "MiniMax-M3"
     monkeypatch.setattr("openprogram.interfaces.server.server.runtime_management", _RM())
 
-    class _DB:
-        def get_session(self, sid):
-            return {"head_id": "prev_head", "agent_id": "main"}
-        def message_exists(self, sid, mid):
-            return True
-        def update_session(self, *a, **k):
-            pass
+    store = _fresh_store(tmp_path)
     monkeypatch.setattr(
-        "openprogram.runtime.context.session_database.default_db", lambda: _DB()
+        "openprogram.runtime.context.session_database.default_db", lambda: store
     )
     monkeypatch.setattr(
         "openprogram.interfaces.server.server._default_agent_id", lambda: "main"

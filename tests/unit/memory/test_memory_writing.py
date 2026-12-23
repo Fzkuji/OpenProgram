@@ -21,18 +21,11 @@ instead.
 """
 from __future__ import annotations
 
-import atexit
 import json
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-
-
-def _close_store(store) -> None:
-    """Flush and release a real SessionStore created by a test."""
-    store._flush_index()
-    atexit.unregister(store._flush_index)
 
 
 @pytest.fixture
@@ -103,7 +96,7 @@ def test_the_stores_own_timestamp_survives_the_trip(
     from openprogram.state.memory import writing
 
     db = SessionDB(tmp_path / "sessions")
-    request.addfinalizer(lambda: _close_store(db))
+    request.addfinalizer(lambda: db.close())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     from openprogram.runtime.permissions.authority import local_owner_authority
 
@@ -366,7 +359,7 @@ def test_a_forced_write_finishes_every_pending_turn(
     from openprogram.runtime.context.session_database import SessionDB
 
     db = SessionDB(tmp_path / "sessions")
-    request.addfinalizer(lambda: _close_store(db))
+    request.addfinalizer(lambda: db.close())
     predecessor = None
     for i in range(6):
         message = _turn(
@@ -616,7 +609,7 @@ def watched(tmp_path, monkeypatch):
     try:
         yield run, events
     finally:
-        _close_store(db)
+        db.close()
 
 
 def test_nothing_returned_marks_the_session_handled(watched):
@@ -967,7 +960,7 @@ def test_a_declined_batch_is_marked_written(tmp_path, memory_root, monkeypatch, 
     from openprogram.state.memory import store, writing
 
     db = SessionDB(tmp_path / "sessions")
-    request.addfinalizer(lambda: _close_store(db))
+    request.addfinalizer(lambda: db.close())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     db.append_message("s3", _turn(0, "user", "thanks, that's all"))
     db.append_message("s3", {**_turn(1, "assistant", "You're welcome!"), "predecessor": "m0"})
@@ -1065,7 +1058,7 @@ def test_the_watchers_state_survives_a_memory_write(
     session_watcher._save_processed({"s8": 1786288829.9})
 
     db = SessionDB(tmp_path / "sessions")
-    request.addfinalizer(lambda: _close_store(db))
+    request.addfinalizer(lambda: db.close())
     predecessor = None
     for i in range(3):
         message = _turn(i, "user", f"turn {i} text")
@@ -1222,7 +1215,7 @@ def test_a_crash_after_one_terminal_result_does_not_repeat_that_call(
         assert resumed == ["s2"]
         assert session_watcher._load_processed() == {"s1": 1.0, "s2": 1.0}
     finally:
-        _close_store(db)
+        db.close()
 
 
 def test_more_than_one_page_of_sessions_is_considered(tmp_path, monkeypatch):
@@ -1663,39 +1656,3 @@ def test_session_watcher_yields_between_inspected_sessions(tmp_path, memory_root
     session_watcher._scan_locked(fake_db, idle_minutes=1, inter_session_pause=0.05)
     # Only pauses between inspected sessions (s1 -> s2 -> s3), not before s1 or s_processed.
     assert sleeps == [0.05, 0.05]
-
-
-def test_session_watcher_uses_passing_through_for_cold_sessions(tmp_path, memory_root, monkeypatch):
-    from openprogram.runtime.context.session_database import SessionDB
-    from openprogram.runtime.permissions.authority import local_owner_authority
-    from openprogram.state.memory import session_watcher
-
-    db = SessionDB(tmp_path / "sessions", cache_cap=2)
-    auth = local_owner_authority()
-    for sid in ("active", "idle1", "idle2"):
-        db.create_session(sid, "main")
-        db.append_message(sid, {"id": f"u_{sid}", "role": "user", "content": f"hello {sid}", **auth})
-        db._update_index_entry(sid, updated_at=100.0 if sid.startswith("idle") else 1e12)
-    # Only the active session is currently held in memory.
-    db.get_branch("active")
-    with db._lock:
-        db._sessions.pop("idle1", None)
-        db._sessions.pop("idle2", None)
-
-    monkeypatch.setattr(session_watcher, "_target_root", lambda _sid: memory_root)
-    monkeypatch.setattr(
-        session_watcher, "load_state",
-        lambda: {"version": 1, "processed": {}, "sessions": {}, "workspaces": {}, "credentials": {}},
-    )
-    monkeypatch.setattr(session_watcher, "_save_state", lambda _s: None)
-    monkeypatch.setattr(session_watcher, "_save_state_safely", lambda _s: None)
-    monkeypatch.setattr(session_watcher, "_process_session", lambda *_a, **_kw: None)
-
-    try:
-        session_watcher._scan_locked(db, idle_minutes=1, inter_session_pause=0.0)
-        with db._lock:
-            assert "active" in db._sessions
-            assert "idle1" not in db._sessions
-            assert "idle2" not in db._sessions
-    finally:
-        _close_store(db)

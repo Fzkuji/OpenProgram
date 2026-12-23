@@ -19,7 +19,6 @@ from openprogram.interfaces.sdk.client import AsyncOpenProgram
 from openprogram.interfaces.sdk.sync import OpenProgram
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.replay_buffer import (
-    BroadcastTopicIndex,
     FrameReplayBuffer,
 )
 from openprogram.interfaces.server.routes.identity import compliance as compliance_routes
@@ -125,7 +124,7 @@ def test_sqlite_adapter_v2_readers_lazy_ttl_and_bucketed_counters(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_replay_buffer_and_ws_topic_index_o_k_routing():
+def test_replay_buffer_o_k_routing():
     async def _run():
         buf = FrameReplayBuffer(max_frames=100)
         unsubs = []
@@ -162,21 +161,6 @@ def test_replay_buffer_and_ws_topic_index_o_k_routing():
         assert buf.subscriber_index_stats()["indexed_sessions"] == 0
 
     asyncio.run(_run())
-
-    idx = BroadcastTopicIndex()
-    ws_a = SimpleNamespace(name="ws_a")
-    ws_b = SimpleNamespace(name="ws_b")
-    ws_wild = SimpleNamespace(name="ws_wild")
-    ws_legacy = SimpleNamespace(name="ws_legacy")
-    idx.register(ws_a, {"sess_1"})
-    idx.register(ws_b, {"sess_2"})
-    idx.register(ws_wild, None)
-    conns = [ws_a, ws_b, ws_wild, ws_legacy]
-    cand = idx.candidates(conns, "sess_1")
-    assert ws_a in cand and ws_wild in cand and ws_legacy in cand
-    assert ws_b not in cand
-    idx.unregister(ws_a)
-    assert ws_a not in idx.candidates([ws_b, ws_wild], "sess_1")
 
 
 # ---------------------------------------------------------------------------

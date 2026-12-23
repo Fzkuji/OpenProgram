@@ -21,7 +21,7 @@ installLoader({
     ].join("\n"),
     "/lib/nav/shallow-nav.ts": "export const pushPath = (path) => globalThis.chatsPushed.push(path);",
     "/lib/chat/history/reveal-message.ts": "export const openSessionAtMessage = () => {};",
-    "/lib/runtime-bridge/session/chat-handlers.ts": "export const requestMoreSessions = () => {};",
+    "/lib/net/ws/session-list-requests.ts": "export const requestMoreSessions = () => {};",
     "/lib/runtime-bridge/session/session-load.ts": "export const sendRuntimeCommand = () => true; export const exclusiveSessionRead = () => false; export const requestSessionLoad = async () => null;",
     "/components/ui/select.tsx": "export const SimpleSelect = () => null;",
   },

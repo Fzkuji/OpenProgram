@@ -39,7 +39,7 @@ def test_agent_driver_declares_only_p0_safe_point_capabilities():
             "agent.tool.action.after",
             "agent.wait.before_tool",
         ),
-        state_schema_version=1,
+        state_schema_version=2,
     )
 
 
@@ -91,7 +91,7 @@ def test_app_control_safe_point_waits_before_tool_effect_and_resumes_once(
         user_text="run GUI",
         agent_id="default",
         source="component",
-        user_msg_id="user-system-public",
+        user_msg_id="user-anchor",
     )
     request._execution_revision_id = running.revision_id
     hook = driver._safe_point_hook(active, request, threading.Event())
@@ -922,7 +922,7 @@ def _pause_admission_owner(tmp_path, monkeypatch, program_fn=_pause_admission_pr
         capabilities=CapabilitySet(
             pause=True,
             safe_point_kinds=("function.step.after",),
-            state_schema_version=1,
+            state_schema_version=2,
         ),
     )
     attempts = AttemptStore(store)
@@ -958,9 +958,8 @@ def _pause_admission_owner(tmp_path, monkeypatch, program_fn=_pause_admission_pr
 
 
 def _function_steps(store, execution_id):
-    log = store.function_log(execution_id)
-    log.unresolved()  # read what has been appended
-    return list(log._steps.values())
+    steps = store.function_steps(execution_id)
+    return [steps.step(action) for action in steps._items("step/")]
 
 
 def _request_pause(store, control, execution_id, command_id):
@@ -981,10 +980,10 @@ def test_function_pause_while_a_step_starts_stops_after_it_and_resumes_past_it(
         function_execution,
     )
     from openprogram.runtime.execution.recovery.effects import EffectStore
-    from openprogram.runtime.execution.function_log import COMMITTED, FunctionLog
+    from openprogram.runtime.execution.function_steps import COMMITTED, FunctionSteps
 
     store, active, control, program = _pause_admission_owner(tmp_path, monkeypatch)
-    original = FunctionLog.start_step
+    original = FunctionSteps.start_step
     pauses = []
 
     def pause_while_starting(self, **kwargs):
@@ -993,7 +992,7 @@ def test_function_pause_while_a_step_starts_stops_after_it_and_resumes_past_it(
             _request_pause(store, control, active.execution_id, "owned-pause")
         return original(self, **kwargs)
 
-    monkeypatch.setattr(FunctionLog, "start_step", pause_while_starting)
+    monkeypatch.setattr(FunctionSteps, "start_step", pause_while_starting)
     with pytest.raises(FunctionSuspended) as suspended:
         with function_execution(
             store, attempt_id=active.attempt_id, generation=active.generation, call_key="same-call",
@@ -1049,10 +1048,10 @@ def test_function_pause_after_a_step_starts_keeps_its_result(tmp_path, monkeypat
         FunctionSuspended,
         function_execution,
     )
-    from openprogram.runtime.execution.function_log import COMMITTED, FunctionLog
+    from openprogram.runtime.execution.function_steps import COMMITTED, FunctionSteps
 
     store, active, control, program = _pause_admission_owner(tmp_path, monkeypatch)
-    original = FunctionLog.start_step
+    original = FunctionSteps.start_step
     pauses = []
 
     def pause_after_start(self, **kwargs):
@@ -1061,7 +1060,7 @@ def test_function_pause_after_a_step_starts_keeps_its_result(tmp_path, monkeypat
             pauses.append(True)
             _request_pause(store, control, active.execution_id, "after-dispatch")
 
-    monkeypatch.setattr(FunctionLog, "start_step", pause_after_start)
+    monkeypatch.setattr(FunctionSteps, "start_step", pause_after_start)
     with pytest.raises(FunctionSuspended):
         with function_execution(
             store, attempt_id=active.attempt_id, generation=active.generation, call_key="after-call",
@@ -1077,10 +1076,10 @@ def test_function_stale_owner_before_a_step_still_fails(tmp_path, monkeypatch):
 
     from openprogram.runtime.agent.durable_steps import function_execution
     from openprogram.runtime.execution.attempts import AttemptConflict
-    from openprogram.runtime.execution.function_log import FunctionLog
+    from openprogram.runtime.execution.function_steps import FunctionSteps
 
     store, active, _control, program = _pause_admission_owner(tmp_path, monkeypatch)
-    original = FunctionLog.add_node
+    original = FunctionSteps.add_node
 
     def finish_owner_first(self, *args, **kwargs):
         current = store.get_execution(active.execution_id)
@@ -1093,7 +1092,7 @@ def test_function_stale_owner_before_a_step_still_fails(tmp_path, monkeypatch):
         )
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(FunctionLog, "add_node", finish_owner_first)
+    monkeypatch.setattr(FunctionSteps, "add_node", finish_owner_first)
     with pytest.raises(AttemptConflict):
         with function_execution(
             store, attempt_id=active.attempt_id, generation=active.generation, call_key="stale-call",
@@ -1121,7 +1120,7 @@ def test_function_pause_after_dispatch_keeps_unknown_effect_for_reconciliation(
 
     from openprogram.runtime.agent.durable_steps import function_execution
     from openprogram.runtime.execution.recovery.effects import EffectStore, EffectStatus
-    from openprogram.runtime.execution.function_log import FunctionLog
+    from openprogram.runtime.execution.function_steps import FunctionSteps
     from openprogram.runtime.execution.state_machine import InvalidCommand
 
     store, active, control, program = _pause_admission_owner(
@@ -1129,13 +1128,13 @@ def test_function_pause_after_dispatch_keeps_unknown_effect_for_reconciliation(
         monkeypatch,
         _pause_admission_unknown_program,
     )
-    original = FunctionLog.start_step
+    original = FunctionSteps.start_step
 
     def pause_after_start(self, **kwargs):
         original(self, **kwargs)
         _request_pause(store, control, active.execution_id, "pause-unknown")
 
-    monkeypatch.setattr(FunctionLog, "start_step", pause_after_start)
+    monkeypatch.setattr(FunctionSteps, "start_step", pause_after_start)
     with pytest.raises(RuntimeError, match="owned connection lost"):
         with function_execution(
             store,
@@ -1205,7 +1204,7 @@ def test_app_control_granted_before_the_boundary_still_records_the_tool_intent(
         user_text="run GUI",
         agent_id="default",
         source="component",
-        user_msg_id="user-system-granted",
+        user_msg_id="user-anchor",
     )
     request._execution_revision_id = running.revision_id
     hook = driver._safe_point_hook(active, request, threading.Event())
@@ -1262,9 +1261,6 @@ def test_app_control_granted_before_the_boundary_still_records_the_tool_intent(
     with pytest.raises(ValueError, match="absent from the current decision"):
         hook("tool.started", {"tool_call_id": "another-call"})
     assert hook("tool.started", {"tool_call_id": "gui-call"}) is False
-    from openprogram.runtime.context.session_database import default_db
-    assert [
-        record["data"]["tool_call_id"]
-        for record in default_db().read_turn_records(execution.session_id, execution.execution_id)
-        if record["type"] == "turn.tool_started"
-    ] == ["gui-call"]
+    from openprogram.runtime.execution.turn_record import rounds_of
+    assert [call.tool_call_id for ended in rounds_of(execution.session_id, {execution.execution_id})
+            for call in ended.calls if call.started is not None] == ["gui-call"]

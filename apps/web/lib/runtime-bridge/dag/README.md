@@ -9,7 +9,7 @@ effects by `apps/web/components/app-shell.tsx` via `./index`, which
 exports `renderHistoryGraph` / `repaintBranchTags` /
 `setHistoryContextRange` / `refreshHistoryContextRange` /
 `enterExclusiveCoverageMode` (imported by `../conversations.ts`,
-`../chat-handlers.ts`, `app-shell.tsx` and `components/chat/dag/dag-view.tsx`).
+`../../net/ws/frames/context.ts`, `app-shell.tsx` and `components/chat/dag/dag-view.tsx`).
 
 This module replaced and removed the pre-split monolithic
 `apps/web/lib/runtime-bridge/history-graph.ts` (~1700 lines). Current code

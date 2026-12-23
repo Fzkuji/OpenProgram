@@ -110,7 +110,7 @@ class _Client:
         self.calls = []
         self.html = html
 
-    async def call_tool(self, name, args):
+    async def call_tool(self, name, args, *, on_progress=None):
         self.calls.append((name, args))
         return CallToolResult(content=[TextContent(type="text", text="ok")], structuredContent={"n": 1})
 
@@ -292,7 +292,7 @@ def test_the_view_shows_while_its_call_runs(two_servers):
     gate = asyncio.Event()
     updates = []
 
-    async def slow_call(name, args):
+    async def slow_call(name, args, *, on_progress=None):
         await gate.wait()
         return CallToolResult(content=[TextContent(type="text", text="ok")], structuredContent={"n": 1})
 

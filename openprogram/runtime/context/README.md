@@ -30,6 +30,7 @@ what it cannot change).
 - **`content.py`** — What the runtime does with a Context on a model request
 - **`engine.py`** — ContextEngine
 - **`model.py`** — Task-local context content and DAG history selection
+- **`past_requests.py`** — What the model was sent for each round of a conversation, read from its record
 - **`request_history.py`** — What a request's history costs, kept between the requests of a branch
 - **`scope.py`** — Task-local scope that context construction reads
 - **`session_database.py`** — session_db
@@ -37,7 +38,6 @@ what it cannot change).
 
 ## Sub-packages
 
-- **`commit/`** — Rendering stored context commits
 - **`compaction/`** — Compaction: fitting a conversation into the model's context window
 - **`git/`** — ContextGit
 - **`prompt_assembly/`** — What the model is told besides the history: system-prompt components

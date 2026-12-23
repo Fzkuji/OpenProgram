@@ -405,6 +405,7 @@ class CanonicalAgentEntry:
         recovery_from: tuple[str, int] | None = None,
         client_request_id: str | None = None,
         client_request_fingerprint: str | None = None,
+        write_message: Callable[[], None] | None = None,
     ) -> CanonicalAgentAdmission:
         payload = normalize_agent_turn_payload(turn_payload)
         supplied_session = (
@@ -437,6 +438,7 @@ class CanonicalAgentEntry:
             agent_turn_payload=payload,
             client_request_id=client_request_id,
             client_request_fingerprint=client_request_fingerprint,
+            write_message=write_message,
         )
         return CanonicalAgentAdmission(
             execution_id=record.execution_id,
@@ -458,23 +460,26 @@ class CanonicalAgentEntry:
         if await self._stopped_by_mark(admission.execution_id):
             return None
         try:
-            attempt, leased = self.control.attempts.lease(
+            # The steps write the conversation's record, which may wait for another writer: not on the loop.
+            attempt, leased = await asyncio.to_thread(
+                self.control.attempts.lease,
                 admission.execution_id,
                 expected_version=admission.status_version,
                 owner_id=f"agent-entry-{uuid.uuid4().hex}",
             )
         except AttemptConflict:
-            if self._yields_to_control_intent(admission.execution_id):
+            if await asyncio.to_thread(self._yields_to_control_intent, admission.execution_id):
                 return None
             raise
         try:
-            active, running = self.control.attempts.activate(
+            active, running = await asyncio.to_thread(
+                self.control.attempts.activate,
                 attempt.attempt_id,
                 generation=attempt.generation,
                 expected_execution_version=leased.status_version,
             )
         except AttemptConflict:
-            if self._yields_to_control_intent(admission.execution_id, attempt):
+            if await asyncio.to_thread(self._yields_to_control_intent, admission.execution_id, attempt):
                 return None
             raise
         started: list[Any] = []
@@ -494,10 +499,10 @@ class CanonicalAgentEntry:
             active, None, (), activator=_start
         )
         if not delivered:
-            if self._yields_to_control_intent(active.execution_id, active):
+            if await asyncio.to_thread(self._yields_to_control_intent, active.execution_id, active):
                 return None
             cause = causes[0] if causes else None
-            self._end_unstarted(active, cause)
+            await asyncio.to_thread(self._end_unstarted, active, cause)
             raise AgentDriverError(
                 issue or "activation_failed", "canonical Agent activation failed"
             ) from cause
@@ -556,7 +561,7 @@ class CanonicalAgentEntry:
         """
         import json
 
-        mark = self.store.stop_mark_for(execution_id)
+        mark = await asyncio.to_thread(self.store.stop_mark_for, execution_id)
         if mark is None:
             return False
         await self.control.request_cancel(
@@ -566,7 +571,7 @@ class CanonicalAgentEntry:
             reason_code=str(mark["reason_code"]),
         )
         try:
-            self.store.drop_stop_mark(execution_id)
+            await asyncio.to_thread(self.store.drop_stop_mark, execution_id)
         except Exception:
             # The stop is written; a mark left behind repeats it harmlessly.
             _log.warning("stop mark of %s not dropped", execution_id, exc_info=True)
@@ -684,6 +689,7 @@ class CanonicalAgentAdapter:
         admission_key: str | None = None,
         client_request_id: str | None = None,
         client_request_fingerprint: str | None = None,
+        write_message: Callable[[], None] | None = None,
     ) -> CanonicalAgentAdmission:
         # A resumed checkpoint is fenced against the message anchors of the
         # immutable input, so every admitted turn records them. A transport
@@ -724,6 +730,7 @@ class CanonicalAgentAdapter:
             admission_key=admission_key,
             client_request_id=client_request_id,
             client_request_fingerprint=client_request_fingerprint,
+            write_message=write_message,
         )
 
     def admit_payload(
@@ -739,6 +746,7 @@ class CanonicalAgentAdapter:
         recovery_from: tuple[str, int] | None = None,
         client_request_id: str | None = None,
         client_request_fingerprint: str | None = None,
+        write_message: Callable[[], None] | None = None,
     ) -> CanonicalAgentAdmission:
         return self.entry.admit(
             session_id=session_id,
@@ -751,6 +759,7 @@ class CanonicalAgentAdapter:
             **({"recovery_from": recovery_from} if recovery_from is not None else {}),
             **({"client_request_id": client_request_id} if client_request_id else {}),
             **({"client_request_fingerprint": client_request_fingerprint} if client_request_fingerprint else {}),
+            **({"write_message": write_message} if write_message is not None else {}),
         )
 
     async def activate(
@@ -763,7 +772,8 @@ class CanonicalAgentAdapter:
         if active is None:
             return None
         if on_activated is not None:
-            on_activated(active)
+            # It tells the clients, which reads the conversation's record.
+            await asyncio.to_thread(on_activated, active)
         result = await active.handle.done
         return active, result
 

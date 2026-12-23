@@ -199,28 +199,6 @@ def test_session_stats_no_deferred_double_count_when_catalog_not_in_system(monke
     assert bd_inline["system_prompt"] == 300
 
 
-def test_commit_views_renders_summary_as_user_message():
-    from openprogram.runtime.context.commit.views import render_commit
-    from openprogram.state.store.session.context_commit.types import ContextCommit, ContextItem
-
-    commit = ContextCommit(
-        id="c1",
-        session_id="s1",
-        commit_parent=None,
-        created_at=1.0,
-        head_node_id="n1",
-        rules_version="v1",
-        total_tokens=15,
-        items=[
-            ContextItem(source_node_id="s1", role="summary", state="summary", rendered="recap", tokens=10),
-            ContextItem(source_node_id="u1", role="user", state="full", rendered="next", tokens=5),
-        ],
-    )
-    msgs = render_commit(commit)
-    assert isinstance(msgs[0], UserMessage)
-    assert "[Summary]\nrecap" in msgs[0].content[0].text
-
-
 def test_review_fixes_cas_guard_anchors_reset_optional_list_codex_and_scope_rollback(tmp_path, monkeypatch):
     from openprogram.runtime.agent import decision
     from openprogram.runtime.agent.scopes import state as call_state

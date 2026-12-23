@@ -9,20 +9,24 @@ See docs/reference/design/ui/turn-lifecycle/send-queue-reliability.html.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.execution import AttemptStore, DriverRegistry, ExecutionStore, RuntimeControlService
 from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.recovery import restart
+from openprogram.state.store.session import session_store
+from openprogram.state.store.session.session_store import SessionStore
 from tests.component.agent.execution.test_agent_continuation_real import (  # noqa: F401
     _WebSocket,
     _wait,
     real_agent_chat,
 )
 from tests.component.providers.scripted_provider import ScriptedText
-from tests.component.webui.chat.test_repeated_and_deleted_sends import _handle, _stop_before_the_message
+from tests.component.webui.chat.test_repeated_and_deleted_sends import _handle, _ProcessStopped
 
 FIELD = "restart_undecided"
 
@@ -41,9 +45,53 @@ def h(real_agent_chat, monkeypatch):  # noqa: F811
     return harness
 
 
+def _stop_after_the_admission(h, monkeypatch, send) -> str:
+    """Run ``send`` in a process that stops when the turn and its message are
+    stored, then open the stores as the next Worker does. Returns the
+    admitted execution's id."""
+    from openprogram.interfaces.server.websocket_actions.chat import turn
+    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
+    from openprogram.runtime.execution import process_owner
+
+    stopped = []
+
+    def stop(*_args, **_kwargs):
+        stopped.append(True)
+        raise _ProcessStopped
+
+    with monkeypatch.context() as patch:
+        patch.setattr(turn, "_announce_user_message", stop)
+        # What the stopped process would still have written on its way out.
+        patch.setattr(AgentProductionDriver, "fail_admission", lambda *_a, **_k: False)
+        with contextlib.suppress(_ProcessStopped):
+            send()
+    assert stopped
+    with h.server._running_tasks_lock:
+        for key in [key for key in h.server._run_slots if key[0] == h.session_id]:
+            h.server._run_slots.pop(key)
+    monkeypatch.setattr(process_owner, "_instance", None)
+    h.sessions.close()
+    h.sessions = SessionStore(h.sessions.root_path)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: h.sessions)
+    monkeypatch.setattr(session_store.shared, "_default_store", h.sessions)
+    store = ExecutionStore(h.store.path)
+    control = RuntimeControlService(store, AttemptStore(store), DriverRegistry())
+    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.execution.default_control_service", lambda: control)
+
+    async def activate(attempt, activation):
+        driver = AgentProductionDriver(store, control_service=control, question_registry=h.registry)
+        return await driver.activate(attempt, activation)
+
+    control.activator = activate
+    h.store, h.control = store, control
+    (execution,) = store.list_nonterminal(session_id=h.session_id)
+    return execution.execution_id
+
+
 def _interrupted(h, monkeypatch) -> str:
     """A turn cut off with its process, as the next Worker finds it at its start."""
-    execution_id = _stop_before_the_message(
+    execution_id = _stop_after_the_admission(
         h, monkeypatch, lambda: asyncio.run(_handle(h, "first", "req-1")))
     h.control.recover_startup()
     assert h.store.get_execution(execution_id).status is ExecutionStatus.PAUSED
@@ -224,7 +272,7 @@ def second_runner(h, monkeypatch):
 def test_a_run_named_by_a_load_before_recovery_is_reported_when_it_does_not_go_on(
         h, monkeypatch, second_runner, undecided):
     """The port answers loads before the job runner has looked for interrupted turns."""
-    _stop_before_the_message(h, monkeypatch, lambda: asyncio.run(_handle(h, "first", "req-1")))
+    _stop_after_the_admission(h, monkeypatch, lambda: asyncio.run(_handle(h, "first", "req-1")))
     loaded = _load(h)
     assert loaded["run_active"] and FIELD not in loaded
     monkeypatch.setattr(restart, "window_seconds", lambda: 0)
@@ -269,4 +317,5 @@ def test_a_message_sent_by_hand_during_the_wait_replaces_the_interrupted_turn(h,
     _wait(lambda: not h.server._is_run_active(h.session_id))
     assert h.store.get_execution(execution_id).status is ExecutionStatus.PAUSED
     assert h.provider.call_count == 1
-    assert [text for role, text in _texts(h)] == ["second", "second reply"]
+    # What was admitted is stored: the message without an answer stays where it was sent.
+    assert [text for role, text in _texts(h)] == ["first", "second", "second reply"]

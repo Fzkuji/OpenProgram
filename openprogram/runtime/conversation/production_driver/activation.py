@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from openprogram.runtime.conversation.checkpoint import AgentContinuation
 import time
 from openprogram.runtime.conversation.production_driver import shared
@@ -14,12 +13,13 @@ from openprogram.runtime.execution.driver import (
     TerminationReceipt,
 )
 from openprogram.runtime.execution.attempts import AttemptConflict, AttemptRecord, AttemptStatus
-from openprogram.runtime.execution.agent_journal import AGENT_STATE_SCHEMA_VERSION
+from openprogram.runtime.execution.turn_record import AGENT_STATE_SCHEMA_VERSION, begin_branch
 from openprogram.runtime.execution.admission_input.runtime_contract import (
     RuntimeContractError,
     validate_runtime_contract,
 )
 from openprogram.runtime.execution.control.service import RuntimeControlService
+from openprogram.runtime.execution.control.shared import off_loop
 from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.store import ExecutionConflict
 from openprogram.runtime.execution.driver import ActivationInput
@@ -181,11 +181,9 @@ class ActivationOperations:
         """Start the attempt's owner thread and return its binding.
 
         Everything before that reads or writes the conversation (its
-        journal, its nodes, its model pin) under the conversation's lock,
+        reply, its nodes, its model pin) under the conversation's lock,
         so it runs in a worker thread: a continue or an answer awaited on
         the Worker's event loop does not hold the loop while it waits."""
-        from openprogram.runtime.execution.control.shared import off_loop
-
         return await off_loop(attempt.execution_id, self._activate_blocking, attempt, activation)
 
     def _activate_blocking(
@@ -252,10 +250,6 @@ class ActivationOperations:
                     # The validated manifest permits only this revision identity
                     # change; model, tools, prompt and authority remain exact.
                     branch_snapshot["request_semantics"]["_execution_revision_id"] = execution.revision_id
-                    continuation = replace(
-                        continuation, assistant_message_id=record.assistant_message_id,
-                        resolved_snapshot=branch_snapshot,
-                    )
                     from openprogram.runtime.context.session_database import default_db
                     from openprogram.state.store.session.nodes import Call, ROLE_LLM
                     from openprogram.state.store import SessionNodeWriter
@@ -266,6 +260,12 @@ class ActivationOperations:
                             predecessor=record.user_message_id, created_at=time.time(),
                             metadata={"agent_id": request.agent_id, "execution_id": execution.execution_id},
                         ))
+                    # The branch goes on in a reply of its own, which begins with what the turn had done by then.
+                    begin_branch(
+                        record.session_id, continuation.place, execution_id=execution.execution_id,
+                        turn={**continuation.state.turn, "assistant_message_id": record.assistant_message_id})
+                    continuation = continuation.on_branch(
+                        execution.execution_id, record.assistant_message_id, branch_snapshot)
                 allows_anchors = getattr(continuation, "allows_admission_anchors", None)
                 anchors_valid = bool(record.user_message_id and record.assistant_message_id) and (
                     (
@@ -411,12 +411,12 @@ class ActivationOperations:
 
 
     def _tell_function_process(self, handle: shared.AgentDriverHandle, command: str) -> None:
-        """A function subprocess learns of a stop from a line in its log."""
+        """A function subprocess learns of a stop from the record of its steps."""
         from openprogram.runtime.conversation.process_runner import is_subprocess_alive
 
         record = self.executions.get_execution(handle.execution_id)
         if record is not None and is_subprocess_alive(record.session_id, execution_id=handle.execution_id):
-            self.executions.function_log(handle.execution_id).request(command, handle.generation)
+            self.executions.function_steps(handle.execution_id).request(command, handle.generation)
 
     async def request_pause(
         self, handle: shared.AgentDriverHandle, command_id: str
@@ -426,7 +426,7 @@ class ActivationOperations:
         # command at its next declared provider/tool boundary.  ACK only
         # confirms delivery to this fenced owner; it never fabricates a
         # checkpoint or changes command state.
-        self._tell_function_process(handle, "pause")
+        await off_loop(handle.execution_id, self._tell_function_process, handle, "pause")
         return DriverAck(command_id=command_id, attempt_id=handle.attempt_id)
 
 
@@ -442,7 +442,7 @@ class ActivationOperations:
             self._cancel_commands[self._key(handle)] = command_id
         from openprogram.runtime.execution.run_control.wakeups import set_and_fire
         set_and_fire(handle.cancel_event)
-        self._tell_function_process(handle, "cancel")
+        await off_loop(handle.execution_id, self._tell_function_process, handle, "cancel")
         return DriverAck(command_id=command_id, attempt_id=handle.attempt_id)
 
 

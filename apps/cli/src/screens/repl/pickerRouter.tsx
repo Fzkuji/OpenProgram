@@ -24,7 +24,6 @@ import { Picker, PickerItem } from '../../components/Picker.js';
 import { ThemePicker } from '../../components/ThemePicker.js';
 import { SettingsPanel, SettingRow } from '../../components/SettingsPanel.js';
 import { allSlashCommands } from '../../commands/registry.js';
-import { Turn } from '../../components/Turn.js';
 import {
   BackendClient,
   type JobResourceView,
@@ -115,8 +114,7 @@ export interface PickerCtx {
   setAgent: React.Dispatch<React.SetStateAction<string | undefined>>;
   setQrAscii: React.Dispatch<React.SetStateAction<string | undefined>>;
   setQrStatus: React.Dispatch<React.SetStateAction<string | undefined>>;
-  setCommitted: React.Dispatch<React.SetStateAction<Turn[]>>;
-  setStreaming: React.Dispatch<React.SetStateAction<Turn | null>>;
+  clearTranscript: () => void;
   setRegisterForm: React.Dispatch<React.SetStateAction<RegisterForm>>;
   setContextSearchQuery: React.Dispatch<React.SetStateAction<string>>;
   setSearchResults: React.Dispatch<React.SetStateAction<SearchResultRow[]>>;
@@ -208,7 +206,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     permissionMode,
     setPickerKind, setPendingAttach,
     setChosenChannel, setChosenAccount, setConversationId, setAgent,
-    setQrAscii, setQrStatus, setCommitted, setStreaming, setRegisterForm,
+    setQrAscii, setQrStatus, clearTranscript, setRegisterForm,
     setContextSearchQuery, setSearchResults, setPromptDraft, setThinkingEffort,
     setPermissionMode,
     setSelectedJob,
@@ -631,10 +629,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
         onSelect={(it) => {
           // The selected view owns its read, retries and timeout.
           setConversationId(it.value);
-          if (conversationId !== it.value) {
-            setCommitted([]);
-            setStreaming(null);
-          }
+          if (conversationId !== it.value) clearTranscript();
           setPickerKind(null);
         }}
         onCancel={() => setPickerKind(null)}

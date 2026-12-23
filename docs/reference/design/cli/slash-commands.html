@@ -11,12 +11,13 @@
 <tr><th scope="row">L0 builtin</th><td>Source code</td><td>OpenProgram</td><td>Restart</td></tr>
 <tr><th scope="row">L1 plugin</th><td><code translate="no">entrypoints.commands</code> under <code translate="no">~/.openprogram/plugins/&lt;pkg&gt;/...</code></td><td>Plugin authors</td><td>Plugin reload</td></tr>
 <tr><th scope="row">L2 mcp</th><td><code translate="no">list_prompts()</code> of connected servers</td><td>MCP servers</td><td>Session reconnect, <code translate="no">/api/commands?refresh=mcp</code></td></tr>
-<tr><th scope="row">L3 skill</th><td><code translate="no">~/.openprogram/skills/&lt;name&gt;/SKILL.md</code></td><td>Skill authors, users</td><td>Watcher</td></tr>
+<tr><th scope="row">L3 skill</th><td><code translate="no">~/.openprogram/skills/&lt;name&gt;/SKILL.md</code>; those of the project once <a href="../integrations/extensions/skills-and-plugins.html#project-skills">trusted</a></td><td>Skill authors, users</td><td>Watcher</td></tr>
 <tr><th scope="row">L4 user</th><td><code translate="no">~/.openprogram/commands/**/*.md</code></td><td>Current user</td><td>Watcher</td></tr>
-<tr><th scope="row">L5 project</th><td><code translate="no">&lt;cwd&gt;/.openprogram/commands/**/*.md</code></td><td>Project maintainers</td><td>Watcher</td></tr>
+<tr><th scope="row">L5 project</th><td><code translate="no">&lt;project&gt;/.openprogram/commands/**/*.md</code></td><td>Project maintainers</td><td>Watcher</td></tr>
 </tbody>
 </table>
 <ul>
+<li>Project files and project skills belong to the conversations of that project: <code translate="no">/api/commands</code> takes <code translate="no">session_id</code> or <code translate="no">project_id</code>. The Worker's own folder is never read.</li>
 <li>Same name: the later layer wins. The overridden command stays reachable as <code translate="no">/(plugin)name</code>, <code translate="no">/(mcp:linear)name</code>, <code translate="no">/(skill)name</code>, <code translate="no">/(user)name</code>, <code translate="no">/(project)name</code>.</li>
 <li>Within one source, the same realpath loads once.</li>
 <li>Conflict in the menu: primary entry tagged <code translate="no">(+2 more)</code>; ⇥ switches source.</li>
@@ -154,7 +155,7 @@ Source: .openprogram/commands/review.md</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Input</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Command files</th><td>After <code translate="no">realpath</code>, must fall inside the trusted root being scanned (<code translate="no">~/.openprogram/</code>, <code translate="no">$cwd/.openprogram/</code>)</td></tr>
+<tr><th scope="row">Command files</th><td>After <code translate="no">realpath</code>, must fall inside the trusted root being scanned (<code translate="no">~/.openprogram/</code>, <code translate="no">&lt;project&gt;/.openprogram/</code>)</td></tr>
 <tr><th scope="row">YAML</th><td><code translate="no">yaml.safe_load</code></td></tr>
 <tr><th scope="row">Globs</th><td><code translate="no">fnmatch</code>; <code translate="no">..</code> and absolute paths disabled</td></tr>
 <tr><th scope="row"><code translate="no">!</code> blocks</th><td>Off unless <code translate="no">commands.allow_shell: true</code>; off in MCP context; 2 s timeout; fork bombs forbidden; stdout capped at 64 KB</td></tr>
@@ -176,7 +177,7 @@ Source: .openprogram/commands/review.md</pre>
 </table>
 <ol class="flow">
   <li><strong>User types</strong><small><code translate="no">/review xxx</code></small></li>
-  <li><strong><code translate="no">dispatch.invoke(text, session_id, cwd)</code></strong><small><code translate="no">registry.resolve</code>, then template render</small></li>
+  <li><strong><code translate="no">dispatch.invoke(text, session_id, cwd, project)</code></strong><small><code translate="no">registry.resolve</code>, then template render</small></li>
   <li class="flow-end"><strong>Result by kind</strong><small><code translate="no">prompt</code>: the host sends the text. <code translate="no">local</code>: the handler runs. <code translate="no">mcp_prompt</code>: fetched from the server.</small></li>
 </ol>
 <table class="stack fixed">
@@ -184,7 +185,7 @@ Source: .openprogram/commands/review.md</pre>
 <tbody>
 <tr><th scope="row"><code translate="no">GET /api/commands</code></th><td>Merged list; <code translate="no">?source=</code>, <code translate="no">?include_hidden=</code></td></tr>
 <tr><th scope="row"><code translate="no">GET /api/commands/{name}</code></th><td>One entry with body</td></tr>
-<tr><th scope="row"><code translate="no">POST /api/commands/invoke</code></th><td>Body <code translate="no">{text, session_id, cwd}</code>: resolves and renders, does not send</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/commands/invoke</code></th><td>Body <code translate="no">{text, session_id, cwd, project_id}</code>: resolves and renders, does not send</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/plugins/commands</code></th><td>Older plugin-only list</td></tr>
 </tbody>
 </table>

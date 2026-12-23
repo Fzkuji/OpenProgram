@@ -18,7 +18,7 @@
 
 <h2 id="what-it-is-made-of">上下文的组成</h2>
 <pre translate="no" tabindex="0"><code>SessionDB (default_db / SessionStore)
-  └─ ~/.openprogram/projects/&lt;project-id&gt;/chats/&lt;session_id&gt;/
+  └─ ~/.openprogram/conversations/&lt;session_id&gt;/
 SessionNodeWriter(db, session_id)      追加 / 更新 / 加载 DAG 节点
 ContextVar，成对 set 和 reset：
   _store            SessionNodeWriter  深层代码写 DAG、渲染文档

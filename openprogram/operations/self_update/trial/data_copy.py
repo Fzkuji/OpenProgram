@@ -13,6 +13,9 @@ the only thing protecting real project files.
 """
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
 import json
 import os
@@ -26,11 +29,15 @@ import uuid
 
 from .fake_model import MODEL_ID, PROVIDER_ID
 from openprogram.host._platform.filesystem import read_json_or_none, write_json_atomic
+from openprogram.state.store.record import reading
+from openprogram.state.store.record.database import StoreError
+from openprogram.state.store.record.record import RECORD, Record, id_of
 
 LAST_USED_KEY = "last_used_model"
 DATABASE_LIMIT_BYTES = 4 * 1024 ** 3
 SAMPLE_ROWS = 2_000
 RECENT_CONVERSATIONS = 3
+CONVERSATIONS = "conversations"
 DATABASE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 # Top-level entries a trial needs besides databases, the config and conversations.
 _COPIED_ENTRIES = (
@@ -44,7 +51,11 @@ _SECRET_KEY = re.compile(
     r"bearer|private[_-]?key|access[_-]?key|refresh[_-]?token|access[_-]?token)(?:$|[_-])",
     re.IGNORECASE,
 )
+#: The list and the search index beside the records: the trial makes them from its own records.
+DERIVED = frozenset({"catalog.sqlite", "search.sqlite"})
 _ACTIVE_JOB_STATUSES = frozenset({"pending", "queued", "running"})
+#: The document with the jobs of a conversation (``runtime/jobs/store.py``).
+_JOBS = "jobs.json"
 _REASON = "self_update_trial_sanitized"
 _RESTART_REQUESTED = "execution.restart.requested"
 _RESTART_SETTLED = "execution.restart.settled"
@@ -158,7 +169,7 @@ def _copy_sampled(source: Path, target: Path) -> DatabaseCopy:
 
 def _copy_databases(source: Path, target: Path, *, limit: int) -> list[DatabaseCopy]:
     """Every top-level database; the largest are sampled until the total fits."""
-    found = sorted((path for path in source.iterdir() if path.is_file() and is_database(path)),
+    found = sorted((path for path in source.iterdir() if path.is_file() and is_database(path) and path.name not in DERIVED),
                    key=lambda path: path.stat().st_size)
     total, whole, sampled = 0, [], []
     for path in found:
@@ -242,52 +253,70 @@ def _copy_scrubbed_tree(source: Path, target: Path) -> None:
             write_json_atomic(path, _scrub(value), ensure_ascii=False, trailing_newline=True, mode=0o600)
 
 
-def _chat_directories(projects: Path) -> list[Path]:
-    if not projects.is_dir():
-        return []
-    return [path for project in projects.iterdir() if project.is_dir() and not project.name.startswith(".")
-            for chats in [project / "chats"] if chats.is_dir()
-            for path in chats.iterdir() if path.is_dir() and not path.name.startswith(".")]
+def records(state_dir: Path) -> list[Path]:
+    """The folders of the conversations in a state directory."""
+    return sorted(path.parent for path in (state_dir / CONVERSATIONS).glob(f"[!.]*/{RECORD}"))
 
 
-def _last_change(chat: Path) -> float:
-    try:
-        return max([chat.stat().st_mtime] + [path.stat().st_mtime for path in chat.iterdir()])
-    except OSError:
-        return 0.0
+def _last_change(folder: Path) -> float:
+    """When the record was last written. Its journal is empty while somebody only reads it."""
+    times = [0.0]
+    for path in (folder / RECORD, folder / f"{RECORD}-wal"):
+        try:
+            found = path.stat()
+        except OSError:
+            continue
+        if found.st_size:
+            times.append(found.st_mtime)
+    return max(times)
 
 
-def _has_session_log(chat: Path) -> bool:
-    from openprogram.state.store.session.files.placement import session_looks_present
-
-    return session_looks_present(chat)
-
-
-def recent_conversations(projects: Path) -> list[Path]:
-    """The conversations a trial copies: the newest ones that have a session log."""
-    with_logs = [chat for chat in _chat_directories(projects) if _has_session_log(chat)]
-    return sorted(with_logs, key=_last_change, reverse=True)[:RECENT_CONVERSATIONS]
+def recent_conversations(state_dir: Path) -> list[Path]:
+    """The conversations a trial copies: the ones written last."""
+    return sorted(records(state_dir), key=_last_change, reverse=True)[:RECENT_CONVERSATIONS]
 
 
-def _copy_projects(source: Path, target: Path) -> list[str]:
-    """Project metadata and the most recent conversations; not project files."""
+def _copy_projects(source: Path, target: Path) -> None:
+    """Project metadata; not project files."""
     from_root, to_root = source / "projects", target / "projects"
     if not from_root.is_dir():
-        return []
+        return
     to_root.mkdir(parents=True, exist_ok=True)
     for entry in from_root.iterdir():
         if entry.is_file():
             _copy_entry(entry, to_root / entry.name)
-        elif entry.is_dir() and not entry.name.startswith(".") and (entry / "settings.json").is_file():
-            _copy_entry(entry / "settings.json", to_root / entry.name / "settings.json")
-    folders = _chat_directories(from_root)
-    if folders and not any(_has_session_log(chat) for chat in folders):
-        raise DataCopyError("no conversation folder holds a session log, so the run state cannot be made safe to start on")
-    chats = recent_conversations(from_root)
-    for chat in chats:
-        relative = chat.relative_to(from_root)
-        _copy_entry(chat, to_root / relative)
-    return [chat.name for chat in chats]
+        elif entry.is_dir() and not entry.name.startswith("."):
+            for name in ("project.json", "settings.json"):
+                if (entry / name).is_file():
+                    _copy_entry(entry / name, to_root / entry.name / name)
+
+
+def _copy_conversations(source: Path, target: Path) -> list[str]:
+    """The most recent conversations, each as it is at one moment while the live worker goes on writing."""
+    copied = []
+    for folder in recent_conversations(source):
+        place = target / CONVERSATIONS / folder.name
+        place.mkdir(parents=True)
+        try:
+            copied.append(_copy_record(Record(folder), place / RECORD))
+        except (StoreError, sqlite3.Error) as exc:
+            raise DataCopyError(f"the conversation {folder.name} could not be copied: {exc}") from exc
+        for entry in folder.iterdir():
+            if not entry.name.startswith("record."):
+                _copy_entry(entry, place / entry.name)
+    return copied
+
+
+def _copy_record(record: Record, target: Path) -> str:
+    """Copy the record without leaving a file beside it; the id of the conversation."""
+    def back_up(connection: sqlite3.Connection) -> str:
+        with closing(sqlite3.connect(target)) as copy:
+            connection.backup(copy)
+        return reading.item(connection, "field", "id") or id_of(target.parent.name)
+    id = record.visit(back_up)
+    record.close()
+    target.chmod(0o600)
+    return id
 
 
 def _set_agents_model(target: Path) -> None:
@@ -311,7 +340,7 @@ def _table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
 
 
 def _open_row_endings(now: float) -> tuple:
-    """Every logged run row that can be unfinished: (table, count, column, finished values, what ends it)."""
+    """Every kept run row that can be unfinished: (table, count, column, finished values, what ends it)."""
     from openprogram.runtime.execution.attempts import AttemptStatus
     from openprogram.runtime.execution.recovery.effects import TERMINAL_EFFECT_STATUSES
     from openprogram.runtime.execution.model import TERMINAL_COMMAND_STATUSES, TERMINAL_EXECUTION_STATUSES
@@ -322,7 +351,7 @@ def _open_row_endings(now: float) -> tuple:
         return frozenset(status.value for status in statuses)
 
     def first_set(column: str):
-        return lambda row: row[column] or now
+        return lambda row: row.get(column) or now
 
     return (
         ("executions", "executions", "status", values(TERMINAL_EXECUTION_STATUSES),
@@ -350,95 +379,87 @@ def _open_row_endings(now: float) -> tuple:
     )
 
 
-def _is_open(column: str, finished: frozenset):
-    return lambda row: row[column] not in finished
-
-
-def _copied_run_tables(target: Path, session_ids):
-    """The copy's run tables, read through the copy's own conversations."""
-    from openprogram.runtime.execution.store.run_tables import RunTables, SessionRunLog
-    from openprogram.state.store.session.session_store.service import SessionStore
-
-    class CopiedRunLog(SessionRunLog):
-        def __init__(self) -> None:
-            super().__init__(target)
-            self._copied = SessionStore(target / "projects")
-
-        def _sessions(self):
-            return self._copied
-
-    tables = RunTables(CopiedRunLog())
-    for session_id in session_ids:
-        tables.ensure_session(session_id)
-    return tables
-
-
-def _unsettled_restarts(rows) -> list[dict]:
-    """Restart intents nothing answered, for executions the copy still has."""
+def _unsettled_restarts(record: Record) -> list[str]:
+    """The keys of restart intents nothing answered, for executions the conversation still has."""
+    events = record.items("run.execution_events")
+    executions = record.items("run.executions")
     settled = {(row["execution_id"], json.loads(row["payload_json"]).get("request_sequence"))
-               for row in rows.rows("execution_events", kind=_RESTART_SETTLED)}
-    return [row for row in rows.rows("execution_events", kind=_RESTART_REQUESTED)
-            if (row["execution_id"], row["sequence"]) not in settled and rows.get("executions", row["execution_id"])]
+               for row in events.values() if row["kind"] == _RESTART_SETTLED}
+    return [key for key, row in events.items() if row["kind"] == _RESTART_REQUESTED
+            and (row["execution_id"], row["sequence"]) not in settled and row["execution_id"] in executions]
 
 
-def _copied_sessions(target: Path) -> dict[str, Path]:
-    """The conversations in the copy. One without a log means the run store is not where this code expects it."""
-    from openprogram.state.store.session.files.placement import iter_session_dirs
-
-    projects = target / "projects"
-    missing = sorted(chat.name for chat in _chat_directories(projects) if not _has_session_log(chat))
-    if missing:
-        raise DataCopyError(f"copied conversations have no session log, so their run state cannot be made safe: {missing}")
-    return dict(iter_session_dirs(projects))
+def _open_rows(record: Record, endings: tuple) -> Iterator[tuple[str, str, str, dict, dict]]:
+    for table, count, column, finished, ending in endings:
+        for key, row in record.items(f"run.{table}").items():
+            if row.get(column) not in finished:
+                yield f"run.{table}", count, key, row, ending
 
 
-def _sanitize_run_state(target: Path) -> dict[str, int]:
-    """Nothing in the copy may look like it is still running.
+def _known_run_spaces() -> frozenset[str]:
+    from openprogram.runtime.execution.store.run_tables import LOGGED_TABLES, MEMORY_TABLES
 
-    Run state is whole rows on ``turn.rows`` lines of each conversation's log,
-    the last line for a row winning. Earlier lines are history and stay as they
-    are: the same append the worker makes ends what is unfinished, so the copy
-    keeps a valid log. Reading the copy back proves it.
-    """
-    from openprogram.runtime.execution.store.run_tables import RowConflict
+    return frozenset(f"run.{table}" for table in (*LOGGED_TABLES, *MEMORY_TABLES)) | {"run.turns"}
 
-    sessions = _copied_sessions(target)
-    tables = _copied_run_tables(target, sessions)
+
+def _end_conversation(record: Record, counts: Counter[str]) -> None:
+    """Nothing in the copied conversation may look like it is still running. Reading it again proves it."""
+    # Run state in a form nothing here ends would start again in the trial.
+    unknown = {space for space, in record.read(lambda db: db.execute(
+        "SELECT DISTINCT space FROM item WHERE space>='run.' AND space<'run/' AND value IS NOT NULL").fetchall())} - _known_run_spaces()
+    if unknown:
+        raise DataCopyError(f"the copied conversation keeps run state this version cannot end: {', '.join(sorted(unknown))}")
     endings = _open_row_endings(time.time())
-    counts = {"restart_intents": 0}
+    text = record.item("document", _JOBS)
     try:
-        with tables.transaction() as rows:
-            for table, count, column, finished, ending in endings:
-                counts[count] = rows.update(table, ending, where=_is_open(column, finished))
-    except (RowConflict, ValueError, KeyError) as exc:
-        raise DataCopyError(f"the copied run state could not be ended: {exc}") from exc
-    owners: dict[str, list[dict]] = {}
-    for row in _unsettled_restarts(tables.handle):
-        session_id = tables.handle.get("executions", row["execution_id"])["session_id"]
-        owners.setdefault(session_id, []).append({"t": "execution_events", "gone": [row["sequence"]]})
-    for session_id, lines in owners.items():
-        tables.log.append(session_id, lines)
-        counts["restart_intents"] += len(lines)
-    reread = _copied_run_tables(target, sessions)
-    for table, _count, column, finished, _ending in endings:
-        if reread.handle.exists(table, where=_is_open(column, finished)):
-            raise DataCopyError(f"{table} in the copy still holds unfinished rows after sanitizing")
-    if _unsettled_restarts(reread.handle):
-        raise DataCopyError("the copy still holds a restart intent after sanitizing")
+        jobs = json.loads(text or "null")
+    except (TypeError, ValueError) as exc:
+        raise DataCopyError(f"the jobs of the copied conversation {record.session_id} cannot be read") from exc
+    listed = jobs.get("jobs") if isinstance(jobs, dict) else None
+    active = [job for job in listed.values() if isinstance(job, dict) and job.get("status") in _ACTIVE_JOB_STATUSES
+              ] if isinstance(listed, dict) else []
+    for job in active:
+        job.update(status="cancelled", completed_at=job.get("completed_at") or time.time(), error=_REASON)
+    with record.write() as w:
+        for space, count, key, row, ending in _open_rows(record, endings):
+            w.put(space, key, {**row, **{name: value(row) if callable(value) else value for name, value in ending.items()}})
+            counts[count] += 1
+        for key in _unsettled_restarts(record):
+            w.put("run.execution_events", key, None)
+            counts["restart_intents"] += 1
+        for node, idx in w.sql("SELECT node, idx FROM part WHERE form='open'").fetchall():
+            w.close_part(node, idx, attrs={"cut": True})
+        for node in record.unfinished():
+            w.set(node.n, status="interrupted")
+            counts["messages"] += 1
+        if active:
+            w.put("document", _JOBS, json.dumps(jobs, ensure_ascii=False))
+            counts["jobs"] += len(active)
+    left = sorted({space for space, *_rest in _open_rows(record, endings)})
+    if left or record.unfinished() or _unsettled_restarts(record):
+        raise DataCopyError(f"{', '.join(left) or 'a message or a restart intent'} in the copy is still unfinished after sanitizing")
+
+
+def _sanitize_conversations(target: Path) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for folder in records(target):
+        record = Record(folder)
+        try:
+            _end_conversation(record, counts)
+        except (StoreError, sqlite3.Error, KeyError, ValueError) as exc:
+            raise DataCopyError(f"the copied conversation {folder.name} could not be ended: {exc}") from exc
+        finally:
+            record.rest()
     return counts
 
 
-def _copy_run_logs(source: Path, target: Path, conversations: list[str]) -> None:
-    """The run logs beside the conversations: workflow revisions, and which conversation each run is in."""
-    from openprogram.runtime.execution.store.run_tables import RunLogFiles
+def _copy_revisions(source: Path, target: Path) -> None:
+    """The workflow revisions and budget scopes, which belong to no conversation."""
+    from openprogram.runtime.execution.store.run_records import RunRecords
 
-    origin, copy = RunLogFiles(source), RunLogFiles(target)
-    if origin.global_path.is_file():
-        shutil.copy2(origin.global_path, copy.global_path)
-    kept = set(conversations)
-    for execution_id, session_id in origin.read_index().items():
-        if session_id in kept:
-            copy.add_to_index(execution_id, session_id)
+    origin = RunRecords(source).global_path
+    if origin.is_file():
+        shutil.copy2(origin, RunRecords(target).global_path)
 
 
 def _clear_tables(path: Path, tables: tuple[str, ...]) -> int:
@@ -478,41 +499,12 @@ def _end_browser_pages(path: Path) -> int:
         connection.close()
 
 
-def _end_jobs(target: Path) -> int:
-    """Queued and running Jobs in the copied conversations end here; each log keeps a ``jobs.json`` document."""
-    from openprogram.state.store.session.session_store.service import SessionStore
-
-    store = SessionStore(target / "projects")
-    ended = 0
-    for directory in _copied_sessions(target).values():
-        document = store.state_file_at(directory, "jobs.json")
-        if not document.exists():
-            continue
-        try:
-            value = json.loads(document.read_text(encoding="utf-8"))
-        except ValueError:
-            continue
-        jobs = value.get("jobs") if isinstance(value, dict) else None
-        if not isinstance(jobs, dict):
-            continue
-        active = [job for job in jobs.values() if isinstance(job, dict) and job.get("status") in _ACTIVE_JOB_STATUSES]
-        for job in active:
-            job["status"] = "cancelled"
-            job["completed_at"] = job.get("completed_at") or time.time()
-            job["error"] = _REASON
-        if active:
-            document.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            ended += len(active)
-    return ended
-
-
 def sanitize(target: Path) -> dict[str, int]:
     """So that startup recovery, run on this copy, has nothing live to repeat."""
-    counts = _sanitize_run_state(target)
+    counts = dict(_sanitize_conversations(target))
     counts["processes"] = _clear_tables(target / "processes.db", ("processes", "process_commands"))
     counts["resources"] = _clear_tables(target / "session-resources.db", ("resource_uses",))
     counts["browser_pages"] = _end_browser_pages(target / "session-resources.db")
-    counts["jobs"] = _end_jobs(target)
     return counts
 
 
@@ -530,12 +522,14 @@ def copy_state(source: Path, target: Path, *, model_base_url: str,
         if (source / name).exists():
             _copy_scrubbed_tree(source / name, target / name)
     _set_agents_model(target)
-    report.conversations = _copy_projects(source, target)
-    _copy_run_logs(source, target, report.conversations)
+    _copy_projects(source, target)
+    report.conversations = _copy_conversations(source, target)
+    _copy_revisions(source, target)
     _write_owner(target)
     report.sanitized = sanitize(target)
     os.chmod(target, 0o700)
     return report
 
 
-__all__ = ["CopyReport", "DataCopyError", "DatabaseCopy", "copy_state", "is_database", "recent_conversations", "sanitize"]
+__all__ = ["DERIVED", "CopyReport", "DataCopyError", "DatabaseCopy", "copy_state", "is_database", "recent_conversations",
+           "records", "sanitize"]

@@ -2,7 +2,7 @@
 
 What a ``--print`` run did is told as a list of events with one schema of
 their own, built here from what the run left behind: the conversation's
-stored messages, the usage ledger's requests, the turn journal's tool
+stored messages, the usage ledger's requests, the turn's recorded tool
 results and the run's execution tree. The internal stores keep their own
 shapes; only this module maps them, so a reader of the events (the
 transcript file, a stream output) never depends on a store's layout.
@@ -112,8 +112,8 @@ def run_events(run: Any, *, store: Any = None) -> list[dict[str, Any]]:
     stored = store.get_messages(session_id)
     messages = [m for m in stored if m.get("id") in anchors]
     tool_rows = {str(call_id_of(m) or ""): m for m in stored if m.get("role") == "tool"}
-    journaled = _journaled_results(store, session_id, executions)
-    denials = _journaled_denials(store, session_id, executions)
+    results = _recorded_results(store, session_id, executions)
+    given, denials = _result_texts(results), _recorded_denials(results)
     requests = _request_rows(run, executions)
     events = _Events(parents)
 
@@ -192,7 +192,7 @@ def run_events(run: Any, *, store: Any = None) -> list[dict[str, Any]]:
                         "arguments": _arguments(row, call),
                     })
                     call_id = str(call.id or "")
-                    whole = journaled.get(call_id)
+                    whole = given.get(call_id)
                     if whole is None and row is not None:
                         whole = row.get("content")
                     # Without a stored result, what the reply shows
@@ -271,59 +271,36 @@ def _run_scope(run: Any) -> dict[str, Any]:
     return scope
 
 
-def _journaled_results(store: Any, session_id: str, executions: frozenset[str]) -> dict[str, str]:
-    """The text of each tool result the run's executions journaled, by call
-    id: what the model was given. Read from the session log, so a turn the
-    Worker ran is covered as well as one run here."""
-    from openprogram.runtime.execution.agent_journal import TOOL_RESULT
+def _recorded_results(store: Any, session_id: str, executions: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """Each result message the run's executions recorded, by call id: what
+    the model was given, whether the Worker ran the turn or this process."""
+    from openprogram.runtime.execution.turn_record import rounds_of
 
-    read = getattr(store, "read_turn_records", None)
-    if not callable(read) or not executions:
+    if not executions:
         return {}
     try:
-        records = read(session_id, None, TOOL_RESULT)
+        rounds = rounds_of(session_id, executions, sessions=store)
     except Exception:  # noqa: BLE001 - the stored rows still hold the results
-        _log.warning("turn journal unreadable for %s", session_id, exc_info=True)
+        _log.warning("the record of the run in %s is unreadable", session_id, exc_info=True)
         return {}
-    results: dict[str, str] = {}
-    for record in records:
-        data = record.get("data") or {}
-        result = data.get("result")
-        call_id = str(data.get("tool_call_id") or "")
-        if not call_id or not isinstance(result, dict) or data.get("execution_id") not in executions:
-            continue
-        # The text channel, as ``tool.after`` gives it.
-        results[call_id] = "".join(
-            str(part.get("text") or "") for part in result.get("content") or ()
-            if isinstance(part, dict) and part.get("type") == "text"
-        )
-    return results
+    return {call.tool_call_id: call.result for ended in rounds for call in ended.calls if call.result is not None}
 
 
-def _journaled_denials(store: Any, session_id: str,
-                       executions: frozenset[str]) -> dict[str, dict[str, Any]]:
-    """The run's calls the permission decision refused, by call id: the
-    refusal's ``code``, ``layer`` and ``rule`` from the result's details."""
-    from openprogram.runtime.execution.agent_journal import TOOL_RESULT
+def _result_texts(results: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """The text channel of each result, as ``tool.after`` gives it."""
+    return {call_id: "".join(str(part.get("text") or "") for part in result.get("content") or ()
+                             if isinstance(part, dict) and part.get("type") == "text")
+            for call_id, result in results.items()}
 
-    read = getattr(store, "read_turn_records", None)
-    if not callable(read) or not executions:
-        return {}
-    try:
-        records = read(session_id, None, TOOL_RESULT)
-    except Exception:  # noqa: BLE001 - the results are reported without it
-        return {}
+
+def _recorded_denials(results: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The calls the permission decision refused, by call id: the refusal's
+    ``code``, ``layer`` and ``rule`` from the result's details."""
     found: dict[str, dict[str, Any]] = {}
-    for record in records:
-        data = record.get("data") or {}
-        result = data.get("result")
-        details = result.get("details") if isinstance(result, dict) else None
-        call_id = str(data.get("tool_call_id") or "")
-        if (not call_id or data.get("execution_id") not in executions
-                or not isinstance(details, dict) or not details.get("denied")):
-            continue
-        found[call_id] = {"code": details.get("reason_code"), "layer": details.get("layer"),
-                          "rule": details.get("rule")}
+    for call_id, result in results.items():
+        details = result.get("details")
+        if isinstance(details, dict) and details.get("denied"):
+            found[call_id] = {"code": details.get("reason_code"), "layer": details.get("layer"), "rule": details.get("rule")}
     return found
 
 
@@ -484,11 +461,7 @@ class Stream:
         """Real-time incremental progress from a running tool call."""
         if self.ended or not isinstance(event, dict):
             return
-        text = (
-            event.get("delta")
-            if "delta" in event
-            else (event.get("progress") if "progress" in event else event.get("text"))
-        )
+        text = event.get("delta") if "delta" in event else event.get("text") or event.get("progress")
         has_view = isinstance(event.get("mcp_app"), dict)
         if not text and not has_view:
             return
@@ -499,6 +472,9 @@ class Stream:
         }
         if isinstance(text, str) and text:
             payload["text"] = text
+        for amount in ("progress", "total"):
+            if isinstance(event.get(amount), (int, float)):
+                payload[amount] = event[amount]
         if has_view:
             payload["has_app_view"] = True
         self._write("tool_progress", payload, run.execution_id)

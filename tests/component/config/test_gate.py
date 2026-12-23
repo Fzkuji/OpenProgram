@@ -160,7 +160,9 @@ def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Scratch:
     for relative, text in FILES.items():
         _write(scratch.path / relative, text)
     for relative in ("scripts/testing/gate.py", "scripts/testing/affected_tests.py",
-                     "scripts/testing/source_facts.py", "scripts/testing/record.py", "scripts/git-hooks/pre-commit",
+                     "scripts/testing/source_facts.py", "scripts/testing/record.py", "scripts/testing/source_units.py",
+                     "scripts/testing/executed_code.py", "scripts/testing/record_executed.py",
+                     "scripts/testing/in_child/sitecustomize.py", "scripts/git-hooks/pre-commit",
                      "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):
         (scratch.path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, scratch.path / relative)
@@ -491,6 +493,79 @@ def test_a_pass_on_the_second_run_is_recorded_as_such(scratch: Scratch) -> None:
     assert record["second_run"] == ["tests/unit/test_flaky.py::test_once"]
 
 
+#: Fails in the runs whose numbers are given, whatever the code does.
+UNSTEADY = """
+import os, pathlib
+
+
+def test_unsteady():
+    with open(pathlib.Path(os.environ["GATE_CONTROL"], "unsteady"), "a+") as log:
+        log.write("x")
+        log.seek(0)
+        assert len(log.read()) not in FAILS
+"""
+
+
+def _unsteady_runs(scratch: Scratch) -> int:
+    return len((scratch.control / "unsteady").read_text())
+
+
+def test_what_passes_alone_and_fails_among_others_again_is_held_against_the_parent(scratch: Scratch) -> None:
+    test = "tests/unit/test_unsteady.py"
+    _write(scratch.path / test, UNSTEADY.replace("FAILS", "(1, 3)"))
+    status, output = scratch.gate("--", test)
+    assert status == 1 and f"FAILED because of this change:\n  {test}::test_unsteady" in output, output
+
+    # The parent does the same: the fourth run.
+    (scratch.control / "unsteady").unlink()
+    scratch.commit(test, "from openprogram import other\n" + UNSTEADY.replace("FAILS", "(1, 3, 4)"))
+    _write(scratch.path / "openprogram/other.py", "OTHER = 2\n")
+    status, output = scratch.gate("--", "openprogram/other.py")
+    assert status == 0 and "already failing on the parent, not counted" in output, output
+    assert _unsteady_runs(scratch) == 4
+
+
+def test_a_third_run_that_stops_early_excuses_nothing(scratch: Scratch) -> None:
+    test = "tests/unit/test_unsteady.py"
+    _write(scratch.path / test, UNSTEADY.replace("import os, pathlib", "import os, pathlib, signal").replace(
+        "        assert len(log.read()) not in FAILS",
+        "        runs = len(log.read())\n    if runs == 3:\n        os.kill(os.getppid(), signal.SIGKILL)\n    assert runs != 1"))
+    status, output = scratch.gate("--", test)
+    assert status == 1 and "FAILED because of this change:\n  pytest: exit -9 without naming what failed" in output, output
+
+
+def test_what_executed_nothing_of_the_change_and_passes_alone_runs_no_third_time(scratch: Scratch) -> None:
+    scratch.commit("tests/contracts/repository/test_unsteady.py", UNSTEADY.replace("FAILS", "(2,)"))
+    _write(scratch.path / "openprogram/value.py", "VALUE = 3\n")
+    assert scratch.gate("--", "openprogram/value.py")[0] == 0, "it passes and is recorded"
+    _write(scratch.path / "openprogram/other.py", "OTHER = 2\n")
+
+    status, output = scratch.gate("--", "openprogram/other.py")
+
+    assert status == 0 and "passed alone, not counted:\n  tests/contracts/repository/test_unsteady.py" in output, output
+    assert _unsteady_runs(scratch) == 3
+
+
+def test_a_test_that_executed_nothing_of_the_change_does_not_run(scratch: Scratch) -> None:
+    """Two tests import the module; the record of the first run says which function each executed."""
+    scratch.commit("openprogram/pair.py", "def left():\n    return 1\n\n\ndef right():\n    return 2\n")
+    for name in ("left", "right"):
+        scratch.commit(f"tests/unit/test_{name}.py", (
+            "import os, pathlib\n\nfrom openprogram import pair\n\n\ndef test_part():\n"
+            "    with open(pathlib.Path(os.environ['GATE_CONTROL'], 'parts'), 'a') as ran:\n"
+            f"        ran.write('{name} ')\n    assert pair.{name}()\n"))
+    _write(scratch.path / "openprogram/pair.py", "def left():\n    return 3\n\n\ndef right():\n    return 4\n")
+    assert scratch.gate("--", "openprogram/pair.py")[0] == 0
+    assert sorted(_ran(scratch)) == ["left", "right"]
+    scratch.commit("openprogram/pair.py", (scratch.path / "openprogram/pair.py").read_text())
+    _write(scratch.path / "openprogram/pair.py", "def left():\n    return 3\n\n\ndef right():\n    return 5\n")
+
+    status, output = scratch.gate("--", "openprogram/pair.py")
+
+    assert status == 0 and _ran(scratch) == ["right"], output
+    assert "python tests: 2 chosen, 3 by imports alone; 1 executed changed code, 0 have no usable record" in output
+
+
 def test_a_test_over_its_time_limit_is_named_and_the_others_are_judged(scratch: Scratch) -> None:
     scratch.commit("pyproject.toml", '[tool.pytest.ini_options]\ntimeout = 3\ntimeout_method = "thread"\n')
     _write(scratch.path / "tests/unit/test_new.py",
@@ -504,7 +579,7 @@ def test_a_test_over_its_time_limit_is_named_and_the_others_are_judged(scratch: 
     status, output = scratch.gate("--", "tests/unit/test_new.py")
 
     assert status == 1, output
-    assert "passed only on the second run:\n  tests/unit/test_new.py::test_once\n" in output
+    assert "passed alone, not counted:\n  tests/unit/test_new.py::test_once\n" in output
     broken = output.partition("FAILED because of this change:\n")[2]
     assert broken.startswith("  tests/unit/test_new.py::test_broken\n  tests/unit/test_new.py::test_hangs\n") \
         or broken.startswith("  tests/unit/test_new.py::test_hangs\n  tests/unit/test_new.py::test_broken\n")
@@ -658,11 +733,12 @@ def test_a_failure_in_the_first_part_ends_the_run(scratch: Scratch) -> None:
                                                                                         ), "named when it happens"
     assert "the rest of the selected tests has not run" in output and "tests/unit/test_value.py" not in output
 
-    # The rest was never proven, so it runs once the first part passes.
+    # The rest was never proven, so it runs once the first part passes; now the test
+    # that uses the changed value is known and is among the first.
     _correct(scratch, linked, {"tests/unit/test_new.py": "def test_new():\n    assert True\n"})
     status, output = scratch.gate("--merge", "side")
     assert status == 0, output
-    assert "tests/unit/test_value.py" in output.partition("second part:")[2]
+    assert "tests/unit/test_value.py" in output
 
 
 def test_a_failure_of_the_parent_is_found_out_once(scratch: Scratch) -> None:
@@ -701,9 +777,11 @@ def test_the_next_run_finds_the_files_the_last_one_compiled(scratch: Scratch, mo
     assert scratch.gate("--", "openprogram/value.py")[0] == 0
     (folder,) = (scratch.path.parent / "cache/openprogram-gate").glob("*/bytecode-*")
 
-    def compiled() -> dict[str, int]:
-        found = {path.name.split(".")[0]: path.stat().st_mtime_ns for path in folder.rglob("tree/**/*.pyc")}
-        assert {"value", "test_value", "test_tree", "affected_tests"} <= set(found)
+    def compiled() -> dict[Path, int]:
+        # Where this test is itself run by the gate, what starts its processes stands in a tree of that name too.
+        around = str(ROOT).lstrip("/")
+        found = {path: path.stat().st_mtime_ns for path in folder.rglob("tree/**/*.pyc") if around not in str(path)}
+        assert {"value", "test_value", "test_tree", "affected_tests"} <= {path.name.split(".")[0] for path in found}
         return found
 
     first = compiled()
@@ -714,7 +792,8 @@ def test_the_next_run_finds_the_files_the_last_one_compiled(scratch: Scratch, mo
     _write(scratch.path / "openprogram/value.py", "VALUE = 5\n")
     assert scratch.gate("--", "openprogram/value.py")[0] == 0
     second = compiled()
-    assert [name for name in first if second[name] != first[name]] == ["value"], "only the changed file is compiled again"
+    again = [path.name.split(".")[0] for path in first if second[path] != first[path]]
+    assert again == ["value"], "only the changed file is compiled again"
     assert not stray.exists() and not stray.parent.exists()
 
 

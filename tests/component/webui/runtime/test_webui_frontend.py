@@ -89,33 +89,74 @@ def test_next_static_immutable_cache(client):
     assert "immutable" in r.headers["cache-control"]
 
 
-@pytest.mark.parametrize(
-    ("path", "source"),
-    [
-        ("/_next/static/chunks/app.js", b"const payload = 'compressible';\n" * 400),
-        ("/_next/static/app.css", b".row { color: var(--text); }\n" * 400),
-        ("/icons/mark.svg", b'<svg><path d="M0 0h10v10"/></svg>' * 400),
-    ],
-)
-def test_large_static_text_negotiates_gzip(client, out_tree, path, source):
+def _store(out, path, source):
+    """A file as a build leaves it: with its compressed files beside it."""
+    target = out / path.lstrip("/")
+    target.write_bytes(source)
+    target.with_name(target.name + ".gz").write_bytes(gzip.compress(source, 9, mtime=0))
+    target.with_name(target.name + ".br").write_bytes(b"br:" + target.name.encode())
+    return target
+
+
+def _raw(client, path, accept, **headers):
+    with client.stream("GET", path, headers={"Accept-Encoding": accept, **headers}) as response:
+        return response, b"".join(response.iter_raw())
+
+
+@pytest.mark.parametrize("path", ["/_next/static/chunks/app.js", "/_next/static/app.css"])
+def test_another_computer_gets_the_files_compressed_at_build(client, out_tree, path):
     _wd, out = out_tree
-    (out / path.lstrip("/")).write_bytes(source)
+    source = b"const payload = 'compressible';\n" * 400
+    stored = _store(out, path, source)
 
-    compressed = client.get(
-        path,
-        headers={"Accept-Encoding": "gzip"},
-    )
-    assert compressed.status_code == 200
-    assert compressed.headers["content-encoding"] == "gzip"
-    assert "Accept-Encoding" in compressed.headers["vary"]
-    assert compressed.content == source
+    for accept, coding, body in (
+        ("gzip, deflate, br, zstd", "br", stored.with_name(stored.name + ".br").read_bytes()),
+        ("gzip, deflate", "gzip", stored.with_name(stored.name + ".gz").read_bytes()),
+        ("identity", None, source),
+    ):
+        response, sent = _raw(client, path, accept)
+        assert response.status_code == 200
+        assert response.headers.get("content-encoding") == coding
+        assert sent == body
+        assert int(response.headers["content-length"]) == len(body)
+        plain, _ = _raw(client, path, "identity")
+        assert response.headers["content-type"] == plain.headers["content-type"]
+        assert response.headers["cache-control"] == plain.headers["cache-control"]
+        assert ("Accept-Encoding" in response.headers.get("vary", "")) or coding is None
 
-    identity = client.get(
-        path,
-        headers={"Accept-Encoding": "identity"},
-    )
-    assert "content-encoding" not in identity.headers
-    assert identity.content == source
+
+def test_this_computer_gets_the_files_themselves(client, out_tree, monkeypatch):
+    _wd, out = out_tree
+    source = b"const payload = 'compressible';\n" * 400
+    _store(out, "/_next/static/chunks/app.js", source)
+    monkeypatch.setattr("openprogram.interfaces.server.ws_protocol.crosses_a_network", lambda _scope: False)
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    frontend.mount_frontend(app)
+    response, sent = _raw(TestClient(app), "/_next/static/chunks/app.js", "gzip, br")
+    assert "content-encoding" not in response.headers
+    assert sent == source
+
+
+def test_a_file_without_compressed_ones_is_sent_as_it_is(client, out_tree):
+    _wd, out = out_tree
+    source = b"const payload = 'compressible';\n" * 400
+    (out / "_next" / "static" / "chunks" / "app.js").write_bytes(source)
+    response, sent = _raw(client, "/_next/static/chunks/app.js", "gzip, br")
+    assert "content-encoding" not in response.headers
+    assert sent == source
+
+
+def test_other_text_is_compressed_when_it_is_sent(client, out_tree):
+    _wd, out = out_tree
+    source = b'<svg><path d="M0 0h10v10"/></svg>' * 400
+    (out / "icons" / "mark.svg").write_bytes(source)
+    response = client.get("/icons/mark.svg", headers={"Accept-Encoding": "gzip"})
+    assert response.headers["content-encoding"] == "gzip"
+    assert "Accept-Encoding" in response.headers["vary"]
+    assert response.content == source
 
 
 @pytest.mark.parametrize(
@@ -167,7 +208,8 @@ def test_precompressed_response_mime_is_not_gzipped(client, path, query):
 def test_gzip_accept_encoding_quality(client, out_tree, accept_encoding, compressed):
     _wd, out = out_tree
     source = b"const payload = 'compressible';\n" * 400
-    (out / "_next" / "static" / "chunks" / "app.js").write_bytes(source)
+    stored = _store(out, "/_next/static/chunks/app.js", source)
+    stored.with_name(stored.name + ".br").unlink()
 
     response = client.get(
         "/_next/static/chunks/app.js",
@@ -177,14 +219,6 @@ def test_gzip_accept_encoding_quality(client, out_tree, accept_encoding, compres
     assert response.status_code == 200
     assert (response.headers.get("content-encoding") == "gzip") is compressed
     assert response.content == source
-
-
-def test_small_static_text_is_not_compressed(client):
-    r = client.get(
-        "/_next/static/chunks/app.js",
-        headers={"Accept-Encoding": "gzip"},
-    )
-    assert "content-encoding" not in r.headers
 
 
 def test_gzip_excludes_sse_and_preserves_existing_encoding(client):
@@ -365,15 +399,12 @@ def test_watch_frontend_looks_when_a_file_says_so_and_not_on_a_timer(tmp_path, m
     asyncio.run(scenario())
 
 
-def test_next_static_gzip_cache_reuses_compressed_payload(client, out_tree):
+def test_a_script_replaced_on_disk_is_sent_anew(client, out_tree):
     _wd, out = out_tree
-    target = out / "_next" / "static" / "chunks" / "app.js"
     source = b"export const chunk = 'cached';\n" * 400
-    target.write_bytes(source)
+    _store(out, "/_next/static/chunks/app.js", source)
 
     first = client.get("/_next/static/chunks/app.js", headers={"Accept-Encoding": "gzip"})
-    # Replace the underlying file ONLY if stat changes? No — test cache hit with same mtime/size,
-    # and invalidation when file content/size changes.
     second = client.get("/_next/static/chunks/app.js", headers={"Accept-Encoding": "gzip"})
     for resp in (first, second):
         assert resp.status_code == 200
@@ -383,7 +414,7 @@ def test_next_static_gzip_cache_reuses_compressed_payload(client, out_tree):
         assert resp.content == source
 
     updated = b"export const chunk = 'updated';\n" * 420
-    target.write_bytes(updated)
+    _store(out, "/_next/static/chunks/app.js", updated)
     third = client.get("/_next/static/chunks/app.js", headers={"Accept-Encoding": "gzip"})
     assert third.status_code == 200
     assert third.content == updated

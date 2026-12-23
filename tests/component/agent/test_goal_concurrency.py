@@ -46,7 +46,7 @@ def books(runtime, tmp_path, monkeypatch):
     meter = UsageLedger(tmp_path / "usage.db")
     monkeypatch.setattr(ledger, "default_ledger", meter)
     monkeypatch.setattr(recorder, "default_ledger", meter)
-    # The stand-in runner writes no turn journal for the tool-call scan to read.
+    # The stand-in runner records no turn for the tool-call scan to read.
     monkeypatch.setattr(chat, "used_tools", lambda *_: True)
     token = usage_context._current.set(UsageContext())
     branches = SimpleNamespace(

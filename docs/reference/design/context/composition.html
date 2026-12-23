@@ -6,7 +6,7 @@
 <p>Layers follow Hermes's stable, context and volatile split. Hermes reaches them through a hard-wired <code translate="no">if</code> chain with two registration points; here every component is a registration.</p>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 262" role="img" aria-label="A request runs top to bottom from most to least stable. Tools carry L0 toolset and MCP, then breakpoint 1. System carries L0 base prompt, output style and agent instructions, then breakpoint 2, then L1 environment, AGENTS.md, memory, open work, capabilities and plan mode, then breakpoint 3. Messages carry the L1 history, then breakpoint 4, then L2 this call, which is not cached.">
+<svg class="fig-wide" viewBox="0 0 680 262" role="img" aria-label="A request runs top to bottom from most to least stable. Tools carry L0 toolset and MCP, then breakpoint 1. System carries L0 base prompt, output style and agent instructions, then breakpoint 2, then L1 environment, AGENTS.md, memory, open work, capabilities, MCP instructions and plan mode, then breakpoint 3. Messages carry the L1 history, then breakpoint 4, then L2 this call, which is not cached.">
   <text class="t-soft" x="0" y="20">Most stable</text>
   <rect class="tile" x="84" y="30" width="596" height="44" rx="6"/>
   <text x="0" y="57">tools</text>
@@ -80,9 +80,10 @@ class ContextComponent:
 <tbody>
 <tr><th scope="row">10</th><td><code translate="no">environment</code>: OS, shell, working directory, Git repository, remote environment, extra directories, channel formatting</td><td>Always</td></tr>
 <tr><th scope="row">20</th><td><code translate="no">agents_md</code>: global, then project root down to cwd; 32 KiB shared budget</td><td>Any file</td></tr>
-<tr><th scope="row">30</th><td><code translate="no">memory</code>: <code translate="no">MEMORY.md</code> map, then core. Like <code translate="no">environment</code>, <code translate="no">agents_md</code>, <code translate="no">open_work</code> and <code translate="no">capabilities</code>, a movable section: a conversation keeps the text its prompt was recorded with while nothing else in the prompt changes, and a later version rides the turn's message (see L2)</td><td>Readable, non-empty</td></tr>
+<tr><th scope="row">30</th><td><code translate="no">memory</code>: <code translate="no">MEMORY.md</code> map, then core. Like <code translate="no">environment</code>, <code translate="no">agents_md</code>, <code translate="no">open_work</code>, <code translate="no">capabilities</code> and <code translate="no">mcp_instructions</code>, a movable section: a conversation keeps the text its prompt was recorded with while nothing else in the prompt changes, and a later version rides the turn's message (see L2)</td><td>Readable, non-empty</td></tr>
 <tr><th scope="row">35</th><td><code translate="no">open_work</code>: what the agent still owes</td><td>Any open</td></tr>
 <tr><th scope="row">40</th><td><code translate="no">capabilities</code>: skill index, Program recipe, deferred tool names (up to 80)</td><td>Any present</td></tr>
+<tr><th scope="row">45</th><td><code translate="no">mcp_instructions</code>: what the MCP servers the person set to be always loaded say about their tools, named as theirs, 8,192 characters in all (<a href="../integrations/extensions/mcp-integration.html#instructions">rules</a>)</td><td>Any such server in the turn's tools</td></tr>
 <tr><th scope="row">90</th><td><code translate="no">plan_mode</code>: only for a turn with a prompt of its own; the conversation's own turn gets it beside its message (see L2)</td><td>Plan mode on</td></tr>
 <tr><th scope="row">—</th><td>History: the active branch</td><td>History present</td></tr>
 </tbody>
@@ -286,7 +287,7 @@ causes infinite recursion). Use lower-level tools to do the work directly.
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Built</th><td><code translate="no">ContextComponent</code> and three registries in <code translate="no">context/prompt_assembly/components.py</code>: nine core components, <code translate="no">open_work</code> from the conversation package, and Program sections. Conversation and function calls both use <code translate="no">render_context</code> (<code translate="no">state/store/session/reading/visibility.py</code>) and <code translate="no">render_dag_messages</code>: <code translate="no">frame_entry_seq=-1</code> at top level; otherwise <code translate="no">render_range</code> and <code translate="no">expose</code> set visibility</td></tr>
+<tr><th scope="row">Built</th><td><code translate="no">ContextComponent</code> and three registries in <code translate="no">context/prompt_assembly/components.py</code>: the core components, <code translate="no">open_work</code> from the conversation package, and Program sections. Conversation and function calls both use <code translate="no">render_context</code> (<code translate="no">state/store/session/reading/visibility.py</code>) and <code translate="no">render_dag_messages</code>: <code translate="no">frame_entry_seq=-1</code> at top level; otherwise <code translate="no">render_range</code> and <code translate="no">expose</code> set visibility</td></tr>
 <tr><th scope="row">Not yet</th><td>The YAML call tree: history renders as provider messages. The situation block and output contract; only the depth ceiling guards self-recursion. A <code translate="no">cacheable</code> field. Computer-use guidance and a token budget hint. <code translate="no">fence_core</code>, the empty and failed lines, and the <code translate="no">&lt;environment&gt;</code> harness lines</td></tr>
 </tbody>
 </table>

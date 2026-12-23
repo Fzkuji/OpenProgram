@@ -89,26 +89,24 @@ def test_a_retried_turn_starts_with_the_turn_before_it(tmp_db, lookup_tool, monk
     assert wire[4] == wire[3]
 
 
-def test_a_turn_resumed_from_its_journal_keeps_its_reasoning(tmp_db, lookup_tool, monkeypatch):
-    """The cards a journal folds back carry the reasoning items and message
+def test_a_turn_resumed_from_its_record_keeps_its_reasoning(tmp_db, lookup_tool, monkeypatch):
+    """The cards a record gives back carry the reasoning items and message
     ids too, so a resumed turn renders in the next turn as it was sent."""
-    from openprogram.runtime.execution.agent_journal import DECISION, TOOL_RESULT, JournalState, apply_journal_record
+    from openprogram.runtime.execution.turn_record import TurnRecord
+    from tests.support.turn_records import TURN, conversation
 
     replies = _first_turn_replies()
-    journal = JournalState(execution_id="run-1")
+    folder = conversation("c1")
+    record = TurnRecord("c1", "run-1", sessions=folder)
     for n, reply in enumerate(replies, 1):
-        apply_journal_record(journal, {"type": DECISION, "data": {
-            "position": 2 * n - 1, "action_id": f"a{n}", "message": reply.model_dump(mode="json"), "turn": {}}})
+        record.record_decision(reply.model_dump(mode="json"), action_id=f"a{n}", turn=TURN)
         for block in reply.content:
             if isinstance(block, ToolCall):
-                apply_journal_record(journal, {"type": TOOL_RESULT, "data": {
-                    "position": 2 * n, "tool_call_id": block.id, "is_error": False,
-                    "result": ToolResultMessage(
-                        tool_call_id=block.id, tool_name=block.name, timestamp=reply.timestamp,
-                        content=[TextContent(text=f"value of {block.arguments['key']} is 42")],
-                    ).model_dump(mode="json"),
-                }})
-    display = journal.display_blocks()
+                record.record_tool_result(block.id, ToolResultMessage(
+                    tool_call_id=block.id, tool_name=block.name, timestamp=reply.timestamp,
+                    content=[TextContent(text=f"value of {block.arguments['key']} is 42")],
+                ).model_dump(mode="json"), is_error=False, outcome="completed", repeat_failures={})
+    display = record.state.display_blocks()
     assert [bool(block.get("round_start")) for block in display] == [True, False, True, False, False, True, False]
 
     requests: list[Context] = []

@@ -99,7 +99,7 @@
 <tr><th scope="row">Intel macOS 与 embedding</th><td>语义检索用 ONNX Runtime 而不是 torch；1.23.2 是最后一个有 Intel wheel 的版本，<code translate="no">embedding</code> extra 固定它</td></tr>
 <tr><th scope="row">架构命名</th><td>运行时归档用 <code translate="no">x86_64</code>，electron-builder 用 <code translate="no">x64</code>（<code translate="no">release-matrix.py</code>）</td></tr>
 <tr><th scope="row">运行时 manifest</th><td>格式化 JSON，shell 解析容忍空白</td></tr>
-<tr><th scope="row"><code translate="no">pypdf</code>、<code translate="no">rich</code></th><td>锁定的基础依赖；Ink 启动失败时进入捆绑的 Rich REPL</td></tr>
+<tr><th scope="row"><code translate="no">pypdf</code>、<code translate="no">pillow</code>、<code translate="no">rich</code></th><td>锁定的基础依赖；Ink 启动失败时进入捆绑的 Rich REPL</td></tr>
 <tr><th scope="row">打包版 Electron</th><td>只从 <code translate="no">process.resourcesPath</code> 解析 Python，运行 <code translate="no">-I -B -m openprogram worker start</code>；不回退到 <code translate="no">PATH</code>，不往已签名的 App 写字节码</td></tr>
 <tr><th scope="row">Wheel</th><td>资源暂存后构建，含 <code translate="no">openprogram/interfaces/server/_frontend</code>，无需 Node.js 即可提供 <code translate="no">/chat</code></td></tr>
 <tr><th scope="row">Linux 冒烟</th><td><code translate="no">linux-release-smoke.yml</code> 只能手动运行，不需要签名或 PyPI 凭据，产物留在 CI</td></tr>

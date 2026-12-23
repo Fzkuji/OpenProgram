@@ -1,7 +1,7 @@
-"""Resuming an Agent turn from its journal.
+"""Resuming an Agent turn from its record.
 
 This module holds the runtime contract snapshot taken from live tools and the
-turn request, and the continuation that turns a journal position back into
+turn request, and the continuation that turns a place in a reply back into
 provider messages for a fresh attempt.
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import CodeType
 from typing import Any, Mapping, TYPE_CHECKING
 
@@ -18,8 +18,8 @@ _log = logging.getLogger(__name__)
 from openprogram.models.providers.types import (
     AssistantMessage, TextContent, ToolResultMessage, UserMessage,
 )
-from openprogram.runtime.execution.agent_journal import (
-    INTERRUPTED_TOOL_TEXT, JournalState, interrupted_outcome, load_journal,
+from openprogram.runtime.execution.turn_record import (
+    INTERRUPTED_TOOL_TEXT, TURN_REF, TurnState, interrupted_outcome, latest_place, load_turn,
 )
 from openprogram.runtime.execution.admission_input.runtime_contract import (
     RUNTIME_CONTRACT_VERSION,
@@ -28,6 +28,8 @@ from openprogram.runtime.execution.admission_input.runtime_contract import (
     json_safe as _json_safe,
     validate_runtime_contract,
 )
+
+from openprogram.state.store.record.database import Deleted, Purged
 
 if TYPE_CHECKING:
     from openprogram.runtime.execution.recovery.checkpoints import CheckpointManifest
@@ -169,90 +171,6 @@ def _interrupted_result(step: Any) -> ToolResultMessage:
     )
 
 
-def _scope_journal_to_active_turn(
-    session_id: str,
-    pointer: Mapping[str, Any],
-    state: JournalState,
-    *,
-    sessions: Any = None,
-) -> tuple[JournalState, list[tuple[str, str]]]:
-    """Isolate ``state`` to the checkpoint's active turn when an execution's
-    journal spans multiple turns (``turn.stop`` hook continuations) and return
-    the ordered ``(user_message_id, assistant_message_id)`` anchors of prior
-    turns recorded in the same execution journal."""
-    from openprogram.runtime.execution import agent_journal as _aj
-
-    turn = state.turn if isinstance(state.turn, Mapping) else {}
-    active_user_id = str(turn.get("user_message_id") or "")
-    prior: list[tuple[str, str]] = []
-
-    root_u = turn.get("root_user_message_id")
-    if isinstance(root_u, str) and root_u and root_u != active_user_id:
-        root_a = str(turn.get("root_assistant_message_id") or f"{root_u}_reply")
-        prior.append((root_u, root_a))
-
-    try:
-        store = sessions if sessions is not None else _aj._sessions()
-        records = _aj._records_for(session_id, pointer, store)
-    except Exception:
-        return state, prior
-
-    decision_turns: list[tuple[int, str, str]] = []
-    for idx, rec in enumerate(records):
-        if rec.get("type") != _aj.DECISION:
-            continue
-        data = rec.get("data") or {}
-        rec_turn = data.get("turn") if isinstance(data.get("turn"), Mapping) else {}
-        u_id = str(rec_turn.get("user_message_id") or "")
-        if not u_id:
-            continue
-        a_id = str(rec_turn.get("assistant_message_id") or f"{u_id}_reply")
-        decision_turns.append((idx, u_id, a_id))
-        if active_user_id and u_id != active_user_id and (u_id, a_id) not in prior:
-            prior.append((u_id, a_id))
-
-    if not active_user_id or not any(u_id != active_user_id for _, u_id, _ in decision_turns):
-        return state, prior
-
-    # Find the start of the active turn's contiguous suffix of decisions so
-    # completed decisions/cards from earlier turns (already persisted in the
-    # session DAG) are not re-folded into the repair turn's reply.
-    first_active_decision_idx: int | None = None
-    last_prior_decision_idx = -1
-    for idx, u_id, _a_id in decision_turns:
-        if u_id != active_user_id:
-            last_prior_decision_idx = idx
-            first_active_decision_idx = None
-        elif first_active_decision_idx is None:
-            first_active_decision_idx = idx
-
-    if first_active_decision_idx is None:
-        return state, prior
-
-    # Skip trailing tool/steer records belonging to the last prior turn's decision.
-    boundary_idx = last_prior_decision_idx + 1
-    while boundary_idx < first_active_decision_idx:
-        rec_type = records[boundary_idx].get("type")
-        if rec_type in {_aj.TOOL_STARTED, _aj.TOOL_RESULT, _aj.TOOL_SUSPENDED}:
-            boundary_idx += 1
-            continue
-        break
-
-    latest_snapshot_rec = None
-    for idx in range(boundary_idx - 1, -1, -1):
-        if records[idx].get("type") == _aj.SNAPSHOT:
-            latest_snapshot_rec = records[idx]
-            break
-
-    scoped = JournalState(execution_id=str(pointer.get("execution_id") or state.execution_id))
-    if latest_snapshot_rec is not None:
-        _aj.apply_journal_record(scoped, latest_snapshot_rec)
-    for rec in records[boundary_idx:]:
-        _aj.apply_journal_record(scoped, rec)
-    scoped.position = state.position
-    return scoped, prior
-
-
 def _collect_dag_stop_hook_ancestors(
     session_id: str,
     target_user_id: str,
@@ -377,12 +295,12 @@ def _transition_request_for_stop_hook(
 
 @dataclass(frozen=True)
 class AgentContinuation:
-    """A fresh attempt's starting point, rebuilt from the turn's journal."""
+    """A fresh attempt's starting point, rebuilt from what the turn's reply records."""
 
     request: "TurnRequest"
     checkpoint: "CheckpointManifest"
-    journal: JournalState
-    pointer: Mapping[str, Any]
+    state: TurnState
+    place: Mapping[str, Any]
     user_message_id: str
     assistant_message_id: str
     assistant_message: AssistantMessage
@@ -390,8 +308,8 @@ class AgentContinuation:
     resolved_snapshot: Mapping[str, Any]
     display: tuple[dict[str, Any], ...] = ()
     # A tool that started and never reported back, when it is not safe to
-    # repeat: this result tells the model so. The first owner puts it in the
-    # journal, and the turn puts it on record (``call_records``).
+    # repeat: this result tells the model so. The attempt puts it on record
+    # before it goes on (``safe_points``).
     interrupted_result: ToolResultMessage | None = None
     origin_anchors: tuple[tuple[str, str], ...] = ()
     execution_store: Any = field(default=None, repr=False, compare=False)
@@ -425,23 +343,27 @@ class AgentContinuation:
         cls, *, store: "ExecutionStore", checkpoint: "CheckpointManifest", request: "TurnRequest",
         sessions: Any = None,
     ) -> "AgentContinuation":
-        pointer = checkpoint.state_refs.get("agent_journal")
-        if not isinstance(pointer, Mapping):
-            raise RuntimeContractError("checkpoint_schema_invalid", "checkpoint names no journal position")
-        raw_state = load_journal(request.session_id, pointer, sessions=sessions)
-        state, journal_prior_anchors = _scope_journal_to_active_turn(
-            request.session_id, pointer, raw_state, sessions=sessions,
-        )
+        place = checkpoint.state_refs.get(TURN_REF)
+        if not isinstance(place, Mapping):
+            raise RuntimeContractError("checkpoint_schema_invalid", "checkpoint names no place in its turn")
+        try:
+            state = load_turn(request.session_id, place, sessions=sessions)
+        except (Deleted, Purged) as exc:
+            # The message or a call of the turn was removed for good.
+            raise RuntimeContractError("checkpoint_schema_invalid", "the turn's record is gone") from exc
         decision = state.last
         if decision is None:
-            raise RuntimeContractError("checkpoint_schema_invalid", "journal has no model decision")
+            raise RuntimeContractError("checkpoint_schema_invalid", "the turn has no model decision")
         turn = state.turn
         turn_user_id = str(turn.get("user_message_id") or "")
         turn_assistant_id = str(turn.get("assistant_message_id") or "")
         dag_ancestors, hook_user_text = _collect_dag_stop_hook_ancestors(
             request.session_id, turn_user_id, turn_assistant_id, sessions=sessions,
         )
-        origin_anchors: list[tuple[str, str]] = list(journal_prior_anchors)
+        origin_anchors: list[tuple[str, str]] = []
+        root_user_id = turn.get("root_user_message_id")
+        if isinstance(root_user_id, str) and root_user_id and root_user_id != turn_user_id:
+            origin_anchors.append((root_user_id, str(turn.get("root_assistant_message_id") or f"{root_user_id}_reply")))
         for pair in dag_ancestors:
             if pair not in origin_anchors:
                 origin_anchors.append(pair)
@@ -482,7 +404,7 @@ class AgentContinuation:
             assistant = AssistantMessage.model_validate(decision.message)
             results = [ToolResultMessage.model_validate(item) for item in state.tool_results()]
         except Exception as exc:
-            raise RuntimeContractError("checkpoint_schema_invalid", "journal message is invalid") from exc
+            raise RuntimeContractError("checkpoint_schema_invalid", "recorded message is invalid") from exc
         interrupted, display = None, state.display_blocks()
         unfinished = state.interrupted_step()
         if unfinished is not None and interrupted_outcome(unfinished[1]) == "report":
@@ -492,7 +414,7 @@ class AgentContinuation:
                 if card.get("tool_call_id") == interrupted.tool_call_id:
                     card.update(result=INTERRUPTED_TOOL_TEXT, is_error=True, outcome="interrupted")
         return cls(
-            request=request, checkpoint=checkpoint, journal=state, pointer=dict(pointer),
+            request=request, checkpoint=checkpoint, state=state, place=dict(place),
             user_message_id=str(turn["user_message_id"]),
             assistant_message_id=str(turn["assistant_message_id"]),
             assistant_message=assistant, tool_results=tuple(results),
@@ -503,13 +425,21 @@ class AgentContinuation:
             execution_store=store,
         )
 
+    def on_branch(self, execution_id: str, assistant_message_id: str, snapshot: Mapping[str, Any]) -> "AgentContinuation":
+        """The same starting point in the reply of a branch, which has begun with it (``turn_record.begin_branch``)."""
+        place = latest_place(self.request.session_id, execution_id)
+        assert place is not None
+        state = load_turn(self.request.session_id, place)
+        state.snapshot = dict(snapshot)
+        return replace(self, state=state, place=place, assistant_message_id=assistant_message_id, resolved_snapshot=dict(snapshot))
+
     @property
     def phase(self) -> str:
         return "after_tool" if self.tool_results else "after_provider"
 
     @property
     def provider_action_id(self) -> str:
-        return self.journal.last.action_id
+        return self.state.last.action_id
 
     @property
     def next_tool_index(self) -> int:
@@ -517,20 +447,20 @@ class AgentContinuation:
 
     @property
     def repeat_failures(self) -> dict[str, int]:
-        return dict(self.journal.repeat_failures)
+        return dict(self.state.repeat_failures)
 
     @property
     def failure_results(self) -> dict[str, dict[str, str]]:
-        return dict(self.journal.failure_results)
+        return dict(self.state.failure_results)
 
     @property
     def loaded_deferred_tools(self) -> list[str]:
-        return list(self.journal.loaded_deferred_tools)
+        return list(self.state.loaded_deferred_tools)
 
     def prior_messages(self) -> list[Any]:
         """Everything this turn said before its current decision, in order."""
-        messages: list[Any] = [_steer_message(item) for item in self.journal.steers_before]
-        for decision in self.journal.decisions[:-1]:
+        messages: list[Any] = [_steer_message(item) for item in self.state.steers_before]
+        for decision in self.state.decisions[:-1]:
             messages.append(AssistantMessage.model_validate(decision.message))
             for call in decision.tool_calls:
                 step = decision.steps.get(str(call.get("id")))
@@ -541,7 +471,7 @@ class AgentContinuation:
 
     def steer_messages(self) -> list[Any]:
         """Steering delivered after the current decision's tools."""
-        return [_steer_message(item) for item in self.journal.last.steers_after]
+        return [_steer_message(item) for item in self.state.last.steers_after]
 
 
 def _steer_message(record: Mapping[str, Any]) -> UserMessage:

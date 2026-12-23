@@ -5,7 +5,7 @@
 <p>服务端是唯一决定会话记录长什么样的代码。一个包 <code translate="no">transcript/</code> 把存储节点变成 Turn，也就是一条提示加上它拥有的一切。归属在切页之前就已确定，所以页边界不可能把卡片和它的回复分开。</p>
 <p>Row 就是现有的 <code translate="no">ChatMsg</code>，在服务端构建，字段名不变，组件照旧绘制。读取按编号的修订号返回从存储新鲜读出的完整轮次。</p>
 <p>之后的变化只以两种形式到达浏览器：文本和思考留在现有的 <code translate="no">stream_event</code> 帧上，其余一切都是带编号的 <code translate="no">transcript_update</code>，由提供历史的同一组投影函数构建。CLI、ACP、频道、<code translate="no">worker_turn</code> 和绑定回复以平铺行读取同一个投影。</p>
-<p>浏览器不折叠，不因未命中而造行，也不合并。它按服务端发来的 <code translate="no">rowKind</code> 绘制每一行。除现有的只追加日志外不存储任何东西。</p>
+<p>浏览器不折叠，不因未命中而造行，也不合并。它按服务端发来的 <code translate="no">rowKind</code> 绘制每一行。除对话的<a href="../../runtime/session/conversation-record.zh.html">记录</a>外不存储任何东西。</p>
 <p class="note">全部交付步骤都已实现，<a href="#status">实现状态</a>列出了它们。</p>
 <h2 id="pages">本记录的页面</h2>
 <table class="stack fixed">
@@ -23,7 +23,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">不变量</th><th scope="col">如何保持</th></tr></thead>
 <tbody>
-<tr><th scope="row">DAG 含义</th><td>日志保持只追加，<code translate="no">seq</code> 仍是唯一排序键，<code translate="no">caller</code> 与 <code translate="no">predecessor</code> 仍相互正交。显示折叠不改变 <code translate="no">render_context</code>、模型回放或 <code translate="no">list_branches</code> 的任何内容。</td></tr>
+<tr><th scope="row">DAG 含义</th><td>节点的内容和边只写一次，<code translate="no">seq</code> 仍是唯一排序键，<code translate="no">caller</code> 与 <code translate="no">predecessor</code> 仍相互正交。显示折叠不改变 <code translate="no">render_context</code>、模型回放或 <code translate="no">list_branches</code> 的任何内容。</td></tr>
 <tr><th scope="row">已存历史绝不改写</th><td>每种旧形状都在显示时读取（<a href="limits.zh.html#old-data">旧数据</a>）。</td></tr>
 <tr><th scope="row">行身份</th><td>消息 id、<code translate="no">tool_call_id</code> 和 <code translate="no">card_id</code> 保持稳定。锚点、测量高度、到达动画和导轨继续工作。被替换的窗口在绘制前按消息 id 恢复。</td></tr>
 <tr><th scope="row">滚动归属</th><td>只有 <code translate="no">useChatAreaStick</code> 写跟随位置。只有 <code translate="no">history-viewport</code> 恢复锚点。加载器和 WebSocket 处理函数不滚动。</td></tr>

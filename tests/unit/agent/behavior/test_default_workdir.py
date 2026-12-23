@@ -50,7 +50,7 @@ def test_session_workdir_for_returns_path(store):
     wd = session_workdir_for("sess1")
     assert wd is not None
     assert wd.exists()
-    assert wd.name == "workdir"
+    assert wd.name == "work"
 
 
 def test_session_workdir_for_unknown_session(store):

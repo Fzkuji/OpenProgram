@@ -24,7 +24,7 @@ import {useFunctions} from './lib/abilities/functions-store';
 import {useSessionStore} from './lib/session-store';
 import {useCenterTabs} from './lib/tabs/center-tabs-store';
 import {openFunctionForm} from './lib/abilities/functions-actions';
-import {runtimeState,setSocket} from './lib/runtime-bridge/state';
+import { setSocket } from './lib/net/ws/socket';
 import {setNavigate} from './lib/nav/navigate';
 const weekly={name:'weekly_report',description:'Prepare a report',
  params_detail:[{name:'task',type:'str',required:true,description:'Report requirements'}]};
@@ -47,7 +47,7 @@ useCenterTabs.getState().openSessionTab('running-chat','Current work');
 useSessionStore.setState({activeChatKey:'running-chat',currentSessionId:'running-chat',
  composerDrafts:{'running-chat':'Keep this draft'},
  runningTasks:{'running-chat':{session_id:'running-chat',msg_id:'in-progress'}}});
-runtimeState.currentSessionId='running-chat';
+useSessionStore.setState({ currentSessionId: 'running-chat' });
 function Form(){const fn=useSessionStore(s=>s.fnFormFunction),form=useFnFormState(fn);
  return fn?<FunctionForm fn={fn} values={form.values} setValue={form.setValue}
  errorParam={form.error} onClose={()=>useSessionStore.getState().closeFnForm()}

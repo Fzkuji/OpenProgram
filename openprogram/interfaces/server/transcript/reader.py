@@ -6,7 +6,7 @@ from typing import Any, Iterable
 from openprogram.host._platform import json_codec
 
 from .schema import Turn, Window
-from .turn_index import TranscriptView, TurnEntry, _is_call_row
+from .turn_index import TranscriptView, TurnEntry, _is_call_row, stamp_of
 from .turns import TurnReader
 
 SNIPPET_CONTEXT = 40
@@ -22,15 +22,15 @@ class CursorNotOnBranch(ValueError):
     """The row a read was anchored on is not on this branch."""
 
 
-def _bytes(turn: Turn) -> int:
-    return len(json_codec.dumps(turn))
+def size_of(value: Turn | list[Turn]) -> int:
+    return len(json_codec.dumps(value))
 
 
-def _window(view: TranscriptView, turns: list[Turn], start: int) -> Window:
+def window_of(view: TranscriptView, turns: list[Turn], start: int) -> Window:
     end = start + len(turns)
     total = len(view.turns)
     return {
-        "head_id": view.head_id, "revision": view.revision,
+        "head_id": view.head_id, "revision": view.revision, "stamp": stamp_of(view),
         "before": turns[0]["id"] if turns and start > 0 else None,
         "after": turns[-1]["id"] if turns and end < total else None,
         "start": start, "end": end, "total": total,
@@ -45,7 +45,7 @@ def _take(db: Any, view: TranscriptView, order: Iterable[int], byte_limit: int, 
     size = 0
     for at in order:
         turn = reader.project(view.turns[at])
-        cost = _bytes(turn)
+        cost = size_of(turn)
         if chosen and size + cost > byte_limit:
             break
         chosen[at] = turn
@@ -54,7 +54,7 @@ def _take(db: Any, view: TranscriptView, order: Iterable[int], byte_limit: int, 
             break
     positions = sorted(chosen)
     turns = [chosen[at] for at in positions]
-    return turns, _window(view, turns, positions[0] if positions else empty_at)
+    return turns, window_of(view, turns, positions[0] if positions else empty_at)
 
 
 def first_read(db: Any, view: TranscriptView) -> tuple[list[Turn], Window]:
@@ -115,7 +115,7 @@ def whole_read(db: Any, view: TranscriptView) -> tuple[list[Turn], Window]:
     with view.lock:
         reader = TurnReader(db, view, view.turns)
         turns = [reader.project(entry) for entry in view.turns]
-        return turns, _window(view, turns, 0)
+        return turns, window_of(view, turns, 0)
 
 
 def _snippet(text: str, start: int, length: int, context: int = SNIPPET_CONTEXT) -> str:

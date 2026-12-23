@@ -121,6 +121,17 @@ _CLAUDE_VERSION_RE = re.compile(
 )
 
 
+def claude_version(model_id: str | None) -> tuple[int, int] | None:
+    """``(major, minor)`` of a Claude model, or None for another model or one
+    whose id names no version."""
+    m = _CLAUDE_VERSION_RE.search(model_id or "")
+    if m and int(m.group(2)) < 100:
+        minor = int(m.group(3) or 0)
+        return int(m.group(2)), minor if minor < 100 else 0  # else a release date
+    m = re.search(r"claude-(\d)(?:[.-](\d))?-(?:opus|sonnet|haiku)", model_id or "", re.IGNORECASE)
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else None
+
+
 def claude_supports_adaptive_thinking(model_id: str | None) -> bool:
     """Return True for Claude models using adaptive thinking + output effort.
 

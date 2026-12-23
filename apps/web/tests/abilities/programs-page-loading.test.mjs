@@ -13,7 +13,7 @@ await build({
   absWorkingDir: web, entryPoints: ['components/programs/programs-page.tsx'], outfile: join(temp,'page.mjs'),
   bundle: true, packages: 'external', format: 'esm', platform: 'node', jsx: 'automatic',
   loader: { '.css': 'empty' }, plugins: [{ name: 'services', setup(b) {
-    b.onResolve({ filter: /(?:net\/fetch-client|net\/applications$|lib\/i18n|runtime-bridge\/state|abilities\/functions-store|net\/application-list|use-application-launcher|center-tabs-store|^next\/navigation$|^next\/link$|pierre-file-tree$)/ }, a => ({ path: a.path, namespace: 'mock' }));
+    b.onResolve({ filter: /(?:net\/fetch-client|net\/applications$|lib\/i18n|abilities\/functions-store|net\/application-list|use-application-launcher|center-tabs-store|^next\/navigation$|^next\/link$|pierre-file-tree$)/ }, a => ({ path: a.path, namespace: 'mock' }));
     b.onLoad({ filter: /.*/, namespace: 'mock' }, a => ({ resolveDir: web, contents:
       a.path.includes('fetch-client') ? 'export const jsonFetch = (...args) => globalThis.programFetch(...args);'
       : a.path.endsWith('net/applications') ? 'export const applicationRequest = async (...args) => { (globalThis.applicationCalls??=[]).push(args); return {}; };'
@@ -22,7 +22,6 @@ await build({
       : a.path.includes('center-tabs-store') ? 'export const useCenterTabs={getState:()=>({openBuiltinTab:(page)=>{(globalThis.openedTabs??=[]).push(page)}})};'
       : a.path.includes('i18n') ? 'const text=(en)=>en; const t=(key)=>key; export const useTranslation=()=>({text,t});'
       : a.path.includes('functions-store') ? 'import { useSyncExternalStore } from "react"; const listeners = new Set(); const state = (globalThis.functionsState = { meta: { favorites: [], folders: {}, icons: {} }, setMeta(m) { this.meta = m; listeners.forEach((fn) => fn()); } }); const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); }; export const useFunctions = (sel) => useSyncExternalStore(subscribe, () => sel(state), () => sel(state)); useFunctions.getState = () => state;'
-      : a.path.includes('runtime-bridge') ? 'export const runtimeState=(globalThis.runtimeStateMock={});'
       // The Files tree (tests/abilities/programs-page-tree covers the real one):
       // a row per entry that selects it when clicked.
       : a.path.endsWith('pierre-file-tree') ? 'import {createElement,forwardRef} from "react"; const Tree=forwardRef(({entries=[],matches=[],onSelect},ref)=>createElement("div",{ref},(entries.length?entries:matches).map(e=>createElement("button",{key:e.path,"data-entry":e.path,onClick:()=>onSelect(e.path,e.type)},e.path)))); export const PierreFileTree=Tree; export const PierreSearchTree=Tree;'
@@ -126,7 +125,7 @@ test('the pin toggle reports its state, saves the meta and updates the store; Us
     assert.equal(unpin.getAttribute('aria-pressed'),'true');
     assert.deepEqual(postedMeta.at(-1).favorites,['beta_run']);
     assert.deepEqual(globalThis.functionsState.meta.favorites,['beta_run']);
-    assert.deepEqual(globalThis.runtimeStateMock.programsMeta.favorites,['beta_run']);
+    assert.deepEqual(globalThis.functionsState.meta.favorites,['beta_run']);
 
     await act(async()=>unpin.dispatchEvent(new window.Event('click',{bubbles:true})));
     await settle();
@@ -170,7 +169,7 @@ test('sidebar unpins and application pins made while ProgramsPage is open are pr
 
     assert.deepEqual(postedMeta.at(-1).favorites,['app:browser','app:example.pdf-editor','beta_run']);
     assert.deepEqual(globalThis.functionsState.meta.favorites,['app:browser','app:example.pdf-editor','beta_run']);
-    assert.deepEqual(globalThis.runtimeStateMock.programsMeta.favorites,['app:browser','app:example.pdf-editor','beta_run']);
+    assert.deepEqual(globalThis.functionsState.meta.favorites,['app:browser','app:example.pdf-editor','beta_run']);
   } finally {
     metaResponse={favorites:[],folders:{},icons:{}};
     globalThis.functionsState.setMeta({favorites:[],folders:{},icons:{}});

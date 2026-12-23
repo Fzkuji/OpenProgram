@@ -105,9 +105,9 @@
 <h3 id="finalize">Finish</h3>
 <dl class="pairs">
 <dt>Failure</dt><dd>The error folds into the placeholder row or a standalone error node; <code translate="no">head_id</code> moves to the failed turn</dd>
-<dt>Success</dt><dd><code translate="no">persist_assistant_message</code>, then <code translate="no">finalize_turn</code>: head and token update; ContextCommit output backfill; <code translate="no">after_turn</code> feeds provider usage back; shadow Git turn commit and project auto-commit (<code translate="no">commit_turn_changes</code>); auto-title, usage, snapshot eviction</dd>
+<dt>Success</dt><dd><code translate="no">persist_assistant_message</code>, then <code translate="no">finalize_turn</code>: head and token update; <code translate="no">after_turn</code> feeds provider usage back; shadow Git turn commit and project auto-commit (<code translate="no">commit_turn_changes</code>); auto-title, usage, snapshot eviction</dd>
 <dt>Close</dt><dd>Runs once the driver has recorded the end of the execution, or at once for a turn without one: conversation status, slot marked finishing, one result or error <code translate="no">chat_response</code>, queued messages delivered (<a href="runtime/execution/dispatcher-split.html#completion">order</a>)</dd>
-<dt>DAG</dt><dd>User node, assistant placeholder, tool results and Agent method nodes all reach one <code translate="no">SessionNodeWriter</code>. Nodes and session fields are durable as they are written: append-only, no mutable mirror file, so concurrent agents never collide</dd>
+<dt>DAG</dt><dd>User node, assistant placeholder, tool results and Agent method nodes all reach one <code translate="no">SessionNodeWriter</code>. Each write is one transaction of the conversation's record, inside its lock, so concurrent agents never collide</dd>
 </dl>
 
 <h2 id="events">Events</h2>
@@ -137,7 +137,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Layer</th><th scope="col">Files</th></tr></thead>
 <tbody>
-<tr><th scope="row">Storage</th><td><code translate="no">state/store/session/session_store/</code>, <code translate="no">memory_index.py</code>, <code translate="no">session_log.py</code></td></tr>
+<tr><th scope="row">Storage</th><td><code translate="no">state/store/session/session_store/</code>, <code translate="no">state/store/record/</code>, <code translate="no">state/store/catalog/</code></td></tr>
 <tr><th scope="row">Event layer</th><td><code translate="no">runtime/events/</code> (<code translate="no">bus.py</code>, <code translate="no">tool_gate.py</code>), <code translate="no">runtime/agent/questions.py</code></td></tr>
 <tr><th scope="row">Context engine</th><td><code translate="no">runtime/context/</code>: <code translate="no">engine.py</code>, <code translate="no">render.py</code>, <code translate="no">compaction/</code>; finalize in <code translate="no">conversation/turn_runtime/finalize.py</code></td></tr>
 <tr><th scope="row">Agent run</th><td><code translate="no">runtime/agent/loop/</code>, <code translate="no">conversation/peer_agents/sub_agent_run.py</code>, <code translate="no">models/providers/streams/event_stream.py</code>, <code translate="no">agent_registry/gating.py</code></td></tr>
@@ -147,7 +147,7 @@
 </table>
 <h3 id="storage">Storage</h3>
 <dl class="pairs">
-<dt>Log</dt><dd>One append-only log per session; <code translate="no">_open(sid)</code> returns <code translate="no">(SessionLog, SessionMemoryIndex)</code>, LRU cached, index rebuildable from the log</dd>
+<dt>Record</dt><dd>One SQLite file per session (<a href="runtime/session/conversation-record.html">conversation record</a>); reads are queries on it and no session is kept in memory. The list and the search index are made from the records</dd>
 <dt>Branch</dt><dd>Stable branch identity plus its current head. <code translate="no">get_branch(sid[, head])</code> walks the predecessor chain; separate branch references may share a head after Rewind. Each reference keeps independent configuration; project files remain shared</dd>
 <dt>Events</dt><dd> <code translate="no">sessions.listed</code>, <code translate="no">branches.listed</code></dd>
 </dl>
@@ -160,7 +160,7 @@
 <h3 id="context-engine">Context engine</h3>
 <dl class="pairs">
 <dt>Tool output</dt><dd>A tool result is bounded once by weight when it is made and sent whole as stored on every later request; only compaction replaces old turns</dd>
-<dt>Context commits</dt><dd><code translate="no">state/store/session/context_commit/</code>: stored per-turn records, written when branches merge and shown in the context timeline (<code translate="no">context/commit/views.py</code>). Finalize backfills the final assistant output</dd>
+<dt>Past requests</dt><dd><code translate="no">runtime/context/past_requests.py</code>: what the model was sent for each past round, put together from the conversation's record and shown in the Context tab. Nothing is stored for it</dd>
 <dt>Event</dt><dd><code translate="no">context.compacted</code></dd>
 </dl>
 <h3 id="agent-run">Agent run</h3>

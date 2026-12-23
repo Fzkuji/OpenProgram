@@ -3,7 +3,7 @@
  * from the moment the socket accepts it until the backend's chat_ack.
  *
  * Drives the real send-chat-message, pending-user-text, chat-stream,
- * chat-handlers and session store over a fake socket. The tests share one
+ * frames and session store over a fake socket. The tests share one
  * store and run in order.
  */
 import assert from "node:assert/strict";
@@ -45,25 +45,26 @@ globalThis.WebSocket = FakeWebSocket;
 globalThis.fetch = async () => new Response(null, { status: 204 });
 
 const sent = [];
-const { runtimeState, setSocket: publishSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket: publishSocket, getSocket } = await import("../../../lib/net/ws/socket.ts");
+const { executionStops, sendStops } = await import("../../../lib/chat/run/stop-records.ts");
 const { disposeConversationListReads } = await import("../../../lib/runtime-bridge/session/conversations.ts");
 const setSocket = socket => {
   // These direct send fixtures have no mounted transport to close a pending branch read.
-  if (runtimeState.ws) disposeConversationListReads(runtimeState.ws);
+  if (getSocket()) disposeConversationListReads(getSocket());
   publishSocket(socket);
 };
 const openSocket = () => setSocket({ readyState: 1, send: (payload) => sent.push(JSON.parse(payload)) });
 openSocket();
-runtimeState.currentSessionId = null;
 
 const { sendChatMessage } = await import("../../../components/chat/composer/submit/send-chat-message.ts");
 const pendingUserText = await import("../../../lib/chat/send/pending-user-text.ts");
 const { selectRow, useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { transcriptRows } = await import("../../_support/transcript-rows.mjs");
 const { applyChatWsMessage } = await import("../../../lib/net/ws/chat-stream.ts");
-const { settleSendAnswer } = await import("../../../lib/net/ws/use-ws.ts");
+const { settleSendAnswer } = await import("../../../lib/net/ws/frames/chat.ts");
 const { useSendQueue, releaseStopHold, stopPending } = await import("../../../lib/chat/send/send-queue.ts");
-const chatHandlers = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { handleChatResponse, wsHandleChatAck } = await import("../../../lib/net/ws/frames/chat.ts");
+const { handleExecutionCommandUpdated } = await import("../../../lib/net/ws/frames/executions.ts");
 const channelDrafts = await import("../../../lib/runtime-bridge/actions/draft-channel-choice.ts");
 const target = await import("../../../components/chat/composer/modes/fn-form/session-target.ts");
 const attachmentDb = await import("../../../components/chat/composer/attach/attach-idb.ts");
@@ -130,12 +131,11 @@ describe("first ACK of a draft", () => {
 });
 
 describe("ACK boundary", () => {
-  test("a resized image keeps its original bytes, and cleanup runs once at chat_ack, not on socket write", () => {
+  test("an image goes as it was attached, and cleanup runs once at chat_ack, not on socket write", () => {
     const sid = "local_ack-boundary";
     let cleanups = 0;
     const image = {
       type: "image", data: "aW1hZ2U=", media_type: "image/png",
-      original_data: "b3JpZ2luYWw=", original_media_type: "image/jpeg",
     };
     assert.equal(sendChatMessage({
       text: "caption with image", sessionId: sid, attachments: [image],
@@ -247,14 +247,13 @@ describe("message timestamps", () => {
 describe("failed and local sends", () => {
   test("a local command response releases the reservation so the draft can send again", () => {
     store().setCurrentDraft(provisional);
-    chatHandlers.handleChatResponse({ type: "local_command", session_id: provisional, content: "local output" });
+    handleChatResponse({ type: "local_command", session_id: provisional, content: "local output" });
     assert.equal(pendingUserText.hasPendingFirstAck(provisional), false);
     assert.equal(pendingUserText.getPendingUserText(provisional), undefined);
     assert.equal(store().runningTasks[provisional], undefined);
-    assert.equal(runtimeState.isRunning, false);
     assert.equal(send("after local command"), true);
     assert.equal(sent.filter((frame) => frame.action === "chat").length, 2, "a local command response allows the next send");
-    chatHandlers.handleChatResponse({ type: "local_command", session_id: provisional, content: "second local output" });
+    handleChatResponse({ type: "local_command", session_id: provisional, content: "second local output" });
   });
 
   test("a command that only answers leaves its reply line in the draft and no user bubble", () => {
@@ -263,7 +262,7 @@ describe("failed and local sends", () => {
     assert.equal(sendChatMessage({ text: "/goal status", sessionId: sid, thinking: "medium", webSearchEnabled: false, bubble: false }), true);
     const users = () => (store().messageOrder[sid] ?? []).map(message).filter((row) => row?.role === "user");
     assert.deepEqual(users(), [], "no bubble while the server decides");
-    chatHandlers.handleChatResponse({ type: "local_command", session_id: sid, content: "No goal set." });
+    handleChatResponse({ type: "local_command", session_id: sid, content: "No goal set." });
     assert.deepEqual(users(), []);
     const rows = (store().messageOrder[sid] ?? []).map(message);
     assert.deepEqual(rows.map((row) => [row.rowKind, row.content]), [["system_text", "No goal set."]]);
@@ -275,7 +274,7 @@ describe("failed and local sends", () => {
     store().setCurrentDraft(sid);
     sendChatMessage({ text: "/goal status", sessionId: sid, thinking: "medium", webSearchEnabled: false });
     assert.equal((store().messageOrder[sid] ?? []).length, 1);
-    chatHandlers.handleChatResponse({ type: "local_command", session_id: sid, content: "No goal set." });
+    handleChatResponse({ type: "local_command", session_id: sid, content: "No goal set." });
     assert.deepEqual((store().messageOrder[sid] ?? []).map(message).map((row) => row.role), ["system"]);
   });
 
@@ -336,16 +335,16 @@ describe("failed and local sends", () => {
 describe("channel choice", () => {
   test("a draft send keeps its captured channel after another real session activates", t => {
     const sid = "local_channel-owner";
-    const previous = runtimeState.currentSessionId;
+    const previous = useSessionStore.getState().currentSessionId;
     const host = channelDrafts.draftChannelChoiceHost;
     const choices = host.__pendingChannelChoices;
     t.after(() => {
       forget(sid);
       store().setRunningTaskFor(sid, null, "always");
       host.__pendingChannelChoices = choices;
-      runtimeState.currentSessionId = previous;
+      useSessionStore.setState({ currentSessionId: previous });
     });
-    runtimeState.currentSessionId = "real-session-b";
+    useSessionStore.setState({ currentSessionId: "real-session-b" });
     host.__pendingChannelChoices = { ...choices, [sid]: { channel: "wechat", account_id: "work" } };
     assert.equal(sendChatMessage({ text: "channel owner", sessionId: sid, thinking: "medium", webSearchEnabled: false }), true);
     assert.equal(sent.at(-1).channel, "wechat");
@@ -382,7 +381,7 @@ describe("channel choice", () => {
   test("chat_ack consumes the channel choice its first payload carried", () => {
     const sid = "local_ack-consumes-channel";
     channelDrafts.setDraftChannelChoice(channelDrafts.draftChannelChoiceHost, sid, { channel: "wechat", account_id: "w" });
-    chatHandlers.wsHandleChatAck({ session_id: sid, msg_id: "ack-channel" });
+    wsHandleChatAck({ session_id: sid, msg_id: "ack-channel" });
     assert.equal(channelDrafts.draftChannelChoiceFor(channelDrafts.draftChannelChoiceHost, sid), null);
     store().setRunningTaskFor(sid, null, "always");
   });
@@ -455,8 +454,8 @@ describe("Stop and execution commands", () => {
   });
   const reset = () => {
     store().setRunningTaskFor(sid, null, "always");
-    runtimeState._optimisticCancels = {};
-    runtimeState._optimisticStops = {};
+    for (const id of Object.keys(executionStops)) delete executionStops[id];
+    for (const id of Object.keys(sendStops)) delete sendStops[id];
   };
 
   test("Stop marks the live reply cancelled and frees the slot, without a cancelling flag", () => {
@@ -479,13 +478,13 @@ describe("Stop and execution commands", () => {
     store().setRunningTaskFor(sid, { session_id: sid, msg_id: "u4", execution_id: "exec-4", status_version: 1 });
     const frames = [];
     stopSession(sid, (frame) => { frames.push(frame); return true; });
-    chatHandlers.handleExecutionCommandUpdated({ command: {
+    handleExecutionCommandUpdated({ command: {
       command_id: frames[0].command_id, execution_id: "exec-4", status: "accepted", result_version: 4,
     } });
     assert.equal(frames.length, 1);
     assert.equal(message("exec-4").status, "cancelled", "the stop is under way");
     assert.equal(store().runningTasks[sid], undefined);
-    assert.ok(runtimeState._optimisticCancels[frames[0].command_id], "closed by the execution's cancelled frame");
+    assert.ok(executionStops[frames[0].command_id], "closed by the execution's cancelled frame");
   });
 
   test("a refused stop restores the task from the snapshot, only when it owns the foreground", () => {
@@ -494,7 +493,7 @@ describe("Stop and execution commands", () => {
       store().setRunningTaskFor(sid, { session_id: sid, msg_id: "u1", execution_id: "exec-1", status_version: 3 });
       const frames = [];
       stopSession(sid, (frame) => { frames.push(frame); return true; });
-      chatHandlers.handleExecutionCommandUpdated({ command: {
+      handleExecutionCommandUpdated({ command: {
         command_id: frames[0].command_id, execution_id: "exec-1", status: "rejected", rejection_code: "unsupported_capability",
         latest_snapshot: { execution_id: "exec-1", session_id: sid, status, status_version: 4 },
       } });
@@ -507,7 +506,7 @@ describe("Stop and execution commands", () => {
       } else {
         assert.equal(task, undefined, "a paused execution does not take the composer back");
       }
-      assert.deepEqual(runtimeState._optimisticCancels, {});
+      assert.deepEqual(executionStops, {});
     }
   });
 
@@ -519,19 +518,19 @@ describe("Stop and execution commands", () => {
     stopSession(sid, (frame) => { frames.push(frame); return true; });
     assert.equal(message("exec-3").status, "cancelled");
     store().setRunningTaskFor(sid, { session_id: sid, msg_id: "u3", execution_id: "exec-3", status_version: 6 });
-    chatHandlers.handleExecutionCommandUpdated({ command: {
+    handleExecutionCommandUpdated({ command: {
       command_id: frames[0].command_id, execution_id: "exec-3", status: "rejected", rejection_code: "invalid_state",
       latest_snapshot: { execution_id: "exec-3", session_id: sid, status: "running", status_version: 5 },
     } });
     assert.equal(message("exec-3").status, "running");
     assert.equal(store().runningTasks[sid].status_version, 6);
-    assert.deepEqual(runtimeState._optimisticCancels, {});
+    assert.deepEqual(executionStops, {});
   });
 
   test("an applied command keeps the canonical running-task version", () => {
     reset();
     store().setRunningTaskFor(sid, { session_id: sid, msg_id: "u1", execution_id: "exec-2", status_version: 5 });
-    chatHandlers.handleExecutionCommandUpdated({ command: {
+    handleExecutionCommandUpdated({ command: {
       command_id: "steer-1", execution_id: "exec-2", status: "applied", result_version: 6,
     } });
     assert.equal(store().runningTasks[sid].status_version, 6);
@@ -542,14 +541,14 @@ describe("Stop and execution commands", () => {
     const draft = "local_stop-before-ack";
     store().setRunningTaskFor(draft, { session_id: draft, msg_id: "" });
     stopSession(draft, () => assert.fail("no cancel without an execution id"));
-    assert.ok(runtimeState._optimisticStops[draft], "the Stop is remembered for the ACK");
+    assert.ok(sendStops[draft], "the Stop is remembered for the ACK");
     const before = sent.length;
-    chatHandlers.wsHandleChatAck({ session_id: draft, msg_id: "u9", execution_id: "exec-9", status_version: 2 });
+    wsHandleChatAck({ session_id: draft, msg_id: "u9", execution_id: "exec-9", status_version: 2 });
     const cancel = sent.slice(before).find((frame) => frame.action === "execution.cancel");
     assert.ok(cancel);
     assert.equal(cancel.execution_id, "exec-9");
     assert.equal(cancel.expected_version, 2);
-    assert.equal(runtimeState._optimisticStops[draft], undefined);
+    assert.equal(sendStops[draft], undefined);
   });
 
   test("a pre-ACK Stop goes out once when the ACK names the turn, whatever version it names", () => {
@@ -558,10 +557,10 @@ describe("Stop and execution commands", () => {
     store().setRunningTaskFor(draft, { session_id: draft, msg_id: "" });
     stopSession(draft, () => assert.fail("no cancel without an execution id"));
     const before = sent.length;
-    chatHandlers.wsHandleChatAck({ session_id: draft, msg_id: "u10", execution_id: "exec-10", status_version: 1 });
+    wsHandleChatAck({ session_id: draft, msg_id: "u10", execution_id: "exec-10", status_version: 1 });
     const first = sent.slice(before).find((frame) => frame.action === "execution.cancel");
     assert.equal(first.expected_version, 1);
-    chatHandlers.handleExecutionCommandUpdated({ command: {
+    handleExecutionCommandUpdated({ command: {
       command_id: first.command_id, execution_id: "exec-10", status: "accepted", result_version: 3,
     } });
     const cancels = sent.slice(before).filter((frame) => frame.action === "execution.cancel");
@@ -577,7 +576,7 @@ describe("Stop and execution commands", () => {
     stopSession(draft, () => assert.fail("no cancel without an execution id"));
     assert.equal(message("exec-11").status, "cancelled");
     const before = sent.length;
-    chatHandlers.wsHandleChatAck({ session_id: draft, msg_id: "u11", execution_id: "exec-11", function_run: true });
+    wsHandleChatAck({ session_id: draft, msg_id: "u11", execution_id: "exec-11", function_run: true });
     try {
       const cancels = sent.slice(before).filter((frame) => frame.action === "execution.cancel");
       assert.equal(cancels.length, 1);
@@ -628,11 +627,11 @@ describe("turn results", () => {
     const sid = "result-session";
     const task = { session_id: sid, msg_id: "turn-user", execution_id: "turn-exec", status_version: 1 };
     store().setRunningTaskFor(sid, task);
-    chatHandlers.handleChatResponse({
+    handleChatResponse({
       type: "result", session_id: sid, msg_id: "turn-user", execution_id: "turn-exec", content: "part one", turn_continues: true,
     });
     assert.equal(store().runningTasks[sid]?.execution_id, "turn-exec");
-    chatHandlers.handleChatResponse({
+    handleChatResponse({
       type: "result", session_id: sid, msg_id: "turn-user", execution_id: "turn-exec", content: "done",
     });
     assert.equal(store().runningTasks[sid], undefined);
@@ -794,7 +793,7 @@ describe("page socket ownership", () => {
     const { PageShell } = await import("../../../components/page-shell.tsx");
     const page = name => createElement(PageShell, { page: name });
     const before = FakeWebSocket.instances.length;
-    runtimeState.currentSessionId = null;
+    useSessionStore.setState({ currentSessionId: null });
     const view = await render(page("chat"));
     let mounted = true;
     const unmount = async () => {
@@ -832,7 +831,7 @@ describe("page socket ownership", () => {
     const first = await mount(t);
     assert.equal(first.socket.frames.filter(f => f.action === "changes_since").length, 1);
     await first.unmount();
-    assert.equal(runtimeState.ws, null);
+    assert.equal(getSocket(), undefined);
     t.mock.timers.tick(11_000);
     assert.equal(refreshes, 0, "a retired socket cannot trigger an all-topic read");
     const next = await mount(t);
@@ -867,7 +866,7 @@ describe("page socket ownership", () => {
     const { socket, changePage } = await mount(t);
     const { calls, id } = draft(t, sid);
     await changePage("settings");
-    assert.equal(runtimeState.ws, socket);
+    assert.equal(getSocket(), socket);
     assert.equal(socket.readyState, WebSocket.OPEN);
     assert.deepEqual(calls, []);
     socket.receive({ type: "chat_ack", data: { session_id: sid, client_request_id: id, msg_id: "route-user" } });
@@ -1043,7 +1042,7 @@ describe("page socket ownership", () => {
     lateClose.call(old.socket, {});
     assert.deepEqual(current.calls, []);
     await old.unmount();
-    assert.equal(runtimeState.ws, next.socket);
+    assert.equal(getSocket(), next.socket);
     assert.equal(next.socket.readyState, WebSocket.OPEN);
     assert.equal(pendingUserText.getPendingUserRequestId(sid), current.id);
     await next.unmount();
@@ -1102,7 +1101,7 @@ describe("page socket ownership", () => {
         data: { session_id: sid, msg_id: "late-" + transition } }) });
       lateClose.call(old.socket, {});
       await flush();
-      assert.equal(runtimeState.ws, next);
+      assert.equal(getSocket(), next);
       assert.equal(next.readyState, WebSocket.OPEN);
       assert.deepEqual(current.calls, []);
       assert.equal(pendingUserText.getPendingUserRequestId(sid), current.id);
@@ -1185,7 +1184,7 @@ describe("socket routing", () => {
   for (const source of ["different branch", "background task"]) {
     test(source + " cannot claim a reservation through a shared message ID", async () => {
       const sid = "routed-branch-" + source;
-      runtimeState.currentSessionId = sid;
+      useSessionStore.setState({ currentSessionId: sid });
       store().setComposerSettings({ active_branch_id: "main" }, sid);
       const reservation = { session_id: sid, msg_id: "shared-user", op_id: "main-op", op_kind: "retry" };
       socket.receive({ type: "running_task", data: { ...reservation, run_seq: 1 } });
@@ -1214,7 +1213,7 @@ describe("socket routing", () => {
   }
 
   const sendTracked = (sid, text = "draft") => {
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     const counts = {ack: 0, reject: 0};
     assert.equal(sendChatMessage({
       text, sessionId: sid, thinking: "medium", webSearchEnabled: false,
@@ -1278,7 +1277,7 @@ describe("socket routing", () => {
   for (const cause of ["second client", "busy before switch", "busy after switch", "busy with branch", "Stop", "checkout"]) {
     test("branch queue retains its owner through " + cause, async t => {
       const sid = refusalSession(t, "local_branch-" + cause);
-      runtimeState.currentSessionId = sid;
+      useSessionStore.setState({ currentSessionId: sid });
       store().upsertConversation({ id: sid, title: "Synthetic" });
       store().setComposerSettings({ active_branch_id: "A", permission_mode: "ask", permission_version: 1, sandbox: true }, sid);
       const frames = () => socket.frames.filter(f => f.session_id === sid && f.action === "chat");
@@ -1400,7 +1399,7 @@ describe("socket routing", () => {
       assert.deepEqual(counts, { ack: 0, reject: 1 });
       assert.equal(message(pending)?.status, "error");
       assert.equal(stopPending(sid), false);
-      assert.equal(runtimeState._optimisticStops[sid], undefined);
+      assert.equal(sendStops[sid], undefined);
       assert.equal(useSendQueue.getState().queues[sid]?.length ?? 0, 0);
     });
   }
@@ -1414,7 +1413,7 @@ describe("socket routing", () => {
     stopSession(sid, () => true);
     busy(sid, first.request);
     await flush();
-    assert.equal(runtimeState._optimisticStops[sid]?.clientRequestId, next.request);
+    assert.equal(sendStops[sid]?.clientRequestId, next.request);
     assert.equal(stopPending(sid), true);
     assert.deepEqual(first.counts, { ack: 0, reject: 1 });
     assert.deepEqual(next.counts, { ack: 0, reject: 0 });
@@ -1447,7 +1446,7 @@ describe("socket routing", () => {
     busy(sid, undefined, "old text");
     await flush();
     assert.equal(pendingUserText.getPendingUserRequestId(sid), request);
-    assert.equal(runtimeState._optimisticStops[sid]?.clientRequestId, request);
+    assert.equal(sendStops[sid]?.clientRequestId, request);
     assert.deepEqual(counts, { ack: 0, reject: 0 });
     assert.equal(useSendQueue.getState().queues[sid]?.length ?? 0, 0);
   });
@@ -1504,14 +1503,14 @@ describe("socket routing", () => {
       await flush();
       assert.deepEqual(counts, { ack: 0, reject: 1 });
       assert.equal(stopPending(sid), false);
-      assert.equal(runtimeState._optimisticStops[sid], undefined);
+      assert.equal(sendStops[sid], undefined);
       assert.deepEqual(frames().map(f => f.text), ["draft", "next"]);
     });
   }
 
   test("a stopped queued send remains recoverable after a busy refusal and explicit retry gets a new id", async t => {
     const sid = refusalSession(t, "local_stopped-queued-busy");
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     const queue = useSendQueue.getState();
     const enqueue = text => queue.enqueue(sid, { text, thinking: "medium", webSearchEnabled: false, background: false });
     const sent = () => socket.frames.filter(f => f.action === "chat" && f.session_id === sid);
@@ -1572,7 +1571,7 @@ describe("socket routing", () => {
   test("send admission releases a command without an optimistic row on disconnect", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const sid = "local_command-no-rows";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     let rejects = 0;
     assert.equal(sendChatMessage({
       text: "/rename New title", sessionId: sid, thinking: "medium", webSearchEnabled: false,
@@ -1771,13 +1770,12 @@ describe("socket routing", () => {
     assert.ok(!socket.frames.some(f => f.session_id === sid && f.action === "list_branches"),
       "the recovery read includes branches");
     const other = "local_after-receipt";
-    runtimeState.currentSessionId = other;
     store().setCurrentConv(other);
     loaded(sid, reads(sid)[0], readFor(sid, request, 5, "recovered"));
     await flush();
     const answer = () => selectRow(sid, "answer-" + sid)(store())?.content;
     assert.equal(answer(), "recovered");
-    assert.equal(runtimeState.currentSessionId, other);
+    assert.equal(useSessionStore.getState().currentSessionId, other);
     assert.equal(store().currentSessionId, other);
     assert.equal(reads(sid).length, 1);
     store().setComposerSettings({ agentInvocation: { agentId: "new-draft" } }, sid);
@@ -1789,7 +1787,7 @@ describe("socket routing", () => {
     late();
     await flush();
     assert.equal(answer(), "recovered");
-    assert.equal(runtimeState.currentSessionId, other);
+    assert.equal(useSessionStore.getState().currentSessionId, other);
     assert.equal(store().currentSessionId, other);
     assert.equal(store().composerSettingsBySession[sid]?.agentInvocation?.agentId, "new-draft");
     assert.equal(store().runningTasks[sid], undefined);
@@ -2046,7 +2044,7 @@ describe("socket routing", () => {
 
   test("send admission conflicts park a queued draft for editing and refuse Retry", async () => {
     const sid = "established-conflict";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     const queue = useSendQueue.getState();
     const id = queue.enqueue(sid, { text: "draft", thinking: "medium", webSearchEnabled: false, background: false });
     queue.drain(sid);
@@ -2164,7 +2162,7 @@ describe("socket routing", () => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const sid = "existing-queue-receipt";
     socket.receive({ type: "worker_capabilities", server: { capabilities: ["repeat_send"] } });
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     const queue = useSendQueue.getState();
     const id = queue.enqueue(sid, { text: "send only once", thinking: "medium", webSearchEnabled: false, background: false });
     queue.drain(sid);
@@ -2184,7 +2182,7 @@ describe("socket routing", () => {
 
   test("an older execution of the same message cannot replace or finish its retry", async () => {
     const sid = "routed-retry";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     store().setRunningTaskFor(sid, { session_id: sid, msg_id: "same", execution_id: "retry", status_version: 1 });
     socket.receive({ type: "execution.updated", execution: {
       execution_id: "previous", session_id: sid, status: "completed", status_version: 8, event_sequence: 8,
@@ -2197,34 +2195,34 @@ describe("socket routing", () => {
 
   test("a stale ACK cannot consume the Stop belonging to the pending request", async () => {
     const sid = "local_pending-identity";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     assert.equal(sendChatMessage({ text: "new", sessionId: sid, thinking: "medium", webSearchEnabled: false }), true);
     const requestId = pendingUserText.getPendingUserRequestId(sid);
     assert.ok(requestId);
     stopSession(sid, () => true);
-    const held = runtimeState._optimisticStops[sid];
+    const held = sendStops[sid];
     assert.ok(held);
     socket.receive({ type: "chat_ack", data: {
       session_id: sid, msg_id: "old", client_request_id: "an-older-message", execution_id: "old-exec",
     } });
     await flush();
-    assert.equal(runtimeState._optimisticStops[sid], held);
+    assert.equal(sendStops[sid], held);
     assert.equal(pendingUserText.getPendingUserRequestId(sid), requestId);
     assert.equal(store().runningTasks[sid], undefined);
     socket.receive({ type: "chat_ack", data: {
       session_id: sid, msg_id: "new", client_request_id: requestId, execution_id: "new-exec",
     } });
     await flush();
-    assert.equal(runtimeState._optimisticStops[sid], undefined);
+    assert.equal(sendStops[sid], undefined);
     assert.equal(store().runningTasks[sid], undefined);
-    assert.equal(runtimeState._optimisticCancels[held.commandId]?.task.execution_id, "new-exec");
-    delete runtimeState._optimisticCancels[held.commandId];
+    assert.equal(executionStops[held.commandId]?.task.execution_id, "new-exec");
+    delete executionStops[held.commandId];
     releaseStopHold(sid, false);
   });
 
   test("a stale ACK cannot bind the pending Agent or a different running task to a draft", async () => {
     const sid = "local_waiting-agent";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     assert.equal(sendChatMessage({ text: "new", sessionId: sid, thinking: "medium", webSearchEnabled: false }), true);
     const requestId = pendingUserText.getPendingUserRequestId(sid);
     store().setComposerSettings({ agentInvocation: { agentId: "agent-next" } }, sid);
@@ -2245,7 +2243,7 @@ describe("socket routing", () => {
 
   test("a run state from before the send cannot clear a request waiting for its ACK", async () => {
     const sid = "local_waiting-for-ack";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     assert.equal(sendChatMessage({ text: "new", sessionId: sid, thinking: "medium", webSearchEnabled: false }), true);
     const requestId = pendingUserText.getPendingUserRequestId(sid);
     assert.ok(requestId);
@@ -2262,7 +2260,7 @@ describe("socket routing", () => {
   for (const source of ["running_task", "run_state"]) {
     test(source + " binds a Stop of a message reservation once without cancelling the reply", async () => {
       const sid = "local_reserved-" + source;
-      runtimeState.currentSessionId = sid;
+      useSessionStore.setState({ currentSessionId: sid });
       const task = { session_id: sid, msg_id: "user", reply_id: "reply" };
       socket.receive({ type: "running_task", data: { ...task, run_seq: 1 } });
       await flush();
@@ -2280,8 +2278,8 @@ describe("socket routing", () => {
       assert.deepEqual(cancels.map(f => f.execution_id), [canonical.execution_id]);
       assert.equal(cancels[0].expected_version, 7);
       assert.equal(store().runningTasks[sid], undefined);
-      assert.equal(runtimeState._optimisticStops[sid], undefined);
-      delete runtimeState._optimisticCancels[cancels[0].command_id];
+      assert.equal(sendStops[sid], undefined);
+      delete executionStops[cancels[0].command_id];
       releaseStopHold(sid, false);
     });
   }
@@ -2289,12 +2287,12 @@ describe("socket routing", () => {
   for (const source of ["clear", "idle state"]) {
     test(source + " settles a stopped reservation before the next send is acknowledged", async () => {
       const sid = "local_clear-reservation-" + source;
-      runtimeState.currentSessionId = sid;
+      useSessionStore.setState({ currentSessionId: sid });
       const first = { session_id: sid, msg_id: "first", reply_id: "first-reply", run_seq: 1 };
       socket.receive({ type: "running_task", data: first });
       await flush();
       stopSession(sid, () => assert.fail("no execution yet"));
-      assert.equal(runtimeState._optimisticStops[sid]?.targetMessageId, "first");
+      assert.equal(sendStops[sid]?.targetMessageId, "first");
       socket.receive(source === "clear"
         ? { type: "running_task_clear", data: { session_id: sid, msg_id: "first", run_seq: 2 } }
         : { type: "run_state", data: { session_id: sid, run_active: false, run_seq: 2 } });
@@ -2307,7 +2305,7 @@ describe("socket routing", () => {
       } });
       await flush();
       assert.equal(store().runningTasks[sid]?.execution_id, "next-" + source);
-      assert.equal(runtimeState._optimisticStops[sid], undefined);
+      assert.equal(sendStops[sid], undefined);
       assert.equal(pendingUserText.hasPendingUserText(sid), false);
     });
   }
@@ -2315,7 +2313,7 @@ describe("socket routing", () => {
   for (const source of ["running_task", "chat_ack", "run_state"]) {
     test(source + " identifies the exact Stop hold before any other execution can clear it", async () => {
       const sid = "local_bound-hold-" + source;
-      runtimeState.currentSessionId = sid;
+      useSessionStore.setState({ currentSessionId: sid });
       const first = { session_id: sid, msg_id: "first", reply_id: "first-reply" };
       socket.receive({ type: "running_task", data: { ...first, run_seq: 1 } });
       await flush();
@@ -2336,13 +2334,13 @@ describe("socket routing", () => {
       assert.equal(stopPending(sid), false);
       const command = socket.frames.find(f => f.action === "execution.cancel" && f.execution_id === canonical.execution_id);
       assert.ok(command);
-      delete runtimeState._optimisticCancels[command.command_id];
+      delete executionStops[command.command_id];
     });
   }
 
   test("a late running task and repeated ACK cannot revive a cancelled execution", async () => {
     const sid = "late-running-cancelled";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     const task = { session_id: sid, msg_id: "u", execution_id: "being-stopped", status_version: 1 };
     store().setRunningTaskFor(sid, task);
     let command;
@@ -2351,13 +2349,13 @@ describe("socket routing", () => {
     socket.receive({ type: "chat_ack", data: task });
     await flush();
     assert.equal(store().runningTasks[sid], undefined);
-    delete runtimeState._optimisticCancels[command.command_id];
+    delete executionStops[command.command_id];
     releaseStopHold(sid, false);
   });
 
   test("a rejected Stop cannot replace a new pending send", async () => {
     const sid = "local_old-stop-rejection";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     const old = { session_id: sid, msg_id: "u-old", execution_id: "to-stop", status_version: 2 };
     store().setRunningTaskFor(sid, old);
     let command;
@@ -2365,7 +2363,7 @@ describe("socket routing", () => {
     releaseStopHold(sid, false);
     assert.equal(sendChatMessage({ text: "new", sessionId: sid, thinking: "medium", webSearchEnabled: false }), true);
     const request = pendingUserText.getPendingUserRequestId(sid);
-    chatHandlers.handleExecutionCommandUpdated({ command: {
+    handleExecutionCommandUpdated({ command: {
       command_id: command.command_id, execution_id: old.execution_id, status: "rejected",
       latest_snapshot: { ...old, status: "running", status_version: 3 },
     } });
@@ -2376,14 +2374,12 @@ describe("socket routing", () => {
 
   test("a terminal execution update for the shown session finishes the running UI", async () => {
     const sid = "routed-terminal";
-    runtimeState.currentSessionId = sid;
+    useSessionStore.setState({ currentSessionId: sid });
     store().setRunningTaskFor(sid, { session_id: sid, msg_id: "u", execution_id: "terminal-exec", status_version: 1 });
-    runtimeState.isRunning = true;
     socket.receive({ type: "execution.updated", execution: {
       execution_id: "terminal-exec", session_id: sid, status: "completed", status_version: 2, event_sequence: 1,
     } });
     await flush();
     assert.equal(store().runningTasks[sid], undefined);
-    assert.equal(runtimeState.isRunning, false);
   });
 });

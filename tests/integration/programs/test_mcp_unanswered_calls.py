@@ -74,6 +74,14 @@ def test_progress_keeps_a_long_call_alive(tmp_path):
             assert _text(await client.call_tool("write_with_progress", {})) == "done"
             assert time.monotonic() - started > 1.0
             assert executed() == ["write_with_progress"]
+            # Told to whoever listens, too: a running call's row shows it.
+            told = []
+
+            async def on_progress(progress, total, message):
+                told.append((progress, total, message))
+
+            await client.call_tool("write_with_progress", {}, on_progress=on_progress)
+            assert told == [(step + 1, 5, None) for step in range(5)]
     asyncio.run(body())
 
 

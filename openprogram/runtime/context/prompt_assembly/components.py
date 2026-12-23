@@ -545,7 +545,8 @@ def _build_output_style(agent: Any) -> str:
 
 
 def _build_skills(agent: Any) -> str:
-    """The ``<available_skills>`` listing — all external sources, one renderer.
+    """The ``<available_skills>`` listing — what this conversation offers its
+    Agent (its project's trusted skills among them), one renderer.
 
     Loader and renderer are the skills extension's (``extension_link``),
     the same pair ``Runtime._skills_block`` calls, so a skill reads
@@ -553,22 +554,12 @@ def _build_skills(agent: Any) -> str:
     function."""
     from openprogram.runtime import extension_link
 
-    source = extension_link.skills()
-    if source is None:
-        return ""
     try:
-        skills = source.list_skills()
+        skills = extension_link.offered_skills(agent)
     except Exception:
+        _log.warning("skills not listed", exc_info=True)
         return ""
-    if not skills:
-        return ""
-    disabled_obj = _attr(agent, "skills", None) or {}
-    if isinstance(disabled_obj, dict):
-        disabled = set(disabled_obj.get("disabled") or [])
-    else:
-        disabled = set(_attr(disabled_obj, "disabled", None) or [])
-    enabled = [s for s in skills if s.name not in disabled]
-    return source.format_skills_for_prompt(enabled).strip("\n")
+    return extension_link.skills().format_skills_for_prompt(skills).strip("\n") if skills else ""
 
 
 _FACT_STORE_CACHE_LOCK = threading.Lock()
@@ -934,6 +925,12 @@ def _build_capabilities(agent: Any) -> str:
     return "\n\n".join(parts)
 
 
+def _build_mcp_instructions(agent: Any) -> str:
+    from openprogram.runtime.context.prompt_assembly import server_instructions
+
+    return server_instructions.block(_tools_var.get() or ())
+
+
 # The system prompt, top to bottom. Most stable first, so the cached prefix
 # survives the longest:
 #   L0 — the same in every session of this agent.
@@ -1046,6 +1043,7 @@ register(ContextComponent("memory", "L1", 30, _build_memory))
 # Order 35 in L1 is the conversation package's "open_work" section, which
 # it registers on import (openprogram.runtime.conversation.layer_registrations.context_registration).
 register(ContextComponent("capabilities", "L1", 40, _build_capabilities))
+register(ContextComponent("mcp_instructions", "L1", 45, _build_mcp_instructions))
 # Repo map sits after capabilities so edit-driven refreshes never bust the
 # agents_md/memory/open_work/capabilities KV prefix.
 register(ContextComponent("repo_map", "L1", 85, _build_repo_map))

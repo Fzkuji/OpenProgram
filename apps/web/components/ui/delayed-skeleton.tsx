@@ -21,21 +21,15 @@ export function useDelayedVisible(
   delayMs: number = DEFAULT_LOADING_DELAY_MS
 ): boolean {
   const [visible, setVisible] = React.useState(false)
+  if (!loading && visible) setVisible(false)
 
   React.useEffect(() => {
-    if (!loading) {
-      setVisible(false)
-      return
-    }
-    if (delayMs <= 0) {
-      setVisible(true)
-      return
-    }
+    if (!loading || delayMs <= 0) return
     const timer = globalThis.setTimeout(() => setVisible(true), delayMs)
     return () => globalThis.clearTimeout(timer)
   }, [loading, delayMs])
 
-  return loading && visible
+  return loading && (delayMs <= 0 || visible)
 }
 
 /** Rectangular token-bound skeleton surface. */

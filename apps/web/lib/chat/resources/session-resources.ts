@@ -1,6 +1,8 @@
 import type { TerminalResource } from "../../desktop/terminal-resources";
 import type { ManagedProcess } from "../../net/execution/process-client";
+import { CancelledError } from "@tanstack/react-query";
 import { create } from "zustand";
+import { answerIsCurrent, getQueryClient } from "../../query-client.ts";
 import type { CenterTab } from "../../tabs/center-tabs-store";
 
 export type BrowserControlState =
@@ -748,12 +750,17 @@ export function sessionResourceView(sessionId: string | null, state: ResourceVie
   };
 }
 
-const recovering = new Map<string, { controller: AbortController; promise: Promise<void> }>();
+/** Under this key the query client knows whether the last read still says
+ *  what the Worker would (`conversation.resources`); the rows are here. */
+const RESOURCES_READ = "session-resources";
 
 function invalidateResourceReads(): void {
-  const pending = [...recovering.values()];
-  recovering.clear();
-  for (const { controller } of pending) controller.abort();
+  void getQueryClient().cancelQueries({ queryKey: [RESOURCES_READ] });
+}
+
+/** Whether nothing has changed in a conversation's resources since they were read. */
+export function resourcesAreCurrent(sessionId: string): boolean {
+  return answerIsCurrent([RESOURCES_READ, sessionId]);
 }
 
 /** Read a conversation's resources. The read is costly on the server, and
@@ -763,14 +770,12 @@ export function recoverSessionResources(
   sessionId: string,
   get?: (url: string, init?: RequestInit) => Promise<unknown>,
 ): Promise<void> {
-  const pending = recovering.get(sessionId);
-  if (pending) return pending.promise;
-  const controller = new AbortController();
-  const promise = readSessionResources(sessionId, controller.signal, get).finally(() => {
-    if (recovering.get(sessionId)?.controller === controller) recovering.delete(sessionId);
-  });
-  recovering.set(sessionId, { controller, promise });
-  return promise;
+  return getQueryClient().fetchQuery({
+    queryKey: [RESOURCES_READ, sessionId],
+    queryFn: ({ signal }) => readSessionResources(sessionId, signal, get).then(() => true),
+    staleTime: 0,
+    retry: false,
+  }).then(() => {}, (error) => { if (!(error instanceof CancelledError)) throw error; });
 }
 
 /** The conversations on screen: the ones whose resources are kept fresh.

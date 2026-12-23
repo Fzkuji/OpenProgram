@@ -8,7 +8,6 @@ markers, and the idle-session watcher.
 
 from __future__ import annotations
 
-import atexit
 import json
 import re
 from pathlib import Path
@@ -28,11 +27,6 @@ MODEL_ID = "writer-model"
 API_ID = "scripted-memory-api"
 SESSION_ID = "idle-memory-e2e"
 SOURCE_ID = f"openprogram/{SESSION_ID}/u1"
-
-
-def _close_store(store) -> None:
-    store._flush_index()
-    atexit.unregister(store._flush_index)
 
 
 def _configure_runtime(
@@ -203,7 +197,7 @@ def test_idle_writer_composes_real_runtime_and_installs_topic(
         from openprogram.state.memory import set_backend
 
         set_backend(None)
-        _close_store(db)
+        db.close()
 
 
 class _RawCredentialFailure:
@@ -299,4 +293,4 @@ def test_permanent_writer_startup_failure_is_not_offered_next_poll(
         from openprogram.state.memory import set_backend
 
         set_backend(None)
-        _close_store(db)
+        db.close()

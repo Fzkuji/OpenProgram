@@ -23,7 +23,7 @@ The container side has these steps:
    timeout end the run first, :func:`stop_command` sends OpenProgram
    SIGTERM, which cancels the turn and still writes the usage summary;
 3. finish, whatever happened before: :func:`finish_command` copies
-   OpenProgram's state (the session log with the turn's journal, the usage
+   OpenProgram's state (the conversation's record with what the turn did, the usage
    ledger) into the logs, without any credential, and deletes any
    credential left there;
 4. rebuild: when the run was killed before it wrote its transcript,
@@ -401,7 +401,7 @@ def finish_command(*, logs_dir: PurePosixPath | str = LOGS_DIR) -> str:
 
     Every entry of the state directory but :data:`STATE_NOT_COPIED` is
     copied to :data:`EVIDENCE_DIR_NAME` in the logs, which Harbor syncs to
-    the trial folder: the session log holding the turn's journal (every
+    the trial folder: the conversation's record of the turn (every
     tool result whole), the usage ledger with each request's tokens, the
     process records. A run killed outright writes neither the usage summary
     nor the transcript; this copy still holds what it did. The credential

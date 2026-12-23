@@ -1,76 +1,56 @@
-"""Values that need a conversation's messages, kept beside its logs.
+"""Values that need a conversation's messages, kept beside its record.
 
 The preview line, when a person last wrote, the branches with their size and last
 text, and the turns that may wait for memory each need every message. They are
 worked out from the whole conversation by the functions that define them, never
-adjusted by a change, and written to ``checkpoint/facts.json``.
+adjusted by a change, and written to ``facts.json`` in the conversation's folder.
 
 The file is derived: it can be deleted, and it is replaced whole. It holds while
 
-* every log still has the bytes that were read, as for the fold's checkpoint;
-* nothing appended since is a node line, or a line whose CRC fails;
+* the record has the stamp it was made at, or no node changed since;
 * the session fields the values are made from are the same (``_VIEW_FIELDS``), so
-  a rename or a read marker leaves it valid;
-* ``context/commits``, which can tell of a merge, has the same commits.
+  a rename or a read marker leaves it valid.
 
-Otherwise it says nothing and the values are worked out again. It is written only
-by whoever has just read the conversation from its files, with how far that read
-got (``StorageOperations._note_read``): a conversation changed in memory since is
-answered and not written, because a value recorded with the wrong positions would
-be believed.
+Otherwise it says nothing and the values are worked out again. The stamps come
+from the catalog, so asking for many conversations opens none that is unchanged.
 
-docs/reference/design/runtime/session/storage-consistency.html
+docs/reference/design/runtime/session/conversation-catalog.html
 """
 from __future__ import annotations
 
 import hashlib
 import os
-import stat
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Optional
 from zlib import crc32
 
-from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.filesystem import read_json_or_none
 from openprogram.state.facts import memory as memory_facts
+from openprogram.state.store.record.packing import dumps
+from ..conversation import Conversation, plain_json
 from ..nodes import read_texts
 from . import shared
 from .branches import branch_nodes, branch_rows, live_heads
 from .messages import _is_conversation_node
 from .preview import message_preview
-from .storage import is_session_id
-from ..files.session_log import (
-    _CHECKPOINT_TAIL,
-    _CHECKPOINT_VERSION,
-    _checkpoint_positions,
-    _json_dumps_bytes,
-    _json_loads,
-    _write_checkpoint,
-    AGENT_LOG_DIRECTORY,
-    CHECKPOINT_DIRECTORY,
-    MAIN_LOG,
-    NODE_RECORD_MARKER,
-    decode_line,
-)
+from .storage import StoreError, is_session_id
 
-FACTS_CHECKPOINT = "facts.json"
+FACTS_FILE = "facts.json"
 
 #: Raised whenever a function the values are made by answers differently
 #: (``test_conversation_facts.py`` compares their source): files written by the
 #: earlier rule are then worked out again.
-FACTS_VERSION = 2
+FACTS_VERSION = 3
 
-#: The session fields a value depends on. ``merged_heads`` and the hidden nodes
-#: and heads decide which branches there are; ``branch_refs`` and ``branches``
-#: hold their records, and the selected one runs the session's ``agent_id``.
+#: The session fields a value depends on. ``merged_heads`` decides which branches there are; ``branch_refs`` and
+#: ``branches`` hold their records, and the selected one runs the session's ``agent_id``. What a rewind withdrew is a
+#: change of nodes.
 _VIEW_FIELDS = (
     "head_id", "last_node_id", "active_branch_id", "branches", "branch_refs", "merged_heads",
-    "rewind_hidden_nodes", "rewind_hidden_heads", "agent_id",
+    "agent_id",
 )
-
-#: A folder's time this recent can still be shared by a change to come.
-_FOLDER_TIME_SETTLED_NS = 2_000_000_000
 
 #: The longest one ``facts_for`` waits for values that must be worked out.
 MAX_WAIT_SECONDS = 1.0
@@ -114,7 +94,7 @@ def last_person_at(chain: list[dict[str, Any]]) -> float:
     return 0.0
 
 
-def compute_facts(idx, session_id: str, merged_in_commits: Iterable[str] = ()) -> dict[str, Any]:
+def compute_facts(idx, session_id: str) -> dict[str, Any]:
     """The facts of a folded conversation.
 
     ``preview``: the preview line of the latest user message. ``last_person_at``:
@@ -145,7 +125,7 @@ def compute_facts(idx, session_id: str, merged_in_commits: Iterable[str] = ()) -
     preview = next((message_preview(str(node.output)) for node in reversed(idx.all_nodes())
                     if node.role == shared.ROLE_USER and node.output), "")
     selected = chain(None)
-    rows = branch_rows(idx, set(idx.meta.get("merged_heads") or []) | set(merged_in_commits))
+    rows = branch_rows(idx, set(idx.meta.get("merged_heads") or []))
     chains = {row["head_msg_id"]: chain(row["head_msg_id"]) for row in rows}
     for row in rows:
         read = chains[row["head_msg_id"]]
@@ -158,7 +138,7 @@ def compute_facts(idx, session_id: str, merged_in_commits: Iterable[str] = ()) -
     if heads:
         for_memory = [chains[head] if head in chains else chain(head) for head in heads]
     else:
-        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+        hidden = idx.hidden
         for_memory = [messages([node for node in idx.all_nodes() if _is_conversation_node(node, hidden)])]
     facts = {
         "preview": preview,
@@ -167,7 +147,7 @@ def compute_facts(idx, session_id: str, merged_in_commits: Iterable[str] = ()) -
         "memory": None if None in for_memory else memory_facts.waiting_groups(for_memory),
     }
     # As the file gives them back, so a stored and a computed answer are the same.
-    return _json_loads(_json_dumps_bytes(facts))
+    return plain_json(facts)
 
 
 # The file
@@ -177,145 +157,6 @@ def _view_digest(meta: dict) -> str:
     view = {name: meta.get(name) for name in _VIEW_FIELDS}
     return hashlib.sha256(
         shared.json.dumps(view, sort_keys=True, default=str).encode("utf-8", "surrogatepass")).hexdigest()
-
-
-def _commits_folder(directory: str | shared.Path) -> str:
-    return filesystem_path(os.path.join(directory, "context", "commits"))
-
-
-def _listed(folder: str) -> list[str]:
-    """The names in a folder, none when there is no such folder."""
-    try:
-        return os.listdir(folder)
-    except (FileNotFoundError, NotADirectoryError):
-        return []
-
-
-def _commit_names(folder: str) -> str:
-    """The commits there, as a digest. A commit can be written again with more items,
-    but its parents, its head and its time, all that tells of a merge, stay.
-    A folder that is there and cannot be listed raises ``OSError``."""
-    names = sorted(name for name in _listed(folder) if name.endswith(".json"))
-    return hashlib.sha256("\n".join(names).encode("utf-8", "surrogatepass")).hexdigest() if names else ""
-
-
-def commit_names(directory: str | shared.Path) -> str:
-    """The commits of the conversation in this folder; empty for none. Raises
-    ``OSError`` when they cannot be listed."""
-    return _commit_names(_commits_folder(directory))
-
-
-def commits_signature(directory: shared.Path) -> Optional[list]:
-    """The commits of a conversation: the folder's time once it is settled, and their
-    names. None when they cannot be listed."""
-    folder = _commits_folder(directory)
-    try:
-        changed_at = os.stat(folder).st_mtime_ns
-    except OSError:
-        return [0, ""]
-    settled = shared.time.time_ns() - changed_at > _FOLDER_TIME_SETTLED_NS
-    try:
-        return [changed_at if settled else 0, _commit_names(folder)]
-    except OSError:
-        return None
-
-
-def _same_commits(directory: str, signature: Any) -> bool:
-    if not isinstance(signature, list) or len(signature) != 2:
-        return False
-    folder = _commits_folder(directory)
-    try:
-        if signature[0] and os.stat(folder).st_mtime_ns == signature[0]:
-            return True
-    except OSError:
-        pass
-    try:
-        return _commit_names(folder) == signature[1]
-    except OSError:
-        return False
-
-
-def _appended(directory: str, stored: Any) -> Optional[bool]:
-    """Whether the logs grew past the stored positions; None when what was read is
-    no longer there or the messages may have changed.
-
-    The bytes before each position are compared as ``_restored_positions`` does,
-    in the same open that reads what follows. A line with no end yet is still being
-    written: a fold does not read it either.
-    """
-    if not isinstance(stored, dict) or not stored:
-        return None
-    grown = False
-    try:
-        agents = [f"{AGENT_LOG_DIRECTORY}/{name}" for name in _listed(
-            filesystem_path(os.path.join(directory, AGENT_LOG_DIRECTORY))) if name.endswith(".jsonl")]
-    except OSError:
-        return None  # A log no position is known of may be there.
-    for name in {MAIN_LOG, *agents, *stored}:
-        try:
-            offset, _inode, damaged, tail = stored.get(name) or (0, 0, False, "")
-            with open(filesystem_path(os.path.join(directory, name)), "rb") as handle:
-                size = os.fstat(handle.fileno()).st_size
-                before = min(offset, _CHECKPOINT_TAIL)
-                handle.seek(offset - before)
-                if damaged or size < offset or handle.read(before).hex() != tail:
-                    return None
-                if size == offset:
-                    continue
-                for line in handle:
-                    if not line.endswith(b"\n"):
-                        break
-                    if NODE_RECORD_MARKER in line or decode_line(line[:-1]) is None:
-                        return None
-                    grown = True
-        except FileNotFoundError:
-            if name in stored:
-                return None
-        except (OSError, TypeError, ValueError):
-            return None
-    return grown
-
-
-def read_facts(directory: str) -> Optional[dict[str, Any]]:
-    """The stored facts of the conversation in this folder, or None unless they hold now."""
-    from openprogram.state.store.snapshot.checkpoint import CheckpointStore
-
-    try:
-        with open(filesystem_path(os.path.join(directory, CHECKPOINT_DIRECTORY, FACTS_CHECKPOINT)), "rb") as handle:
-            content = decode_line(handle.read())
-    except OSError:
-        return None
-    if (not isinstance(content, dict) or content.get("version") != _CHECKPOINT_VERSION
-            or content.get("facts_version") != FACTS_VERSION):
-        return None
-    grown = _appended(directory, content.get("positions"))
-    if grown is None or (grown and _view_digest(shared.SessionLog(directory).read_meta()) != content.get("view")):
-        return None
-    if not _same_commits(directory, content.get("commits")):
-        return None
-    if CheckpointStore(directory).has_unfinished_rewind():
-        return None  # Opening the conversation finishes the rewind first.
-    return content.get("facts")
-
-
-def _write_facts(log: shared.SessionLog, positions: dict, meta: dict, commits: list, facts: dict) -> None:
-    for path, position in positions.items():
-        try:
-            info = os.stat(filesystem_path(path))
-        except OSError:
-            return
-        if info.st_ino != position.inode or info.st_size < position.offset:
-            return  # Replaced since it was read.
-    covered = _checkpoint_positions(log.path, positions)
-    if not covered:
-        return
-    content = {
-        "version": _CHECKPOINT_VERSION, "facts_version": FACTS_VERSION, "positions": covered,
-        "view": _view_digest(meta), "commits": commits, "facts": facts,
-    }
-    # The same CRC a log line ends with: a damaged file must not be read as facts.
-    content["crc"] = f"{crc32(_json_dumps_bytes(content)[:-1]) & 0xFFFFFFFF:08x}"
-    _write_checkpoint(log.path, FACTS_CHECKPOINT, content)
 
 
 # Bringing them up to date
@@ -353,61 +194,63 @@ def _refresh_here(store: Any, session_ids: list[str], wait: float) -> dict[str, 
     return dict(found)
 
 
-def _is_folder(directory: str) -> bool:
-    """Whether a folder is there, and not a link to one, which no session is read through."""
-    try:
-        return stat.S_ISDIR(os.lstat(filesystem_path(directory)).st_mode)
-    except OSError:
-        return False
+def _stamps(conversation: Conversation) -> tuple[list[int], int]:
+    """The stamp of the last change of a node with the pieces of text still arriving,
+    which are no change of a node, and the stamp of the last change of anything."""
+    nodes = conversation.ask(lambda db: db.execute(
+        "SELECT coalesce((SELECT max(changed) FROM node), 0), (SELECT count(*) FROM stream)").fetchone())
+    return list(nodes), conversation.stamp()
 
 
 class FactsOperations:
-    def _stored_facts(self, session_id: str, locations: Mapping[str, str]) -> Optional[dict[str, Any]]:
+    def _stored_facts(self, session_id: str, stamp: Optional[int] = None) -> Optional[dict[str, Any]]:
         """The conversation's facts from its file, or None unless they hold now.
 
-        A folder is looked for again when its recorded location (``locations``)
-        changed: the folder a conversation was moved from can stay behind with a
-        file that still agrees with its own logs.
+        ``stamp`` is what the catalog knows of a conversation at rest: with
+        the one the file was made at, the record is not asked.
         """
         if not is_session_id(session_id):
             return None
-        recorded = locations.get(session_id)
-        known = self._facts_folders.get(session_id)
-        directory = known[1] if known is not None and known[0] == recorded else None
-        if directory is None or not _is_folder(directory):
+        content = read_json_or_none(self._session_dir(session_id) / FACTS_FILE)
+        if not isinstance(content, dict) or content.get("version") != FACTS_VERSION \
+                or content.pop("crc", None) != crc32(dumps(content).encode()):
+            return None
+        if stamp is None or stamp != content.get("stamp"):
             try:
-                directory = str(self._session_dir(session_id))
-            except shared.SessionPlacementError:
+                pair = self._open(session_id)
+            except (StoreError, shared.UnfinishedRewindError):
                 return None
-            if not _is_folder(directory):
+            if pair is None:
                 return None
-            self._facts_folders[session_id] = (recorded, directory)
-        return read_facts(directory)
+            nodes, _stamp = _stamps(pair[1])
+            if nodes != content.get("nodes") or _view_digest(pair[1].read_meta()) != content.get("view"):
+                return None
+        return content.get("facts")
 
     def conversation_facts(self, session_id: str) -> Optional[dict[str, Any]]:
         """The facts of one conversation (``compute_facts``); None for no conversation.
 
-        Read from their file while they hold. Otherwise the conversation is read,
-        without leaving it in memory, and the file is written again.
+        Read from their file while they hold. Otherwise the conversation is
+        read, and the file is written again.
         """
-        stored = self._stored_facts(session_id, self._load_locations())
+        stored = self._stored_facts(session_id)
         if stored is not None:
             return stored
-        # Forgotten again before the lock is free: a writer that waited for it
-        # must not go on with an index the next reader no longer finds.
-        with self._session_lock(session_id), self.passing_through(session_id):
-            pair = self._open(session_id)
-            if pair is None:
-                return None
-            log, idx = pair
-            # Before the commits are read: one added meanwhile makes the file stale.
-            commits = commits_signature(log.path)
-            merged, complete = self._read_merged_in_commits(session_id)
-            facts = compute_facts(idx, session_id, merged)
-            read = self._as_read.get(log)
-            if complete and commits is not None and read is not None and read[0] == log.path:
-                _write_facts(log, read[1], idx.meta, commits, facts)
-            return facts
+        pair = self._open(session_id)
+        if pair is None:
+            return None
+        conversation = pair[1]
+        # Both before the messages are read: what is written meanwhile makes the file stale.
+        nodes, stamp = _stamps(conversation)
+        view = _view_digest(conversation.read_meta())
+        facts = compute_facts(conversation, session_id)
+        content = {"version": FACTS_VERSION, "stamp": stamp, "nodes": nodes, "view": view, "facts": facts}
+        content["crc"] = crc32(dumps(content).encode())
+        try:
+            shared.atomic_write_text(conversation.path / FACTS_FILE, dumps(content))
+        except OSError:
+            shared._log.warning("the facts of %s were not written", session_id, exc_info=True)
+        return facts
 
     def facts_for(
         self, session_ids: Iterable[str], wait: float = MAX_WAIT_SECONDS,
@@ -418,8 +261,8 @@ class FactsOperations:
         out for at most ``wait`` seconds (never more than ``MAX_WAIT_SECONDS``);
         with 0 no messages are read.
         """
-        locations = self._load_locations()
-        facts = {session_id: self._stored_facts(session_id, locations) for session_id in session_ids}
+        stamps = self.catalog.stamps(at_rest=True)
+        facts = {session_id: self._stored_facts(session_id, stamps.get(session_id)) for session_id in session_ids}
         missing = [session_id for session_id, known in facts.items() if known is None]
         wait = min(wait, MAX_WAIT_SECONDS)
         if missing and wait > 0:
@@ -429,14 +272,13 @@ class FactsOperations:
                 # The others are known, and a list that shows them must not fail.
                 shared._log.warning("the facts of %d conversations were not refreshed", len(missing), exc_info=True)
                 refreshed = {}
-            locations = self._load_locations()
             for session_id in missing:
                 facts[session_id] = (refreshed[session_id] if session_id in refreshed
-                                     else self._stored_facts(session_id, locations))
+                                     else self._stored_facts(session_id))
         return facts
 
 
 __all__ = [
-    "FACTS_CHECKPOINT", "FACTS_VERSION", "FactsOperations", "MAX_WAIT_SECONDS", "commits_signature",
-    "compute_facts", "last_person_at", "read_facts", "set_facts_refresher", "written_by_a_person",
+    "FACTS_FILE", "FACTS_VERSION", "FactsOperations", "MAX_WAIT_SECONDS", "compute_facts", "last_person_at",
+    "set_facts_refresher", "written_by_a_person",
 ]

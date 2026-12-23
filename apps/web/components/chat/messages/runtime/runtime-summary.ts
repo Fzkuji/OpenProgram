@@ -1,4 +1,4 @@
-import { isLive } from "../../../../lib/chat/transcript/row-status.ts";
+import { isLive } from "../../../../lib/chat/transcript/model/row-status.ts";
 type RuntimeTreeSummary = {
   status?: string;
   output?: unknown;

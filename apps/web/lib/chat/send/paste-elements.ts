@@ -10,15 +10,9 @@
  * Each record also carries the span's first characters; a span whose
  * text no longer matches is ignored and the message renders in full.
  */
-export interface PastedTextElement {
-  /** Distance from the end of the message to the span start. */
-  tail_start: number;
-  /** Distance from the end of the message to the span end. */
-  tail_end: number;
-  label: string;
-  /** First characters of the span, to verify the offsets still match. */
-  head: string;
-}
+import type { PastedTextElement } from "@/lib/chat/transcript/model/rows";
+
+export type { PastedTextElement };
 
 export const PASTE_HEAD_CHARS = 32;
 const MAX_ELEMENTS = 20;

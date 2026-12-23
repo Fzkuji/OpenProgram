@@ -96,8 +96,6 @@
 <tr><th scope="row"><code translate="no">fnFormClosing</code></th><td>该表单的关闭动画标志</td></tr>
 <tr><th scope="row"><code translate="no">welcomeVisible</code></th><td>聊天区是否显示欢迎屏——这是每窗格的条件</td></tr>
 <tr><th scope="row"><code translate="no">transcriptLoadingId</code></th><td>只记录一个会话。消息列表仅在该会话没有 <code translate="no">transcriptReadStatus</code> 记录时才参考此字段。</td></tr>
-<tr><th scope="row"><code translate="no">branchInfo</code></th><td>"当前会话"的分支 chip</td></tr>
-<tr><th scope="row"><code translate="no">statusBadge</code></th><td>顶栏状态标签；由某一个会话的运行状态推导</td></tr>
 <tr><th scope="row"><code translate="no">paused</code></th><td>暂停标志，原理上应按运行中的会话分</td></tr>
 <tr><th scope="row"><code translate="no">providerInfo</code></th><td>顶栏显示的当前会话 provider/模型</td></tr>
 <tr><th scope="row"><code translate="no">detailNode</code></th><td>右栏显示的选中 DAG 节点</td></tr>
@@ -110,7 +108,8 @@
 <thead><tr><th scope="col">字段</th><th scope="col">是什么</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">wsStatus</code></th><td>WebSocket 连接状态</td></tr>
-<tr><th scope="row"><code translate="no">agentSettings</code></th><td>Chat 模型徽标，镜像自 <code translate="no">runtimeState._agentSettings</code></td></tr>
+<tr><th scope="row"><code translate="no">agentSettings</code></th><td>当前会话的 Agent、模型和思考强度，由 Server 解析</td></tr>
+<tr><th scope="row"><code translate="no">thinkingConfig</code></th><td>该模型可选的思考强度</td></tr>
 <tr><th scope="row"><code translate="no">conversations</code></th><td>侧栏的会话*列表*（所有会话的目录，不是某个会话的视图状态）</td></tr>
 <tr><th scope="row"><code translate="no">rightDock</code></th><td>右侧栏展开/收起及当前视图，持久化到 localStorage</td></tr>
 </tbody>
@@ -123,7 +122,7 @@
 <tr><th scope="row"><code translate="no">fnFormFunction</code>、<code translate="no">fnFormPrefill</code>、<code translate="no">fnFormForkOf</code>、<code translate="no">fnFormClosing</code></th><td>合成一个 <code translate="no">fnForm</code> 属性。侧栏和收藏要指明目标会话。使用方：<code translate="no">resolve-mode.ts</code>、<code translate="no">use-fn-form-state.ts</code>、<code translate="no">use-fn-form-wrapper.ts</code>、<code translate="no">use-pending-run-function.ts</code>、<code translate="no">favorites-list.tsx</code>、<code translate="no">sidebar.tsx</code>、<code translate="no">runtime-block.tsx</code></td></tr>
 <tr><th scope="row"><code translate="no">welcomeVisible</code>、<code translate="no">transcriptLoadingId</code></th><td>欢迎界面归所属窗格管理。<code translate="no">message-list.tsx</code> 按会话 ID 读取 <code translate="no">transcriptReadStatus</code>。</td></tr>
 <tr><th scope="row"><code translate="no">composerFocusTick</code></th><td>按会话的计数器，聚焦一个面板不会抢走另一个</td></tr>
-<tr><th scope="row"><code translate="no">branchInfo</code>、<code translate="no">statusBadge</code>、<code translate="no">paused</code>、<code translate="no">providerInfo</code></th><td>按会话；顶栏读取聚焦的作用域</td></tr>
+<tr><th scope="row"><code translate="no">paused</code>、<code translate="no">providerInfo</code></th><td>按会话；顶栏读取聚焦的作用域</td></tr>
 <tr><th scope="row"><code translate="no">currentSessionId</code>、<code translate="no">activeChatKey</code></th><td>作为焦点指针留在全局，含义是“聚焦面板的会话”；<code translate="no">center-tabs-store</code> 通过 <code translate="no">activeId</code> 跟踪</td></tr>
 </tbody>
 </table>
@@ -137,31 +136,20 @@
 <tr><th scope="row"><code translate="no">lib/chat/history/chat-scroll.ts</code></th><td>按 chat key 的滚动位置，经存储接口持久化</td></tr>
 <tr><th scope="row"><code translate="no">lib/abilities/functions-store.ts</code>、<code translate="no">skills-store.ts</code>、<code translate="no">plugins-store.ts</code></th><td>页面目录及其筛选、排序、搜索状态；全局</td></tr>
 <tr><th scope="row"><code translate="no">lib/files/files-shared.ts</code></th><td>项目列表、文件读取、按路径的草稿；按文件</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/branch-lists.ts</code></th><td>按会话 id 的分支行，来自 <code translate="no">list_branches</code> 和带分支的会话加载</td></tr>
+<tr><th scope="row"><code translate="no">lib/net/ws/socket.ts</code></th><td>打开的 socket，只经 <code translate="no">getSocket()</code> 读取</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/run/stop-records.ts</code></th><td>已请求、尚未得到回应的停止，按会话 id</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/conversation-details.ts</code></th><td>加载时在转录行和摘要之外给出的内容，按会话 id：head、图、上下文统计、来自哪个会话或分支</td></tr>
+<tr><th scope="row"><code translate="no">lib/chat/goal-state.ts</code></th><td>每个会话的目标；旧版本不会覆盖新版本</td></tr>
 </tbody>
 </table>
 
-<h2 id="legacy-layer">旧运行时状态</h2>
-<p><code translate="no">runtimeState</code>（<code translate="no">lib/runtime-bridge/state.ts</code>）是早于 React store 的模块级单例。WebSocket 帧进入运行时桥接，桥接更新它并写穿到 store；<code translate="no">conv-store-mirror.ts</code> 保持 <code translate="no">store.conversations</code> 权威。它是过渡层。</p>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">字段</th><th scope="col">含义</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">currentSessionId</code></th><td>旧控件使用的当前聚焦会话。<code translate="no">chat-handlers.ts</code> 将确认消息和终态回执应用到各自指明的会话。分支标记等当前窗格的界面更新仍取决于焦点。</td></tr>
-<tr><th scope="row"><code translate="no">conversations</code></th><td>包含完整消息的按会话大 map，与 store 的摘要不同</td></tr>
-<tr><th scope="row"><code translate="no">isRunning</code></th><td>一个全局标志</td></tr>
-</tbody>
-</table>
-<p>非分栏的消息渲染、会话切换、分支徽标刷新和大部分帧路由仍默认走它。分栏面板绕过它：<code translate="no">#chatView</code> 是单例，约十个桥接模块用硬编码 id 访问，所以分栏时 AppShell 把它隐藏，每个面板从 store 渲染 React 并自己发 <code translate="no">load_session</code>。</p>
+<h2 id="frames">从帧到状态</h2>
+<p><code translate="no">lib/net/ws/use-ws.ts</code> 只负责连接。帧的含义在 <code translate="no">lib/net/ws/frames/</code>，每个主题一个文件（聊天、转录、分支、运行、会话列表等），各是一张从帧类型到改动的表；帧自带会话 id，所以未聚焦的会话同样更新。</p>
+<p>会话加载完成（<code translate="no">session_loaded</code>）会改动设置、转录行、运行状态和摘要。<code translate="no">asOneWrite</code>（<code translate="no">lib/session-store/one-write.ts</code>）把它们合成一次写入，订阅者只收到一次通知。</p>
 
-<details>
-<summary>移除它需要什么</summary>
-<ol>
-<li><code translate="no">chat-handlers.ts</code> 和 <code translate="no">conversations.ts</code> 里每个 <code translate="no">currentSessionId</code> 判断都变成按 <code translate="no">data.session_id</code> 的 store 写入，后台帧才能落地。先要有焦点指针。</li>
-<li><code translate="no">runtimeState.conversations</code> 没有按 key map 覆盖不了的读者，<code translate="no">conv-store-mirror.ts</code> 不再必要。</li>
-<li><code translate="no">isRunning</code> 没有读者；<code translate="no">runningTasks</code> 已覆盖。</li>
-<li><code translate="no">#chatView</code> 外壳移除，换成 <code translate="no">PeerSessionPane</code> 已证明可行的 React 路径。这是最重的一条。</li>
-</ol>
-<p>错误移除判断会静默丢帧，所以每次移除都要配一次“帧仍到达其会话”的检查。</p>
-</details>
+<h2 id="chat-view">聚焦会话的视图</h2>
+<p><code translate="no">#chatView</code> 只有一个，<code translate="no">lib/runtime-bridge/</code> 的模块用硬编码 id 访问它。分栏时它被隐藏，每个面板从 store 渲染 React 并自己发 <code translate="no">load_session</code>。</p>
 
 <h2 id="non-goals">不做</h2>
 <table class="stack fixed">
@@ -178,8 +166,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项目</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>作用域注册表和 provider；镜像已移除；传输格式（<code translate="no">SessionTransferSnapshot</code>、<code translate="no">ChatTransferState</code>）不再携带聚焦 key 条目的副本</td></tr>
-<tr><th scope="row">未完成</th><td>单会话字段仍在全局 store：每个都是移到 <code translate="no">SessionScopeState</code>，fn-form 最大，有八个使用方。退役旧运行时状态涉及整个 <code translate="no">lib/runtime-bridge/</code>，排在最后，按模块一次做完，做一半比两端都糟。</td></tr>
+<tr><th scope="row">已实现</th><td>作用域注册表和 provider；每个主题一个帧文件；每种数据一个 store，会话没有第二份副本；镜像已移除；传输格式（<code translate="no">SessionTransferSnapshot</code>、<code translate="no">ChatTransferState</code>）不再携带聚焦 key 条目的副本</td></tr>
+<tr><th scope="row">未完成</th><td>单会话字段仍在全局 store：每个都是移到 <code translate="no">SessionScopeState</code>，fn-form 最大，有八个使用方。<code translate="no">PeerSessionPane</code> 的 React 路径代替 <code translate="no">#chatView</code>。仍有帧以 window 事件送到一些面板：<code translate="no">op:execution-update</code>、<code translate="no">op:job-status</code>、<code translate="no">op:job-message</code>、<code translate="no">op:permission-rules</code>、<code translate="no">op:system-access</code>、<code translate="no">op:dag-nodes</code>、<code translate="no">op:ws-message</code> 和 provider 的几种。</td></tr>
 </tbody>
 </table>
 

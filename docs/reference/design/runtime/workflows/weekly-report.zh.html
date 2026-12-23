@@ -85,7 +85,7 @@
 <tbody>
 <tr><th scope="row">个人来源</th><td>只读的 <code translate="no">list_agents(scope="all")</code> 和 <code translate="no">read_conversation</code>，加上记忆和原始文件。以消息时间戳为准，不看会话活跃度。</td></tr>
 <tr><th scope="row">腾讯来源</th><td>优先明确的原始材料；否则取本周原始用户消息和日期精确的记忆。排除来源不明的发送者、助手草稿、派生导出、旧周和合成测试。</td></tr>
-<tr><th scope="row">权限</th><td>读取前按会话目录、<code translate="no">meta.json</code>、历史目录和消息文件校验 <code translate="no">deny_read</code>；缓存消息不能绕过</td></tr>
+<tr><th scope="row">权限</th><td>读取前按对话目录和其中的 <code translate="no">record.sqlite</code> 校验 <code translate="no">deny_read</code>；缓存消息不能绕过</td></tr>
 <tr><th scope="row">预读</th><td>一次 <code translate="no">list_agents(scope="all", limit=20)</code>，最多十个跨会话分布的分支，依次 <code translate="no">read_conversation</code> 最后二十轮，<code translate="no">max_chars=6000</code>，走普通工具策略。被拒工具没有回退。</td></tr>
 <tr><th scope="row">来源表</th><td>最多三十行、18000 字节</td></tr>
 <tr><th scope="row">输出</th><td>每项引用来源行并带精确引文。代码校验归属、可见性、周次、范围、权限和限额；独立校验检查完成状态、否定、指标和归属。</td></tr>

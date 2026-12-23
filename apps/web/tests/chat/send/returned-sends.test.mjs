@@ -31,7 +31,7 @@ globalThis.WebSocket = window.WebSocket = class FakeSocket extends EventTarget {
 globalThis.CloseEvent ??= class extends Event {};
 
 const { createElement } = await import("react");
-const { runtimeState } = await import("../../../lib/runtime-bridge/state.ts");
+const { sendStops } = await import("../../../lib/chat/run/stop-records.ts");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { useCenterTabs, isDraftSession } = await import("../../../lib/tabs/center-tabs-store.ts");
 const { useSendQueue, enqueueMessage, forgetQueuedSends } = await import("../../../lib/chat/send/send-queue.ts");
@@ -137,8 +137,6 @@ beforeEach(async () => {
     await socketView.act(async () => { await settle(); wire().readyState = 1; wire().onopen(); await settle(); });
   }
   store().upsertConversation({ id: sid, title: "chat" });
-  runtimeState.conversations[sid] = { id: sid, title: "chat", messages: [] };
-  runtimeState.currentSessionId = sid;
   store().setCurrentConv(sid);
   view = await render(createElement(Composer));
   await announce("repeat_send");
@@ -149,7 +147,6 @@ afterEach(async () => {
   forgetQueuedSends([sid]);
   store().setRunningTaskFor(sid, null, "always");
   store().removeConversation(sid);
-  delete runtimeState.conversations[sid];
 });
 after(async () => { await socketView?.unmount(); });
 
@@ -397,7 +394,7 @@ test(`a repeat after ${after}: ${answer.name}`, async () => {
 
 test("a send stopped before its answer is a new send when made again", async () => {
   await send("hello");
-  runtimeState._optimisticStops[sid] = true;
+  sendStops[sid] = true;
   await drop();
   await announce("repeat_send");
   await submit();

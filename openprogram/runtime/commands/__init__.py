@@ -7,7 +7,11 @@ Sources merged into one registry (low → high priority; later wins):
   L2 mcp       — MCP server ``list_prompts()`` (auto-injected)
   L3 skill     — skills/<name>/SKILL.md     (auto-injected)
   L4 user      — ~/.openprogram/commands/**/*.md
-  L5 project   — <cwd>/.openprogram/commands/**/*.md
+  L5 project   — <project>/.openprogram/commands/**/*.md
+
+``<project>`` is the folder of the conversation's project, which every read
+takes as ``project=``: its command files and its trusted skills are added for
+that call. The Worker's own folder is never read.
 
 Every front-end reads this one table — there is no second command
 list anywhere:

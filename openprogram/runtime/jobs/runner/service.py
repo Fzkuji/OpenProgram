@@ -80,7 +80,6 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             governor = ResourceGovernor(
                 UsageLedger(default_store().root_path.parent / "usage.db")
             )
-            governor.keep_ended_sessions = True
         self._governor = governor
         self._agent_driver_factory = agent_driver_factory
         self._monotonic = monotonic_clock or time.monotonic
@@ -557,19 +556,14 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
     ) -> list[shared.Job]:
         if session_id:
             return shared._store_list(session_id, status_filter=status_filter, limit=limit)
-        # Walk every session — used by the global job panel.
+        # Every session that had a Job; when only open ones are asked for, those that have one.
         from openprogram.state.store import default_store
         store = default_store()
         if not store.root_path.exists():
             return []
         out: list[shared.Job] = []
-        from openprogram.state.store.session.files.placement import iter_session_dirs
-        for sid, sdir in iter_session_dirs(store.root_path):
-            # Most conversations never ran a Job. The reconcile loop makes
-            # this walk every few seconds, so one without a jobs document is
-            # passed over before its lock is taken and its path resolved.
-            if not store.state_file_at(sdir, "jobs.json").exists():
-                continue
+        only_open = status_filter is not None and not any(map(shared.is_terminal, status_filter))
+        for sid in store.catalog.with_document("jobs.json", open=only_open):
             out.extend(shared._store_list(sid, status_filter=status_filter))
         out.sort(key=lambda t: t.created_at or 0, reverse=True)
         if limit is not None:

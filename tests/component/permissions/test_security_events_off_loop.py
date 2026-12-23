@@ -21,6 +21,7 @@ from openprogram.interfaces.server.server_runtime import websocket_dispatch
 from openprogram.runtime.permissions import audit
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state import paths
+from tests.support.conversations import keep_conversation
 
 
 def _event(ts: float, session_id: str, kind: str = "security.permission_denied", **payload) -> dict:
@@ -41,9 +42,7 @@ def _write_log(state: Path, session_id: str | None, lines: list[str], *, mtime: 
     if session_id is None:
         path = state / "logs" / "events.jsonl"
     else:
-        folder = state / "projects" / "default" / "chats" / session_id
-        folder.mkdir(parents=True)
-        (folder / "main.jsonl").write_text("{}\n")
+        folder = keep_conversation(state, session_id)
         path = folder / "events.jsonl"
     path.write_text("".join(f"{line}\n" for line in lines))
     if mtime:

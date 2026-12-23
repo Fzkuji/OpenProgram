@@ -59,8 +59,7 @@ def _merge_result(**overrides):
     base = dict(
         target_session_id="s1",
         target_assistant_id="asst_m",
-        commit_id="commit_1",
-        commit_parents=["p1"],
+        merged_from=[{"session_id": "s1", "head_id": "p1"}],
         final_text="merged",
         failed=False,
         error=None,
@@ -131,8 +130,7 @@ def test_merge_branches_syncs_mirror_before_views_are_told(
     monkeypatch.setattr(
         ws_merge, "_run",
         lambda *a, **kw: {
-            "target_assistant_id": "asst1", "commit_id": "c1",
-            "commit_parents": [], "final_text": "x",
+            "target_assistant_id": "asst1", "merged_from": [], "final_text": "x",
             "failed": False, "error": None, "base_peer": None,
         },
     )
@@ -358,6 +356,12 @@ def test_a_client_that_connects_mid_turn_is_told_which_conversations_run(monkeyp
     assert sessions["goal"]["run_active"] is False
     assert sessions["goal"]["running_branches"][0]["branch_id"] == "branch_goal"
     assert all(isinstance(state["run_seq"], int) for state in sessions.values())
+
+    guest = _FakeWS()
+    guest.scope = {"state": {"authority": {"speaker_kind": "external", "authority_tier": "paired",
+                                           "scopes": ["chat:read"], "session_ids": ["typed"]}}}
+    asyncio.run(ACTIONS["get_running_sessions"](guest, {}))
+    assert [state["session_id"] for state in guest.sent[0]["data"]["sessions"]] == ["typed"]
 
 
 def test_handle_chat_rejects_when_atomic_reservation_is_lost(

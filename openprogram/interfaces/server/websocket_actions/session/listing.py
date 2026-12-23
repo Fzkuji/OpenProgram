@@ -2,23 +2,37 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from typing import Callable, Iterable
+
+from openprogram.state.store.session.session_store.index import ROWS_TOPIC, first_list_served
 
 
 def _project_names() -> Callable[[str], str]:
     """``session id -> project name``, the home folder's for a session in no
     project, so grouping by project never leaves an "Ungrouped" bucket. One
-    look-up per session, whatever the number of sessions."""
+    look-up for all of them, when the first is asked for."""
     try:
         from openprogram.state.store.project import project_store as _ps
         default_name = _ps.get_default_project().name or "Home"
-        return lambda session_id: _ps.project_name_for_session(session_id) or default_name
+
+        @functools.cache
+        def names() -> dict[str, str]:
+            named = {p.id: p.name for p in _ps.list_projects() if not p.is_default}
+            return {sid: named[pid] for pid, sids in _ps.conversations_by_project().items() if pid in named for sid in sids}
+        return lambda session_id: names().get(session_id) or default_name
     except Exception:
         return lambda _session_id: ""
 
 
-def _project_member_ids(project_id: str, all_rows: list[dict] | None = None) -> set[str] | None:
+def _project_name_of(session_id: str) -> str:
+    """The same for one session, from its record."""
+    from openprogram.state.store.project import project_store as _ps
+    return (_ps.project_for_session(session_id) or _ps.get_default_project()).name or "Home"
+
+
+def _project_member_ids(project_id: str) -> set[str] | None:
     """Return all session IDs belonging to ``project_id`` (with default fallback), or None if unknown."""
     try:
         from openprogram.interfaces.server.remote_machines.links import remote_projects, split_project_key
@@ -33,16 +47,8 @@ def _project_member_ids(project_id: str, all_rows: list[dict] | None = None) -> 
                     return set(rp.get("session_ids") or [])
             return set()
 
-        projects = _ps.list_projects()
-        target = next((p for p in projects if p.id == project_id), None)
-        if target is None:
-            return None
-        owned = set(target.session_ids or [])
-        if target.is_default:
-            claimed = {sid for p in projects if not p.is_default for sid in (p.session_ids or [])}
-            source_rows = all_rows if all_rows is not None else _all_db_rows()
-            return {r["id"] for r in source_rows if r.get("id") and (r["id"] in owned or r["id"] not in claimed)}
-        return owned
+        target = _ps.get_project(project_id)
+        return None if target is None else set(_ps.conversation_ids(target.id))
     except Exception:
         return None
 
@@ -135,7 +141,7 @@ def build_session_row(session_id: str) -> dict | None:
 
     database = default_db()
     row = database.listed_session(session_id) or database.get_session(session_id)
-    return _format_session_row(row, _project_names(), app_activity) if row else None
+    return _format_session_row(row, _project_name_of, app_activity) if row else None
 
 
 def broadcast_session_upsert(session_id: str) -> None:
@@ -188,7 +194,6 @@ def _follow_registry() -> None:
         return
     _registry_followed = True
     from openprogram.host._platform import changes
-    from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
     changes.subscribe(ROWS_TOPIC, _registry_rows_changed)
 
@@ -238,7 +243,7 @@ def build_sessions_page(
     from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
 
     rows = _all_db_rows()
-    members = _project_member_ids(project_id, all_rows=rows) if project_id else None
+    members = _project_member_ids(project_id) if project_id else None
 
     archived_count = 0
     total_visible = 0
@@ -418,9 +423,7 @@ def broadcast_sessions_list() -> None:
 
 
 async def handle_list_sessions(ws, cmd: dict):
-    """List sessions from the registry rows in memory."""
-    from openprogram.state.store.session.session_store.index import first_list_served
-
+    """List sessions from the catalog."""
     _follow_registry()
     local_only = cmd.get("local_only") is True
     include_archived = cmd.get("include_archived")
@@ -440,7 +443,8 @@ async def handle_list_sessions(ws, cmd: dict):
     # The first call reads the open questions from the run tables, whose lock
     # the Job runner holds while it starts; later ones answer from memory.
     await asyncio.to_thread(waiting_session_ids)
-    page = build_sessions_page(
+    page = await asyncio.to_thread(
+        build_sessions_page,
         local_only=local_only,
         include_archived=include_archived,
         limit=limit,

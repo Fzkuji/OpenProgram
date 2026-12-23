@@ -87,8 +87,8 @@ def scoped_execution(function):
                     else:
                         user_id = req.user_msg_id
                         reply_id = (user_id or '') + '_reply'
-                    resume_rows = [row for row in default_db().get_messages(req.session_id)
-                                   if row.get('id') in {user_id, reply_id}]
+                    resume_rows = default_db().get_messages_by_id(
+                        req.session_id, [id for id in (user_id, reply_id) if id])
                 with execution(req, kwargs.get('on_event'), resume_rows=resume_rows):
                     return function(request_or_continuation, *args, **kwargs)
             except MemoryPolicyError as exc:

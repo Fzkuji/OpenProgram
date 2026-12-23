@@ -52,7 +52,6 @@ def invocation(tmp_path, monkeypatch):
     monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     monkeypatch.setattr(server, '_sessions', {})
     monkeypatch.setattr(server, '_running_tasks', {})
-    monkeypatch.setattr(server, '_msg_cache', {})
     monkeypatch.setattr('openprogram.runtime.conversation.run_control.active_runtimes._active_exec_runtimes', {})
     monkeypatch.setattr(server, '_user_pinned_provider', 'unrelated')
     monkeypatch.setattr(server, '_user_pinned_model', 'global-model')
@@ -93,10 +92,6 @@ def invocation(tmp_path, monkeypatch):
         db = SessionDB(tmp_path / 'sessions')
         databases.append(db)
     yield SimpleNamespace(db=db, manager=manager, server=server, requests=requests, send=send, restart=restart)
-    import atexit
-    for database in databases:
-        database._flush_index()
-        atexit.unregister(database._flush_index)
 
 
 def test_selected_saved_agent_controls_first_turn_not_global_defaults(invocation):

@@ -102,7 +102,8 @@ export function SlashMenu({
       >
         {matches.map((c, i) => (
           <div
-            key={c.name}
+            // A project's skill that is not trusted can have the name of another.
+            key={`${i}:${c.name}`}
             role="option"
             aria-selected={i === activeIndex}
             ref={

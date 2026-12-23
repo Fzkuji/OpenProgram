@@ -1,8 +1,8 @@
 import { applyReadToView } from "@/lib/chat/transcript/apply-read";
 import { flushSync } from 'react-dom';
-import { rowsOfTurns } from '@/lib/chat/transcript/turn-rows';
-import { holdsHistoryWindow, registerSessionHistory, useSessionHistory, updateSessionHistory } from '@/lib/chat/history/session-history';
-import { HistoryWindow, type HistoryDirection, type TurnWindow, type WireTurn } from '@/lib/chat/history/history-window';
+import { rowsOfTurns } from '@/lib/chat/transcript/model/turn-rows';
+import { holdsHistoryWindow, isKeptCurrent, registerSessionHistory, useSessionHistory, updateSessionHistory } from '@/lib/chat/history/session-history';
+import { HistoryWindow, type HistoryDirection, type TurnWindow, type WireTurn } from '@/lib/chat/transcript/model/history-window';
 import { captureHistoryAnchor, captureAreaRestoreState, historyAreaStillOwned, isFollowLocked, restoreAreaWindow } from '@/lib/chat/history/history-viewport';
 import { editingIn } from '@/lib/chat/history/rows-in-use';
 import { noteTakeLatest } from '@/lib/chat/history/chat-scroll';
@@ -10,10 +10,11 @@ import { clearHeights, retainRowHeights } from '@/lib/chat/history/message-windo
 import { useSessionStore, type ChatMsg } from '@/lib/session-store';
 import { useCenterTabs } from '@/lib/tabs/center-tabs-store';
 import { flushTextFrames } from '@/lib/net/ws/text-frames';
+import { showConversation } from '@/lib/net/ws/shown-conversations';
 import { cancelViewReads, exclusiveSessionRead, requestSessionLoad } from './session-load';
 import { wsRequest } from '@/lib/net/ws/ws-request';
-import { getSocket, runtimeState } from '../state';
-import { isLive } from "../../chat/transcript/row-status.ts";
+import { getSocket } from "@/lib/net/ws/socket";
+import { isLive } from "../../chat/transcript/model/row-status.ts";
 
 const windows = new Map<string, HistoryWindow>();
 const viewports = new Map<string, Map<HTMLElement, string>>();
@@ -36,7 +37,8 @@ function sessionsInTabs(): Set<string> {
 export function registerHistoryViewport(id: string, area: HTMLElement, chatKey: string): () => void {
   const areas = viewports.get(id) ?? new Map<HTMLElement, string>();
   areas.set(area,chatKey); viewports.set(id,areas);
-  return () => { areas.delete(area); if (!areas.size) viewports.delete(id); trimHistoryWindows(); };
+  const leave = showConversation(id);
+  return () => { areas.delete(area); if (!areas.size) viewports.delete(id); leave(); trimHistoryWindows(); };
 }
 
 /** A split-view pane shows this session through its own windowed read. */
@@ -98,13 +100,15 @@ export function dropHistoryWindow(id: string): void {
 }
 
 /** A whole read of a view's newest page. A view this client still holds
- *  keeps the older pages it read before (HistoryWindow.renewLatest), so
+ *  keeps the older pages it read before (HistoryWindow.renewLatest) while
+ *  nothing of them can have changed unseen, so
  *  opening a conversation again does not page them in again; true then,
  *  and the view's rows are the window's, not only the page's. */
 export function seedTurnWindow(id: string, turns: WireTurn[], window: TurnWindow): boolean {
   const held = windows.get(id);
   windows.delete(id);
-  const renewed = !!held && holdsHistoryWindow(useSessionHistory.getState().pages[id]) && held.renewLatest(turns, window);
+  const renewed = !!held && holdsHistoryWindow(useSessionHistory.getState().pages[id])
+    && (window.joins || isKeptCurrent(id)) && held.renewLatest(turns, window);
   const historyWindow = renewed ? held! : new HistoryWindow();
   if (!renewed) historyWindow.addTurns(turns, window, 'latest');
   windows.set(id, historyWindow);
@@ -118,12 +122,13 @@ export function seedTurnWindow(id: string, turns: WireTurn[], window: TurnWindow
 export function seedWholeRead(id: string, turns: WireTurn[], window: TurnWindow): ChatMsg[] {
   const served = rowsOfTurns(turns);
   if (!seedTurnWindow(id, turns, window)) {
-    registerSessionHistory(id, window);
+    const { first, last } = windows.get(id)?.history ?? {};
+    registerSessionHistory(id, { ...window, first, last });
     return served;
   }
   const historyWindow = windows.get(id)!;
   const held = historyWindow.history;
-  registerSessionHistory(id, { ...window, start: held?.start, before: held?.before ?? null });
+  registerSessionHistory(id, { ...window, ...held });
   const incoming = new Map(served.map(row => [row.id, row]));
   const current = useSessionStore.getState().rowsByView[id] ?? {};
   return historyWindow.rowIds.flatMap(rowId => {
@@ -137,7 +142,7 @@ export async function loadOlderSessionHistory(id: string): Promise<void> {
 
 function readingAnchor(id: string): string | undefined {
   const area = viewports.get(id)?.keys().next().value
-    ?? (runtimeState.currentSessionId === id ? document.getElementById('chatArea') : null);
+    ?? (useSessionStore.getState().currentSessionId === id ? document.getElementById('chatArea') : null);
   return area ? captureHistoryAnchor(area)?.id : undefined;
 }
 /** Re-read around what the reader sees, or the newest page when no transcript is on screen. */
@@ -166,7 +171,7 @@ export async function loadSessionHistoryWindow(id: string, direction: HistoryDir
       || socket !== getSocket() || socket.readyState !== WebSocket.OPEN
       || (options && !options.isCurrent())) return false;
     return loadTurnPage(id, direction, around, options, current, socket, signal);
-  }, false);
+  }, false, navigating);
 }
 
 function restoreViewports(id: string, direction: HistoryDirection, around: string | undefined, captures: ReturnType<typeof captureAreaRestoreState>[], liveIds: Set<string>): void {
@@ -184,7 +189,7 @@ function restoreViewports(id: string, direction: HistoryDirection, around: strin
     }
     if (historyAreaStillOwned(cap, liveRegistered, {
       sessionId: id,
-      focusedSessionId: runtimeState.currentSessionId,
+      focusedSessionId: useSessionStore.getState().currentSessionId,
       focusedChatKey: useSessionStore.getState().activeChatKey,
     })) {
       restoreAreaWindow(cap, direction, around);
@@ -203,7 +208,7 @@ function restoreCaptures(id: string) {
   const captures = registered
     ? [...registered.entries()].map(([area, chatKey]) => captureAreaRestoreState(area, chatKey, true))
     : [];
-  if (!captures.length && runtimeState.currentSessionId === id) {
+  if (!captures.length && useSessionStore.getState().currentSessionId === id) {
     const area = document.getElementById('chatArea');
     if (area) captures.push(captureAreaRestoreState(area, useSessionStore.getState().activeChatKey ?? id, false));
   }
@@ -292,9 +297,9 @@ function showWindow(id: string, generation: number, change: {
   const { historyWindow, direction } = change;
   const rows = rowsOfWindow(id, historyWindow, change.known, change.incoming ?? []);
   const whole = direction === 'around' || direction === 'latest';
-  const { revision, ...history } = historyWindow.history ?? { head_id: null, before: null };
+  const { revision, stamp, ...history } = historyWindow.history ?? { head_id: null, before: null };
   // Only a full window replacement moves the view's cursor.
-  const cursor = whole ? { revision } : {};
+  const cursor = whole ? { revision, stamp, isBehind: false } : {};
   flushSync(() => {
     applyReadToView(id, rows, whole);
     updateSessionHistory(id, generation, {...history, ...cursor, loading:false, loadingDirection:null, error:false});

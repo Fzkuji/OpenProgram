@@ -15,8 +15,8 @@ from openprogram.runtime.scheduler.task_activity import (
     summary, turn_from_payload,
 )
 from openprogram.state.store.session.graph.branches import runtime_started_heads, scheduled_heads
-from openprogram.state.store.session.memory_index import SessionMemoryIndex
 from openprogram.state.store.session.nodes import Call
+from tests.support.conversations import loose_conversation
 
 SESSION = "local_monitor"
 TASK = "5bc19070"
@@ -47,7 +47,7 @@ def monitor():
     """The reader's turn, then a task line: two runs saved before turns
     named their task, a run cut off before its reply that the next run
     continued from its prompt, and two runs that name the task."""
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index,
         Call(id="ask", role="user", created_at=T0, predecessor="ROOT", output="Watch the stock.", metadata={"source": "web"}),
         Call(id="ask_reply", role="llm", created_at=T0 + 5, predecessor="ask", output="Set up hourly."))
@@ -237,7 +237,7 @@ def test_reading_a_conversation_gives_each_task_its_runs_newest_first(monkeypatc
 def test_a_stored_run_of_an_always_on_agent_is_judged_by_its_last_round(monkeypatch):
     from openprogram.runtime.scheduler import task_runs
 
-    index = SessionMemoryIndex()
+    index = loose_conversation()
     add(index, Call(id="ask", role="user", created_at=T0, predecessor="ROOT", output="Watch the stock."))
     said = "I will look at both pages now.[nothing new]"
     run_nodes(index, "r1", "ask", T0 + HOUR, reply=said)

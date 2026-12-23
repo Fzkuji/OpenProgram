@@ -407,9 +407,6 @@ async def _websocket_handler(ws):
 
         with state._ws_lock:
             state._ws_connections.append(ws)
-        from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
-
-        get_broadcast_topic_index().register(ws, getattr(ws, "subscribed_sessions", None))
         # Beside the receive loop: the first function list of a start imports
         # every Program, and the page's own frames do not wait for that.
         greeting = state.asyncio.create_task(_greet(ws))
@@ -448,6 +445,7 @@ async def _websocket_handler(ws):
                     )
                     continue
                 action = cmd.get("action")
+                _note_shown(ws, cmd)
                 prev_focus = getattr(ws, "_focused_session_id", None)
                 if _is_concurrent_command(action, cmd):
                     # The connection's protocol and focus are recorded before
@@ -531,9 +529,6 @@ async def _websocket_handler(ws):
                 getattr(conn, "_focused_session_id", None) == focused_session_id
                 for conn in state._ws_connections
             )
-        from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
-
-        get_broadcast_topic_index().unregister(ws)
         if focused_session_id and not has_other_observer:
             with state._follow_up_lock:
                 follow_up_queue = state._follow_up_queues.get(focused_session_id)
@@ -659,9 +654,20 @@ async def ready_handler(table, action: str):
 
 
 def _note_history_protocol(ws, cmd: dict) -> None:
-    """The web reads turns (history protocol 3); every other client gets plain rows."""
-    if cmd.get("action") in ("list_sessions", "load_session") and cmd.get("history_version") == 3:
+    """The web and the terminal read turns (history protocol 3); every other client gets plain rows."""
+    if cmd.get("action") in ("list_sessions", "load_session", "chat") and cmd.get("history_version") == 3:
         ws._history_protocol = 3
+
+
+def _note_shown(ws, cmd: dict) -> None:
+    """``shown``, on any command: the conversations this window shows, which are those it takes text of.
+
+    It is about this connection alone, so it does not travel on with a
+    command for another computer.
+    """
+    shown = cmd.pop("shown", None)
+    if isinstance(shown, list):
+        ws.take_text_of(session_id for session_id in shown if isinstance(session_id, str))
 
 
 #: How many search fields of one connection are remembered for superseding.

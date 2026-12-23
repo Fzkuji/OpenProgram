@@ -7,7 +7,6 @@
     "components/settings/providers/routing-overview.tsx": 1
   },
   "perf/no-layout-read-in-layout-effect": {
-    "app/menu-overlay/browser-control/page.tsx": 1,
     "components/center-tabs/canvas/canvas-overview.tsx": 5,
     "components/center-tabs/pip/web-tab-pip.tsx": 3,
     "components/chat/badges/context-badge.tsx": 1,
@@ -27,8 +26,7 @@
     "components/right-sidebar/running/pages/activity-page-row.tsx": 2,
     "components/right-sidebar/running/pages/activity-page.tsx": 1,
     "components/right-sidebar/running/program-progress.tsx": 1,
-    "components/screenshot/screenshot-overlay.tsx": 4,
-    "components/sidebar/use-nav-links-return.ts": 2,
+    "components/screenshot/screenshot-overlay.tsx": 2,
     "components/ui/section-slide.tsx": 1,
     "components/ui/toast-host.tsx": 3
   },
@@ -75,7 +73,7 @@
     "lib/tabs/transfer/tab-transfer-journal.ts": 1
   },
   "perf/no-shell-route-subscription": {
-    "components/app-shell.tsx": 1,
+    "components/app-core.tsx": 1,
     "components/center-tabs/tab-actions/use-tab-lifecycle.ts": 1,
     "components/right-sidebar/right-sidebar.tsx": 1
   },
@@ -116,7 +114,7 @@
     "components/settings/providers/index.tsx": 1
   },
   "react-hooks/refs": {
-    "components/app-shell.tsx": 1,
+    "components/app-core.tsx": 1,
     "components/applications/application-conversation.tsx": 2,
     "components/avatar/bot/bot-avatar.ts": 2,
     "components/center-tabs/browser/pane/use-page-annotate.ts": 1,
@@ -129,7 +127,7 @@
     "components/center-tabs/pip/web-tab-pip.tsx": 16,
     "components/center-tabs/review/review-tab-pane.tsx": 1,
     "components/center-tabs/tab-actions/use-tab-menu.ts": 1,
-    "components/center-tabs/window/live-window-view.tsx": 6,
+    "components/center-tabs/window/live-window-view.tsx": 4,
     "components/chat/badges/goal-chip.tsx": 2,
     "components/chat/composer/attach/image/image-annotator.tsx": 4,
     "components/chat/composer/attach/use-composer-attachments.ts": 4,
@@ -150,10 +148,10 @@
     "components/files/explorer/pierre-file-tree.tsx": 5,
     "components/files/file-viewer.tsx": 1,
     "components/files/preview/pdf-preview.tsx": 2,
-    "components/files/surfaces/document-window.tsx": 5,
+    "components/files/surfaces/document-window.tsx": 3,
     "components/files/surfaces/office-surface.tsx": 16,
     "components/files/surfaces/raster-surface.tsx": 1,
-    "components/layout/use-resizable-rail.ts": 5,
+    "components/layout/use-resizable-rail.ts": 4,
     "components/mcp/mcp-page.tsx": 1,
     "components/memory/index.tsx": 1,
     "components/phone/phone-home.tsx": 1,
@@ -201,7 +199,7 @@
     "components/center-tabs/review/review-tab-pane.tsx": 2,
     "components/center-tabs/tab-actions/use-tab-lifecycle.ts": 1,
     "components/center-tabs/tab-actions/use-tab-menu.ts": 1,
-    "components/chat/badges/goal-chip.tsx": 4,
+    "components/chat/badges/goal-chip.tsx": 3,
     "components/chat/composer/attach/mention/use-file-mention.ts": 1,
     "components/chat/composer/attach/strip/file-tiles.tsx": 1,
     "components/chat/composer/attach/use-composer-attachments.ts": 1,
@@ -234,7 +232,6 @@
     "components/files/project-location-notice.tsx": 1,
     "components/files/surfaces/document-window.tsx": 1,
     "components/files/surfaces/office-surface.tsx": 1,
-    "components/layout/use-resizable-rail.ts": 1,
     "components/mcp/mcp-detail-view.tsx": 1,
     "components/mcp/mcp-page.tsx": 2,
     "components/memory/document.tsx": 2,
@@ -270,7 +267,7 @@
     "components/ui/secondary-rail.tsx": 1,
     "components/ui/toast-host.tsx": 1,
     "lib/execution/use-managed-processes.ts": 1,
-    "lib/prefs/appearance/font-pref.ts": 3,
+    "lib/prefs/appearance/font-pref.ts": 2,
     "lib/prefs/appearance/theme-pref.ts": 1
   }
 }

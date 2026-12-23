@@ -14,10 +14,9 @@ call can see, so they live with the node schema, below every engine.
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Iterable, Optional
 
-from openprogram.state.store.session.nodes import WITHIN_CALL, Graph, is_spawn_branch_root
-from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
+from openprogram.state.store.session.nodes import WITHIN_CALL, Call, Graph
 
 VALID_EXPOSE = ("io", "llm", "full", "hidden")
 
@@ -34,12 +33,6 @@ def default_expose() -> str:
     return val if val in VALID_EXPOSE else "io"
 
 
-def _is_root(graph: Graph, node_id: str) -> bool:
-    """The session ROOT node (§2): ``metadata.display == "root"``."""
-    n = graph.nodes.get(node_id)
-    return bool(n is not None and (n.metadata or {}).get("display") == "root")
-
-
 def render_spine(graph: Graph, head_id: str) -> list[str]:
     """The predecessor chain from ``head_id`` back to its branch
     terminus, oldest first (dag/overview.md §3 read invariant).
@@ -51,15 +44,7 @@ def render_spine(graph: Graph, head_id: str) -> list[str]:
     ``"ROOT"`` sentinel (session first node / explicit root fork) is not
     a real node id and terminates too.
     """
-    out: list[str] = []
-    seen: set[str] = set()
-    cur: Optional[str] = head_id
-    while cur and cur in graph.nodes and cur not in seen:
-        seen.add(cur)
-        out.append(cur)
-        cur = graph.nodes[cur].predecessor
-    out.reverse()
-    return out
+    return [node.id for node in graph.chain(head_id)]
 
 
 def render_path(graph: Graph, head_id: str) -> list[str]:
@@ -90,28 +75,12 @@ def render_path(graph: Graph, head_id: str) -> list[str]:
     The exclusion is directional — rendering *from* a head inside the
     spawn branch still sees the branch itself via the spine.
     """
-    spine = render_spine(graph, head_id)
-    if not spine:
-        return []
-    children: dict[str, list[str]] = {}
-    for n in graph.nodes.values():
-        if n.caller:
-            children.setdefault(n.caller, []).append(n.id)
+    spine = graph.chain(head_id)
+    return [node.id for node in _in_order(spine, graph.below([node.id for node in spine]))]
 
-    members: set[str] = set(spine)
-    stack = list(spine)
-    while stack:
-        nid = stack.pop()
-        if not _is_root(graph, nid):
-            for cid in children.get(nid, ()):
-                if cid in members:
-                    continue
-                child = graph.nodes.get(cid)
-                if child is not None and is_spawn_branch_root(child.metadata):
-                    continue
-                members.add(cid)
-                stack.append(cid)
-    return [n.id for n in graph if n.id in members]
+
+def _in_order(*nodes: Iterable[Call]) -> list[Call]:
+    return sorted({node.id: node for some in nodes for node in some}.values(), key=lambda node: node.seq)
 
 
 def close_causal_ids(
@@ -233,7 +202,7 @@ def render_context(
         ``reads`` of the next LLM call.
     """
     if head_seq is None:
-        head_seq = max((n.seq for n in graph.nodes.values()), default=-1)
+        head_seq = graph.last_seq()
     if head_seq < 0:
         return []
     if head_id is None:
@@ -243,13 +212,10 @@ def render_context(
         # yield a one-node spine and drop the whole conversation. A
         # caller that knows its real branch tip passes head_id; this
         # fallback only serves single-branch graphs.
-        candidates = [
-            n for n in graph.nodes.values()
-            if n.seq <= head_seq and n.id != "ROOT" and (not n.caller or n.caller == "ROOT")
-        ]
-        if not candidates:
+        newest = graph.newest_message(head_seq)
+        if newest is None:
             return []
-        head_id = max(candidates, key=lambda n: n.seq).id
+        head_id = newest.id
     if head_id not in graph.nodes:
         return []
 
@@ -284,11 +250,18 @@ def render_context(
 
     # §6 membership: spine of head_id + each spine node's caller-subtree.
     # ``head_seq`` only trims the tail for ordering; it selects nothing.
-    visible = [
-        graph.nodes[nid] for nid in render_path(graph, head_id)
-        if graph.nodes[nid].seq <= head_seq
-    ]
-    chain = visible
+    #
+    # Compaction — segment substitution (context/compaction.md §3): if
+    # the active summary's covered segment lies fully on this chain,
+    # the segment (plus the caller subtrees hanging off it) is left out,
+    # and never read, and the summary node stands at the segment's
+    # position. A chain that does not contain the whole segment — a fork
+    # from inside the covered range, a dead sibling of the same era —
+    # renders raw: its context was never compacted. ``head_seq`` bounds
+    # the search too, so historical slices never admit a summary written
+    # after the requested snapshot.
+    spine, summary, summary_at = graph.in_effect(head_id, head_seq)
+    chain = [node for node in _in_order(spine, graph.below([node.id for node in spine])) if node.seq <= head_seq]
 
     # Expose filtering — how much of a function the caller's context
     # sees, set per-function via ``metadata.expose``:
@@ -310,33 +283,6 @@ def render_context(
                 io_owners.add(n.id)
             elif ex == "llm":
                 llm_owners.add(n.id)
-
-    # Compaction — segment substitution (context/compaction.md §3): if
-    # the active summary's covered segment lies fully on this chain,
-    # drop the segment (plus the caller subtrees hanging off it) and
-    # admit the summary node at the segment's position. A chain that
-    # does not contain the whole segment — a fork from inside the
-    # covered range, a dead sibling of the same era — renders raw: its
-    # context was never compacted.
-    # Bound active summary search to ``head_seq`` so historical slices never
-    # admit a summary written after the requested snapshot.
-    summary = active_summary_for_chain(graph, (n.id for n in chain), max_seq=head_seq)
-    elided: set[str] = set()
-    splice_before: Optional[str] = None
-    if summary is not None:
-        seg = summary_covers_ids(summary) or []
-        elided = set(seg)
-        kids: dict[str, list[str]] = {}
-        for n in chain:
-            if n.caller:
-                kids.setdefault(n.caller, []).append(n.id)
-        stack = list(seg)
-        while stack:
-            for cid in kids.get(stack.pop(), ()):
-                if cid not in elided:
-                    elided.add(cid)
-                    stack.append(cid)
-        splice_before = seg[0]
 
     # The frame and the calls it runs in, up to its root: not yet a result to
     # anyone, so what they did so far is the frame's own progress.
@@ -377,15 +323,9 @@ def render_context(
         # code sub-calls — only its llm exchanges survive.
         return n.id in llm_owners or (n.is_code() and n.caller in llm_owners)
 
-    visible_kept = []
-    for n in chain:
-        if splice_before is not None and n.id == splice_before:
-            visible_kept.append(summary)
-        if n.id in elided:
-            continue
-        if _hidden(n):
-            continue
-        visible_kept.append(n)
+    visible_kept = [n for n in chain if not _hidden(n)]
+    if summary is not None:
+        visible_kept.insert(sum(n.seq < summary_at for n in visible_kept), summary)
 
     in_frame = [n for n in visible_kept if n.seq > frame_entry_seq]
     pre_frame_all = [n for n in visible_kept if n.seq <= frame_entry_seq]

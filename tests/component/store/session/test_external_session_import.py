@@ -7,8 +7,9 @@ import pytest
 from openprogram.state.store.session.nodes import Graph
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.state.store import SessionStore
-from openprogram.state.store.session.external_import import claude_code, codex, ledger, service
+from openprogram.state.store.session.external_import import claude_code, codex, scans, service, shown
 from openprogram.state.store.session.external_import.sanitize import clean_user_text
+from tests.support.sources import entry_of
 
 
 def _jsonl(path, records):
@@ -103,12 +104,15 @@ def homes(tmp_path):
 @pytest.fixture
 def store(tmp_path):
     s = SessionStore(tmp_path / "sessions")
-    yield s
+    # Its own, since a test undoes the patches it makes: a project is asked for in the store of the process.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("openprogram.state.store.session.session_store.default_store", lambda: s)
+        yield s
     s.close()
 
 
 def _import(homes, store, tmp_path, **kw):
-    return service.import_transcripts(homes=homes, store=store, ledger_root=tmp_path / "ledger",
+    return service.import_transcripts(homes=homes, store=store,
                                       agent_id="main", **kw)
 
 
@@ -138,7 +142,7 @@ def test_codex_drops_injected_context_and_pairs_tools(homes):
 
 
 def test_discovery_skips_subagent_transcripts(homes, store, tmp_path):
-    rows = service.list_candidates(homes=homes, store=store, ledger_root=tmp_path / "ledger")
+    rows = service.list_candidates(homes=homes, store=store)
     assert sorted(r["source_id"] for r in rows) == ["cc-1", "cx-1"]
     assert {r["state"] for r in rows} == {"new"}
 
@@ -160,25 +164,20 @@ def test_import_writes_native_dag_and_is_idempotent(homes, store, tmp_path):
     again = _import(homes, store, tmp_path)
     assert {r["status"] for r in again} == {"unchanged"}
     assert len(store.list_sessions(limit=50)) == 2
-    states = service.list_candidates(homes=homes, store=store, ledger_root=tmp_path / "ledger")
+    states = service.list_candidates(homes=homes, store=store)
     assert {r["state"] for r in states} == {"imported"}
 
 
 def test_listing_reads_no_conversation(homes, store, tmp_path, monkeypatch):
-    from openprogram.state.store.session.files.session_log import SessionLog
+    from openprogram.state.store.session.conversation import Conversation
 
     _import(homes, store, tmp_path)
     codex_log = homes["codex"] / "sessions" / "2026" / "10" / "02" / "rollout-cx-1.jsonl"
     _jsonl(codex_log, _codex_records(extra_turn=True))
-    with store._lock:
-        store._sessions.clear()
-    read: list[str] = []
-    list_history = SessionLog.list_history
-    monkeypatch.setattr(SessionLog, "list_history", lambda log: read.append(log.path.name) or list_history(log))
+    monkeypatch.setattr(Conversation, "nodes_by_seq", property(lambda self: pytest.fail("the messages were read")))
 
-    rows = service.list_candidates(homes=homes, store=store, ledger_root=tmp_path / "ledger")
+    rows = service.list_candidates(homes=homes, store=store)
     assert {r["agent"]: r["state"] for r in rows} == {"claude-code": "imported", "codex": "updated"}
-    assert read == [] and not store._sessions
 
 
 def test_grown_source_appends_to_the_same_session(homes, store, tmp_path):
@@ -289,8 +288,7 @@ def test_unanswered_transcript_is_skipped_until_it_changes(homes, store, tmp_pat
     _jsonl(path, [_cc("p1", None, "user", "Reply with OK", 1, sessionId="probe")])
     first = {r["source_id"]: r["status"] for r in _import(homes, store, tmp_path, agents=["claude-code"])}
     assert first["probe"] == "empty"
-    rows = service.list_candidates(["claude-code"], homes=homes, store=store,
-                                   ledger_root=tmp_path / "ledger")
+    rows = service.list_candidates(["claude-code"], homes=homes, store=store)
     assert {r["source_id"]: r["state"] for r in rows}["probe"] == "empty"
     _jsonl(path, [_cc("p1", None, "user", "Reply with OK", 1, sessionId="probe"),
                   _cc("p2", "p1", "assistant", [{"type": "text", "text": "OK"}], 2, sessionId="probe")])
@@ -318,8 +316,7 @@ def test_bookkeeping_records_do_not_mark_a_source_updated(homes, store, tmp_path
     _import(homes, store, tmp_path, agents=["claude-code"])
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"type": "last-prompt", "sessionId": "cc-1"}) + "\n")
-    rows = service.list_candidates(["claude-code"], homes=homes, store=store,
-                                   ledger_root=tmp_path / "ledger")
+    rows = service.list_candidates(["claude-code"], homes=homes, store=store)
     assert [r["state"] for r in rows] == ["imported"]
 
 
@@ -438,7 +435,7 @@ def test_credentials_in_a_transcript_are_not_copied(homes, store, tmp_path):
     row = _import(homes, store, tmp_path, paths=[path])[0]
     dump = json.dumps(store.get_messages(row["session_id"])) + json.dumps(store.get_session(row["session_id"]))
     # The listing's scan cache keeps a first message too.
-    dump += "".join(f.read_text() for f in (tmp_path / "ledger").glob("*.json"))
+    dump += json.dumps(scans.load_scans())
     for secret in (key, gh, "plain-value", "hunter2hunter2"):
         assert secret not in dump
     assert "the key point of the token count" in dump  # prose about keys is untouched
@@ -451,9 +448,9 @@ def test_cli_dry_run_lists_pending_and_writes_nothing(homes, store, tmp_path, mo
 
     _import(homes, store, tmp_path, agents=["codex"])
     monkeypatch.setattr(ext, "list_candidates", lambda agents, since=None: service.list_candidates(
-        agents, since=since, homes=homes, store=store, ledger_root=tmp_path / "ledger"))
+        agents, since=since, homes=homes, store=store))
     monkeypatch.setattr(ext, "plan_imports", lambda agents, paths=None: service.plan_imports(
-        agents, paths=paths, homes=homes, store=store, ledger_root=tmp_path / "ledger"))
+        agents, paths=paths, homes=homes, store=store))
 
     def refuse(*a, **kw):
         raise AssertionError("a dry run must not import")
@@ -473,7 +470,7 @@ def test_a_turn_written_with_a_secret_is_rewritten_when_its_source_grows(homes, 
         _cc("u1", None, "user", f"try {key}", 1),
         _cc("a1", "u1", "assistant", [{"type": "text", "text": f"Using {key}."}], 2),
     ])
-    monkeypatch.setattr(service, "remove_secrets", lambda session: session)
+    monkeypatch.setattr(shown, "remove_secret_values", lambda value: value)
     first = _import(homes, store, tmp_path, paths=[path])[0]
     monkeypatch.undo()
     # Unchanged, it is left alone; once the source grows, the turn it
@@ -500,10 +497,10 @@ def test_dry_run_reports_a_rewound_source_as_a_new_conversation(homes, store, tm
                     "payload": {"type": "message", "role": "assistant",
                                 "content": [{"type": "output_text", "text": "Again."}]}})
     _jsonl(path, records)
-    ledger = (tmp_path / "ledger" / "external_sessions.json").read_text()
-    plan = service.plan_imports(["codex"], homes=homes, store=store, ledger_root=tmp_path / "ledger")
+    entry = entry_of(store, "codex", "cx-1")
+    plan = service.plan_imports(["codex"], homes=homes, store=store)
     assert [p["status"] for p in plan] == ["created"]
-    assert (tmp_path / "ledger" / "external_sessions.json").read_text() == ledger
+    assert entry == entry_of(store, "codex", "cx-1") and entry["session_id"] == first["session_id"]
     assert len(store.list_sessions(limit=50)) == 1
     real = _import(homes, store, tmp_path, agents=["codex"])[0]
     assert real["status"] == "created" and real["session_id"] != first["session_id"]
@@ -522,13 +519,22 @@ def test_a_key_cut_by_the_title_limit_does_not_survive_in_the_title(homes, store
 
 
 def test_live_imported_turn_grows_linearly_and_replays_losslessly(tmp_path):
+    from openprogram.state.store.session.external_import import bring
     from openprogram.state.store.session.external_import.model import ExternalSession, ToolBlock, Turn
-    from openprogram.state.store.session.external_import.writer import write_turns
-    from openprogram.state.store.session.files.session_log import read_log_file
+    from openprogram.state.store.record import close_all
 
     store = SessionStore(tmp_path / "sessions")
+
+    def follow(source_id, blocks, *, running):
+        session = ExternalSession(
+            agent="antigravity", source_id=source_id, path=tmp_path / "src.pb", title="live growth", model="test-model",
+            turns=[Turn(user_text="run 30 steps", blocks=list(blocks), model="test-model", timestamp=100.0,
+                        ended_at=None if running else 200.0)])
+        item = bring.Item("antigravity", source_id, "live growth", None, 100.0 + len(blocks), lambda: session, engine=False)
+        [row] = bring.sync([item], store=store, agent_id="main", live={("antigravity", source_id)} if running else set())
+        return row["session_id"]
+
     try:
-        store.create_session("s_live", "main", title="live growth", source="antigravity")
         blocks: list = [{"type": "thinking", "text": "plan"}]
         for step in range(1, 31):
             blocks.append(ToolBlock(
@@ -539,65 +545,28 @@ def test_live_imported_turn_grows_linearly_and_replays_losslessly(tmp_path):
                 is_error=False,
                 timestamp=100.0 + step,
             ))
-            session = ExternalSession(
-                agent="antigravity",
-                source_id="src-live-1",
-                path=tmp_path / "src.pb",
-                cwd="/work/repo",
-                title="live growth",
-                model="test-model",
-                turns=[Turn(
-                    user_text="run 30 steps",
-                    blocks=list(blocks),
-                    model="test-model",
-                    timestamp=100.0,
-                )],
-            )
-            write_turns(store, "s_live", session, indices=[0], open_turn=0)
+            grown = follow("src-live-1", blocks, running=True)
+        # Finalize the turn once all 30 steps complete.
+        blocks.append({"type": "text", "text": "All 30 done."})
+        assert follow("src-live-1", blocks, running=False) == grown
 
-        # Finalize the turn (open_turn=None) once all 30 steps complete.
-        final_session = ExternalSession(
-            agent="antigravity",
-            source_id="src-live-1",
-            path=tmp_path / "src.pb",
-            cwd="/work/repo",
-            title="live growth",
-            model="test-model",
-            turns=[Turn(
-                user_text="run 30 steps",
-                blocks=list(blocks) + [{"type": "text", "text": "All 30 done."}],
-                model="test-model",
-                timestamp=100.0,
-                ended_at=200.0,
-            )],
-        )
-        write_turns(store, "s_live", final_session, indices=[0], open_turn=None)
-
-        main_log = store._session_dir("s_live") / "main.jsonl"
-        records = read_log_file(main_log)
-        stream_records = [r for r in records if r["type"] == "node.stream"]
-        patch_records = [r for r in records if r["type"] == "node.patch"]
-        assert len(stream_records) == 29
-        # Only the final reply closing update should write a node.patch; completed tools and user node do not re-patch.
-        assert len(patch_records) == 1
-
-        # Compare against a fresh single-shot write to ensure linear log size (< 4x single-write size).
-        store.create_session("s_once", "main", title="single shot", source="antigravity")
-        write_turns(store, "s_once", final_session, indices=[0], open_turn=None)
-        once_log = store._session_dir("s_once") / "main.jsonl"
-        assert main_log.stat().st_size < once_log.stat().st_size * 4
+        # Each step adds what is new and writes no earlier one again: the record is not much larger than of one write.
+        once = follow("src-once", blocks, running=False)
+        close_all()
+        live, once = ((store._session_dir(sid) / "record.sqlite").stat().st_size for sid in (grown, once))
+        assert live < once * 2
 
         # Reload via a fresh SessionStore and verify full lossless state.
         reopened = SessionStore(tmp_path / "sessions")
         try:
-            msgs = reopened.get_messages("s_live")
+            msgs = reopened.get_messages(grown)
             assert len(msgs) == 32  # 1 user + 1 reply + 30 tool nodes
             reply = next(m for m in msgs if m["role"] == "assistant")
             assert reply["status"] == "completed"
             assert reply["content"] == "All 30 done."
             extra = json.loads(reply["extra"])
             assert len(extra["blocks"]) == 32  # thinking + 30 tools + text
-            assert len(extra["tool_calls"]) == 30
+            assert sum(block["type"] == "tool" for block in extra["blocks"]) == 30
         finally:
             reopened.close()
     finally:
@@ -605,25 +574,11 @@ def test_live_imported_turn_grows_linearly_and_replays_losslessly(tmp_path):
 
 
 def test_transcripts_read_in_another_process_get_their_state_here(homes, store, tmp_path, monkeypatch):
-    """The Utility host answers with plain rows; the state, the project and the ledger are added
-    by this process. No other process is waited for while the ledger is locked."""
+    """The Utility host answers with plain rows; the state and the project are added by this process.
+   """
     monkeypatch.setattr(service, "_homes", lambda _homes, given=service._homes: given(homes))
-    monkeypatch.setattr("openprogram.state.store.session.external_import.ledger.default_root",
-                        lambda: tmp_path / "ledger")
-    held = []
-    ledger_lock = service.locked
-
-    @contextlib.contextmanager
-    def locked(root):
-        with ledger_lock(root) as ledger:
-            held.append(True)
-            yield ledger
-            held.clear()
-
-    monkeypatch.setattr(service, "locked", locked)
 
     def elsewhere(agent):
-        assert not held
         return json.loads(json.dumps(service.summaries(agent)))
 
     here = service.list_candidates(store=store)
@@ -638,11 +593,11 @@ def test_transcripts_read_in_another_process_get_their_state_here(homes, store, 
 
 def test_a_transcript_left_out_keeps_its_scan(homes, tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_homes", lambda _homes, given=service._homes: given(homes))
-    monkeypatch.setattr(ledger, "default_root", lambda: tmp_path / "ledger")
+    monkeypatch.setattr(scans, "default_root", lambda: tmp_path / "scans")
     assert len(service.summaries("claude-code")) == 1
-    before = ledger.load_scans()
+    before = scans.load_scans()
     assert service.summaries("claude-code", starting=lambda path: False) == []
-    assert ledger.load_scans() == before and len(before) == 1
+    assert scans.load_scans() == before and len(before) == 1
 
 
 def test_two_listings_at_once_keep_the_scan_that_got_further(tmp_path):
@@ -652,11 +607,11 @@ def test_two_listings_at_once_keep_the_scan_that_got_further(tmp_path):
     def scan(offset, inode=1):
         return {"inode": inode, "cleaner": 1, "offset": offset}
 
-    ledger.save_scans({"a": scan(500), "b": scan(10), str(here): scan(5), "gone": scan(5)}, tmp_path)
-    ledger.save_scans({"a": scan(100), "b": scan(20), "c": scan(1)}, tmp_path)
-    assert ledger.load_scans(tmp_path) == {"a": scan(500), "b": scan(20), "c": scan(1), str(here): scan(5)}
-    ledger.save_scans({"a": scan(100, inode=2)}, tmp_path)  # the file was replaced
-    assert ledger.load_scans(tmp_path)["a"] == scan(100, inode=2)
+    scans.save_scans({"a": scan(500), "b": scan(10), str(here): scan(5), "gone": scan(5)}, tmp_path)
+    scans.save_scans({"a": scan(100), "b": scan(20), "c": scan(1)}, tmp_path)
+    assert scans.load_scans(tmp_path) == {"a": scan(500), "b": scan(20), "c": scan(1), str(here): scan(5)}
+    scans.save_scans({"a": scan(100, inode=2)}, tmp_path)  # the file was replaced
+    assert scans.load_scans(tmp_path)["a"] == scan(100, inode=2)
 
 
 def test_a_scan_of_a_transcript_rewritten_shorter_replaces_the_longer_one(tmp_path):
@@ -664,10 +619,10 @@ def test_a_scan_of_a_transcript_rewritten_shorter_replaces_the_longer_one(tmp_pa
     the file grew past it and the title came from lines that are gone."""
     transcript = tmp_path / "one.jsonl"
     transcript.write_text("x" * 50)
-    ledger.save_scans({str(transcript): {"inode": 1, "cleaner": 1, "offset": 500}}, tmp_path)
+    scans.save_scans({str(transcript): {"inode": 1, "cleaner": 1, "offset": 500}}, tmp_path)
     shorter = {str(transcript): {"inode": 1, "cleaner": 1, "offset": 50}}
-    ledger.save_scans(shorter, tmp_path)
-    assert ledger.load_scans(tmp_path) == shorter
+    scans.save_scans(shorter, tmp_path)
+    assert scans.load_scans(tmp_path) == shorter
 
 
 def test_the_scan_cache_waits_for_who_is_writing_it(tmp_path):
@@ -676,10 +631,10 @@ def test_the_scan_cache_waits_for_who_is_writing_it(tmp_path):
 
     from openprogram.state.store.session.files.session_lock import registry_file_lock
 
-    ledger.save_scans({"a": {"offset": 1}}, tmp_path)
+    scans.save_scans({"a": {"offset": 1}}, tmp_path)
     out = []
-    with registry_file_lock(tmp_path, ledger._SCANS_LOCK):
-        reader = threading.Thread(target=lambda: out.append(ledger.load_scans(tmp_path)))
+    with registry_file_lock(tmp_path, scans._SCANS_LOCK):
+        reader = threading.Thread(target=lambda: out.append(scans.load_scans(tmp_path)))
         reader.start()
         time.sleep(0.2)
         assert out == []

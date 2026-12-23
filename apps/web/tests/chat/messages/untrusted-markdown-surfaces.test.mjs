@@ -6,7 +6,7 @@ import { parseHTML } from 'linkedom';
 import { installLoader, webRoot as base } from '../../_support/load.mjs';
 
 const mocks = {
-    '@/lib/abilities/skills-store': 'export const useSkills=()=>({detail:globalThis.auditSkill,deleteSkill:()=>{}});',
+    '@/lib/abilities/skills-store': 'export const useSkills=()=>({detail:globalThis.auditSkill,deleteSkill:()=>{}});export const skillQuery=()=>"";',
     '@/lib/runtime-bridge/dom/markdown-render': 'export const typesetMath=e=>{globalThis.auditMathText=e.textContent};',
     '@/lib/i18n': 'export const useTranslation=()=>({t:x=>x,text:x=>x});',
     '@/components/ui/button': 'export const Button=()=>null;',

@@ -54,7 +54,6 @@ import { copyText } from "@/lib/clipboard";
 import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { showToast } from "@/lib/format-utils/toast";
-import { runtimeState } from "@/lib/runtime-bridge/state";
 import { cn } from "@/lib/utils";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
@@ -68,7 +67,7 @@ import { pushPath } from "@/lib/nav/shallow-nav";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
+import { requestMoreSessions } from "@/lib/net/ws/session-list-requests";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import { parseSessionLink } from "@/lib/session-link";
@@ -537,8 +536,6 @@ export function ChatsPage({
   }
 
   function patchRowFlags(conv: ConvSummary, fields: { pinned?: boolean; archived?: boolean }) {
-    const heavy = runtimeState.conversations[conv.id];
-    if (heavy) Object.assign(heavy, fields);
     const storeState = useSessionStore.getState();
     const prev = storeState.conversations?.[conv.id] ?? conv;
     storeState.upsertConversation?.({ ...prev, ...fields, id: conv.id });

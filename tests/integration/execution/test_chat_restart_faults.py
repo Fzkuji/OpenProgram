@@ -171,23 +171,37 @@ from openprogram.runtime.execution.recovery.restart import reconcile
 from openprogram.runtime.permissions.authority import local_owner_authority
 from tests.support.waiting import wait_until
 
-mode, folder = sys.argv[1:]
+mode, folder, killed = sys.argv[1:]
 ready = Path(folder) / 'ready.json'
 store, control, chat = default_store(), default_control_service(), 'lost-message'
+
+def tell(value):
+    ready.with_suffix('.tmp').write_text(json.dumps(value))
+    ready.with_suffix('.tmp').replace(ready)
+    threading.Event().wait(25)
+
+def write_message():
+    default_db().append_message(chat, {'id': 'lost', 'role': 'user', 'content': 'Do the work',
+                                       'client_request_id': 'req-1'})
+    if killed == 'inside':
+        tell(None)
+
 if mode == 'start':
     default_db().create_session(chat, 'main', work_dir=folder)
     admission = CanonicalAgentAdapter().admit(
         TurnRequest(chat, 'Do the work', 'main', 'web', user_msg_id='lost', user_already_persisted=True,
                     model_override='no-such-provider/no-model'),
         trusted_actor=local_owner_authority(), user_message_id='lost', assistant_message_id='lost_reply',
-        config_snapshot_ref='fault-test', client_request_id='req-1')
-    ready.with_suffix('.tmp').write_text(json.dumps(admission.execution_id))
-    ready.with_suffix('.tmp').replace(ready)
-    threading.Event().wait(25)
+        config_snapshot_ref='fault-test', client_request_id='req-1', write_message=write_message)
+    tell(admission.execution_id)
+elif killed == 'inside':
+    # Nothing was sent: the client may send it again under the same id.
+    assert not default_db().message_exists(chat, 'lost')
+    assert store.list_for_session(chat) == [] and admitted_send(chat, 'req-1') == {}
 else:
     execution_id = json.loads(ready.read_text())
     admitted = lambda: admitted_send(chat, 'req-1')
-    assert not default_db().message_exists(chat, 'lost')
+    assert default_db().message_exists(chat, 'lost')
     assert (admitted()['code'], admitted()['execution_id']) == ('request_admitted', execution_id)
     runner = SimpleNamespace(_execution_store=store, _execution_control=control)
     for _ in range(2):
@@ -203,21 +217,22 @@ else:
 '''
 
 
-def test_killed_between_admission_and_the_message_keeps_the_message(tmp_path):
+@pytest.mark.parametrize("killed", ["inside", "after"])
+def test_a_kill_around_the_admission_leaves_the_message_with_its_execution_or_neither(tmp_path, killed):
     home = tmp_path / "home"
     home.mkdir()
     program = tmp_path / "worker.py"
     program.write_text(LOST_MESSAGE)
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "OPENPROGRAM_PROFILE": "",
            "PYTHONPATH": str(Path(__file__).resolve().parents[3])}
-    worker = subprocess.Popen([sys.executable, str(program), "start", str(tmp_path)], env=env,
+    worker = subprocess.Popen([sys.executable, str(program), "start", str(tmp_path), killed], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert wait_until(lambda: (tmp_path / "ready.json").exists() or worker.poll() is not None, timeout=15)
         assert worker.poll() is None, worker.communicate(timeout=2)
         worker.kill()
         worker.communicate(timeout=5)
-        recovered = subprocess.run([sys.executable, str(program), "recover", str(tmp_path)], env=env,
+        recovered = subprocess.run([sys.executable, str(program), "recover", str(tmp_path), killed], env=env,
                                    capture_output=True, text=True, timeout=40)
         assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     finally:

@@ -23,6 +23,7 @@ import time
 import uuid
 from typing import Any, Optional
 
+from openprogram.state.store.session.reading.one_look import one_reading
 _log = logging.getLogger(__name__)
 
 NODE_NAME = "context/system_prompt"
@@ -67,22 +68,30 @@ def _latest_prompt_node(
     session_id: str,
     head_id: str | None = None,
 ) -> Any:
+    return _latest_on_branch(store, session_id, NODE_NAME, head_id)
+
+
+@one_reading()
+def _latest_on_branch(store: Any, session_id: str, name: str, head_id: str | None) -> Any:
+    """The last node ``name`` (``context/…``) recorded on the branch that ends at ``head_id``.
+
+    A node says at which message it was recorded (``anchor_head_id``). One
+    written before nodes said so was recorded at the message before it.
+    """
     try:
-        nodes = store.get_nodes(session_id) or []
-    except Exception:
-        return None
-    branch_anchors = _branch_anchor_ids(store, session_id, head_id)
-    if branch_anchors == set():
-        return None
-    legacy_anchors = _legacy_snapshot_anchors(nodes)
-    for msg in reversed(nodes):
-        if (_name_of(msg) == NODE_NAME
-                and _snapshot_on_branch(
-                    msg,
-                    branch_anchors,
-                    legacy_anchor=legacy_anchors.get(_id_of(msg)),
-                )):
-            return msg
+        graph = store.graph(session_id)
+        selected = head_id or _active_head_id(store, session_id)
+        if selected and (selected not in graph.nodes or selected in graph.retracted):
+            return None
+        for node in graph.named(name):
+            if not selected:
+                return node
+            anchor = str((node.metadata or {}).get("anchor_head_id") or "") or next(
+                (each.id for each in graph.backwards(node.seq - 1) if each.role in ("user", "llm")), "")
+            if anchor and anchor not in graph.retracted and graph.leads_back(selected, anchor):
+                return node
+    except Exception:  # noqa: BLE001 - what was recorded is an optimisation; without it the prompt is built anew
+        _log.debug("the last %s of %s was not read", name, session_id, exc_info=True)
     return None
 
 
@@ -169,27 +178,6 @@ def _seq_of(node: Any) -> int:
     return int(getattr(node, "seq", -1) or -1)
 
 
-def _legacy_snapshot_anchors(nodes: list[Any]) -> dict[str, str]:
-    """Infer the active HEAD for pre-anchor context nodes.
-
-    Old recorders appended a context node immediately after assembling a
-    request but left ``predecessor=None``. The nearest earlier conversational
-    node is therefore the request HEAD that existed at that write.
-    """
-    if not any(_name_of(node).startswith(CONTEXT_NAME_PREFIX) and not _metadata_of(node).get("anchor_head_id")
-               for node in nodes):
-        return {}
-    anchors: dict[str, str] = {}
-    latest_conversation_id = ""
-    for node in sorted(nodes, key=_seq_of):
-        if _role_of(node) in {"user", "llm", "assistant"}:
-            latest_conversation_id = _id_of(node)
-        elif (_name_of(node).startswith(CONTEXT_NAME_PREFIX)
-              and not _metadata_of(node).get("anchor_head_id")):
-            anchors[_id_of(node)] = latest_conversation_id
-    return anchors
-
-
 def _node_in_session(store: Any, session_id: str, node_id: str) -> bool:
     if not node_id:
         return False
@@ -200,11 +188,7 @@ def _node_in_session(store: Any, session_id: str, node_id: str) -> bool:
                 return True
         except Exception:
             _log.debug("get_node failed during session node check", exc_info=True)
-    try:
-        nodes = store.get_nodes(session_id) or ()
-        return any(_id_of(n) == node_id for n in nodes)
-    except Exception:
-        return False
+    return False
 
 
 def _active_head_id(store: Any, session_id: str) -> str | None:
@@ -226,39 +210,6 @@ def _active_head_id(store: Any, session_id: str) -> str | None:
         return str((store.get_session(session_id) or {}).get("head_id") or "") or None
     except Exception:
         return None
-
-
-def _branch_anchor_ids(
-    store: Any,
-    session_id: str,
-    head_id: str | None,
-) -> set[str] | None:
-    """Conversation node ids on the selected branch; empty means invalid HEAD."""
-    selected = head_id or _active_head_id(store, session_id)
-    if not selected:
-        return None
-    try:
-        read_ids = getattr(store, "get_branch_ids", None)  # The texts of the branch are not needed.
-        ids = (set(read_ids(session_id, selected)) if read_ids is not None
-               else {_id_of(node) for node in store.get_branch(session_id, selected) or []})
-    except Exception:
-        return set()
-    ids.discard("")
-    return ids if selected in ids else set()
-
-
-def _snapshot_on_branch(
-    node: Any,
-    branch_anchors: set[str] | None,
-    *,
-    legacy_anchor: str | None = None,
-) -> bool:
-    if branch_anchors is None:
-        return True
-    anchor = str(
-        _metadata_of(node).get("anchor_head_id") or legacy_anchor or ""
-    )
-    return bool(anchor and anchor in branch_anchors)
 
 
 __all__ = [

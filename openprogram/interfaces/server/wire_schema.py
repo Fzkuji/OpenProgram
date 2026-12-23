@@ -26,8 +26,6 @@ class Attachment(TypedDict):
     media_type: NotRequired[str]
     filename: NotRequired[str]
     source_path: NotRequired[str]
-    original_data: NotRequired[str]
-    original_media_type: NotRequired[str]
 
 
 class ChatCommand(TypedDict):

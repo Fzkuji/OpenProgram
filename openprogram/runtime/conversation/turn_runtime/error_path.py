@@ -8,7 +8,7 @@ Two paths, both delegated to _turn_lifecycle:
 
 Head movement stays with the TurnWriter (``record_failure``) — the one
 object allowed to move this turn's head. The failed turn is finalized
-(context commit, git commit, snapshot eviction) so the git timeline has
+(git commit, snapshot eviction) so the git timeline has
 no hole where something went wrong, the failure is classified into the
 structured error taxonomy, and the error ``TurnResult`` is built. The
 conversation status and the error frame are the turn's close, which the
@@ -106,7 +106,7 @@ def handle_turn_error(
     # on an advancing turn only (turn_writer.py).
     writer.record_failure(head_for_next)
     # An error is a terminal state, not a missing one: finalize the turn
-    # so the error node gets the same bookkeeping (context commit, git
+    # so the error node gets the same bookkeeping (git
     # commit, snapshot eviction) a successful turn gets. Without this the
     # git timeline has a hole exactly where something went wrong, and a
     # retry forks from a predecessor whose commit was never written.

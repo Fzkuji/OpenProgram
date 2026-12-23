@@ -1,14 +1,10 @@
+import { isUnsentUserRow } from "../../chat/transcript/model/row-status.ts";
 import type { ChatMsg } from "../types";
 import { validMessageTimestamp } from "./message-timestamp.ts";
 
 /** How far a loaded user turn's time may trail its optimistic row's
  *  (client and server clocks differ). */
 const SAME_TURN_SKEW_MS = 15_000;
-
-/** A user row whose send never got its ACK: still waiting, or failed. */
-export function isUnsentUserRow(row: { role?: string; status?: string }): boolean {
-  return row.role === "user" && (row.status === "pending" || row.status === "error");
-}
 
 /**
  * Settle optimistic user rows against a freshly loaded transcript. A row

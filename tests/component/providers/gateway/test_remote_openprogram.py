@@ -344,7 +344,7 @@ def test_the_library_is_taken_in_and_the_users_own_skill_wins(fake, tmp_path):
     result = remote.use_library(pid)
     assert result["ok"] and result["added"] == ["review"] and result["kept"] == ["mine"]
     assert remote.library_note(pid) == "kept as yours: mine"
-    by_name = {s.name: s for s in loader.list_skills(cwd=tmp_path)}
+    by_name = {s.name: s for s in loader.list_skills(tmp_path)}
     assert by_name["review"].source == f"openprogram:{pid}"
     assert by_name["mine"].source == "user"
     # the same Library again is a 304
@@ -352,7 +352,7 @@ def test_the_library_is_taken_in_and_the_users_own_skill_wins(fake, tmp_path):
             lambda url, headers: (304, b"", {}) if headers.get("If-None-Match") == '"t1"' else (500, b"", {}))
     assert remote.use_library(pid) == {"ok": True, "unchanged": True}
     remote_library.drop(pid)
-    assert "review" not in {s.name for s in loader.list_skills(cwd=tmp_path)}
+    assert "review" not in {s.name for s in loader.list_skills(tmp_path)}
 
 
 def test_a_library_with_a_path_out_of_its_skill_is_refused(fake):

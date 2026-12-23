@@ -168,7 +168,7 @@ def run_spawn_async(
 
     The JobRunner takes over from here: on terminal it updates the
     attach card via :meth:`JobRunner._update_attach_card` (fills
-    head_id, source_commit_id, status). Open transcripts get each change
+    head_id, status). Open transcripts get each change
     of the card from the transcript publisher.
     """
     import time
@@ -234,7 +234,6 @@ def run_spawn_async(
                 "head_id": None,
                 "label": label or "",
                 "prompt": prompt[:500],
-                "source_commit_id": None,
                 "status": "running",
                 # job_id stitched in below once runner mints one
             },
@@ -448,15 +447,9 @@ def run_merge(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str,
     except Exception:
         _log.debug("branches_changed broadcast skipped for %s", session_id, exc_info=True)
 
-    extra_lines = []
-    if result.commit_id:
-        extra_lines.append(f"[merge commit={result.commit_id}]")
-    if result.commit_parents:
-        extra_lines.append(f"[parents={', '.join(result.commit_parents)}]")
-    suffix = ("\n\n" + "\n".join(extra_lines)) if extra_lines else ""
     interface_link.broadcast_chat_response(session_id, msg_id, {
         "type": "result",
-        "content": (result.final_text or "(merge produced no text)") + suffix,
+        "content": result.final_text or "(merge produced no text)",
         "function": "merge",
         "display": "runtime",
     })

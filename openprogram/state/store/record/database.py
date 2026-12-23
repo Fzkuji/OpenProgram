@@ -58,6 +58,7 @@ REST_AFTER = 30.0    # an unused database is folded into its one file and closed
 MOST_OPEN = 32       # databases with open connections in one process
 LONGEST_READ = 1.0   # an open read keeps the journal from being folded
 _READERS = 4         # idle read connections kept for each database
+_PREAD = hasattr(os, "pread")     # not on Windows, where a file that is open cannot be removed either
 
 
 class StoreError(Exception):
@@ -212,6 +213,8 @@ class Database:
 
     def _reset_locks(self) -> None:
         self._readers: list[tuple[sqlite3.Connection, tuple[int, int]]] = []
+        #: The lock file, open to read how often the journal was folded (``_folds``), as long as there are readers.
+        self._fold_counts: list[int] = []
         self._thread = threading.RLock()
         self._flushing = threading.Lock()
         self._inside = False
@@ -364,6 +367,8 @@ class Database:
         use is read without the lock, unless ``hold`` says that nobody may
         write until ``fn`` has returned: for what is compared and then noted elsewhere.
         """
+        if not hold and (self._writer_connection is not None or self._readers):
+            return self.read(fn)    # and a thread that writes is not waited for
         with self._locked():
             if self._writer_connection is None and not self._readers and not _size_of(self._journal):
                 try:
@@ -587,14 +592,31 @@ class Database:
 
     def _folds(self) -> tuple[int, int, bytes] | None:
         """How often the journal was folded, and in which lock file that is counted."""
+        for kept in self._fold_counts[:1]:
+            # Another thread may close it meanwhile, and its number be given to another file.
+            try:
+                identity, count = _identity(os.fstat(kept)), os.pread(kept, 8, 0)
+                if identity == _identity_at(self._lock_path) and self._fold_counts == [kept]:
+                    return *identity, count
+            except OSError:
+                pass
         try:
             descriptor = os.open(self._lock_path, os.O_RDONLY | O_BINARY)
         except FileNotFoundError:
             return None
         try:
-            return *_identity(os.fstat(descriptor)), os.read(descriptor, 8)
+            found = *_identity(os.fstat(descriptor)), os.read(descriptor, 8)
+            if _PREAD and self._thread.acquire(blocking=False):
+                try:
+                    if self._readers and not self._fold_counts:
+                        self._fold_counts.append(descriptor)
+                        descriptor = None
+                finally:
+                    self._thread.release()
+            return found
         finally:
-            os.close(descriptor)
+            if descriptor is not None:
+                os.close(descriptor)
 
     # -- connections -----------------------------------------------------------
 
@@ -721,7 +743,12 @@ class Database:
             try:
                 self._readers.pop()[0].close()
             except IndexError:
-                return  # another thread took the last one
+                break   # another thread took the last one
+        while self._fold_counts:
+            try:
+                os.close(self._fold_counts.pop())
+            except IndexError:
+                return
 
     def _drop(self) -> None:
         """Close every connection that is not in use."""
@@ -736,8 +763,10 @@ class Database:
         """In a forked child: a connection belongs to the process that opened it, so it is not even closed."""
         _left_by_fork.append((self._writer_connection, self._readers))
         self._writer_connection = None
-        gate = self._gate
+        gate, counts = self._gate, self._fold_counts
         self._reset_locks()
+        for descriptor in counts:
+            os.close(descriptor)
         if gate is not None:
             # A copy kept here would hold the lock on after the parent died in a write.
             os.close(gate)
@@ -851,6 +880,8 @@ class _Upkeep:
                 self._uses.clear()
         with self._changed:
             self._ending = False
+            self._flushes.clear()   # what was closed is on the disk
+            self._changed.notify()  # it may have gone to sleep over a database that was used once more as it closed
         if thread is not None and thread is not threading.current_thread():
             thread.join(wait)
 

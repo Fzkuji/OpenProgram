@@ -1,6 +1,6 @@
 """One recovery point per prompt that starts a turn.
 
-Layout under ``.file-recovery/<session_id>/``::
+Layout under ``file-undo/`` of the conversation::
 
     checkpoints/<user_msg_id>.json   # {path: state} at the moment of the prompt
     blobs/<sha256>                   # immutable content shared by checkpoints
@@ -50,7 +50,8 @@ def _unavailable(reason: str) -> dict:
 
 class PromptCheckpoints:
     def __init__(self, session_dir: Path):
-        self.root = session_backup_root(Path(session_dir))
+        self.session_dir = Path(session_dir)
+        self.root = session_backup_root(self.session_dir)
         self.directory = self.root / CHECKPOINT_DIRECTORY
         self.blobs = self.root / BLOB_DIRECTORY
         self._cache_lock = threading.Lock()
@@ -239,8 +240,8 @@ class PromptCheckpoints:
     def note_shell_gaps(self, turn_id: str, reasons: set[str], paths: list[str]) -> None:
         """Say what the scan around a shell command could not record.
 
-        ``reasons`` are ``scan_limit`` (the folder holds more files than one
-        scan reads) and ``background`` (the command outlived its scan);
+        ``reasons`` are ``scan_limit`` (the folder holds more files than a
+        scan covers) and ``background`` (the command outlived its scan);
         ``paths`` changed but have no saved copy.
         """
         with self._lock():
@@ -260,7 +261,8 @@ class PromptCheckpoints:
 
     def shell_gaps(self, user_ids: list[str]) -> tuple[list[str], list[str]]:
         """``(reasons, paths)`` noted for the listed prompts."""
-        held = [(self.get(user_id) or {}).get("shell_gaps") or {} for user_id in user_ids]
+        there = self.ids()
+        held = [(self.get(user_id) or {}).get("shell_gaps") or {} for user_id in user_ids if user_id in there]
         return (
             sorted({reason for value in held for reason in value.get("reasons") or []}),
             sorted({path for value in held for path in value.get("paths") or []}),
@@ -381,8 +383,9 @@ class PromptCheckpoints:
         if target is None:
             return None
         states = dict(target.get("files") or {})
+        there = self.ids()
         for user_id in user_ids_oldest_first[1:]:
-            later = self.get(user_id) or {}
+            later = (self.get(user_id) or {}) if user_id in there else {}
             for path, entry in (later.get("files") or {}).items():
                 held = states.get(path)
                 if held is None or _read_before(entry, held):

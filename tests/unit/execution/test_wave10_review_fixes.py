@@ -154,7 +154,7 @@ def test_p0_workspace_purge_safety_envelope_docker_remote_and_p1_fixes(tmp_path,
     sd.mkdir()
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(sd))
 
-    # P0-3: Path traversal blocked, dry_run never mutates audit.db, and chats/ layout + api_keys revoked
+    # P0-3: Path traversal blocked, dry_run never mutates audit.db, and api_keys revoked
     audit_db = sd / "audit" / "audit.db"
     chain = AuditChainStore(audit_db, state_dir=sd)
     chain.append(category="auth", action="init", workspace_id="ws-x")
@@ -164,9 +164,7 @@ def test_p0_workspace_purge_safety_envelope_docker_remote_and_p1_fixes(tmp_path,
     with pytest.raises(ValueError, match="invalid workspace_id"):
         purge_workspace_data("../audit", state_dir=sd)
 
-    chat_dir = sd / "projects" / "ws-x" / "chats" / "sess-real"
-    chat_dir.mkdir(parents=True)
-    (chat_dir / "log.jsonl").write_text("{}", encoding="utf-8")
+    (sd / "projects" / "ws-x").mkdir(parents=True)
     (sd / "api_keys.json").write_text(
         json.dumps({"keys": {"k1": {"key_id": "k1", "workspace_id": "ws-x", "revoked_at": None}}}),
         encoding="utf-8",

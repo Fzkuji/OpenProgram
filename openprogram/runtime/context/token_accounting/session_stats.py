@@ -23,8 +23,8 @@ Two bases produce that number:
 
 The history this module counts is always ``rendered_history`` (active
 summary + uncovered tail) — the view the next model call actually
-reads. Occupancy must not walk the raw ``get_branch`` / ``_get_messages``
-cache; those keep covered turns for the transcript.
+reads. Occupancy must not walk the raw ``get_branch``, which keeps covered
+turns for the transcript.
 
 A measured reading also calibrates the estimator: ``calibration`` records
 measured/estimated for the same graph, which tells a reader how far the
@@ -40,6 +40,7 @@ import threading
 from typing import Callable, Optional
 
 from openprogram.runtime.context.session_dag.render import with_turn_block
+from openprogram.state.store.session.reading.one_look import one_reading
 
 _log = logging.getLogger(__name__)
 
@@ -205,25 +206,27 @@ def compute_breakdown(
         flight.done.set()
 
 
+@one_reading()
 def breakdown_key(session_id: str, head_id: str, context_window: Optional[int] = None):
     """What :func:`compute_breakdown` reads for a branch, compared by value.
 
     Equal keys mean an equal count: the nodes the branch renders (its active
-    summary among them) with their content, the prompt and tool records, and
-    the model whose replies carry reasoning. A write puts a new object on a
-    node, so unchanged content compares by identity. ``None`` when the prompt
-    or the tools are not recorded: the count then reads the current settings.
+    summary among them) with the stamp of their last change, the prompt and
+    tool records, and the model whose replies carry reasoning. No text is read
+    for it. ``None`` when the prompt or the tools are not recorded: the count
+    then reads the current settings.
     """
     from openprogram.runtime.context.prompt_assembly import system_prompt_node, tool_snapshot_node
     from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.session.nodes import changed_at
     from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
     try:
         db = default_db()
         graph = SessionNodeWriter(db, session_id).load(frozen=False)
-        prompts = [n.id for n in graph.nodes.values() if n.name == system_prompt_node.NODE_NAME]
-        tools = [n.id for n in graph.nodes.values() if n.name == tool_snapshot_node.NODE_NAME]
+        prompts = [n.id for n in graph.named(system_prompt_node.NODE_NAME)]
+        tools = [n.id for n in graph.named(tool_snapshot_node.NODE_NAME)]
         if not head_id or not prompts or not tools:
             return None
         rendered = render_context(graph, head_id=head_id, frame_entry_seq=-1)
@@ -231,8 +234,7 @@ def breakdown_key(session_id: str, head_id: str, context_window: Optional[int] =
         return (head_id, int(context_window or 0),
                 f"{getattr(model, 'provider', '')}/{getattr(model, 'id', '')}",
                 tuple(prompts), tuple(tools),
-                tuple((node.id, node.input, node.output, node.metadata)
-                      for node in (graph.nodes[nid] for nid in rendered)))
+                tuple((nid, changed_at(graph.nodes[nid])) for nid in rendered))
     except (AttributeError, KeyError, TypeError):
         _log.debug("context count of %s not reusable", session_id, exc_info=True)
         return None
@@ -345,6 +347,7 @@ def _fallback_tools_and_prompt(
     return tools, latest_system, agent_view
 
 
+@one_reading()
 def _compute_breakdown(
     session_id: str,
     head_id: Optional[str] = None,
@@ -397,12 +400,15 @@ def _compute_breakdown(
     model_id, row_window = session_model_window(sess)
     ctx_window = int(context_window or 0) or row_window or 0
 
-    tools, latest_system, agent_view = _fallback_tools_and_prompt(
-        sess,
-        has_tool_snapshot=has_tool_snapshot,
-        latest_tools=latest_tools,
-        latest_system=latest_system,
-    )
+    from openprogram.state.store.project.current import current_project, for_project
+    project = current_project(session_id)
+    with for_project(project.id if project else None):
+        tools, latest_system, agent_view = _fallback_tools_and_prompt(
+            sess,
+            has_tool_snapshot=has_tool_snapshot,
+            latest_tools=latest_tools,
+            latest_system=latest_system,
+        )
 
     message_rows: list[dict] = []
     try:
@@ -427,10 +433,11 @@ def _compute_breakdown(
     )
 
 
-def _classify_skills(latest_system: str, count_fn: Callable[[str], int]) -> tuple[int | None, list[dict]]:
+def _classify_skills(latest_system: str, count_fn: Callable[[str], int], session_id: Optional[str] = None) -> tuple[int | None, list[dict]]:
     """Measure available-skills index block and per-skill entries in ``latest_system``."""
     try:
         from openprogram.runtime import extension_link
+        from openprogram.state.store.project.current import current_folder
         _sl = extension_link.skills()
         sk_items = []
         skill_match = re.search(
@@ -438,7 +445,7 @@ def _classify_skills(latest_system: str, count_fn: Callable[[str], int]) -> tupl
             latest_system,
         )
         skill_block = skill_match.group(0) if skill_match else ""
-        for s in (_sl.list_skills() if skill_block and _sl is not None else []):
+        for s in (_sl.list_skills(current_folder(session_id)) if skill_block and _sl is not None else []):
             name = getattr(s, "name", "") or ""
             if name not in skill_block:
                 continue
@@ -551,7 +558,7 @@ def _classify(
     def _t(s: str) -> int:
         return _text_tokens(s or "")
 
-    skills_tokens, sk_items = _classify_skills(latest_system, _t)
+    skills_tokens, sk_items = _classify_skills(latest_system, _t, session_id)
     bd["skills_detail"] = sk_items
     if skills_tokens is not None:
         bd["skills"] = skills_tokens
@@ -621,10 +628,10 @@ def compute_draft_breakdown(
     """What a new chat would send before its first message: the agent's
     system prompt and toolset against the selected model's window.
 
-    ``project_id`` is the project the chat will belong to; its memory is
-    injected beside the personal one, as it will be once the chat exists.
+    ``project_id`` is the project the chat will belong to; its memory and
+    skills are added to the ones every chat has, as it will be once the chat exists.
     """
-    from openprogram.state.memory.project_layer import for_project
+    from openprogram.state.store.project.current import for_project
 
     with for_project(project_id or None):
         return _draft_breakdown(agent_id, provider, model, channel)
@@ -640,6 +647,8 @@ def _draft_breakdown(agent_id: str, provider: str, model: str, channel: str) -> 
         tools = []
     profile = load_agent_profile(agent_id or "main")
     agent_view = type("_AgentView", (), dict(profile or {}))()
+    from openprogram.runtime import extension_link
+    tools = extension_link.ready_skill_tool(tools, agent_view)
     latest_system = build_system_prompt(agent_view, channel=channel, tools=tools)
     window = model_ref_window(model, provider) if provider and model else None
     bd = _classify(

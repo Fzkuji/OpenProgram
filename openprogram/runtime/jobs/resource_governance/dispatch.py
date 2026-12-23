@@ -8,7 +8,6 @@ from openprogram.runtime.jobs.resource_governance.contracts import (
     AdmissionDecision,
     DispatchClaim,
 )
-from openprogram.runtime.jobs.resource_governance.tables import RunTables, load_job_sessions
 from openprogram.runtime.jobs.resource_governance.usage import _job_scope_chain, _smallest
 from openprogram.runtime.execution.store.ownership import owns_store_schema
 
@@ -74,10 +73,8 @@ class DispatchOperations:
         run_tables = self.ledger.run_tables()
         if owns_store_schema(self.ledger._path()):  # noqa: SLF001
             run_tables = self._tables()
-        else:
-            # Another process owns the rows; only its logs say what they are now.
-            run_tables = RunTables(run_tables.log)
-            load_job_sessions(run_tables)
+        # Another process may have admitted or claimed one since.
+        run_tables.take_up_open()
         return run_tables.handle.exists("job_admissions", state=("live", "stopping"))
 
 

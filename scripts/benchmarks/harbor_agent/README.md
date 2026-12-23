@@ -33,7 +33,7 @@ Per trial, in the task container:
    (`~/.openprogram-<profile>`, under `OPENPROGRAM_PROFILE`) is handled the
    same way into `agent/openprogram-state-<profile>/`; the step fails when
    any credential is left. The copy holds the session
-   log with the turn's journal and the usage ledger, so a run killed
+   log with what the turn did and the usage ledger, so a run killed
    outright, which writes neither the summary nor the transcript, still
    leaves its evidence; the key stays neither in the logs nor in the
    container.
@@ -48,7 +48,7 @@ Per trial, in the task container:
    `agent/openprogram-transcript.jsonl`, and as Harbor's ATIF trajectory in
    `agent/trajectory.json`, which `harbor view` shows. A result whose
    `complete` is false is the store's 4,000-character preview (a result
-   the turn's journal in the session log does not hold). The output is the
+   the turn's part of the conversation's record does not hold). The output is the
    result as the model read it: one block of at most 32,000 characters, the
    whole text kept in a file the model can page through with `read`; the
    shell tool keeps the last part of a long output and says how many bytes
@@ -297,7 +297,7 @@ with `--transcript-file`. Trial 5 also recorded every provider request
   file had reached 378 MB (the recorder reads the whole file again before
   each request: measured, its peak memory per request is twice the file's
   size); such a kill writes neither the usage summary nor the transcript,
-  and the trial's state copy now keeps its journal.
+  and the trial's state copy now keeps its record.
 - **Trial 6: the harness can solve the task.** gpt-5.6-sol wrote one
   balanced `eval.scm` in its fifth request, and the calculator ran directly,
   through it and through it twice. The trial then ended without a reward:

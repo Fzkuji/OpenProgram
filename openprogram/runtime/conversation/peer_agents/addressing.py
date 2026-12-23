@@ -63,33 +63,25 @@ def _branch_node_ids(db, session_id: str, tip: str) -> set[str]:
     }
 
 
+def _merged_by_reply(db, session_id: str, node_id: str, tip: str) -> bool:
+    """Whether a merge reply on the way to ``tip`` was made from the branch that ends at ``node_id``."""
+    opened = getattr(db, "_open", None)
+    pair = opened(session_id) if callable(opened) else None
+    return pair is not None and any(
+        end.get("head_id") == node_id and end.get("session_id") == session_id
+        for reply in pair[1].marked_in_chain(tip, "merged_from")
+        for end in (reply.metadata or {}).get("merged_from") or ())
+
+
 def _absorbed_by_merge_or_parent(
     db, session_id: str, node_id: str, single_tip: str,
 ) -> bool:
     """Whether ``node_id`` in ``merged_heads`` is a retired branch absorbed by
-    a multi-parent merge or by a parent follow-up chain continuing on top of an
+    a merge of several branches or by a parent follow-up chain continuing on top of an
     un-carried named spawn branch, rather than ``node_id``'s own branch
     running a follow-up turn to ``single_tip``."""
-    try:
-        sdir_fn = getattr(db, "_session_dir", None)
-        commits_dir = (sdir_fn(session_id) / "context" / "commits") if callable(sdir_fn) else None
-        if commits_dir is not None and commits_dir.is_dir():
-            from openprogram.state.store.session.context_commit.store import (
-                list_commits,
-                load_commit,
-            )
-            for commit in list_commits(db, session_id, limit=50) or []:
-                pids = list(commit.commit_parents or [])
-                if len(pids) > 1:
-                    for pid in pids[1:]:
-                        try:
-                            peer = load_commit(db, pid, session_id=session_id)
-                        except Exception:
-                            peer = None
-                        if peer is not None and peer.head_node_id == node_id:
-                            return True
-    except Exception:
-        _log.debug("multi-parent merge check skipped for %s:%s", session_id, node_id, exc_info=True)
+    if _merged_by_reply(db, session_id, node_id, single_tip):
+        return True
 
     # If a tracked Job extended ``node_id`` (e.g. send_message Turn 2), ``single_tip``
     # is ``node_id``'s own live continuation and must snap ``node_id -> single_tip``.
@@ -378,14 +370,13 @@ def resolve_existing_target(
 
 
 def _cold_named_branches(meta: dict, sid: str, *, allow_archived: bool = False) -> list[tuple[str, str, str]]:
-    """Extract named branch candidates from ``meta.json`` without opening ``main.jsonl``."""
+    """Extract named branch candidates from the fields of a conversation, without its messages."""
     branches_meta = meta.get("branches") or {}
-    hidden = set(meta.get("rewind_hidden_nodes") or []) | set(meta.get("rewind_hidden_heads") or [])
     merged = set() if allow_archived else set(meta.get("merged_heads") or [])
     out: list[tuple[str, str, str]] = []
     seen_heads: set[str] = set()
     for head, entry in branches_meta.items():
-        if not head or head in hidden or head in merged or str(head).startswith("summary_"):
+        if not head or head in merged or str(head).startswith("summary_"):
             continue
         if isinstance(entry, dict):
             if entry.get("archived") and not allow_archived:
@@ -402,7 +393,7 @@ def _cold_named_branches(meta: dict, sid: str, *, allow_archived: bool = False) 
         if not isinstance(ref, dict) or ref.get("status") == "aborted":
             continue
         head = ref.get("head_id")
-        if not head or str(head) in seen_heads or head in hidden or head in merged or str(head).startswith("summary_"):
+        if not head or str(head) in seen_heads or head in merged or str(head).startswith("summary_"):
             continue
         lbl = ref.get("label")
         entry = lbl if isinstance(lbl, dict) else ({"name": lbl} if isinstance(lbl, str) else {})
@@ -413,6 +404,11 @@ def _cold_named_branches(meta: dict, sid: str, *, allow_archived: bool = False) 
             out.append((bname, sid, str(head)))
             seen_heads.add(str(head))
     return out
+
+
+def _shown(db, items: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """Those of these branches whose tip no rewind withdrew. Asked for the names that match, not for every conversation."""
+    return _dedup_targets([item for item in items if item[2] not in db.withdrawn(item[1])])
 
 
 def _dedup_targets(items: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
@@ -428,7 +424,7 @@ def _dedup_targets(items: list[tuple[str, str, str]]) -> list[tuple[str, str, st
 
 def _resolve_branch_by_name(name: str, *, allow_archived: bool = False) -> tuple[str, object]:
     """Resolve a branch NAME into a (session_id, head_id) target without
-    cold-opening 200 session ``main.jsonl`` DAGs.
+    reading the messages of 200 conversations.
 
     Exact match wins; a unique prefix is accepted next. The current
     session's branches are searched first, then addressable non-archived
@@ -490,7 +486,7 @@ def _resolve_branch_by_name(name: str, *, allow_archived: bool = False) -> tuple
     except Exception:
         _log.debug("session list unavailable for addressing", exc_info=True)
 
-    # Cold sessions with spawned agent labels read from jobs.json without opening main.jsonl.
+    # Cold sessions with spawned agent labels read from their Jobs, without their messages.
     cold_job_sessions: list[tuple[str, list[str]]] = []
     for sid in other_sids:
         meta = _session_meta(db, sid)
@@ -522,26 +518,26 @@ def _resolve_branch_by_name(name: str, *, allow_archived: bool = False) -> tuple
                     matched.append((label, cur, tip))
         for sid, raw_labels in cold_job_sessions:
             if any(predicate(lbl) for lbl in raw_labels):
-                # Only open main.jsonl via agent_tips for the specific session
+                # Only read the messages (agent_tips) for the specific session
                 # whose spawned agent label actually matched ``needle``.
                 for label, tip in agent_tips(sid):
                     if predicate(label):
                         matched.append((label, sid, tip))
         return _dedup_targets(matched)
 
-    exact = _dedup_targets([c for c in candidates if c[0] == needle])
+    exact = _shown(db, [c for c in candidates if c[0] == needle])
     if not exact:
         exact = _matching_agent_tips(lambda lbl: lbl == needle)
     key = name_key(needle)
     if not exact and key:
-        exact = _dedup_targets([c for c in candidates if name_key(c[0]) == key])
+        exact = _shown(db, [c for c in candidates if name_key(c[0]) == key])
         if not exact:
             exact = _matching_agent_tips(lambda lbl: name_key(lbl) == key)
     if len(exact) == 1:
         return "ok", (exact[0][1], exact[0][2])
     if len(exact) > 1:
         return "ambiguous", exact
-    prefix = _dedup_targets([c for c in candidates if c[0].startswith(needle)])
+    prefix = _shown(db, [c for c in candidates if c[0].startswith(needle)])
     if not prefix:
         prefix = _matching_agent_tips(lambda lbl: lbl.startswith(needle))
     if len(prefix) == 1:

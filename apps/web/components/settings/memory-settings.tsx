@@ -71,11 +71,7 @@ export function MemorySettings() {
 
   useEffect(() => {
     let alive = true;
-    const client = getQueryClient();
-    const read = client
-      ? client.ensureQueryData({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels }).then((p) => p.models)
-      : api.listEnabledModels();
-    read.then(
+    getQueryClient().ensureQueryData({ queryKey: PICKER_QUERY_KEY, queryFn: api.listPickerModels }).then((p) => p.models).then(
       (value) => { keptModels = value; if (alive) setModels(value); },
       (error: unknown) => console.warn("Memory settings: the enabled models could not be read", error),
     );

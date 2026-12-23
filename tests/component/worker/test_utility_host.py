@@ -15,7 +15,6 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +22,7 @@ from openprogram.host._platform.processes import process_alive
 from openprogram.operations.utility_host import service
 from openprogram.operations.utility_host.jobs import JOBS
 from openprogram.operations.utility_host.service import JobFailed, UtilityHost
+from openprogram.state.store import SessionStore
 from tests.support import utility_jobs
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -530,8 +530,6 @@ def test_a_moved_project_is_found_through_the_child(product, monkeypatch, tmp_pa
     from openprogram.state.store.project.location import refresh_project_location
 
     bulk = product("on")
-    monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: type(
-        "Store", (), {"relocate_project_sessions": lambda *args, **kwargs: 0})())
     monkeypatch.setattr(discovery, "_walk_elsewhere", None)
     service.install()
     work = tmp_path / "work"
@@ -564,7 +562,7 @@ def test_the_pages_read_nothing_in_the_worker(pages, monkeypatch, tmp_path):
     """While both pages are asked again and again, no thread of this process is in the
     code that reads transcripts or walks session folders."""
     monkeypatch.setattr("openprogram.state.store.session.external_import.service._default_store",
-                        lambda: SimpleNamespace(get_session=lambda _id: None, list_sessions=lambda **_: []))
+                        lambda: SessionStore(tmp_path / "sessions"))
     bulk, client = pages
     seen, over = set(), threading.Event()
 

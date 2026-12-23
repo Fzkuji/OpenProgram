@@ -242,6 +242,7 @@ type CanvasLayout = { root: LayoutNode; focusedPaneId: string; zoomedPaneId?: st
 <tr><th scope="row">网页格</th><td>这 300ms 显示快照，与其他布局动画一样。关掉的标签的视图在提交后销毁（<code translate="no">destroyStaleWebViews</code>）。</td></tr>
 <tr><th scope="row">文件</th><td>不管文件需要什么，标签立即关闭。它的格子先在原位折叠，然后保持挂载但不可见（<code translate="no">lib/tabs/panes/held-file-panes.ts</code>），直到文件保存完、编辑器关闭。</td></tr>
 <tr><th scope="row">保存失败</th><td>弹带<strong>打开</strong>按钮的提示，不自动把格子带回来：文件可能已被移走或在磁盘上改过。修改留在草稿库里，打开文件时会提供。</td></tr>
+<tr><th scope="row">草稿</th><td>停止输入 300 ms 后的那次保存，或者连续输入满 2 秒时，草稿写入浏览器的存储；离开编辑器或页面、关闭或保存文件时立即写入（<code translate="no">document-controller.ts</code>）。页面离开时才开始的 IndexedDB 写入不会完成，所以这时还没存下的文字同时写入 <code translate="no">localStorage</code>，下一个页面把它移入草稿。崩溃时会丢掉上次写入之后输入的内容。</td></tr>
 <tr><th scope="row">没改过的文件</th><td>关闭只写编辑器报告过的改动。没人改过的文件直接关闭，不往回写任何东西。</td></tr>
 <tr><th scope="row">未保存的修改</th><td>文件里还没有的修改（草稿、还没导出的 Office 编辑、保存失败的改动）先询问，和 PowerPoint 一样：<strong>保存</strong>、<strong>不保存</strong>或<strong>取消</strong>。一次关闭涉及的所有文件只问一次。</td></tr>
 <tr><th scope="row">不保存</th><td>丢掉草稿和编辑器里的修改，什么都不写。取消则保留标签。</td></tr>

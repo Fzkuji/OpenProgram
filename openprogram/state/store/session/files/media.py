@@ -1,11 +1,11 @@
 """Images and other media of a message, kept so later requests send them again.
 
-A turn sends a tool result's screenshot, or a person's pasted picture, as
-an image block. History keeps the node's text, and the media here: each
-block's bytes once, named by their content, in the conversation's
-``media/<sha256>.<ext>`` (written to a temporary file, then put in place,
-as ``tool_results/`` is), and the node records where each one sat in the
-message (``metadata.media``: ``[{"sha", "mime", "index", "path"}]``).
+A turn sends a tool result's screenshot, or a person's pasted picture, as an
+image block. History keeps the node's text, and the media here: each block's
+bytes once, named by their content, among the conversation's ``files/``
+(``held.py``), and the node records where each one sat in the message
+(``metadata.media``: ``[{"sha", "mime", "index", "path"}]``; the record stores
+the path without the conversation's folder).
 Rendering (``runtime.context.session_dag.media_content``) puts the blocks
 back where they were, so the next turn's request
 starts with the bytes the turn sent (Codex and Claude Code keep images in
@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import mimetypes
 import os
-import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
-DIRNAME = "media"
+from openprogram.state.store.record.database import StoreError
+
+DIRNAME = "files"
 
 _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
                "image/webp": ".webp", "audio/wav": ".wav", "audio/mpeg": ".mp3",
@@ -39,7 +39,7 @@ def kept_path(record: dict, session_dir: str | os.PathLike) -> Path:
 
 
 def save(session_dir: str | os.PathLike | None, data_b64: str, mime: str) -> dict | None:
-    """Keep one block's bytes in ``session_dir``/media and return its record
+    """Keep one block's bytes in the ``files/`` of ``session_dir`` and return its record
     ``{"sha", "mime", "path"}``, or None when they cannot be kept."""
     if not session_dir or not isinstance(data_b64, str) or not data_b64:
         return None
@@ -47,27 +47,12 @@ def save(session_dir: str | os.PathLike | None, data_b64: str, mime: str) -> dic
         raw = base64.b64decode(data_b64, validate=False)
     except (binascii.Error, ValueError):
         return None
-    sha = hashlib.sha256(raw).hexdigest()
-    directory = Path(session_dir) / DIRNAME
-    path = directory / f"{sha}{_extension(mime)}"
-    if not path.is_file():
-        try:
-            directory.mkdir(parents=True, exist_ok=True)
-            fd, name = tempfile.mkstemp(prefix=f".{sha[:16]}-", suffix=".tmp", dir=directory)
-            temporary = Path(name)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(raw)
-                from openprogram.host._platform.filesystem import replace_file
-                # Same name, same bytes: a writer that got here first left
-                # this file, so replacing it changes nothing.
-                replace_file(temporary, path)
-            except BaseException:
-                temporary.unlink(missing_ok=True)
-                raise
-        except OSError:
-            return None
-    return {"sha": sha, "mime": mime, "path": str(path)}
+    from .held import hold      # it opens a record, which a reader of a request does not need
+    try:
+        path = hold(session_dir, raw, name=f"picture{_extension(mime)}", type=mime, attached=True)
+    except (OSError, StoreError):
+        return None
+    return {"sha": path.stem, "mime": mime, "path": str(path)}
 
 
 def records_for_blocks(session_dir: Any, blocks: Iterable[Any]) -> list[dict]:

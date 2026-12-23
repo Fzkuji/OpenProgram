@@ -11,7 +11,7 @@ installLoader({
   stubs: {
     "@/components/sidebar/sessions/helpers": "export const displayTitle = (c) => c?.title || ''; export const wsSend = () => {};",
     "@/lib/runtime-bridge/session/conversations": "export const newSession = (id) => globalThis.__openNewChatCalls.push(id);",
-    "@/lib/runtime-bridge/state": "export const runtimeState = { conversations: {}, currentSessionId: null }; export const getSocket = () => null;",
+    "@/lib/net/ws/socket": "export const getSocket = () => null;",
     "@/lib/tabs/navigation/preload-session": "export const preloadSession = () => {};",
   },
 });

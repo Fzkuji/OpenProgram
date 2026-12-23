@@ -33,7 +33,6 @@ import { useAgents } from "@/lib/agents/agents-query";
 import { readCachedAgentSummaries } from "@/lib/session-store/session-ui-snapshot";
 import { useTranslation } from "@/lib/i18n";
 import { navigate } from "@/lib/nav/navigate";
-import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
 
@@ -221,7 +220,6 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
   function onOpenChange(next: boolean) {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
-      closeAllPopovers();
       setError("");
       // Agents saved elsewhere since the last look show up in the list.
       void refetch();

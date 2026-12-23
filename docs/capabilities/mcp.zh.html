@@ -38,7 +38,9 @@ openprogram mcp show drawio</code></pre>
     }
   }
 }</code></pre>
-<p>一次工具调用最多可以 300 秒没有动静，条目里写了 <code translate="no">tool_timeout_seconds</code> 时以它为准；server 报告的进度也算动静。没有得到回答的调用不会再发一次，除非该工具只读取。</p>
+<p>一次工具调用最多可以 300 秒没有动静，条目里写了 <code translate="no">tool_timeout_seconds</code>（设置页中的“工具调用超时”）时以它为准；server 报告的进度也算动静，并在运行期间显示在这次调用的行里。没有得到回答的调用不会再发一次，除非该工具只读取。</p>
+<p>模型搜索时才加载工具。<code translate="no">"always_load": true</code>（“始终加载工具 schema”）让它们随每次请求发送，并把 server 自己的说明写入系统提示，注明是 server 的话；适合你信任的小型 server。</p>
+<p>没有连上的 server 会写明原因，例如 <code translate="no">HTTP 503 Service Unavailable (https://mcp.example)</code>。地址中可能是凭据的部分显示为 <code translate="no">***</code>：保持原样即保留它们，否则填写完整地址。</p>
 <h2 id="transports-and-auth">传输与认证</h2>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">type</code></th><th scope="col">传输</th><th scope="col">字段</th></tr></thead>

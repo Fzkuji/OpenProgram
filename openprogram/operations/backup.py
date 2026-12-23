@@ -15,6 +15,9 @@ Credentials are the one deliberate opt-out: ``auth/`` and ``mcp_tokens/``
 hold live secrets in file form and are skipped unless the user passes
 ``--include-credentials``, which prints a plaintext-credential warning.
 
+A conversation is archived as it is at one moment, its record with the files
+it names, and whoever writes it meanwhile neither waits nor loses anything.
+
 Archives land in ``<state>/backups/`` as ``<profile>-<timestamp>.tar.gz``
 with mode 0600. ``openprogram backup`` creates its snapshots here.
 """
@@ -28,7 +31,7 @@ import json
 import logging
 import os
 
-from openprogram.host._platform.filesystem import O_BINARY, deep_directory, replace_file
+from openprogram.host._platform.filesystem import O_BINARY, deep_directory, remove_tree, replace_file
 import secrets
 import shutil
 import sqlite3
@@ -40,6 +43,7 @@ from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime
 from decimal import Decimal
+from functools import partial
 import gzip
 from pathlib import Path, PurePath
 import re
@@ -83,8 +87,7 @@ INCLUDED: tuple[str, ...] = (
     "worktrees.json",
     "usage.db",  # usage/accounting history
     "harnesses.db",  # Claude Code and Codex calls, kept after their files are deleted
-    "run_index.jsonl",  # which session each run belongs to
-    "revisions.jsonl",  # Workflow versions and approvals
+    "revisions.jsonl",  # Workflow versions, approvals and budgets
     "programs",  # installed programs and the user's own
     "workflows",  # the layout programs/ replaced, until it is migrated
     "applications",  # the layout programs/ replaced, until it is migrated
@@ -254,45 +257,77 @@ def _entries_to_archive(state: Path, include_credentials: bool) -> list[str]:
     return [n for n in names if (state / n).exists()]
 
 
-def _snapshot_sqlite_bytes(source: Path) -> bytes | None:
-    """Safely snapshot a SQLite DB (including active WAL pages) via ``sqlite3.Connection.backup``."""
-    if not source.is_file() or source.suffix.lower() not in _SQLITE_SUFFIXES:
-        return None
+def _snapshot_sqlite(source: Path, target: Path) -> bool:
+    """Write the SQLite DB ``source``, with its journal, to the file ``target``. ``False`` when it is none."""
+    if source.suffix.lower() not in _SQLITE_SUFFIXES:
+        return False
     try:
-        size = source.stat().st_size
-    except OSError:
-        return None
-    if size == 0:
-        return b""
-    try:
+        if source.stat().st_size == 0:
+            return False
         with source.open("rb") as handle:
-            header = handle.read(16)
+            if handle.read(16) != b"SQLite format 3\x00":
+                return False
     except OSError:
-        return None
-    if header != b"SQLite format 3\x00":
-        return None
-    with tempfile.TemporaryDirectory(prefix="op-sqlite-snap-") as tmp_dir:
-        snap_path = Path(tmp_dir) / "snapshot.db"
-        if source.name == _RECORD_NAME:
-            # An ordinary connection would fold its journal on closing, outside the lock of the record.
-            from openprogram.state.store.record import Damaged, NeedsNewer, Record, copy
+        return False
+    src_conn = sqlite3.connect(str(source), timeout=10.0)
+    dst_conn = sqlite3.connect(str(target), timeout=10.0)
+    try:
+        src_conn.execute("PRAGMA busy_timeout=10000")
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+    return True
 
-            try:
-                copy(Record(source.parent), snap_path)
-                return snap_path.read_bytes()
-            except Damaged:
-                return None  # archived as it is: a repair can still read most of it
-            except NeedsNewer:
-                pass
-        src_conn = sqlite3.connect(str(source), timeout=10.0)
-        dst_conn = sqlite3.connect(str(snap_path), timeout=10.0)
-        try:
-            src_conn.execute("PRAGMA busy_timeout=10000")
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-            src_conn.close()
-        return snap_path.read_bytes()
+
+def _conversation_member(relative: str) -> tuple[str, ...] | None:
+    """The path below its conversation of a member that belongs to one, else ``None``."""
+    parts = PurePath(relative).parts
+    return parts[2:] if len(parts) > 2 and parts[0] == "conversations" and parts[1][0] != "." else None
+
+
+def _is_record(relative: str) -> bool:
+    return _conversation_member(relative) == (_RECORD_NAME,)
+
+
+def _is_stored_file(relative: str) -> bool:
+    """Whether it is a file of ``files/``: named by its content, and never written again."""
+    from openprogram.state.store.record.files import is_stored_name
+
+    below = _conversation_member(relative)
+    return below is not None and len(below) == 2 and below[0] == "files" and is_stored_name(below[1])
+
+
+def _snapshot_record(folder: Path, target: Path) -> bool:
+    """Write a conversation to ``target``/record.sqlite and ``target``/files, all as it is at one moment.
+
+    Whoever writes it goes on. ``False`` when its owner deleted it meanwhile,
+    and nothing in ``target`` when it cannot be read.
+    """
+    from openprogram.state.store.record import Damaged, Deleted, Record, copy
+
+    record = Record(folder)
+    try:
+        copy(record, target / _RECORD_NAME, files=True)
+    except (Deleted, FileNotFoundError):
+        return False
+    except Damaged:
+        pass
+    finally:
+        record.close()
+    return True
+
+
+@contextmanager
+def _holding_folder(state: Path):
+    """An empty folder on the volume of the state directory. One that a killed backup left goes first."""
+    for left in (state / "backups").glob(".holding-*"):
+        remove_tree(left, ignore_errors=True)
+    made = Path(tempfile.mkdtemp(prefix=".holding-", dir=backups_dir()))
+    try:
+        yield made
+    finally:
+        remove_tree(made, ignore_errors=True)
 
 
 # Most of an archive is conversation logs. At this level they come out
@@ -412,6 +447,51 @@ def create_backup(
                     if entry.backup_policy == "include_on_opt_in"
                 )
 
+    def _add_file(tar: tarfile.TarFile, source: Path, info: tarfile.TarInfo) -> None:
+        with open(source, "rb") as handle:
+            info.size = os.fstat(handle.fileno()).st_size
+            tar.addfile(info, handle)
+
+    def _add_conversation(tar: tarfile.TarFile, folder: Path, arcname: str) -> None:
+        """The record and the files it names as they are at one moment, then what lies beside it."""
+        held = holding / "conversation"
+        held.mkdir()
+        try:
+            if not _snapshot_record(folder, held):
+                return
+            whole = (held / _RECORD_NAME).exists()
+            tar.addfile(tar.gettarinfo(str(folder), arcname=arcname))
+            for name in (_RECORD_NAME, "files"):
+                # One that cannot be read is archived as it is: a repair can still read most of it.
+                if whole and (held / name).exists():
+                    _add_tree(tar, held / name, f"{arcname}/{name}")
+                elif not whole and (folder / name).exists():
+                    _add_tree(tar, folder / name, f"{arcname}/{name}")
+            for child in sorted(folder.iterdir()):
+                if child.name not in (_RECORD_NAME, "files"):
+                    _add_tree(tar, child, f"{arcname}/{child.name}")
+        except FileNotFoundError:
+            _log.info("%s was removed while it was backed up", folder)
+        finally:
+            remove_tree(held, ignore_errors=True)
+
+    def _add_tree(tar: tarfile.TarFile, source: Path, arcname: str) -> None:
+        """What belongs to a conversation, as it is: an attached database or log is an attachment and not one of ours."""
+        if source.is_symlink() if _is_stored_file(arcname) else _excluded(source):
+            return
+        try:
+            info = tar.gettarinfo(str(source), arcname=arcname)
+            children = sorted(source.iterdir()) if info.isdir() else ()
+            if info.isdir():
+                tar.addfile(info)
+            elif source.is_file():
+                info.type = tarfile.REGTYPE     # a second name of the same content is a file of its own here
+                _add_file(tar, source, info)
+        except FileNotFoundError:
+            return      # a writer replaced or removed it since it was listed
+        for child in children:
+            _add_tree(tar, child, f"{arcname}/{child.name}")
+
     def _add_path(tar: tarfile.TarFile, source: Path, arcname: str) -> None:
         if (
             _excluded(source)
@@ -423,13 +503,18 @@ def create_backup(
             )
         ):
             return
-        info = tar.gettarinfo(str(source), arcname=arcname)
+        if PurePath(arcname).parts[:-1] == ("conversations",) and (source / _RECORD_NAME).exists():
+            _add_conversation(tar, source, arcname)
+            return
+        try:
+            info = tar.gettarinfo(str(source), arcname=arcname)
+        except FileNotFoundError:
+            return      # a writer replaced or removed it since it was listed
         if info.issym() or info.islnk():
             return
         if info.isdir():
             tar.addfile(info)
-            # A record comes before its files/, so that every file it names is archived too.
-            for child in sorted(source.iterdir(), key=lambda item: (item.name != _RECORD_NAME, item.name)):
+            for child in sorted(source.iterdir()):
                 _add_path(tar, child, f"{arcname}/{child.name}")
             return
         if not info.isfile():
@@ -461,12 +546,13 @@ def create_backup(
                 info.size = len(archived)
                 tar.addfile(info, io.BytesIO(archived))
                 return
-        snap_bytes = _snapshot_sqlite_bytes(source)
-        if snap_bytes is not None:
-            info.size = len(snap_bytes)
-            tar.addfile(info, io.BytesIO(snap_bytes))
-            return
-        tar.add(str(source), arcname=arcname, recursive=False)
+        snapshot = holding / "snapshot.db"
+        try:
+            _add_file(tar, snapshot if _snapshot_sqlite(source, snapshot) else source, info)
+        except FileNotFoundError:
+            pass
+        finally:
+            snapshot.unlink(missing_ok=True)
 
     def _write_archive(handle) -> None:
         with tarfile.open(fileobj=handle, mode="w:gz", compresslevel=COMPRESS_LEVEL) as tar:
@@ -507,7 +593,8 @@ def create_backup(
             info.mtime = int(time.time())
             tar.addfile(info, io.BytesIO(payload))
 
-    _private_atomic_write(target, _write_archive, root=state)
+    with _holding_folder(state) as holding:
+        _private_atomic_write(target, _write_archive, root=state)
     from openprogram.host._platform.filesystem import restrict_to_user
 
     restrict_to_user(target)
@@ -604,12 +691,18 @@ def _restore_state_lock(state: Path):
 
 @contextmanager
 def _restore_target_locks(state: Path, relative_paths: Iterable[str]):
-    """Hold target writer locks in one stable order for a restore transaction."""
+    """Hold target writer locks in one stable order for a restore transaction.
+
+    A conversation has a lock of its own, which its record takes; what lies
+    beside a record is written by a turn, and none runs during a restore.
+    """
 
     from openprogram.state.files.private import _private_file_lock
 
     with ExitStack() as stack:
         for relative in sorted(set(relative_paths)):
+            if _conversation_member(relative) is not None:
+                continue
             stack.enter_context(_private_file_lock(state / relative, root=state))
         yield
 
@@ -655,7 +748,8 @@ class _RestoreJournal:
             self._close_backup_fd()
             raise
 
-    def record(self, relative: str, previous: Path | None) -> None:
+    def record(self, relative: str, previous: Path | None, *, flush: bool = True) -> None:
+        """Note what was there. Nothing is published before a note that was flushed."""
         self.entries.append(
             {
                 "relative_path": relative,
@@ -665,11 +759,24 @@ class _RestoreJournal:
                 "existed": previous is not None,
             }
         )
-        self._flush(complete=False)
+        if flush:
+            self._flush(complete=False)
 
     def preserve(self, relative: str, target: Path) -> Path | None:
         """Copy the current bytes aside so the publish can be reversed."""
 
+        if _is_record(relative) and target.exists():
+            from openprogram.state.store.record import Damaged, NeedsNewer, Record, copy
+
+            previous = self.backup_dir / f"{len(self.entries):08d}.previous"
+            record = Record(target.parent)
+            try:
+                copy(record, previous)      # with what is only in its journal
+                return previous
+            except (Damaged, NeedsNewer):
+                pass
+            finally:
+                record.close()
         if not _RESTORE_DIR_FD_CAPABLE:
             return self._preserve_without_dir_fd(relative, target)
         if self._backup_fd is None:
@@ -975,13 +1082,40 @@ class _UnsafeRecoveryPath(Exception):
     pass
 
 
-def _reverse(state: Path, entries: list[dict]) -> None:
-    if not _RESTORE_DIR_FD_CAPABLE:
-        _reverse_without_dir_fd(state, entries)
+@contextmanager
+def _record_lock(state: Path, relative: str):
+    """Hold the lock of a conversation whose record is replaced, without the journal of the one that was there."""
+    if not _is_record(relative):
+        yield
         return
-    prepared = _prepare_recovery_entries(state, entries)
+    from openprogram.state.store.record.database import taking_place
+
+    target = state / relative
+    with taking_place(target):
+        for beside in ("-wal", "-shm"):
+            target.with_name(target.name + beside).unlink(missing_ok=True)
+        yield
+
+
+def _reverse(state: Path, entries: list[dict]) -> None:
+    if _RESTORE_DIR_FD_CAPABLE:
+        for entry in entries:       # nothing is changed before every path was looked at
+            _close_prepared(_prepare_recovery_entries(state, [entry]))
+        for entry in reversed(entries):
+            with _record_lock(state, entry["relative_path"]):
+                _reverse_one(state, entry)
+    else:
+        _reverse_without_dir_fd(state, entries)
+    for entry in entries:
+        # The files of a conversation that was not there: they are not noted, and nobody names them.
+        if not entry["existed"] and _is_record(entry["relative_path"]):
+            remove_tree((state / entry["relative_path"]).parent / "files", ignore_errors=True)
+
+
+def _reverse_one(state: Path, entry: dict) -> None:
+    prepared = _prepare_recovery_entries(state, [entry])
     try:
-        for target_parent, target_name, existed, source in reversed(prepared):
+        for target_parent, target_name, existed, source in prepared:
             if existed:
                 assert source is not None
                 _restore_opened_source(source, target_parent, target_name)
@@ -992,10 +1126,14 @@ def _reverse(state: Path, entries: list[dict]) -> None:
                     pass
                 _journal_fsync(target_parent)
     finally:
-        for target_parent, _target_name, _existed, source in prepared:
-            os.close(target_parent)
-            if source is not None:
-                os.close(source)
+        _close_prepared(prepared)
+
+
+def _close_prepared(prepared: list[tuple[int, str, bool, int | None]]) -> None:
+    for target_parent, _target_name, _existed, source in prepared:
+        os.close(target_parent)
+        if source is not None:
+            os.close(source)
 
 
 def _reparse_point(info: os.stat_result) -> bool:
@@ -1052,7 +1190,7 @@ def _reverse_without_dir_fd(state: Path, entries: list[dict]) -> None:
     """
 
     state = Path(state).resolve()
-    prepared: list[tuple[Path, bool, Path | None]] = []
+    prepared: list[tuple[Path, bool, Path | None, str]] = []
     try:
         for entry in entries:
             target = state / Path(entry["relative_path"])
@@ -1064,15 +1202,16 @@ def _reverse_without_dir_fd(state: Path, entries: list[dict]) -> None:
             if entry["existed"]:
                 previous = state / Path(entry["previous"])
                 _validate_fallback_path(state, previous, regular=True)
-            prepared.append((target, entry["existed"], previous))
+            prepared.append((target, entry["existed"], previous, entry["relative_path"]))
     except (OSError, _UnsafeRecoveryPath) as exc:
         raise _UnsafeRecoveryPath from exc
 
-    for target, existed, previous in reversed(prepared):
-        if existed:
-            assert previous is not None
-            _restore_path_source(previous, target, root=state)
-        else:
+    for target, existed, previous, relative in reversed(prepared):
+        with _record_lock(state, relative):
+            if existed:
+                assert previous is not None
+                _restore_path_source(previous, target, root=state)
+                continue
             try:
                 _validate_fallback_path(state, target, regular=True)
                 _journal_unlink(target)
@@ -1254,12 +1393,82 @@ def _restore_opened_source(source: int, parent: int, target_name: str) -> None:
                 pass
 
 
-def _publish_restored(target: Path, payload: bytes, *, root: Path) -> None:
-    """Publish one validated member through the shared private writer."""
+def _publish_restored(target: Path, payload: bytes | Path, *, root: Path) -> None:
+    """Publish one validated member, its bytes or the staged file, through the shared private writer."""
 
     from openprogram.state.files.private import _private_atomic_write
 
-    _private_atomic_write(target, lambda handle: handle.write(payload), root=root)
+    if isinstance(payload, bytes):
+        _private_atomic_write(target, lambda handle: handle.write(payload), root=root)
+        return
+    relative = target.relative_to(root).as_posix()
+    if _is_record(relative):
+        from openprogram.state.store.record import put_in_place
+
+        put_in_place(payload, target)       # in its lock, and without the journal of the one before
+        return
+    if _conversation_member(relative) is not None:
+        os.chmod(payload, 0o600)
+        replace_file(payload, target)
+        return
+    with open(payload, "rb") as source:
+        _private_atomic_write(target, lambda handle: shutil.copyfileobj(source, handle, 1 << 20), root=root)
+
+
+#: What is noted in one flush of the journal and then published. A flush writes all notes again.
+_PUBLISHED_AT_ONCE = 256
+
+
+def _index_restored(state: Path, relatives: list[str]) -> None:
+    """Have the lists and the search read the restored conversations.
+
+    One the owner had deleted is no longer marked as such. The Worker does all
+    of it when it starts too, so a failure costs nothing.
+    """
+    from openprogram.state.store.record import Record, StoreError, finish_deletions
+    from openprogram.state.store.session.session_store import SessionStore
+
+    names = {PurePath(relative).parts[1] for relative in relatives if _is_record(relative)}
+    if not names:
+        return
+    try:
+        finish_deletions(state / "conversations")
+        store = SessionStore(state / "projects")
+        try:
+            index = store.get_search_index()
+            for name in sorted(names):
+                record = Record(state / "conversations" / name)
+                try:
+                    index.forget(record.session_id)     # what it has may be newer than the record now
+                    store.catalog.compare([record.session_id])
+                except StoreError:      # a damaged one was archived as it was
+                    _log.warning("the restored conversation %s cannot be read", name, exc_info=True)
+                finally:
+                    record.close()
+        finally:
+            store.close()
+    except Exception:  # noqa: BLE001 - as said above
+        _log.warning("restored conversations are not in the lists yet", exc_info=True)
+
+
+def _stage(staged_file: Path, blocks: Iterable[bytes]) -> None:
+    """Write one member beside the state directory and flush it."""
+    descriptor = _staging_open(
+        staged_file,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | O_BINARY,
+        0o600,
+    )
+    try:
+        for payload in blocks:
+            written = 0
+            while written < len(payload):
+                count = _staging_write(descriptor, payload[written:])
+                if count <= 0:
+                    raise OSError("restore staging write made no progress")
+                written += count
+        _staging_fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def restore_archive(
@@ -1291,96 +1500,6 @@ def restore_archive(
     # characters on Windows, and the writers add to a name.
     state = deep_directory(state)
 
-    with tarfile.open(archive, "r:gz") as tar:
-        members = tar.getmembers()
-        member_names = [member.name for member in members]
-        if len(member_names) != len(set(member_names)):
-            raise tarfile.TarError("duplicate member name in archive")
-        names = set(member_names)
-        if _MANIFEST_NAME not in names:
-            raise tarfile.TarError("archive has no manifest; refusing to restore")
-        manifest_source = tar.extractfile(_MANIFEST_NAME)
-        if manifest_source is None:
-            raise tarfile.TarError("archive manifest cannot be read")
-        try:
-            manifest = json.loads(manifest_source.read())
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise tarfile.TarError("archive manifest is not valid JSON") from exc
-        if (
-            not isinstance(manifest, dict)
-            or type(manifest.get("format_version")) is not int
-            or manifest.get("format_version") != 1
-            or not isinstance(manifest.get("credential_opt_in"), bool)
-        ):
-            raise tarfile.TarError("archive manifest has an unsupported schema")
-        credential_opt_in = manifest["credential_opt_in"]
-
-        staged: list[tuple[str, bytes, tuple]] = []
-        for member in members:
-            if member.name == _MANIFEST_NAME:
-                continue
-            if member.issym() or member.islnk():
-                raise tarfile.TarError(f"link member in archive: {member.name}")
-            target = (state / member.name).resolve()
-            if not str(target).startswith(str(state) + os.sep):
-                raise tarfile.TarError(f"unsafe path in archive: {member.name}")
-            if member.isdir():
-                continue
-            if not member.isfile():
-                raise tarfile.TarError(
-                    f"unsupported member type in archive: {member.name}"
-                )
-
-            inventory = inventory_for_path(member.name)
-            if _credential_tree_member(member.name) and not inventory:
-                raise tarfile.TarError(
-                    f"credential inventory does not recognize: {member.name}"
-                )
-            if any(
-                entry.whole_file and entry.backup_policy == "never_backup"
-                for entry in inventory
-            ):
-                continue
-            source = tar.extractfile(member)
-            if source is None:
-                raise tarfile.TarError(f"cannot read archive member: {member.name}")
-            payload = source.read()
-            if inventory:
-                if not credential_opt_in:
-                    safe_payload = backup_bytes(member.name, payload, include_credentials=False)
-                    if safe_payload is None:
-                        raise tarfile.TarError(
-                            "credential_opt_in does not authorize secret member: "
-                            f"{member.name}"
-                        )
-                    try:
-                        original_value = json.loads(payload)
-                        safe_value = json.loads(safe_payload)
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        original_value = payload
-                        safe_value = safe_payload
-                    if original_value != safe_value and _has_secret_material(
-                        original_value, safe_value
-                    ):
-                        raise tarfile.TarError(
-                            "credential_opt_in does not authorize secret fields: "
-                            f"{member.name}"
-                        )
-                # A registered JSON secret file must parse before
-                # publication: publishing unparseable bytes over a live
-                # credential turns a corrupt archive into a lost one.
-                # Line-oriented members (a profile ``.env``) have no JSON
-                # shape to check, so only their containment and type gate.
-                if member.name.endswith(".json"):
-                    try:
-                        json.loads(payload)
-                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                        raise tarfile.TarError(
-                            f"registered secret member is not valid JSON: "
-                            f"{member.name}"
-                        ) from exc
-            staged.append((member.name, payload, inventory))
-
     staging = Path(tempfile.mkdtemp(prefix=".restore-staging-", dir=state.parent))
     try:
         from openprogram.host._platform.filesystem import restrict_directory_to_user
@@ -1388,25 +1507,99 @@ def restore_archive(
         restrict_directory_to_user(staging)
         if os.stat(staging).st_dev != os.stat(state).st_dev:
             raise OSError("restore staging is not on the state filesystem")
-        staged_files: list[tuple[str, Path, tuple]] = []
-        for index, (relative, payload, inventory) in enumerate(staged):
-            staged_file = staging / f"{index:08d}.payload"
-            descriptor = _staging_open(
-                staged_file,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | O_BINARY,
-                0o600,
-            )
+        with tarfile.open(archive, "r:gz") as tar:
+            members = tar.getmembers()
+            member_names = [member.name for member in members]
+            if len(member_names) != len(set(member_names)):
+                raise tarfile.TarError("duplicate member name in archive")
+            names = set(member_names)
+            if _MANIFEST_NAME not in names:
+                raise tarfile.TarError("archive has no manifest; refusing to restore")
+            manifest_source = tar.extractfile(_MANIFEST_NAME)
+            if manifest_source is None:
+                raise tarfile.TarError("archive manifest cannot be read")
             try:
-                written = 0
-                while written < len(payload):
-                    count = _staging_write(descriptor, payload[written:])
-                    if count <= 0:
-                        raise OSError("restore staging write made no progress")
-                    written += count
-                _staging_fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            staged_files.append((relative, staged_file, inventory))
+                manifest = json.loads(manifest_source.read())
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise tarfile.TarError("archive manifest is not valid JSON") from exc
+            if (
+                not isinstance(manifest, dict)
+                or type(manifest.get("format_version")) is not int
+                or manifest.get("format_version") != 1
+                or not isinstance(manifest.get("credential_opt_in"), bool)
+            ):
+                raise tarfile.TarError("archive manifest has an unsupported schema")
+            credential_opt_in = manifest["credential_opt_in"]
+
+            staged_files: list[tuple[str, Path, tuple]] = []
+            for member in members:
+                if member.name == _MANIFEST_NAME:
+                    continue
+                if member.issym() or member.islnk():
+                    raise tarfile.TarError(f"link member in archive: {member.name}")
+                target = (state / member.name).resolve()
+                if not str(target).startswith(str(state) + os.sep):
+                    raise tarfile.TarError(f"unsafe path in archive: {member.name}")
+                if member.isdir():
+                    continue
+                if not member.isfile():
+                    raise tarfile.TarError(
+                        f"unsupported member type in archive: {member.name}"
+                    )
+
+                inventory = inventory_for_path(member.name)
+                if _credential_tree_member(member.name) and not inventory:
+                    raise tarfile.TarError(
+                        f"credential inventory does not recognize: {member.name}"
+                    )
+                if any(
+                    entry.whole_file and entry.backup_policy == "never_backup"
+                    for entry in inventory
+                ):
+                    continue
+                source = tar.extractfile(member)
+                if source is None:
+                    raise tarfile.TarError(f"cannot read archive member: {member.name}")
+                staged_file = staging / f"{len(staged_files):08d}.payload"
+                if not inventory:
+                    _stage(staged_file, iter(partial(source.read, 1 << 20), b""))
+                else:
+                    payload = source.read()
+                    if not credential_opt_in:
+                        safe_payload = backup_bytes(member.name, payload, include_credentials=False)
+                        if safe_payload is None:
+                            raise tarfile.TarError(
+                                "credential_opt_in does not authorize secret member: "
+                                f"{member.name}"
+                            )
+                        try:
+                            original_value = json.loads(payload)
+                            safe_value = json.loads(safe_payload)
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            original_value = payload
+                            safe_value = safe_payload
+                        if original_value != safe_value and _has_secret_material(
+                            original_value, safe_value
+                        ):
+                            raise tarfile.TarError(
+                                "credential_opt_in does not authorize secret fields: "
+                                f"{member.name}"
+                            )
+                    # A registered JSON secret file must parse before
+                    # publication: publishing unparseable bytes over a live
+                    # credential turns a corrupt archive into a lost one.
+                    # Line-oriented members (a profile ``.env``) have no JSON
+                    # shape to check, so only their containment and type gate.
+                    if member.name.endswith(".json"):
+                        try:
+                            json.loads(payload)
+                        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                            raise tarfile.TarError(
+                                f"registered secret member is not valid JSON: "
+                                f"{member.name}"
+                            ) from exc
+                    _stage(staged_file, (payload,))
+                staged_files.append((member.name, staged_file, inventory))
         if _RESTORE_DIR_FD_CAPABLE:
             directory = _staging_open(
                 staging, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
@@ -1423,24 +1616,32 @@ def restore_archive(
             journal.start()
             published: list[str] = []
             try:
-                for relative, staged_file, inventory in staged_files:
-                    payload = staged_file.read_bytes()
-                    target = state / relative
-                    from openprogram.state.files.private import _ensure_private_directory
+                for begin in range(0, len(staged_files), _PUBLISHED_AT_ONCE):
+                    batch = staged_files[begin:begin + _PUBLISHED_AT_ONCE]
+                    for relative, _staged_file, _inventory in batch:
+                        target = state / relative
+                        from openprogram.state.files.private import _ensure_private_directory
 
-                    _ensure_private_directory(target.parent, root=state)
-                    if inventory and all(not entry.whole_file for entry in inventory):
-                        payload = preserve_local_secret_bytes(
-                            relative,
-                            payload,
-                            _read_private_bytes(target, root=state),
-                        )
-                    journal.record(relative, journal.preserve(relative, target))
-                    _publish_restored(target, payload, root=state)
-                    if target.suffix.lower() in _SQLITE_SUFFIXES:
-                        for sidecar in ("-wal", "-shm"):
-                            target.with_name(target.name + sidecar).unlink(missing_ok=True)
-                    published.append(relative)
+                        _ensure_private_directory(target.parent, root=state)
+                        if not _is_stored_file(relative):   # one more does no harm: the next sweep takes it
+                            journal.record(relative, journal.preserve(relative, target), flush=False)
+                    journal._flush(complete=False)
+                    for relative, staged_file, inventory in batch:
+                        target = state / relative
+                        payload: bytes | Path = staged_file
+                        if inventory:
+                            payload = staged_file.read_bytes()
+                            if all(not entry.whole_file for entry in inventory):
+                                payload = preserve_local_secret_bytes(
+                                    relative,
+                                    payload,
+                                    _read_private_bytes(target, root=state),
+                                )
+                        _publish_restored(target, payload, root=state)
+                        if target.suffix.lower() in _SQLITE_SUFFIXES and _conversation_member(relative) is None:
+                            for sidecar in ("-wal", "-shm"):
+                                target.with_name(target.name + sidecar).unlink(missing_ok=True)
+                        published.append(relative)
                 for relative, _staged_file, expected_inventory in staged_files:
                     if not expected_inventory:
                         continue
@@ -1458,6 +1659,7 @@ def restore_archive(
                 raise RestoreRollbackCompletedError(
                     "publication failed; rollback complete"
                 ) from exc
+        _index_restored(state, published)
         return published
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -1485,6 +1687,11 @@ def _nonempty_secret_value(value: object) -> bool:
     return value not in (None, "", False)
 
 
+def _sha256_of(path: Path) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 def pitr_dir(state_dir: Path | str | None = None) -> Path:
     """Return the Point-In-Time Recovery (PITR) checkpoint directory under state."""
     state = Path(state_dir) if state_dir is not None else _state_dir()
@@ -1509,6 +1716,10 @@ def _collect_live_sqlite_targets(state: Path) -> list[tuple[str, Path]]:
                 seen.add(rel)
                 targets.append((rel, entry))
         elif entry.is_dir():
+            if name == "conversations":
+                # Any other database in there was attached to one, or left by a repair.
+                targets += [(record.relative_to(state).as_posix(), record) for record in sorted(entry.glob(f"[!.]*/{_RECORD_NAME}"))]
+                continue
             for candidate in sorted(entry.rglob("*")):
                 if candidate.is_file() and candidate.suffix.lower() in _SQLITE_SUFFIXES:
                     rel = candidate.relative_to(state).as_posix()
@@ -1762,17 +1973,14 @@ def create_pitr_checkpoint(
 
         db_records: dict[str, dict[str, object]] = {}
         for rel, source in _collect_live_sqlite_targets(state):
-            snap = _snapshot_sqlite_bytes(source)
-            if snap is None:
-                continue
             dest = ckpt_path / rel
             dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            dest.write_bytes(snap)
+            # A conversation comes with the files it names: a purge takes them from the folder it is in.
+            taken = _snapshot_record(source.parent, dest.parent) if _is_record(rel) else _snapshot_sqlite(source, dest)
+            if not taken or not dest.is_file():
+                continue
             os.chmod(dest, 0o600)
-            db_records[rel] = {
-                "sha256": hashlib.sha256(snap).hexdigest(),
-                "size": len(snap),
-            }
+            db_records[rel] = {"sha256": _sha256_of(dest), "size": dest.stat().st_size}
 
         postgres_meta: dict[str, object] | None = None
         eff_dialect = configured_relational_dialect()
@@ -1888,18 +2096,17 @@ def restore_pitr_checkpoint(
     if not isinstance(databases, dict):
         raise ValueError("corrupt PITR checkpoint manifest")
 
-    verified: list[tuple[str, bytes]] = []
+    verified: list[tuple[str, Path]] = []
     for rel, meta in databases.items():
         if not isinstance(meta, dict):
             raise ValueError(f"corrupt PITR metadata for {rel}")
         snap_file = (ckpt_path / str(rel)).resolve()
         if not str(snap_file).startswith(str(ckpt_path) + os.sep) or not snap_file.is_file():
             raise FileNotFoundError(f"PITR database snapshot missing: {rel}")
-        raw = snap_file.read_bytes()
         expected_hash = str(meta.get("sha256") or "")
-        if hashlib.sha256(raw).hexdigest() != expected_hash:
+        if _sha256_of(snap_file) != expected_hash:
             raise ValueError(f"PITR checksum mismatch for {rel}")
-        verified.append((str(rel), raw))
+        verified.append((str(rel), snap_file))
 
     pg_payload: dict[str, Any] | None = None
     pg_meta = manifest.get("postgres")
@@ -1918,15 +2125,23 @@ def restore_pitr_checkpoint(
 
     restored: list[str] = []
     with _restore_state_lock(state):
-        for rel, raw in verified:
+        for rel, snap_file in verified:
             target = (state / rel).resolve()
             if not str(target).startswith(str(state) + os.sep):
                 raise ValueError(f"unsafe restore path in PITR manifest: {rel}")
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-            tmp.write_bytes(raw)
+            shutil.copyfile(snap_file, tmp)
             os.chmod(tmp, 0o600)
-            if target.is_file():
+            if _is_record(rel):
+                from openprogram.state.store.record import put_in_place
+                from openprogram.state.store.record.files import Files
+
+                kept, files = Files(str(snap_file.parent)), Files(str(target.parent))
+                for stored in os.listdir(kept.folder) if os.path.isdir(kept.folder) else ():
+                    files.share(stored, kept)
+                put_in_place(tmp, target)
+            elif target.is_file():
                 # Restore via SQLite online backup() so live open connections on the target
                 # file keep coherent handles instead of hitting broken WAL/inode errors.
                 src_conn = sqlite3.connect(str(tmp), timeout=10.0)
@@ -1949,6 +2164,7 @@ def restore_pitr_checkpoint(
             finally:
                 if owns_pg:
                     pg_store.close()
+        _index_restored(state, restored)
     return restored
 
 

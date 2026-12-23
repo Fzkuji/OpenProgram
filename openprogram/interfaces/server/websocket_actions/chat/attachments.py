@@ -1,63 +1,24 @@
-"""Persisting chat attachments to the session workdir and shaping them for dispatch."""
+"""Keeping chat attachments with the conversation and shaping them for dispatch."""
 from __future__ import annotations
 
 import logging
 import asyncio
-import json
-from openprogram.host._platform.filesystem import replace_file
 
 from .message_input import MessageRefused
 
 _log = logging.getLogger(__name__)
 
 
-_INTERNAL_ATTACHMENT_NAMES = {".opdedup.json", ".opsourcepaths.json"}
+def _keep(session_id: str, raw: bytes, name: str, media_type: str | None = None):
+    """Keep the bytes of an attachment in the conversation's ``files/`` until its message names them; the path."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.record.database import StoreError
+    from openprogram.state.store.session.files.held import hold
 
-
-def _safe_attach_name(name: str) -> str:
-    """Filesystem-safe basename for a saved attachment."""
-    import os
-    base = os.path.basename((name or "file").strip()) or "file"
-    out = "".join(c if (c.isalnum() or c in "._- ") else "_" for c in base).strip()
-    out = out[:120] or "file"
-    if out.casefold() in _INTERNAL_ATTACHMENT_NAMES:
-        out = f"attachment-{out.lstrip('.')}"
-    return out
-
-
-def _write_private_json(path, data: dict) -> None:
-    """Atomically replace a private attachment index."""
-    import os
-    import tempfile
-    from openprogram.host._platform.filesystem import restrict_to_user
-
-    fd = -1
-    temp_path = ""
     try:
-        fd, temp_path = tempfile.mkstemp(
-            dir=path.parent,
-            prefix=f".{path.name}.",
-        )
-        restrict_to_user(temp_path)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            fd = -1
-            json.dump(data, handle, ensure_ascii=False)
-        replace_file(temp_path, path)
-        temp_path = ""
-        restrict_to_user(path)
-    except (OSError, TypeError):
-        pass
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if temp_path:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+        return hold(default_db()._session_dir(session_id), raw, name=name, type=media_type, attached=True)
+    except (OSError, StoreError) as exc:
+        raise MessageRefused("attachment_refused", f"Cannot save attachment: {name}") from exc
 
 
 # Hard per-file / per-turn caps. Browser uploads are also frontend-capped
@@ -235,74 +196,32 @@ def _attachment_name(d: dict, index: int) -> str:
 
 
 def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
-    """Save base64 attachments to the session workdir so the agent's own
-    file tools (``pdf`` / ``read`` / ``bash``) can actually reach them,
-    and rewrite (or append) the ``[attachment: name (type, KB)]`` mention
-    in ``text`` to embed the saved ABSOLUTE PATH.
+    """Keep base64 attachments in the conversation's ``files/``, so the agent's
+    own file tools (``pdf`` / ``read`` / ``bash``) can reach them, and rewrite
+    (or append) the ``[attachment: name (type, KB)]`` mention in ``text`` to
+    embed the absolute path. The record stores that path without the folder.
 
-    Images land on disk too, and keep going to the model as an
-    ImageContent block on top of that. Their bytes used to live only in
-    the outgoing request: the model saw the picture, the human saw an
-    empty bubble, and a reload lost it entirely. One path in the message
-    is what lets the chat render it back.
+    An image also goes to the model as an ImageContent block; the path in the
+    message is what lets the chat show it again after a reload.
 
-    This is the backend half of the uniform "every file is a path"
-    model. A browser upload has no source path, so its bytes are saved
-    under ``<session workdir>/attachments/`` and that generated path is
-    written into the marker. An Electron upload already carries the
-    original path; the stored marker keeps it for the agent and adds the
-    immutable session-copy path used by local previews. The raw-file endpoint
-    therefore stays within its existing readable roots. The agent reads the
-    original marker path on demand; the file body is never inlined into the
-    prompt.
+    The same content is kept once. A desktop upload already carries the
+    original path: the marker keeps it for the agent and adds the kept copy
+    for previews. The agent reads the path on demand; the body of a file is
+    never put into the prompt.
 
-    (Files that already live on disk — ``@``-mentions / typed paths —
-    skip this entirely: the frontend emits the absolute path directly,
-    no copy. See ``at-mention.ts`` / ``/api/file-resolve``.)
+    (Files that already live on disk, ``@``-mentions and typed paths, do not
+    come here: the frontend emits the absolute path directly, no copy. See
+    ``at-mention.ts`` / ``/api/file-resolve``.)
 
     A save failure rejects the send so the composer can retain the draft.
     """
     import base64
-    import hashlib
-    from openprogram.runtime.conversation.session_settings.workdir import session_workdir_for
-
-    wd = session_workdir_for(session_id)
-    if wd is None:
-        # First-turn race: the git workdir isn't resolvable yet (it's
-        # finalised in the execution thread, after this synchronous
-        # handler). Fall back to the deterministic ad-hoc session workdir
-        # under the state dir — the SAME path apply_default_workdir will
-        # set as the agent's cwd, so the saved file is still reachable.
-        try:
-            from pathlib import Path
-            from openprogram.runtime.context.session_database import default_db
-            store = default_db()
-            sdir = store._session_dir(session_id)
-            wd = Path(sdir) / "workdir"
-        except Exception:
-            return text
-    adir = wd / "attachments"
-    # Within-session content-dedup index {sha256: stored relname}. Lets a
-    # re-dropped identical file (or a turn retry) reuse the existing copy
-    # instead of writing spec-1.pdf, spec-2.pdf … Best-effort: a missing /
-    # corrupt index only risks a duplicate write, never a wrong mapping
-    # (reuse is verified by re-hashing the candidate first).
-    index_path = adir / ".opdedup.json"
-    dedup: dict = {}
-    try:
-        if index_path.exists():
-            loaded = json.loads(index_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                dedup = loaded
-    except Exception:
-        dedup = {}
 
     new_text = text
     turn_bytes = 0
-    index_dirty = False
 
     for idx, d in enumerate(incoming, start=1):
-        data = d.get("original_data", d.get("data")) if d.get("type") == "image" else d.get("data")
+        data = d.get("data")
         name = _attachment_name(d, idx)
         if not isinstance(data, str) or len(data) > 4 * ((MAX_ATTACH_BYTES + 2) // 3):
             raise MessageRefused("attachment_refused", f"Cannot read attachment: {name}")
@@ -314,56 +233,24 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
             raise MessageRefused("attachment_refused", f"Attachment size limit exceeded: {name}")
         turn_bytes += len(raw)
 
-        sha = hashlib.sha256(raw).hexdigest()
-        dest = None
-        # Reuse an identical file already saved this session.
-        prior = dedup.get(sha)
-        if prior:
-            cand = adir / prior
-            try:
-                if cand.is_file() and hashlib.sha256(cand.read_bytes()).hexdigest() == sha:
-                    dest = cand
-            except OSError:
-                dest = None
-        if dest is None:
-            safe = _safe_attach_name(name)
-            try:
-                adir.mkdir(parents=True, exist_ok=True)
-                dest = adir / safe
-                stem, dot, ext = safe.rpartition(".")
-                i = 1
-                while dest.exists():
-                    # Same name AND same bytes already on disk -> reuse it
-                    # (index was missing/stale); else bump to name-N.
-                    try:
-                        if hashlib.sha256(dest.read_bytes()).hexdigest() == sha:
-                            break
-                    except OSError:
-                        pass
-                    dest = adir / ((f"{stem}-{i}.{ext}") if dot else f"{safe}-{i}")
-                    i += 1
-                if not dest.exists():
-                    dest.write_bytes(raw)
-            except OSError as exc:
-                raise MessageRefused("attachment_refused", f"Cannot save attachment: {name}") from exc
-            dedup[sha] = dest.name
-            index_dirty = True
-
+        dest = _keep(session_id, raw, name, d.get("original_media_type") or d.get("media_type"))
         kind = _decoded_kind(raw, name)
         # Documents are read by tools on demand, never inserted into the prompt.
         count_str = _count_and_preview(raw, "text")[0] if kind == "text" else None
+        if d.get("type") == "image":
+            from openprogram.models.providers.shared.image_scaling import scope
+            # With the path beside it, ``read(path, region=...)`` shows a part in full size.
+            count_str = scope(raw)
         raw_source_path = d.get("source_path")
         source_path = raw_source_path if isinstance(raw_source_path, str) else ""
         # Images always belong to the chat as a saved version. A later read
         # must not switch to a modified or removed desktop original.
         new_text = _inject_mention(new_text, name, dest, count_str,
                                    oversize=False, size_bytes=len(raw),
-                                   mime=d.get("original_media_type") or d.get("media_type") or "",
+                                   mime=d.get("media_type") or "",
                                    source_path=source_path,
                                    saved_version=d.get("type") == "image")
 
-    if index_dirty:
-        _write_private_json(index_path, dedup)
     return new_text
 
 
@@ -399,57 +286,52 @@ async def _persist_attachments_async(session_id: str, incoming: list,
 
 
 def _attachments_for_dispatch(incoming: list) -> list | None:
-    """Keep image blocks and remove the web-only source_path metadata field.
+    """The images as the turn sends them and history keeps them, each in the
+    size the model sees (``image_scaling``), without the web-only source_path.
 
     The path remains in the user-message marker and is intentionally visible
     to the model; only the duplicate attachment-object metadata is removed.
+    Scaling takes a core for up to a second or two: call it off the event loop.
     """
-    images = [
-        {key: value for key, value in item.items() if key not in {"source_path", "original_data", "original_media_type"}}
-        for item in incoming if item.get("type") != "document"
-    ]
+    from openprogram.models.providers.shared.image_scaling import Unreadable, fit_attachment
+    images = []
+    for index, item in enumerate(incoming, start=1):
+        if item.get("type") != "image":
+            continue  # A file of any other type is read by tools, from its path in the text.
+        try:
+            fitted, _ = fit_attachment({key: value for key, value in item.items() if key != "source_path"})
+        except Unreadable as exc:
+            raise MessageRefused("attachment_refused",
+                                 f"Cannot read image {_attachment_name(item, index)}: {exc}") from exc
+        images.append(fitted)
     return images or None
 
 
 def _save_steer_images(session_id: str, images: list) -> list[dict]:
-    """Keep the model copies of a steer's images in the session's private
-    folder; the durable command records their paths, never the bytes."""
+    """Keep the model copies of a steer's images with the conversation's
+    files; the durable command records their paths, never the bytes."""
     import base64
-    import hashlib
-    import mimetypes
-    from pathlib import Path
-    from openprogram.runtime.context.session_database import default_db
-    from openprogram.host._platform.filesystem import restrict_to_user
 
-    folder = Path(default_db()._session_dir(session_id)) / "steer-images"
     saved = []
     for index, image in enumerate(images, start=1):
         media_type = image.get("media_type") or "image/png"
+        name = _attachment_name({"media_type": media_type, **image}, index)
         try:
             raw = base64.b64decode(image.get("data") or "", validate=True)
         except (ValueError, TypeError) as exc:
-            raise MessageRefused("attachment_refused", f"Cannot read attachment: {_attachment_name(image, index)}") from exc
-        extension = mimetypes.guess_extension(media_type.partition(";")[0].strip()) or ".img"
-        path = folder / f"{hashlib.sha256(raw).hexdigest()}{extension}"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            if not path.is_file():
-                path.write_bytes(raw)
-                restrict_to_user(path)
-        except OSError as exc:
-            raise MessageRefused("attachment_refused", f"Cannot save attachment: {_attachment_name(image, index)}") from exc
-        saved.append({"path": str(path), "media_type": media_type})
+            raise MessageRefused("attachment_refused", f"Cannot read attachment: {name}") from exc
+        saved.append({"path": str(_keep(session_id, raw, name, media_type)), "media_type": media_type})
     return saved
 
 
 async def prepare_steer_payload(session_id: str, payload: dict) -> dict:
     """Shape a steer that carries attachments the way a sent message is:
-    every file saved to the session workdir and named by path in the text,
+    every file kept with the conversation and named by path in the text,
     images also kept for the model at the next safe point."""
     incoming = payload["attachments"]
     text = await _persist_attachments_async(session_id, incoming, payload.get("message") or "")
     prepared = {"message": text}
-    images = _attachments_for_dispatch(incoming)
+    images = await asyncio.to_thread(_attachments_for_dispatch, incoming)
     if images:
         prepared["images"] = await asyncio.to_thread(_save_steer_images, session_id, images)
     return prepared

@@ -224,7 +224,12 @@ export function ProgramsPage({
   const [expanded, setExpanded] = useState<Set<string>>(() => initialView.expanded);
   const [view, setView] = useState<"tree" | "graph">(() => savedView.view);
   const [callExpansion, setCallExpansion] = useState<Map<string, boolean>>(new Map());
-  useEffect(() => setCallExpansion(new Map()), [selected]);
+  // Another Program's call logic opens as it comes.
+  const [expansionOf, setExpansionOf] = useState(selected);
+  if (expansionOf !== selected) {
+    setExpansionOf(selected);
+    setCallExpansion(new Map());
+  }
   const [reloadToken, setReloadToken] = useState(0);
   const meta = useFunctions((state) => state.meta);
   const treeRef = useRef<PierreTreeHandle>(null);
@@ -235,8 +240,7 @@ export function ProgramsPage({
   // A "Show in Abilities" target, scrolled to once its row is in the tree.
   const pendingReveal = useRef<string | null>(null);
   const currentView = useRef({ directories, selected, expanded, view });
-  currentView.current = { directories, selected, expanded, view };
-  useEffect(() => { savedView = currentView.current; }, [directories, selected, expanded, view]);
+  useEffect(() => { savedView = currentView.current = { directories, selected, expanded, view }; }, [directories, selected, expanded, view]);
 
   const loadDirectory = useCallback(async (path: string, signal?: AbortSignal) => {
     const response = await catalogCache.read<ExplorerResponse>("explorer", path, signal);

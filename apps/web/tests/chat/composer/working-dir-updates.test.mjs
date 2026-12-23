@@ -41,7 +41,8 @@ globalThis.getComputedStyle = window.getComputedStyle = () => new Proxy({}, {
 });
 globalThis.folderWrites = [];
 globalThis.projectList = (session_id) => ({
-  session_id, current_project_id: "p",
+  // The Worker names a current project only for a conversation; a draft has the one picked for it.
+  session_id, current_project_id: session_id ? "p" : null,
   projects: [
     { id: "p", name: "P", path: "/project", is_default: false, source_folders: ["/project/shared"] },
     { id: "proposed", name: "Proposed", path: "/new-worktree", is_default: false },
@@ -50,6 +51,7 @@ globalThis.projectList = (session_id) => ({
 const { Profiler, createElement: h } = await import("react");
 const { SessionScopeProvider } = await import("../../../lib/session-store/session-scope.tsx");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+const { forgetProjectLists } = await import("../../../lib/projects/list-projects.ts");
 const { WorkingDirChips } = await import("../../../components/chat/top-bar/chips/working-dir-chips.tsx");
 
 const { EnvironmentRow } = await import("../../../components/chat/composer/environment-row/environment-row.tsx");
@@ -87,8 +89,8 @@ function pane(sid) {
     h(SessionScopeProvider, { sid }, h(EnvironmentRow, { sessionId: sid.startsWith("local_") ? null : sid })));
 }
 
-function resetFolders(initial) {
-  useSessionStore.setState({ additionalWorkingDirsBySession: initial, pendingProjectsByChat: {} });
+function resetFolders(initial, pendingProjectsByChat = {}) {
+  useSessionStore.setState({ additionalWorkingDirsBySession: initial, pendingProjectsByChat });
   globalThis.folderWrites = [];
 }
 
@@ -108,7 +110,7 @@ test("the project worktree action updates its own pane once, including when anot
 });
 
 test("a draft main worktree changes only that draft’s pending project", async () => {
-  resetFolders({ saved: ["/saved"] });
+  resetFolders({ saved: ["/saved"] }, { local_draft: "p" });
   const view = await render(h("div", null, pane("local_draft"), pane("saved")));
   try {
     const action = view.container.querySelector('[data-pane="local_draft"] [data-worktree="0"]');
@@ -266,7 +268,8 @@ test("project folder updates during a native choice are kept when there is no ex
 });
 
 test("an unacknowledged local draft adds folders to its own first message only", async () => {
-  resetFolders({ savedChat: ["/stable"] });
+  forgetProjectLists(); // the test before answered with projects of its own
+  resetFolders({ savedChat: ["/stable"] }, { local_unacknowledged: "p" });
   const view = await render(pane("local_unacknowledged"));
   try {
     const pending = await beginChoice(view);

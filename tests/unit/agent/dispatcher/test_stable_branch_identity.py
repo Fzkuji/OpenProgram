@@ -149,7 +149,6 @@ def test_branch_refs_are_reused_when_they_name_the_same_lineage(tmp_path):
         "branch_fork": {"branch_id": "branch_fork", "head_id": "a2"},
     }
     git.write_meta(meta)
-    idx.meta = meta
     db.set_branch_name("conversation", "a1", "keep-name")
     db.set_branch_name("conversation", "a2", "fork-name")
     keep, keep_name = resolve_stable_branch("conversation", "a1", session_store=db)
@@ -176,7 +175,6 @@ def test_active_branch_ref_keeps_name_when_ref_head_is_not_a_tip(tmp_path):
     }
     meta["active_branch_id"] = "branch_keep"
     git.write_meta(meta)
-    idx.meta = meta
     writer.append(Call(id="u2", role="user", predecessor="a1", seq=3))
     writer.append(Call(id="a2", role="llm", predecessor="u2", seq=4))
     db.set_head("conversation", "a2")

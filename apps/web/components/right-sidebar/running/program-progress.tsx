@@ -5,7 +5,8 @@
  * program rows and pages. The numbers come from the server, which reads
  * them out of the program's output (openprogram/host/processes/progress.py).
  */
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isEmptyOutput, missingBefore, omittedWords, type OutputBlock, type ProgramOutputText } from "@/lib/execution/program-output";
 import type { ProcessProgress } from "@/lib/net/execution/process-client";
 import styles from "./program-progress.module.css";
 
@@ -117,16 +118,17 @@ function applySgr(style: Style, codes: number[]): Style {
   return next;
 }
 
-/** Output as a terminal shows it: a line redrawn with carriage returns
- *  keeps its last frame, colours and weights stay, other escapes go. */
-export function renderTerminal(output: string): ReactNode[] {
+/** Text as a terminal shows it, from the colours and weights the text before
+ *  it left, and those it leaves: a line redrawn with carriage returns keeps
+ *  its last frame, other escapes go. */
+function renderTerminal(output: string, from: Style): { nodes: ReactNode[]; style: Style } {
   const lines = output.replace(OTHER_ESCAPES, "").split("\n").map(line => {
     if (!line.includes("\r")) return line;
     const frames = line.split("\r").filter(Boolean);
     return frames.at(-1) ?? "";
   });
   const nodes: ReactNode[] = [];
-  let style: Style = {};
+  let style = from;
   let key = 0;
   const push = (chunk: string) => {
     if (!chunk) return;
@@ -144,13 +146,41 @@ export function renderTerminal(output: string): ReactNode[] {
     last = match.index! + match[0].length;
   }
   push(text.slice(last));
-  return nodes;
+  return { nodes, style };
+}
+
+type DrawnBlock = { from: Style; before: string; element: ReactNode; style: Style };
+const PLAIN: Style = {};
+
+/** The drawn blocks of an output. A block that has not changed since the last
+ *  drawing keeps its element, so only the end of a long output is drawn again. */
+function drawOutput(output: ProgramOutputText, drawn: WeakMap<OutputBlock, DrawnBlock>): ReactNode[] {
+  let style = PLAIN;
+  // A line's end is drawn with what follows it, so the last one leaves no empty line.
+  let before = "";
+  const parts: ReactNode[] = output.blocks.map((block, index) => {
+    before += omittedWords(missingBefore(output, index));
+    let own = drawn.get(block);
+    if (own?.from !== style || own.before !== before) {
+      const { nodes, style: left } = renderTerminal(block.text.replace(/\n$/, ""), style);
+      own = { from: style, before, element: <Fragment key={block.offset}>{before}{nodes}</Fragment>, style: left };
+      drawn.set(block, own);
+    }
+    style = own.style;
+    before = block.text.endsWith("\n") ? "\n" : "";
+    return own.element;
+  });
+  before += omittedWords(missingBefore(output, output.blocks.length));
+  if (output.open) parts.push(<Fragment key="open">{before}{renderTerminal(output.open, style).nodes}</Fragment>);
+  return parts;
 }
 
 /** The program's output, following new lines while the reader is at the end. */
-export function ProgramOutput({ output, live, empty }: { output: string; live: boolean; empty: string }) {
+export function ProgramOutput({ output, live, empty }: { output: ProgramOutputText | null | undefined; live: boolean; empty: string }) {
   const ref = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
+  const [drawn] = useState(() => new WeakMap<OutputBlock, DrawnBlock>());
+  const parts = useMemo(() => (output && !isEmptyOutput(output) ? drawOutput(output, drawn) : null), [output, drawn]);
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -163,7 +193,7 @@ export function ProgramOutput({ output, live, empty }: { output: string; live: b
     if (node && atEnd.current) node.scrollTop = node.scrollHeight;
   }, [output]);
   return <pre ref={ref} className={styles.terminal} data-program-output="">
-    {output ? renderTerminal(output.replace(/\n$/, "")) : <span className={styles.placeholder}>{empty}</span>}
+    {parts ?? <span className={styles.placeholder}>{empty}</span>}
     {live && <span className={styles.cursor} aria-hidden="true" />}
   </pre>;
 }

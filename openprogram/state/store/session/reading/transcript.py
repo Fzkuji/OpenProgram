@@ -65,9 +65,10 @@ def _turn_header(msg: dict[str, Any], index: int) -> str:
 def session_read_violation(store: Any, session_id: str) -> str | None:
     """Check the backing conversation files even when messages are cached."""
     from openprogram.state.facts import host as host_facts
+    from openprogram.state.store.record.record import RECORD
 
     directory = store._session_dir(session_id)
-    for path in (directory, directory / "main.jsonl", *directory.glob("agents/*.jsonl")):
+    for path in (directory, directory / RECORD):
         violation = host_facts.read_violation(str(path))
         if violation:
             return violation

@@ -19,9 +19,11 @@ what an earlier one did until the rule itself moves:
   so this cut too moves once per 50 images.
 * **Dimensions.** Anthropic refuses a request of more than 20 images when
   one of them is wider or higher than 3,000 pixels, whichever it is, so one
-  photograph would end a conversation of screenshots. While such an image is
-  kept, ``LARGE_COUNT_TRIGGER`` and ``LARGE_COUNT_TARGET`` take the place of
-  the two numbers above.
+  photograph would end a conversation of screenshots. An image is scaled below
+  that where it enters the conversation (``image_scaling``), but one kept
+  before that rule is sent as it is. While such an image is kept,
+  ``LARGE_COUNT_TRIGGER`` and ``LARGE_COUNT_TARGET`` take the place of the
+  two numbers above.
 * **Modality.** A person's image sent to a model that does not take images
   is replaced by a note (Codex and OpenCode do the same). The newest
   message is checked before this and refused
@@ -31,10 +33,10 @@ what an earlier one did until the rule itself moves:
 from __future__ import annotations
 
 import base64
-import struct
 from typing import Any
 
 from ..types import ImageContent, TextContent
+from .image_scaling import sides
 
 IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024
 IMAGE_BYTES_TARGET = 15 * 1024 * 1024
@@ -82,35 +84,6 @@ class ImageSize(int):
     large = False
 
 
-def _sides(data: str) -> tuple[int, int]:
-    """Width and height as the head of a base64 image says, or ``(0, 0)``."""
-    head = _decoded(data, 32)
-    if head.startswith(b"\x89PNG") and len(head) >= 24:
-        return struct.unpack(">II", head[16:24])
-    if head.startswith(b"GIF8") and len(head) >= 10:
-        return struct.unpack("<HH", head[6:10])
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP" and len(head) >= 30:
-        if head[12:16] == b"VP8X":
-            return int.from_bytes(head[24:27], "little") + 1, int.from_bytes(head[27:30], "little") + 1
-        if head[12:16] == b"VP8L":
-            bits = int.from_bytes(head[21:25], "little")
-            return (bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1
-        width, height = struct.unpack("<HH", head[26:30])
-        return width & 0x3FFF, height & 0x3FFF
-    if not head.startswith(b"\xff\xd8"):
-        return 0, 0
-    # A JPEG names its size after its metadata, of which a camera writes much.
-    for read in (4 * 1024, 1024 * 1024):
-        body, at = _decoded(data, read), 2
-        while at + 9 <= len(body) and body[at] == 0xFF:
-            marker = body[at + 1]
-            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                height, width = struct.unpack(">HH", body[at + 5:at + 9])
-                return width, height
-            at += 1 if marker == 0xFF else 2 + int.from_bytes(body[at + 2:at + 4], "big")
-    return 0, 0
-
-
 def _decoded(data: str, size: int) -> bytes:
     part = data[:-(-size // 3) * 4]
     try:
@@ -121,7 +94,7 @@ def _decoded(data: str, size: int) -> bytes:
 
 def _image_size(data: str) -> ImageSize:
     size = ImageSize(len(data))
-    size.large = max(_sides(data)) > MANY_IMAGES_SIDE
+    size.large = max(sides(lambda count: _decoded(data, count))) > MANY_IMAGES_SIDE
     return size
 
 

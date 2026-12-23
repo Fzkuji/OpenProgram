@@ -5,20 +5,19 @@
 
 This directory is the on-disk truth for everything an agent does that
 should persist: the conversation DAG, the agent's file edits, and the
-ability to undo them. Sessions are append-only logs, projects use git, and
-the in-memory structures are rebuildable caches over those.
+ability to undo them. Each conversation is one SQLite file, projects use git,
+and the list of conversations and the search index are made from the records.
 
 > **Hand-written README** (not auto-generated — the doc-gen script skips
 > any README without the auto-gen footer). Keep it in sync by hand when
 > the directory's shape changes.
 
-## The three groups
+## The groups
 
-The files are split into three sub-packages by concern. Each sub-package
-re-exports its public names; the top-level `store/__init__.py` re-exports
-only the classes and the per-turn ContextVars (`SessionStore`,
-`default_store`, `SessionNodeWriter`, …). Modules are imported from their
-own sub-package: `from openprogram.state.store.project import project_store`.
+`store/__init__.py` re-exports only the classes and the per-turn ContextVars
+(`SessionStore`, `default_store`, `SessionNodeWriter`, …). Modules are imported
+from their own sub-package:
+`from openprogram.state.store.project import project_store`.
 
 ```
 store/
@@ -27,45 +26,47 @@ store/
 │                         the process-wide one (resolver registered by the
 │                         runtime when it loads)
 │
-├─ session/   ─ ① SESSION STORAGE — one append-only log per conversation
-│    session_store/         SessionStore: the public API (CRUD, branches,
-│                           messages) over per-session logs
-│    session_log.py         SessionLog: one session's records (`main.jsonl`,
-│                           `agents/*.jsonl`), each line checked by a CRC,
-│                           folded into the session's state
-│    memory_index.py        SessionMemoryIndex: in-memory DAG index, rebuilt
-│                           from the log on cache miss
-│    nodes.py               the persisted DAG node schema: Call, Graph, the
-│                           role constants
-│    reading/visibility.py  which of a session's nodes a call can see:
-│                           render_context, the branch and the path behind it,
-│                           the ``expose`` levels
+├─ record/    ─ ① THE RECORD of a conversation: one SQLite file with its
+│                           attachments beside it. `record/__init__.py` says
+│                           how to use it
+├─ catalog/   ─ the list of all conversations (`catalog.py`) and the search
+│                           index over them (`search.py`), made from the records
+│
+├─ session/   ─ ① SESSION STORAGE — conversations as nodes, over the records
+│    session_store/         SessionStore: the public API (sessions, branches,
+│                           messages, deletion, list, search, facts)
+│    conversation.py        Conversation: one conversation, opened for one call
+│    record_form.py         how a node and the fields stand in the record;
+│                           makes nodes from rows
+│    record_nodes.py        writes a node and its changes into the record
+│    record_turns.py        what a turn writes into its reply while it runs
+│    nodes.py               the DAG node schema: Call, Graph, the role
+│                           constants
 │    node_store.py          NodeStore: what Agent and Context may ask of one
 │                           session's nodes (load / append / update / merge /
 │                           head / child session)
-│    session_node_writer.py   SessionNodeWriter: the NodeStore over a session's
-│                           log
-│    _message_adapter.py        message-dict ⇄ Call-node translation
-│    search.py              cross-session message search (the SQLite index)
-│    external_import/       import Claude Code / Codex transcripts as
-│                           native sessions; a ledger makes re-imports
-│                           skip unchanged sources and append grown ones
-│    context_commit/        ContextItem / ContextCommit records and their
-│                           files (`context/commits/<id>.json`); generating
-│                           a commit stays in runtime/context/commit
-│    spill.py               write-path spill of over-cap node text into
-│                           `large_nodes/` (render only cites the file)
+│    session_node_writer.py SessionNodeWriter: the NodeStore of a session
+│    _message_adapter.py    message-dict ⇄ Call-node translation
+│    branch_config.py       the settings and names of branches
+│    change_notices.py      tells the process what a write changed, and
+│                           forbids writes in a process that only reads
+│    rewind_recovery.py     ends an interrupted rewind, or takes it back,
+│                           when a session is opened for writing
 │    weight.py              a text's additive weight (CJK 1, else 0.25),
 │                           which decides where spill cuts
-│    rewind_recovery.py     replays an interrupted rewind's journal when a
-│                           session is opened
-│
-├─ record/    ─ THE NEXT FORM of a conversation: one SQLite file each. Not in
-│                           use yet; `record/__init__.py` says how to use it
-├─ catalog/   ─ the list of all conversations and the search over them, made
-│                           from the records; not in use yet either
+│    reading/               parts of a message, transcript, export, search,
+│                           the refresh of search rows and facts;
+│                           visibility.py: which nodes a call can see
+│    files/                 the lock of a conversation, attachments, spill.py
+│                           (text over the cap goes to `files/`, a render
+│                           cites the file)
+│    external_import/       import other agents' transcripts as native
+│                           sessions and follow them; the record keeps how
+│                           far its source is written, so only what was
+│                           added is
 │
 ├─ project/   ─ ② PROJECT ENTITY LAYER — user's working dir as git
+│    registry.py            one project.json for each project, one lock
 │    project_store.py       Project + ProjectGit. A project = a real working
 │                           directory. ProjectGit does safe auto-init,
 │                           agent-attributed commits (Strategy A), and the
@@ -92,49 +93,48 @@ store/
 > module lives under its sub-package — there are no flat top-level module
 > aliases.
 
-Designs: [`git-as-entity-memory.md`](../../docs/reference/design/memory/entity-memory-proposal.html)
-(why git), [`overview.md`](../../docs/reference/design/memory/overview.html) (entity layer),
-[`file-management.html`](../../docs/reference/design/runtime/operations/file-management.html) (snapshot / commit
+Designs: [`git-as-entity-memory.md`](../../../docs/reference/design/memory/entity-memory-proposal.html)
+(why git), [`overview.md`](../../../docs/reference/design/memory/overview.html) (entity layer),
+[`file-management.html`](../../../docs/reference/design/runtime/operations/file-management.html) (snapshot / commit
 / worktree / read-before-edit — how they combine).
 
 ## ① Session storage — on-disk layout
 
-Every session is a directory at
-`~/.openprogram/projects/<project>/chats/<id>/` (chats with no project belong
-to the home project, `default`); `projects/.chats-locations.json` records the
-ones kept elsewhere.
+Every session is a directory at `~/.openprogram/conversations/<id>/`, whatever
+its project. A character of the id outside `a-z 0-9 . _ -` is written `%xx`.
 
 ```
 <session>/
-├── main.jsonl                     the append-only log, written by the worker
-├── agents/<id>.jsonl              one more log per other writing process
-├── context/commits/<id>.json      per-turn ContextCommit (immutable LLM view)
-├── large_nodes/                   full text of over-cap nodes
+├── record.sqlite                  the conversation
+├── files/<sha256>.<ext>           attachments, pictures, long texts, each once
+├── file-undo/                     earlier versions of the files it edited
+├── facts.json                     counts made from the record, can be deleted
 ├── events.jsonl                   runtime event log
-└── workdir/                       per-session scratch workspace
+└── work/                          per-session scratch workspace
 ```
 
-The log is the source of truth; `SessionMemoryIndex` is a query cache, fully
-rebuildable from it. Entry point:
-`from openprogram.state.store.current import current_store` → a `SessionStore`
-(the runtime's `runtime.context.session_db.default_db` is the same lookup).
+Entry point: `from openprogram.state.store.current import current_store` → a
+`SessionStore` (the runtime's `runtime.context.session_database.default_db` is the
+same lookup). It opens a `Conversation` for one call and keeps nothing in
+memory. The data model is in
+[`storage.html`](../../../docs/reference/design/runtime/session/storage.html).
 
 The store sits below the runtime and never imports it, not even inside a
 function (`tests/contracts/repository/test_models_state_below_runtime.py`).
 What only the runtime knows arrives through ports the runtime fills in when
 it loads (`openprogram/runtime/lower_layers.py`): `current.py` for the
 Context's store, `state/facts/execution.py` for the bound session and
-execution, running turns and live work on a session (migration fails
-closed without it), and `state/event_sink.py` for publishing events.
+execution and for running turns, and `state/event_sink.py` for publishing events.
 
-### Conversation record — the form that replaces the logs
+### Record and catalog
 
-`openprogram.state.store.record` keeps a conversation in one SQLite file with
-its attachments beside it: `~/.openprogram/conversations/<id>/`. Nothing uses
-it yet. Its public names and the rules for extensions are in
-`record/__init__.py`, its design in
+`openprogram.state.store.record` keeps a conversation in one SQLite file. Its
+public names and the rules for extensions are in `record/__init__.py`, its
+design in
 [`conversation-record.html`](../../../docs/reference/design/runtime/session/conversation-record.html).
-It imports nothing but the platform layer.
+It imports nothing but the platform layer. Append-only logs of older versions
+are read only by `openprogram/operations/convert_records/`, which converts them
+in the background and moves the old folder to `~/.openprogram/conversations-before/`.
 
 `openprogram.state.store.catalog` makes two files from all records:
 `catalog.sqlite`, the list, and `search.sqlite`, the search index. Both can be
@@ -160,7 +160,8 @@ Key behaviors (full detail in `file-management.md` §3):
   commit (refuse if the tree was dirty pre-turn).
 - **Yields to an active worktree** (rule B).
 
-Registry: `~/.openprogram/projects/projects.json` (id → name/path/sessions).
+One file each: `~/.openprogram/projects/<id>/project.json` (`project/registry.py`). A
+conversation names its project in its own record; no project lists conversations.
 
 ## ③ Revert / record — how "undo" works
 
@@ -169,8 +170,8 @@ Two cooperating layers feed the transactional history operation:
 - **`checkpoint/`** — trusted file tools persist a prepared receipt before
   writing, then commit exact before/after digests, recovery snapshots,
   operation and bounded stats after success. Ordinary Bash and external
-  writes are excluded from turn attribution. Recovery data lives in the
-  session-root sibling `.file-recovery/`, outside session Git;
+  writes are excluded from turn attribution. Recovery data lives in
+  `file-undo/` of the conversation;
   `prompt_checkpoints` holds one recovery point per prompt with shared
   blobs, and `evict_old` caps retained turns and checkpoints.
 - **`read_tracking.py`** — the concurrency guard. `read` records a file's
@@ -198,8 +199,8 @@ call:
 ## Common ops
 
 ```bash
-# Inspect a session's git history (the turn-by-turn commits)
-git -C ~/.openprogram/sessions/<id> log --oneline
+# Read a session without the Worker
+openprogram conversations show <id>
 
 # What did the agent change in a bound project?
 git -C <project> log --author="OpenProgram Agent" --oneline

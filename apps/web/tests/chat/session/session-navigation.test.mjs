@@ -73,17 +73,19 @@ globalThis.navigator ??= { platform: "MacIntel" };
 globalThis.fetch = async () => ({ ok: true, status: 200, async json() { return {}; } });
 
 const sent = [];
-const { runtimeState, setSocket } = await import("../../../lib/runtime-bridge/state.ts");
+const { setSocket, getSocket } = await import("../../../lib/net/ws/socket.ts");
 const socket = Object.assign(new window.EventTarget(), {
   readyState: WebSocket.OPEN, send(payload) { sent.push(JSON.parse(payload)); },
 });
 setSocket(socket);
 const { disposeSessionLoads } = await import("../../../lib/runtime-bridge/session/session-load.ts");
-after(() => disposeSessionLoads(runtimeState.ws));
+after(() => disposeSessionLoads(getSocket()));
 
 const { selectRow, useSessionStore } = await import("../../../lib/session-store/index.ts");
 const { useCenterTabs, chatAckIsActive, sessionWasSent } = await import("../../../lib/tabs/center-tabs-store.ts");
-const handlers = await import("../../../lib/runtime-bridge/session/chat-handlers.ts");
+const { handleSessionUpdated } = await import("../../../lib/net/ws/frames/session-list.ts");
+const { markSessionReadLocally, windowVisibilityChanged } = await import("../../../lib/net/ws/session-list-requests.ts");
+const { wsHandleChatAck, wsHandleChatResponse } = await import("../../../lib/net/ws/frames/chat.ts");
 const { applyChatWsMessage, appendLocalUserTurn } = await import("../../../lib/net/ws/chat-stream.ts");
 const pending = await import("../../../lib/chat/send/pending-user-text.ts");
 const { openNewChat, deleteSessionAndRefocus } = await import("../../../lib/tabs/navigation/open-session.ts");
@@ -100,11 +102,11 @@ function resetTabs() {
 }
 function ack(data) {
   applyChatWsMessage({ type: "chat_ack", data });
-  handlers.wsHandleChatAck(data);
+  wsHandleChatAck(data);
 }
 function respond(data) {
   applyChatWsMessage({ type: "chat_response", data });
-  handlers.wsHandleChatResponse(data);
+  wsHandleChatResponse(data);
 }
 /** The composer's send, as far as the client state goes. */
 function send(sid, text) {
@@ -117,11 +119,11 @@ function send(sid, text) {
 test("an ack from a channel conversation never takes over the open tab", () => {
   resetTabs();
   tabs().openSessionTab("open-chat", "Open");
-  runtimeState.currentSessionId = "open-chat";
+  useSessionStore.setState({ currentSessionId: "open-chat" });
   window.location.pathname = "/s/open-chat";
   assert.equal(chatAckIsActive("wechat-chat"), false);
   ack({ session_id: "wechat-chat", msg_id: "w1" });
-  assert.equal(runtimeState.currentSessionId, "open-chat");
+  assert.equal(useSessionStore.getState().currentSessionId, "open-chat");
   assert.equal(window.location.pathname, "/s/open-chat");
   assert.equal(activeTab().sessionId, "open-chat");
 });
@@ -257,14 +259,13 @@ test("a confirmed delete focuses the neighbour and the last one leaves a New cha
 test("a finished turn marks a background chat unread, never the one on screen", () => {
   resetTabs();
   for (const id of ["shown", "background"]) {
-    runtimeState.conversations[id] = { id, title: id, messages: [] };
     useSessionStore.getState().upsertConversation({ id, title: id });
   }
   tabs().openSessionTab("shown", "shown");
-  runtimeState.currentSessionId = "shown";
+  useSessionStore.setState({ currentSessionId: "shown" });
   window.location.pathname = "/s/shown";
-  handlers.handleSessionUpdated({ id: "background", status: "done", unread: true });
-  handlers.handleSessionUpdated({ id: "shown", status: "failed", unread: true });
+  handleSessionUpdated({ id: "background", status: "done", unread: true });
+  handleSessionUpdated({ id: "shown", status: "failed", unread: true });
   const convs = useSessionStore.getState().conversations;
   assert.equal(convs.background.unread, true);
   assert.equal(convs.background.status, "done");
@@ -272,7 +273,7 @@ test("a finished turn marks a background chat unread, never the one on screen", 
   assert.ok(sent.some((m) => m.action === "mark_session_read" && m.session_id === "shown"));
   assert.ok(!sent.some((m) => m.action === "mark_session_read" && m.session_id === "background"));
   // Opening it clears the dot at once.
-  handlers.markSessionReadLocally("background");
+  markSessionReadLocally("background");
   assert.equal(useSessionStore.getState().conversations.background.unread, false);
 });
 
@@ -281,21 +282,20 @@ test("a chat in a hidden window keeps its dot until the window comes back", (t) 
   Object.defineProperty(document, "visibilityState", { get: () => visibility, configurable: true });
   t.after(() => { delete document.visibilityState; });
   resetTabs();
-  runtimeState.conversations.open = { id: "open", title: "open", messages: [] };
   useSessionStore.getState().upsertConversation({ id: "open", title: "open" });
   tabs().openSessionTab("open", "open");
-  runtimeState.currentSessionId = "open";
+  useSessionStore.setState({ currentSessionId: "open" });
   window.location.pathname = "/s/open";
 
-  handlers.windowVisibilityChanged();
-  handlers.handleSessionUpdated({ id: "open", status: "done", unread: true });
+  windowVisibilityChanged();
+  handleSessionUpdated({ id: "open", status: "done", unread: true });
 
   assert.deepEqual(sent, [{ action: "set_window_hidden", hidden: true }]);
   assert.equal(useSessionStore.getState().conversations.open.unread, true);
 
   sent.length = 0;
   visibility = "visible";
-  handlers.windowVisibilityChanged();
+  windowVisibilityChanged();
 
   assert.deepEqual(sent, [
     { action: "set_window_hidden", hidden: false },
@@ -305,7 +305,7 @@ test("a chat in a hidden window keeps its dot until the window comes back", (t) 
 
   // Nothing new while it was away: only the flag goes out.
   sent.length = 0;
-  handlers.windowVisibilityChanged();
+  windowVisibilityChanged();
   assert.deepEqual(sent, [{ action: "set_window_hidden", hidden: false }]);
 });
 
@@ -353,7 +353,6 @@ test("New chat reusing a draft leaves the old session at once; Stop then cancels
     const draft = tabs().openDraftSessionTab();
     tabs().openNewTabPage();
     tabs().openSessionTab("old-chat", "Old");
-    runtimeState.currentSessionId = "old-chat";
     useSessionStore.getState().setCurrentConv("old-chat");
     window.location.pathname = "/s/old-chat";
 
@@ -362,13 +361,13 @@ test("New chat reusing a draft leaves the old session at once; Stop then cancels
     // router push here committed later and reset the chat after the ACK.
     assert.equal(window.location.pathname, "/chat");
     assert.deepEqual(routed, []);
-    assert.equal(runtimeState.currentSessionId, null);
+    assert.equal(useSessionStore.getState().currentSessionId, null);
     assert.equal(useSessionStore.getState().activeChatKey, draft);
 
     send(draft, "a long turn");
     ack({ session_id: draft, msg_id: "r1", execution_id: "exec-new", status_version: 3 });
     assert.equal(window.location.pathname, `/s/${draft}`);
-    assert.equal(runtimeState.currentSessionId, draft);
+    assert.equal(useSessionStore.getState().currentSessionId, draft);
 
     sent.length = 0;
     const state = useSessionStore.getState();

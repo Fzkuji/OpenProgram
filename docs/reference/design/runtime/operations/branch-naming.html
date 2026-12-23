@@ -40,7 +40,8 @@
   }
 }</pre>
 
-<p class="note">In session <code translate="no">meta.json</code>, written by <code translate="no">set_branch_name</code>, which merges so a name-only write keeps the lock and counters. Every writer merges on disk under the session write lock (<a href="../session/storage-consistency.html#branch-records">branch records</a>). A write addressed to a tip the branch has since moved past (the previous reply, or this turn's own message) goes to the branch's record at its tip now.</p>
+<p class="note">In the <code translate="no">branches</code> field of the conversation, written by <code translate="no">set_branch_name</code>, which merges so a name-only write keeps the lock and counters. Every writer merges into what the record holds, inside the lock (<a href="../session/storage-consistency.html#branch-records">branch records</a>).</p>
+<p class="note">A write addressed to a tip the branch has since moved past (the previous reply, or this turn's own message) goes to the branch's record at its tip now.</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">Display</th><th scope="col">Shows</th></tr></thead>
@@ -61,7 +62,7 @@
 <tr><th scope="row">Prompt</th><td><code translate="no">_TITLE_SYSTEM_PROMPT</code>, 3 to 7 words</td><td><code translate="no">build_branch_name_prompt</code>, 2 to 6 words; separate semantics, so separate prompts</td></tr>
 <tr><th scope="row">Thresholds</th><td><code translate="no">_RETITLE_AT_TURNS</code></td><td>Same constant</td></tr>
 <tr><th scope="row">Turn count</th><td>Assistant messages across the whole session</td><td>The branch's own <code translate="no">turns</code>: unaffected by other branches, no walk to the fork point</td></tr>
-<tr><th scope="row">Lock</th><td><code translate="no">_user_titled</code>, top level of <code translate="no">meta.json</code></td><td><code translate="no">name_locked</code>, in the branch entry</td></tr>
+<tr><th scope="row">Lock</th><td><code translate="no">_user_titled</code>, a field of the conversation</td><td><code translate="no">name_locked</code>, in the branch entry</td></tr>
 <tr><th scope="row">Broadcast</th><td><code translate="no">session_updated</code></td><td><code translate="no">branches_list</code> refresh</td></tr>
 <tr><th scope="row">Background thread</th><td><code translate="no">_bg()</code> in <code translate="no">titles.py</code></td><td>Own thread; write-back targets differ, so nothing is shared</td></tr>
 </tbody>

@@ -1,49 +1,37 @@
-from openprogram.state.store.session.files.session_log import SessionLog
+"""Marking branches as merged adds to what is marked."""
 import threading
 from pathlib import Path
 
 from openprogram.state.store.session.session_store import SessionStore
 
 
-def test_concurrent_mark_merged_preserves_both_heads(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_concurrent_mark_merged_preserves_both_heads(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "sessions"
     store = SessionStore(root)
     store.create_session("s1", "main")
-    pair = store._open("s1")
-    assert pair is not None
-    git, _idx = pair
-    first_write_started = threading.Event()
-    release_first_write = threading.Event()
-    combined_write_finished = threading.Event()
-    original = git.write_meta
+    waiting = threading.Barrier(2)
 
-    def delayed_write(meta):
-        if meta.get("merged_heads") == ["head-a"]:
-            first_write_started.set()
-            assert release_first_write.wait(timeout=30)
-        result = original(meta)
-        if set(meta.get("merged_heads") or []) == {"head-a", "head-b"}:
-            combined_write_finished.set()
-        return result
+    def mark(target: SessionStore, head: str) -> None:
+        opened = target._open
 
-    monkeypatch.setattr(git, "write_meta", delayed_write)
-    first = threading.Thread(target=store.mark_merged, args=("s1", ["head-a"]))
-    second = threading.Thread(target=store.mark_merged, args=("s1", ["head-b"]))
-    first.start()
-    assert first_write_started.wait(timeout=30)
-    second.start()
-    combined_write_finished.wait(timeout=0.2)
-    release_first_write.set()
-    first.join(timeout=30)
-    second.join(timeout=30)
-    assert not first.is_alive()
-    assert not second.is_alive()
+        def open_then_wait(*args, **kwargs):
+            pair = opened(*args, **kwargs)
+            monkeypatch.setattr(target, "_open", opened)
+            waiting.wait(timeout=30)        # both have opened it before either writes
+            return pair
+
+        monkeypatch.setattr(target, "_open", open_then_wait)
+        target.mark_merged("s1", [head])
+
+    threads = [threading.Thread(target=mark, args=(SessionStore(root), head)) for head in ("head-a", "head-b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+        assert not thread.is_alive()
 
     assert store.merged_heads("s1") == {"head-a", "head-b"}
-    on_disk = SessionLog(root / "default" / "chats" / "s1").read_meta()
-    assert set(on_disk["merged_heads"]) == {"head-a", "head-b"}
+    assert set(store.read_disk_meta("s1")["merged_heads"]) == {"head-a", "head-b"}
 
 
 def test_mark_merged_preserves_order_and_is_idempotent(tmp_path: Path) -> None:
@@ -53,40 +41,4 @@ def test_mark_merged_preserves_order_and_is_idempotent(tmp_path: Path) -> None:
     store.mark_merged("s1", [" a ", "", "a", "b"])
     store.mark_merged("s1", ["b", "c"])
 
-    pair = store._open("s1")
-    assert pair is not None
-    assert pair[1].meta["merged_heads"] == ["a", "b", "c"]
-
-
-def test_cached_open_waits_for_local_meta_publish(tmp_path: Path, monkeypatch) -> None:
-    store = SessionStore(tmp_path / "sessions")
-    store.create_session("s1", "main")
-    pair = store._open("s1")
-    assert pair is not None
-    git, idx = pair
-    published = threading.Event()
-    release_sync = threading.Event()
-    count_own_write = git._count_own_write
-
-    def delayed_count(*args, **kwargs):
-        published.set()
-        assert release_sync.wait(timeout=30)
-        count_own_write(*args, **kwargs)
-
-    monkeypatch.setattr(git, "_count_own_write", delayed_count)
-    writer = threading.Thread(target=store.mark_merged, args=("s1", ["head-a"]))
-    writer.start()
-    assert published.wait(timeout=30)
-    reader = threading.Thread(target=store._open, args=("s1",))
-    reader.start()
-    release_sync.set()
-    writer.join(timeout=30)
-    reader.join(timeout=30)
-    assert not writer.is_alive()
-    assert not reader.is_alive()
-
-    assert store._open("s1")[1] is idx
-    store.mark_merged("s1", ["head-b"])
-    assert store.merged_heads("s1") == {"head-a", "head-b"}
-    reloaded = SessionStore(tmp_path / "sessions")
-    assert reloaded.merged_heads("s1") == {"head-a", "head-b"}
+    assert store.read_disk_meta("s1")["merged_heads"] == ["a", "b", "c"]

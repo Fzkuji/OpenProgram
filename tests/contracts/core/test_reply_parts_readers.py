@@ -25,15 +25,12 @@ WRITERS_ONLY = {"extra_of", "extra_text"}
 SHARED_KEYS = {"blocks", "tool_calls"}
 _MAY_NAME_ONE = re.compile(r"""["'](?:extra|tool_use|blocks|tool_calls)["']|extra_of|extra_text""")
 
-#: File -> what replaces it: the store on the record, turns that write parts,
-#: imports that write parts, or a write of a card or summary to the record.
+#: File -> what replaces it: the store on the record, turns that write parts, or a write of a card or summary to the record.
 STILL_STORED = {
-    # The store: nodes, their rows and their log.
+    # The store: a node of the record as the callers of the store know it, and back.
     "state/store/session/_message_adapter.py": "store",
-    "state/store/session/files/node_index.py": "store",
-    "state/store/session/files/session_log.py": "store",
-    "state/store/session/memory_index.py": "store",
-    "state/store/session/session_store/messages.py": "store",
+    "state/store/session/record_form.py": "store",
+    "state/store/session/record_nodes.py": "store",
     # A turn writes its reply and its user's message.
     "runtime/agent/runtime/history.py": "turns",
     "runtime/conversation/turn_admission/turn_lifecycle.py": "turns",
@@ -42,16 +39,13 @@ STILL_STORED = {
     "runtime/conversation/turn_runtime/stream_tap.py": "turns",
     "runtime/conversation/turn_runtime/turn_writer.py": "turns",
     "runtime/execution/event_effects.py": "turns",
-    # Another app's conversation is written as replies.
-    "state/store/session/external_import/codex_sync.py": "imports",
-    "state/store/session/external_import/writer.py": "imports",
     # One node is written or copied whole.
     "runtime/context/compaction/persistence.py": "nodes",
     "runtime/context/session_dag/branch_session.py": "nodes",
     "runtime/conversation/turn_runtime/slash_actions.py": "nodes",
     "runtime/jobs/runner/progress.py": "nodes",
 }
-STILL_STORED_COUNT = 18
+STILL_STORED_COUNT = 14
 
 #: File, or folder ending in ``/`` -> whose format the key belongs to.
 OTHER_MEANING = {
@@ -62,8 +56,11 @@ OTHER_MEANING = {
     "programs/tools/web/web_search/providers/moonshot.py": "a provider's messages",
     "state/memory/retrieval/inspect.py": "the pieces of a memory page",
     "state/store/session/external_import/antigravity.py": "the other app's file",
-    "state/store/session/external_import/reading.py": "an imported turn before it is written",
+    "state/store/session/external_import/bring.py": "how many blocks of an imported reply are written",
+    "state/store/session/external_import/shown.py": "how many blocks of an imported reply are written",
+    "state/store/session/external_import/writer.py": "how many blocks of an imported reply are written",
     "state/store/session/session_store/sessions.py": "a conversation's own settings",
+    "operations/convert_records/": "the form before the records, which nothing else reads",
     "operations/mesh/session_sync.py": "the copy of a message for another computer",
     "operations/self_update/trial/fake_model.py": "a provider's messages",
     "operations/telemetry/trace_store.py": "a count of calls",
@@ -87,7 +84,8 @@ OTHER_MEANING = {
     "interfaces/server/routes/openai_compatible.py": "a provider's messages",
     "interfaces/server/transcript/children.py": "a client's frame",
     "interfaces/server/transcript/flat_rows.py": "a client's frame",
-    "interfaces/server/transcript/publisher.py": "a client's frame",
+    "interfaces/server/transcript/open_reply.py": "a client's frame",
+    "interfaces/server/transcript/resume.py": "a client's frame",
     "interfaces/server/transcript/rows.py": "a client's frame",
     "interfaces/server/websocket_actions/runtime.py": "a client's frame",
     "interfaces/server/websocket_actions/session/tool_output.py": "a client's frame",

@@ -51,7 +51,7 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from openprogram.state.store.session.reading.summaries import summary_covers_ids
+from openprogram.state.store.session.reading.summaries import is_summary
 from openprogram.state.store.session.nodes import MODEL_CALL, Call, Graph, call_as_read, read_texts
 from openprogram.state.store.session.reading.parts import Part, arguments_of, attach_of, responses_of
 
@@ -81,11 +81,13 @@ def prune_abandoned_turns(graph: Graph, read_ids: list[str]) -> list[str]:
         if nid in graph.nodes and graph.nodes[nid].is_code()
     }
 
+    read_texts(n for nid in read_ids if nid not in owns_tool_call and (n := graph.nodes.get(nid)) is not None and n.is_llm())
+
     def _is_abandoned(nid: str) -> bool:
         n = graph.nodes.get(nid)
         if n is None or not n.is_llm() or (n.metadata or {}).get("function") == "attach":
             return False
-        return not (n.output or "").strip() and nid not in owns_tool_call
+        return nid not in owns_tool_call and not (n.output or "").strip()
 
     return [nid for nid in read_ids if not _is_abandoned(nid)]
 
@@ -110,17 +112,17 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                         _result_text_cache: "dict[str, str] | None" = None) -> list:
     """Translate ``read_ids`` into a pi-ai message list.
 
-    Pure read path: it never writes. An over-cap node was already spilled
-    to ``large_nodes/`` when it was recorded (see
-    :func:`openprogram.state.store.session.files.spill.spill_if_large`) and carries the
-    path in ``metadata.spilled``; the renderer only cites it.
+    Pure read path: it never writes. The whole text of an over-cap node was
+    kept in ``files/`` when it was recorded (see
+    :func:`openprogram.state.store.session.files.spill.spill_if_large`) and
+    ``metadata.spilled`` names it; the renderer only cites it.
 
     Args:
         graph:    the DAG to look up nodes in.
         read_ids: node ids to include, in chronological order (as
                   produced by :func:`render_context`).
         session_directory: the session's directory on disk, when the
-                  caller knows it: kept media are read from its ``media/``
+                  caller knows it: kept media are read from its ``files/``
                   (``store.session.media``), else from the path each
                   record names. Spilling does not read it.
         reasoning_for: the model the messages are sent to. A reply this
@@ -299,7 +301,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                     timestamp=ts_ms,
                 ))
 
-        elif node.is_llm() and summary_covers_ids(node) is not None:
+        elif node.is_llm() and is_summary(node):
             # A compaction summary stands where the turns it covers began.
             # One written as user input (``render_role``) reads as context
             # given to the model, with its prefix; an older one stays the
@@ -635,6 +637,8 @@ def _format_call_signature(node: Call) -> str:
             args_str = repr(args)
     elif args is None:
         args_str = ""
+    elif isinstance(args, str) and (node.metadata or {}).get("imported_from"):
+        args_str = args     # what another agent's call was given, as JSON text
     else:
         args_str = repr(args)
     return f"{name}({args_str})"

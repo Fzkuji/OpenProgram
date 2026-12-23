@@ -12,6 +12,18 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Limits and measured times in the tests count the time in which the tests could
+# run, so that a busy machine makes them slower and not wrong. Before anything
+# else from tests/ is imported: tests/support/patient_tests.py compiles it. All
+# three files are named, so that a change to one of them selects every test
+# (scripts/testing/affected_tests.py looks at what a conftest.py imports).
+from tests.support import patient_calls as _patient_calls  # noqa: E402,F401
+from tests.support import patient_tests as _patient_tests  # noqa: E402
+from tests.support import working_time as _working_time  # noqa: E402,F401
+
+_patient_tests.install()
+from tests.support.patient_tests import pytest_timeout_cancel_timer, pytest_timeout_set_timer  # noqa: E402,F401
+
 # Tests that write memory cite chats from an in-memory session store.
 pytest_plugins = ["tests.support.memory_chats"]
 
@@ -250,12 +262,19 @@ def _port_and_profile_variables_end_as_they_began():
 
 
 @pytest.fixture(autouse=True)
-def _this_process_writes_main_session_logs():
-    """Tests stand where the worker stands: appends land in ``main.jsonl``."""
-    from openprogram.state.store.session.files import session_log
+def _no_conversation_file_stays_open():
+    from tests.support.unit_runtime import close_conversation_files
 
-    session_log.claim_main_writer()
     yield
+    close_conversation_files()
+
+
+@pytest.fixture(autouse=True)
+def _this_process_is_the_worker(monkeypatch):
+    """Tests stand where the worker stands."""
+    from openprogram.host.worker import lock
+
+    monkeypatch.setattr(lock, "this_process_is_the_worker", lambda: True)
 
 # ---------------------------------------------------------------------------
 # Network isolation: the suite must not depend on the host's proxy setup.
@@ -714,10 +733,8 @@ def _subprocess_entry_stays_in_its_test():
     yield
     from openprogram.runtime.agent import questions
     from openprogram.runtime.execution import worker_calls
-    from openprogram.runtime.execution.store import run_tables
 
-    worker_calls._calls = None
-    run_tables._process_only_reads = False
+    worker_calls.use_worker_calls(None)
     questions._send_live_question_to_parent = None
 
 
@@ -784,6 +801,28 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
         return Path(state) / "executions.db"
 
     monkeypatch.setattr(paths, "get_run_state_path", execution_db_path)
+
+
+@pytest.fixture(autouse=True)
+def _runs_beside_their_messages(monkeypatch):
+    """Rows of runs are written into the conversations of the test's own session store.
+
+    A Worker has one session store, and what ends a turn changes its reply and
+    its run in one transaction. A test that makes a store of each kind at two
+    paths gets the same.
+    """
+    from openprogram.runtime.context import session_database
+    from openprogram.runtime.execution.store.run_records import RunRecords
+    from openprogram.state.store.session.session_store import SessionStore
+
+    own = RunRecords.sessions.fget
+
+    def sessions(records):
+        store = session_database.default_db()
+        shared = isinstance(store, SessionStore) and store._explicit_root
+        return store if shared else own(records)
+
+    monkeypatch.setattr(RunRecords, "sessions", property(sessions))
 
 
 @pytest.fixture()

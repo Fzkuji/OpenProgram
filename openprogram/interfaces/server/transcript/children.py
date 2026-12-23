@@ -9,7 +9,7 @@ from openprogram.state.store.session.reading.parts import call_id_of
 
 SPAWNING_TOOLS = ("agent", "task", "send_message")
 _AGENT_STARTING_TOOLS = {"agent", "task"}
-_RUNTIME_CHILD_TOOLS = {"gui_agent"}
+RUNTIME_CHILD_TOOLS = {"gui_agent"}
 _STORED_PROMPT_CHARS = 500
 
 
@@ -86,7 +86,7 @@ def assign_block_owners(row: dict, session_id: str | None) -> None:
     pool = list(children)
     for child in children:
         child["blockId"] = None
-    runtime_calls = free(_RUNTIME_CHILD_TOOLS)
+    runtime_calls = free(RUNTIME_CHILD_TOOLS)
     with_tree: set[str] = set()
 
     def give(child: dict, block: dict) -> None:

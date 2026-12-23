@@ -28,6 +28,10 @@
  * caller passes only messages whose source is the view's own iframe.
  */
 
+import type { McpAppCsp, McpAppPayload } from "@/lib/chat/transcript/model/rows";
+
+export type { McpAppCsp, McpAppPayload };
+
 /** The MCP Apps revision this host speaks. */
 export const PROTOCOL_VERSION = "2026-01-26";
 /** Height before the view reports its own (Antigravity: 150 px). */
@@ -46,25 +50,6 @@ const NOT_INITIALIZED = -32002;
 const TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
 /** The longest message a view sends into the conversation. */
 export const MAX_MESSAGE_CHARS = 32 * 1024;
-
-export interface McpAppCsp {
-  connect_domains?: string[];
-  resource_domains?: string[];
-  frame_domains?: string[];
-  base_uri_domains?: string[];
-}
-
-/** The block's `mcp_app`: what the Server read for the call's view. */
-export interface McpAppPayload {
-  server: string;
-  tool: string;
-  resource_uri: string;
-  html: string;
-  csp?: McpAppCsp;
-  prefers_border?: boolean;
-  /** The call's MCP `CallToolResult`, as the server returned it. */
-  tool_result?: Record<string, unknown>;
-}
 
 export type JsonRpcId = string | number;
 export interface JsonRpcMessage {

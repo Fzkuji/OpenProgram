@@ -22,7 +22,6 @@ const { _svg } = await import("../../lib/runtime-bridge/dag/render/shapes.ts");
 const { tileFor } = await import("../../lib/runtime-bridge/dag/render/tiles.ts");
 const { _installInteractionHandlers } = await import("../../lib/runtime-bridge/dag/interaction/node/nodes.ts");
 const { forkAndEditNode } = await import("../../lib/runtime-bridge/dag/interaction/node/inspector.ts");
-const { runtimeState } = await import("../../lib/runtime-bridge/state.ts");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
 
 // u0 a0 u1 a1 with a summary standing in for the first turn; the kept tail
@@ -226,7 +225,7 @@ describe("capsule and turn interactions", () => {
   }
 
   test("fork & edit checks out the turn's predecessor and puts its text in the focused composer", async () => {
-    runtimeState.currentSessionId = "s1";
+    useSessionStore.setState({ currentSessionId: "s1" });
     const calls = serveCheckout();
     const composer = spyComposer();
     await forkAndEditNode({ id: "u1", role: "user", predecessor: "a0", content: "try again" });
@@ -236,7 +235,7 @@ describe("capsule and turn interactions", () => {
   });
 
   test("fork & edit never falls back to the caller edge, and a failed checkout leaves the composer alone", async () => {
-    runtimeState.currentSessionId = "s1";
+    useSessionStore.setState({ currentSessionId: "s1" });
     const calls = serveCheckout(false);
     const composer = spyComposer();
     await forkAndEditNode({ id: "s", role: "user", source: "agent_spawn", predecessor: null, caller: "a0", content: "x" });
@@ -248,7 +247,7 @@ describe("capsule and turn interactions", () => {
   });
 
   test("double-clicking a user turn is fork & edit", async () => {
-    runtimeState.currentSessionId = "s1";
+    useSessionStore.setState({ currentSessionId: "s1" });
     const calls = serveCheckout();
     setLastGraph(graph(), "a1");
     const { inner } = nodeEl({ "data-msg-id": "u1", "data-internal": "0" });

@@ -4,13 +4,15 @@ from __future__ import annotations
 import ctypes
 import time
 
+from openprogram.models.providers.shared.image_scaling import screenshot_scale
+
 from ..cross_platform import audio
 from ..cross_platform import ocr
 from ..cross_platform.base import (INCLUDE, OCR_SPARSE_NODES, AudioClip, BadArgument, NotDispatched, claim_line, claimed,
     ComputerUseError, Observation, Report, check_cancelled, save_recording, window_node_count)
 from ..cross_platform.tree import diff, leave_out, number, role_name, snapshot
 from .formats import png_encode
-from .win32 import (App, BUSY_MAX, MAX_IMAGE_SIDE, MAX_NODES, QUICK_NODES, RANGE_VALUE, SETTLE_MAX, SETTLE_MIN, Win,
+from .win32 import (App, BUSY_MAX, MAX_NODES, QUICK_NODES, RANGE_VALUE, SETTLE_MAX, SETTLE_MIN, Win,
     WindowState, _BUSY_ROLES, _CLAIMED_ROLES, _STATE)
 from . import win32
 from openprogram.programs._authoring.helpers import read_duration_limit
@@ -36,7 +38,7 @@ class WindowReading:
     """Reading a window: capture, tree, zoom, find, settle and sound."""
 
     def _capture(self, win: Win, region=None) -> tuple[bytes | None, float]:
-        """PNG of the window through PrintWindow (covered windows included), scaled to MAX_IMAGE_SIDE."""
+        """PNG of the window through PrintWindow (covered windows included), scaled to what the model sees whole."""
         if win.minimized:
             return None, 1.0
         from ctypes import wintypes
@@ -57,9 +59,7 @@ class WindowReading:
             ox, oy = win.x - outer.left, win.y - outer.top
             rx, ry, rw, rh = region or (0, 0, win.width, win.height)
             rx, ry, rw, rh = int(ox + rx), int(oy + ry), int(rw), int(rh)
-            scale = 1.0
-            if region is None and max(rw, rh) > MAX_IMAGE_SIDE:
-                scale = MAX_IMAGE_SIDE / max(rw, rh)
+            scale = 1.0 if region else screenshot_scale(rw, rh)
             out_w, out_h = max(1, int(rw * scale)), max(1, int(rh * scale))
             out_dc = gdi32.CreateCompatibleDC(screen)
             out = gdi32.CreateCompatibleBitmap(screen, out_w, out_h)

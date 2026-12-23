@@ -8,7 +8,9 @@
 <thead class="sr"><tr><th scope="col">路径</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">config.json</code></th><td>端口、上次使用的模型、provider、禁用的工具。<a href="../reference/config.zh.html">配置参考</a></td></tr>
-<tr><th scope="row"><code translate="no">projects/&lt;id&gt;/chats/</code>、<code translate="no">projects/&lt;id&gt;/memory/</code></th><td>对话和记忆。<code translate="no">projects/default/</code> 是主项目</td></tr>
+<tr><th scope="row"><code translate="no">conversations/&lt;id&gt;/</code></th><td>一个对话：记录、文件、被它编辑过的文件的早先版本、工作目录</td></tr>
+<tr><th scope="row"><code translate="no">conversations-before/</code></th><td>从旧版本<a href="../reference/design/runtime/session/conversation-record.zh.html#conversion">转换</a>的对话的旧文件，保持不变</td></tr>
+<tr><th scope="row"><code translate="no">projects/&lt;id&gt;/</code></th><td>一个项目：<code translate="no">project.json</code>、设置、图标、记忆。<code translate="no">projects/default/</code> 是主项目</td></tr>
 <tr><th scope="row"><code translate="no">agents/</code>、<code translate="no">agents.json</code></th><td>Agent 定义（人设、模型、skill）</td></tr>
 <tr><th scope="row"><code translate="no">auth/</code></th><td>Provider 凭据存储</td></tr>
 <tr><th scope="row"><code translate="no">skills/</code>、<code translate="no">plugins/</code>、<code translate="no">mcp_servers.json</code></th><td>已安装的 skill 和插件、MCP 服务器</td></tr>

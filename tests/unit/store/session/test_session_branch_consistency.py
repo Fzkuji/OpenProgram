@@ -69,7 +69,6 @@ def srv(monkeypatch):
     monkeypatch.setattr(_s, "_run_slots", table)
     monkeypatch.setattr(_s, "_running_tasks", SelectedSlots(table))
     monkeypatch.setattr(_s, "_branch_running_tasks", BranchSlots(table))
-    monkeypatch.setattr(_s, "_msg_cache", type(_s._msg_cache)())
     monkeypatch.setattr(_s, "refresh_context_stats", lambda *a, **k: None)
     monkeypatch.setattr(_s, "_broadcast", lambda *a, **k: None)
     # _is_run_active also reads the runtime state module and the process-wide
@@ -260,11 +259,8 @@ def test_legacy_keep_current_files_still_works_after_more_messages(store, srv):
 
 # ---- 2. attach / delete must refresh cache + mirror --------------------
 
-def test_attach_branch_invalidates_message_cache(store, srv):
-    """The attach row lands in the DAG, so the cached branch list taken
-    before it is stale. The attach handler previously left that cache
-    (and the conv mirror) untouched, so readers kept the pre-attach view
-    until a refresh."""
+def test_attach_branch_reads_the_mirror_again(store, srv):
+    """The attach row lands in the DAG; the conversation in memory follows it."""
     from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
@@ -275,9 +271,6 @@ def test_attach_branch_invalidates_message_cache(store, srv):
     })
     store.set_head("s1", ids[-1])
     srv._sessions["s1"] = {"id": "s1", "head_id": ids[-1], "messages": []}
-    # Warm the cache so we can prove the attach drops it.
-    srv._get_messages("s1")
-    assert "s1" in srv._msg_cache
 
     ws = FakeWS()
     _run(branch_actions.handle_attach_branch(ws, {
@@ -285,7 +278,6 @@ def test_attach_branch_invalidates_message_cache(store, srv):
     }))
     res = ws.of_type("attach_branch_result")[0]
     assert res["ok"], res.get("error")
-    assert "s1" not in srv._msg_cache, "attach must invalidate the cache"
     # The mirror was re-read from the store rather than left empty, so a
     # later _save_session can't flush a blank transcript over the branch.
     assert [m.get("id") for m in srv._sessions["s1"]["messages"]] == ids
@@ -486,27 +478,6 @@ def test_reconcile_leaves_idle_sessions_alone(store):
     assert store.get_session("s1")["status"] == "idle"
 
 
-def test_reconcile_does_not_leave_the_sessions_it_read_in_memory(store):
-    """The restart pass reads every session whole; kept, that is every
-    conversation of the profile held for the life of the Worker."""
-    from openprogram.runtime.execution.projections import dag as _exec_dag
-
-    _two_turns(store)
-    store.update_session("s1", status="running")
-    store._sessions.clear()
-    assert "s1" not in store._sessions
-
-    _exec_dag.reconcile_interrupted_runs()
-    assert "s1" not in store._sessions, "a session the pass read in is let go"
-    assert store.get_session("s1")["status"] != "running"
-    store._sessions.clear()
-
-    store.get_nodes("s1")
-    assert "s1" in store._sessions
-    _exec_dag.reconcile_interrupted_runs()
-    assert "s1" in store._sessions, "a session something else holds stays"
-
-
 def test_reconcile_finishes_a_durable_cancellation_intent(store):
     """A restart after cancel intent must finish cancelled, not interrupted."""
     from openprogram.state.store.session.nodes import Call, ROLE_CODE
@@ -703,34 +674,36 @@ def test_delete_nodes_refuses_while_run_active(store, srv, monkeypatch):
     assert store.message_exists("s1", ids[1])
 
 
-def test_reconcile_reads_only_sessions_written_since_the_last_pass(store, monkeypatch):
-    import os
-
+@pytest.mark.parametrize("finished", [3, 30])
+def test_reconcile_opens_only_the_conversations_the_catalog_names(store, monkeypatch, finished):
+    """However many there are, and however lately they were written."""
     from openprogram.runtime.execution.projections import dag as _exec_dag
+    from openprogram.state.store import SessionNodeWriter
+    from openprogram.state.store.record import open_record
+    from openprogram.state.store.session.nodes import Call, ROLE_CODE
 
-    store.create_session("quiet", "main")
-    store.create_session("busy", "main")
-    _exec_dag.reconcile_interrupted_runs()
-    long_ago = time.time() - 3600
-    for sid in ("quiet", "busy"):
-        os.utime(store._session_dir(sid) / "main.jsonl", (long_ago, long_ago))
-    store.update_session("busy", status="running")
+    for number in range(finished):
+        store.create_session(f"quiet-{number}", "main")
+        store.append_message(f"quiet-{number}", {"id": f"q{number}", "role": "user", "content": "done"})
+    store.create_session("row", "main")
+    store.update_session("row", status="running")
+    store.create_session("node", "main")
+    SessionNodeWriter(store, "node").append(
+        Call(id="run", role=ROLE_CODE, name="work", metadata={"status": "running"}))
+    for session in store.list_sessions():       # Their writer has put them down.
+        open_record(session["id"], root=store.conversations_path).rest()
 
     read: list[str] = []
-    original = store.get_nodes
-    monkeypatch.setattr(store, "get_nodes", lambda sid, *a, **k: (read.append(sid), original(sid, *a, **k))[1])
+    for name in ("get_nodes", "graph", "get_messages"):
+        monkeypatch.setattr(store, name, lambda sid, *a, _real=getattr(store, name), **k: (read.append(sid), _real(sid, *a, **k))[1])
     _exec_dag.reconcile_interrupted_runs()
 
-    assert "busy" in read and "quiet" not in read
-    assert store.get_session("busy")["status"] == "interrupted"
-
-
-def test_a_session_nobody_asked_for_leaves_memory_and_reads_back_the_same(store):
-    store.create_session("s", "main")
-    store.get_nodes("s")
-    assert store.release_idle(3600) == 0 and "s" in store._sessions
-    assert store.release_idle(0) == 1 and "s" not in store._sessions
-    assert store.get_session("s")["id"] == "s"
+    assert set(read) == {"row", "node"}
+    assert store.get_session("row")["status"] == "interrupted"
+    assert store.get_node("node", "run").metadata["status"] == "interrupted"
+    read.clear()
+    _exec_dag.reconcile_interrupted_runs()
+    assert set(read) <= {"row", "node"}
 
 
 def test_reconcile_skips_imported_external_app_running_nodes(store):

@@ -41,7 +41,7 @@ globalThis.WebSocket ??= { OPEN: 1 };
 const { createElement: h } = await import("react");
 const { useCenterTabs } = await import("../../lib/tabs/center-tabs-store.ts");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
-const { setSocket } = await import("../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
 const { ViewControls } = await import("../../components/chat/pane/view-controls.tsx");
 
 const sessionTab = (id, extra = {}) => ({ id: `s:${id}`, kind: "session", title: id, sessionId: id, ...extra });

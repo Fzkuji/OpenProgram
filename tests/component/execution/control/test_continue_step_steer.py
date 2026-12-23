@@ -32,7 +32,7 @@ def _paused(tmp_path):
             step=True,
             steer=True,
             safe_point_kinds=("action.after", "control.step"),
-            state_schema_version=1,
+            state_schema_version=2,
         ),
     )
     attempts = AttemptStore(store)

@@ -39,13 +39,34 @@ function unescapeHtml(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
+/** Escaped code longer than this is shown plain. */
+export const HIGHLIGHT_MAX = 60_000;
+
+/** The highlighter's name for a fence's language, or null when it has none. */
+export function highlightLanguage(lang: string): string | null {
+  const language = lang.trim().toLowerCase();
+  return language && hljs.getLanguage(language) ? language : null;
+}
+
+/** The highlighted HTML of `code`, and the modes the highlighter is in at
+ *  its end: two texts that end in the same modes go on alike. */
+export function highlightCode(code: string, language: string): { html: string; modes: readonly unknown[] } {
+  const { value, _top } = hljs.highlight(code, { language, ignoreIllegals: true });
+  const modes: unknown[] = [];
+  // A mode in use is an object made from its definition, with its parent.
+  for (let mode = _top as { parent?: object } | undefined; mode; mode = mode.parent) {
+    modes.push(mode.parent ? Object.getPrototypeOf(mode) : mode);
+  }
+  return { html: value, modes };
+}
+
 /** Highlight one escaped code body (as marked emits it). Returns the
  *  escaped body unchanged when the language is unknown or too large. */
 export function highlightEscapedCode(escaped: string, lang: string): string {
-  const language = lang.trim().toLowerCase();
-  if (!language || !hljs.getLanguage(language) || escaped.length > 60_000) return escaped;
+  const language = highlightLanguage(lang);
+  if (!language || escaped.length > HIGHLIGHT_MAX) return escaped;
   try {
-    return hljs.highlight(unescapeHtml(escaped), { language, ignoreIllegals: true }).value;
+    return highlightCode(unescapeHtml(escaped), language).html;
   } catch {
     return escaped;
   }

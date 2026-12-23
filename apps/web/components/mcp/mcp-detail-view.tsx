@@ -59,9 +59,15 @@ export interface ServerStatus {
   type: string;               // "local" | "http" | "sse"
   enabled: boolean;
   timeout_seconds: number;
+  /** What is configured; null is the default. */
+  tool_timeout_seconds?: number | null;
+  /** The limit in force: how long a call may stay silent. */
+  call_limit_seconds?: number;
   always_load: boolean;        // ship full schemas on turn 1 (vs defer via tool_search)
   ready: boolean;
   error: string | null;
+  /** What is known of the error's cause: "HTTP 503 Service Unavailable (https://…)". */
+  error_detail?: string | null;
   error_kind?: null | "transient" | "needs_reauth" | "fatal";
   tool_count: number;
   tools: string[];
@@ -179,7 +185,7 @@ export function DetailView({
             {!server.error_kind && text("Error", "错误")}
           </div>
           <div className="break-words text-fs-2xs text-accent-red">
-            {server.error}
+            {server.error_detail || server.error}
           </div>
           {server.error_kind === "needs_reauth" && (
             <ReauthButton name={server.name} onDone={onRestart} />
@@ -236,7 +242,18 @@ export function DetailView({
             />
           </>
         )}
-        <ConfigChip k={text("Timeout", "超时")} v={`${server.timeout_seconds}s`} />
+        <ConfigChip k={text("Start timeout", "启动超时")} v={`${server.timeout_seconds}s`} />
+        {server.call_limit_seconds !== undefined && (
+          <ConfigChip
+            k={text("Tool call timeout", "工具调用超时")}
+            v={<>
+              {`${server.call_limit_seconds}s`}
+              {server.tool_timeout_seconds == null && (
+                <span className="ml-1.5 text-text-muted">{text("default", "默认")}</span>
+              )}
+            </>}
+          />
+        )}
         <ConfigChip
           k={text("Schemas", "Schema 加载")}
           v={server.always_load ? text("always loaded", "始终加载") : text("deferred (tool_search)", "延迟加载（tool_search）")}

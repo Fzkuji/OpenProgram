@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import gzip
+import hashlib
 import json
 import threading
 import time
@@ -151,14 +154,39 @@ def test_a_listener_at_rest_does_not_wake_the_loop_and_its_answers_carry_the_tim
     assert answered[0] != answered[1]
 
 
+_INLINE = "document.documentElement.className = 'dark'"
+
+
+def _get(app, path: str, client: str, headers: dict) -> tuple[dict, bytes]:
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    fields = {"host": "127.0.0.1:18100", **headers}
+    asyncio.run(app({
+        "type": "http", "method": "GET", "path": path, "query_string": b"", "scheme": "http", "root_path": "",
+        "http_version": "1.1", "client": (client, 5000), "server": ("127.0.0.1", 18100),
+        "headers": [(name.encode(), value.encode()) for name, value in fields.items()]}, receive, send))
+    assert sent[0]["status"] == 200, sent
+    return dict(sent[0]["headers"]), b"".join(message.get("body", b"") for message in sent[1:])
+
+
 @pytest.fixture(scope="module")
 def app(tmp_path_factory):
     out = tmp_path_factory.mktemp("export")
     chunks = out / "_next" / "static"
     chunks.mkdir(parents=True)
     (chunks / "app.js").write_text("run()\n" * 1_000, encoding="utf-8")
+    (chunks / "app.js.gz").write_bytes(gzip.compress(b"run()\n" * 1_000))
     for page in ("index.html", "chat.html"):
-        (out / page).write_text("<html></html>" + " " * 2_000, encoding="utf-8")
+        (out / page).write_text(f"<html><script>{_INLINE}</script></html>" + " " * 2_000, encoding="utf-8")
+        # Even with compressed files beside it, as an earlier build left them.
+        for suffix in (".br", ".gz"):
+            (out / (page + suffix)).write_bytes(gzip.compress((out / page).read_bytes()))
     patch = pytest.MonkeyPatch()
     patch.setattr(frontend, "out_dir", lambda: out)
     yield create_app(owner_auth=OwnerAuthState.from_raw_token(
@@ -170,27 +198,26 @@ def app(tmp_path_factory):
 @pytest.mark.parametrize("path", ["/chat", "/_next/static/app.js"])
 def test_a_reply_to_this_computer_is_not_compressed(app, path):
     def encoding(client: str, headers: dict) -> str | None:
-        sent = []
-
-        async def send(message):
-            sent.append(message)
-
-        async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
-
-        fields = {"host": "127.0.0.1:18100", "accept-encoding": "gzip", **headers}
-        asyncio.run(app({
-            "type": "http", "method": "GET", "path": path, "query_string": b"", "scheme": "http", "root_path": "",
-            "http_version": "1.1", "client": (client, 5000), "server": ("127.0.0.1", 18100),
-            "headers": [(name.encode(), value.encode()) for name, value in fields.items()]}, receive, send))
-        assert sent[0]["status"] == 200, sent
-        return dict(sent[0]["headers"]).get(b"content-encoding", b"").decode() or None
+        got, _body = _get(app, path, client, {"accept-encoding": "gzip", **headers})
+        return got.get(b"content-encoding", b"").decode() or None
 
     assert encoding("127.0.0.1", {}) is None
     assert encoding("127.0.0.1", {"x-forwarded-for": "100.64.0.7"}) == "gzip"
     assert encoding("127.0.0.1", {"x-forwarded-proto": "https", "host": "computer.tailnet.ts.net"}) == "gzip"
     assert encoding("127.0.0.1", {REMOTE_HOP_HEADER: "1"}) == "gzip"
     assert encoding("192.168.1.20", {}) == "gzip"
+
+
+def test_a_page_may_run_its_own_scripts_on_every_computer(app):
+    """The policy names them by their hash, taken from the page: without it another computer shows an empty page."""
+    allowed = base64.b64encode(hashlib.sha256(_INLINE.encode()).digest())
+    for headers in ({}, {"x-forwarded-for": "100.64.0.7"}):
+        got, body = _get(app, "/chat", "127.0.0.1", {"accept-encoding": "gzip, br", **headers})
+        assert b"'sha256-" + allowed + b"'" in got[b"content-security-policy"], headers
+        if got.get(b"content-encoding"):
+            assert headers and got[b"content-encoding"] == b"gzip"
+            body = gzip.decompress(body)
+        assert _INLINE.encode() in body
 
 
 def test_a_local_window_costs_the_loop_a_fifth_of_a_compressed_one():

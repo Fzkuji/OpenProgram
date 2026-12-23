@@ -65,6 +65,56 @@ class Row(TypedDict, total=False):
     attachCards: list[Row]
     runtimeChildren: list[Row]
     callRoots: list[dict[str, Any]]
+    # Only in the answer to ``since`` (``transcript/resume.py``): the client has
+    # the row, which comes with what the rows around it say of it; or it has the
+    # begin of the reply, and ``blocks``, ``tools`` and the texts are what follows.
+    same: bool
+    kept: Kept
+
+
+class _ListedCall(TypedDict, total=False):
+    toolIndex: int
+    tool: dict[str, Any]
+
+
+class ChangedCall(_ListedCall):
+    """A call among the blocks a client keeps, as it is now, with its entry of ``tools``."""
+
+    index: int
+    block: Block
+
+
+class _Texts(TypedDict, total=False):
+    """Lengths in UTF-16 units: of the text of one block, and of the reply's ``content`` and ``thinking``."""
+
+    text: int
+    content: int
+    thinking: int
+
+
+class Kept(_Texts):
+    """How much of a reply a client keeps; ``text`` is of the first block that is sent."""
+
+    blocks: int
+    tools: int
+    changed: list[ChangedCall]
+
+
+class HeldReply(_Texts):
+    """How much a client has of a reply that was still written; ``last`` is the id of its last block, ``text`` of that."""
+
+    blocks: int
+    last: str
+
+
+class Since(TypedDict):
+    """Where a client that comes back stands: the ``since`` of a ``load_session``."""
+
+    stamp: str
+    # The first and the last turn it holds.
+    first: str
+    last: str
+    replies: dict[str, HeldReply]
 
 
 class Turn(TypedDict):
@@ -77,11 +127,15 @@ class Window(TypedDict):
 
     head_id: str | None
     revision: int
+    # Which record, and up to which change of it: a client that comes back sends the last one it got.
+    stamp: str
     before: str | None
     after: str | None
     start: int
     end: int
     total: int
+    # The answer to ``since``: the turns before ``start`` are as the client has them. A read without it says nothing of them.
+    joins: NotRequired[bool]
 
 
 class TurnUpsert(TypedDict):
@@ -101,7 +155,7 @@ ItemUpsert = TypedDict("ItemUpsert", {
     "kind": Literal["item_upsert"],
     "turnId": str,
     "rowId": str,
-    "list": Literal["blocks", "attachCards", "runtimeChildren", "callRoots"],
+    "list": Literal["blocks", "tools", "attachCards", "runtimeChildren", "callRoots"],
     "item": dict[str, Any],
     "index": NotRequired[int],
 })
@@ -130,4 +184,5 @@ class TranscriptUpdate(TypedDict):
     view: str
     previous: int
     revision: int
+    stamp: str
     changes: list[TranscriptChange]

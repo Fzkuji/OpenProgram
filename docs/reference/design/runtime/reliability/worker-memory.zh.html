@@ -1,16 +1,14 @@
 <title>Worker 内存</title>
 <meta name="description" content="Worker 在内存里保留什么、各部分何时释放，以及如何查看运行中的 Worker 占用了什么。">
-<meta name="covers" content="openprogram/interfaces/server/server_runtime/memory_sample.py openprogram/interfaces/server/server_runtime/thread_sample.py openprogram/state/store/session/session_store/service.py openprogram/state/store/session/files/session_state_file.py openprogram/runtime/execution/projections/dag.py openprogram/models/providers/catalog/sources/models_dev.py openprogram/programs/applications/browser/pages.py openprogram/state/store/session/files/tool_output_collection.py openprogram/runtime/context/token_accounting/tokens.py openprogram/models/auth/login/login_method_registry.py openprogram/state/user/config.py openprogram/runtime/context/token_accounting/session_stats.py openprogram/extensions/skills/loader.py openprogram/extensions/skills/watcher.py openprogram/operations/self_update/store.py openprogram/programs/_host/watcher.py">
+<meta name="covers" content="openprogram/interfaces/server/server_runtime/memory_sample.py openprogram/interfaces/server/server_runtime/thread_sample.py openprogram/state/store/session/conversation.py openprogram/runtime/execution/store/run_tables.py openprogram/runtime/execution/projections/dag.py openprogram/models/providers/catalog/sources/models_dev.py openprogram/programs/applications/browser/pages.py openprogram/state/store/session/files/tool_output_collection.py openprogram/runtime/context/token_accounting/tokens.py openprogram/models/auth/login/login_method_registry.py openprogram/state/user/config.py openprogram/runtime/context/token_accounting/session_stats.py openprogram/extensions/skills/loader.py openprogram/extensions/skills/watcher.py openprogram/operations/self_update/store.py openprogram/programs/_host/watcher.py">
 <h1>Worker 内存</h1>
 
-<p>Worker 只保留正在被使用的内容。下面每一项在再次需要时都从文件重新读入，释放不丢任何东西。</p>
+<p>Worker 只保留正在被使用的内容。对话不在其中：每次调用从<a href="../session/storage.zh.html#reading">记录</a>读取需要的部分，之后不保留。下面每一项在再次需要时都从文件重新读入，释放不丢任何东西。</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">内存中保留</th><th scope="col">大小</th><th scope="col">释放时机</th></tr></thead>
 <tbody>
-<tr><th scope="row">整个读入的对话（<code translate="no">SessionStore._sessions</code>）</th><td>每个 2–38 MB</td><td>最后一次被访问 30 分钟后（<code translate="no">release_idle</code>），或保留数达到 256 时</td></tr>
-<tr><th scope="row">随会话文档一起读入的运行记录（<code translate="no">session_state_file</code>）</th><td>640 个对话共 60 MB</td><td>最后一次被读取 10 分钟后（<code translate="no">release_idle_run_rows</code>）；文档保留</td></tr>
-<tr><th scope="row">会话的运行状态表（<code translate="no">RunTables</code>）</th><td>每个最多 5 MB</td><td>会话最后一次变化或被查询一小时后，且其中没有未完成的工作；启动时因为跑过 Job 而读入的会话留在 Worker 里，因为 Job 对账循环每次都要查询全部已结束的 Job；在没有对账循环的进程里，没有未完成的工作就立刻释放</td></tr>
+<tr><th scope="row">会话的运行状态表（<code translate="no">RunTables</code>）</th><td>每个最多 5 MB</td><td>会话最后一次变化或被查询一小时后，且其中没有未完成的工作（<code translate="no">forget_finished_sessions</code>）</td></tr>
 <tr><th scope="row">models.dev 模型目录</th><td>7 MB</td><td>不释放；只保留会被读取的字段，相同的值共用一份。磁盘上的文件保持完整</td></tr>
 </tbody>
 </table>
@@ -19,15 +17,15 @@
 
 <h2 id="restart">重启对账</h2>
 
-<p><code translate="no">reconcile_interrupted_runs</code> 标记上一个 Worker 退出时还在运行的工作。它要把对话整个读入，所以只读可能留有这类工作的对话：</p>
+<p><code translate="no">reconcile_interrupted_runs</code> 标记上一个 Worker 退出时还在运行的工作。它只打开<a href="../session/conversation-catalog.zh.html">目录</a>列出的对话，与对话总数和最近的写入时间无关：</p>
 
 <ul>
-<li>自上一次完成的对账开始后日志有写入的对话：每个节点、运行记录和 Goal 状态都是会话日志里的一行；</li>
-<li>上一次对账结束时仍有运行、等待或挂接的 Job 未结束，或当时无法加锁的对话；</li>
-<li>带有未完成运行标记，或会话行状态为运行中的对话。</li>
+<li>有运行或消息尚未结束的对话；</li>
+<li>有 Job 尚未结束的对话，它的行可能仍显示为运行中；</li>
+<li>正被某个进程打开，或打开它的进程没有正常退出的对话。</li>
 </ul>
 
-<p>对账完成后把开始时间和仍未结束的对话记入 <code translate="no">projects/.restart-reconciled.json</code>。没有这个文件时读取全部对话。每个读入的对话在轮到它的那一步结束后离开内存（<code translate="no">passing_through</code>）。</p>
+<p>每个对话只读取已退出进程可能留下的内容：尚未结束的消息和调用、子代理卡片，以及它的运行的回复。</p>
 
 <h2 id="repeated">反复发生的读取</h2>
 
@@ -47,7 +45,7 @@
 <tr><th scope="row">技能列表</th><td>每轮对话、每次上下文明细、每次技能请求</td><td>只有来源里某个目录或 <code translate="no">SKILL.md</code> 自上次遍历后变了才重新遍历：0.1 毫秒，原来 370 个目录、两个技能要 12 毫秒</td></tr>
 <tr><th scope="row">提供方属于哪家公司</th><td>每查一条已存凭据一次，一次模型列表里几十次</td><td>规整后的目录保留到目录变化为止，配置文件只在字节变化时重新解析：可用模型列表 16 毫秒，此前 62 毫秒</td></tr>
 <tr><th scope="row">分词器词表</th><td>每个 Worker 一次</td><td>在启动旁边读入（0.3 秒），不落在打开的第一个对话里</td></tr>
-<tr><th scope="row">工具输出清理</th><td>启动十分钟后一次，之后每天一次</td><td>记录文件按字节扫描，每次一兆字节：扫描 900 MB 日志时峰值 150 MB，此前把每个文件整个读成文本，峰值 2.7 GB</td></tr>
+<tr><th scope="row">工具输出清理</th><td>启动十分钟后一次，之后每天一次</td><td>只列出没有对话的运行共用的 <code translate="no">tool_results/</code>，删除超过 30 天的文件，不读任何对话。还有对话等待<a href="../session/conversation-record.zh.html#conversion">转换</a>时什么都不删除</td></tr>
 </tbody>
 </table>
 
@@ -65,7 +63,6 @@
 <tr><th scope="row">进程大小</th><td>Worker 的常驻内存</td></tr>
 <tr><th scope="row">按类型</th><td>每种对象类型的数量和字节数</td></tr>
 <tr><th scope="row">按持有者</th><td>每个模块级名字能到达的内容，单独测量</td></tr>
-<tr><th scope="row">内存中的会话</th><td>缓存的对话，按最初读入它的调用分组</td></tr>
 <tr><th scope="row">内存中的运行状态表</th><td>已加载运行状态表的会话，按最初读入它的调用分组</td></tr>
 <tr><th scope="row">大字符串</th><td>50,000 字符以上的字符串，按持有它的对象链分组；不输出内容</td></tr>
 </tbody>

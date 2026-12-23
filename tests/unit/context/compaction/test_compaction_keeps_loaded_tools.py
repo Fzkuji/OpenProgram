@@ -25,12 +25,13 @@ from openprogram.models.providers.shared.openai_responses import convert_respons
 from openprogram.models.providers.shared.tool_loads import loaded_tools
 from openprogram.models.providers.types import Context, Model, Tool
 from openprogram.runtime.context.compaction.carried_tools import (
-    CARRIED_TOOL_NAMES, carried_tool_names, carried_tools,
+    CARRIED_TOOL_NAMES, CARRIED_TOOL_RECORDS, carried_tool_names, carried_tools, first_definitions,
 )
 from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.compaction.persistence import SUMMARY_NODE_NAME
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_CODE, ROLE_LLM, ROLE_USER
+from tests.support.conversations import HeldStore
 
 MODEL = Model(id="gpt-5.5", name="gpt-5.5", api="openai-codex", provider="openai-codex",
               base_url="https://example.invalid")
@@ -187,7 +188,7 @@ def test_the_compaction_writes_the_carried_names(monkeypatch):
     g, _search, covered = _conversation()
     written: list[dict] = []
 
-    class _Db:
+    class _Db(HeldStore):
         def get_nodes(self, _sid):
             return list(g.nodes.values())
 
@@ -198,7 +199,11 @@ def test_the_compaction_writes_the_carried_names(monkeypatch):
     history = [{"id": nid, "timestamp": 1.0} for nid in covered] + [{"id": "kept", "timestamp": 2.0}]
     assert Persister().insert_summary_node("s1", summary_text="recap", cut_idx=len(covered),
                                            history=history, context_window=200_000)
-    assert written[0]["extra"][CARRIED_TOOL_NAMES] == ["scheduler"]
+    extra = written[0]["extra"]
+    assert extra[CARRIED_TOOL_NAMES] == ["scheduler"]
+    # A request finds the definition by the call that brought it, not by reading every call.
+    held = g.nodes[extra[CARRIED_TOOL_RECORDS]["scheduler"]]
+    assert first_definitions([held]) == {"scheduler": first_definitions(g.nodes.values())["scheduler"]}
 
 
 def test_a_bounded_tail_keeps_the_summary_and_notes_after_it():

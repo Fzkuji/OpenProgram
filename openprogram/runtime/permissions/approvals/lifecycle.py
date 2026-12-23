@@ -7,7 +7,7 @@ import dataclasses
 import os
 
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.runtime.permissions.state import one_reading, permission_state
+from openprogram.runtime.permissions.state import one_reading, permission_state, read_once
 from openprogram.state.worktree.context import current_worktree_path
 
 
@@ -46,7 +46,7 @@ def current_permission_request(request):
     changed meanwhile, here or by another process, decides the next one.
     """
     with one_reading():
-        return _current_permission_request(request)
+        return copy.copy(read_once(("request", id(request)), lambda: _current_permission_request(request)))
 
 
 def _current_permission_request(request):

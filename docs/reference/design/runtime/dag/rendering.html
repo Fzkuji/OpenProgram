@@ -257,11 +257,11 @@
 <tbody>
 <tr><th scope="row"><code translate="no">in_context</code></th><td>In the covered set</td><td><code translate="no">get_branch</code></td><td>Full chip</td></tr>
 <tr><th scope="row"><code translate="no">aged</code></th><td>Always false: old results are never aged. Kept so the payload keeps its shape</td><td><code translate="no">routes/files/tree.py</code></td><td>None</td></tr>
-<tr><th scope="row"><code translate="no">spilled</code></th><td>Written to <code translate="no">large_nodes/</code>, render cites it</td><td><code translate="no">metadata.spilled</code>, <code translate="no">spill.py::spill_if_large</code></td><td><code translate="no">▤</code> drawn as <code translate="no">&lt;text&gt;</code>, so the first-shape scan skips it</td></tr>
+<tr><th scope="row"><code translate="no">spilled</code></th><td>Written to <code translate="no">files/</code>, render cites it</td><td><code translate="no">metadata.spilled</code>, <code translate="no">spill.py::spill_if_large</code></td><td><code translate="no">▤</code> drawn as <code translate="no">&lt;text&gt;</code>, so the first-shape scan skips it</td></tr>
 </tbody>
 </table>
 
-<p class="note">Re-fetched on <code translate="no">context_stats</code> and <code translate="no">compaction_finished</code> (<code translate="no">chat-handlers.ts</code>). <code translate="no">spilled</code> is outside the render signature, so new coverage clears it (<code translate="no">setLastSignature(null)</code>). The summary is an ordinary chain member, so branch ids are drawn ids and need no translation; only synthetic bridges are filtered (<code translate="no">filter.py</code>).</p>
+<p class="note">Re-fetched on <code translate="no">context_stats</code> and <code translate="no">compaction_finished</code> (<code translate="no">frames/context.ts</code>). <code translate="no">spilled</code> is outside the render signature, so new coverage clears it (<code translate="no">setLastSignature(null)</code>). The summary is an ordinary chain member, so branch ids are drawn ids and need no translation; only synthetic bridges are filtered (<code translate="no">filter.py</code>).</p>
 
 <h2 id="s9">9. Compaction as one capsule</h2>
 <p>A summary stands for its range, so it draws as one chip with the archive icon, its covered count <code translate="no">+N</code> on the shoulder. <code translate="no">metadata.covers_ids</code> (<code translate="no">context/compaction/persistence.py</code>), passed through <code translate="no">builder.py</code> with covered turns' caller subtrees and missing ids dropped, drives shape, fold, count, ghosts and inspector. The front end does no seq arithmetic, which would catch dead forks.</p>
@@ -333,10 +333,11 @@
 <tr><th scope="row">A glyph stands for its rows</th><td>A merged followup goes with its anchor; a spawn head takes its dispatch call and agent branch</td></tr>
 <tr><th scope="row">Refused</th><td>Root, a lone spawn root, summaries, attach and merge machinery</td></tr>
 <tr><th scope="row">HEAD, branch names</th><td>Move to the nearest surviving predecessor</td></tr>
-<tr><th scope="row">Storage</th><td>Files move to <code translate="no">&lt;sessions root&gt;/.deleted-nodes/&lt;session&gt;/&lt;op_id&gt;/</code> with a journal; purged after 24 hours on the next delete</td></tr>
-<tr><th scope="row">Undo</th><td>Replays the journal; anything moved since keeps its newer value. Stack is per session, for the page's life</td></tr>
+<tr><th scope="row">Storage</th><td>An operation in the conversation's record (<a href="../session/conversation-record.html#withdrawing">Conversation record</a>). After 24 hours the bulk process purges the messages</td></tr>
+<tr><th scope="row">Copies</th><td>A conversation branched from this one keeps its own copy. The page names those that do</td></tr>
+<tr><th scope="row">Undo</th><td>For 24 hours. Anything moved since keeps its newer value. Stack is per session, for the page's life</td></tr>
 <tr><th scope="row">During a turn</th><td>Both refused</td></tr>
-<tr><th scope="row">Wire</th><td><code translate="no">delete_nodes {session_id, node_ids}</code> → <code translate="no">nodes_deleted {ok, op_id, deleted, error}</code>; <code translate="no">restore_deleted_nodes {session_id, op_id}</code> → <code translate="no">nodes_restored</code>; on success an open chat gets <code translate="no">window_stale</code> and reads again. Any attach, merge or deletion also sends <code translate="no">branches_changed</code>, and the client asks <code translate="no">list_branches</code> again, which refreshes the graph. Store: <code translate="no">session_store/node_deletion.py</code>; socket: <code translate="no">websocket_actions/dag_nodes.py</code></td></tr>
+<tr><th scope="row">Wire</th><td><code translate="no">delete_nodes {session_id, node_ids}</code> → <code translate="no">nodes_deleted {ok, op_id, deleted, copies, error}</code>; <code translate="no">restore_deleted_nodes {session_id, op_id}</code> → <code translate="no">nodes_restored</code>; on success an open chat gets <code translate="no">window_stale</code> and reads again. Any attach, merge or deletion also sends <code translate="no">branches_changed</code>, and the client asks <code translate="no">list_branches</code> again, which refreshes the graph. Store: <code translate="no">session_store/node_deletion.py</code>; socket: <code translate="no">websocket_actions/dag_nodes.py</code></td></tr>
 </tbody>
 </table>
 

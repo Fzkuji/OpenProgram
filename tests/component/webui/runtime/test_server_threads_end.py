@@ -19,7 +19,8 @@ from openprogram.interfaces.server.server import create_app
 
 #: One of each may stay: the process has one whatever number of servers it starts.
 SHARED = {"skills-watcher", "codex-app-watch", "claude-warmup", "openprogram-transcript-publisher",
-          "utility-host-bulk", "models-dev-refresh", "openprogram-tokenizer-load"}
+          "utility-host-bulk", "models-dev-refresh", "openprogram-tokenizer-load",
+          "record-upkeep"}  # closes the databases nobody used for a while, then ends
 SERVERS = 2
 
 

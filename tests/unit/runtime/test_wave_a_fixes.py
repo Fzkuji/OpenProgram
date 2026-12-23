@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from types import SimpleNamespace
 
@@ -70,36 +69,27 @@ def test_libreoffice_thumbnail_fallback(tmp_path, monkeypatch):
     assert pic is not None and pic[1] == "image/png"
 
 
-def test_run_tables_compact_storage_prunes_deleted_sessions(tmp_path):
+def test_the_global_file_loses_the_budgets_of_deleted_conversations_and_old_lines(tmp_path):
     from openprogram.runtime.execution.store import run_tables as rt
 
-    log = rt.RunLogFiles(tmp_path / "runs")
-    (tmp_path / "runs" / "sessions").mkdir(parents=True, exist_ok=True)
-    # Keep s-live log on disk, leave s-gone missing so RunLogFiles.session_gone("s-gone") is True
-    (tmp_path / "runs" / "sessions" / "s-live.jsonl").write_text("", encoding="utf-8")
-    log.index_path.write_text(
-        json.dumps({"e": "e1", "s": "s-live"}) + "\n"
-        + json.dumps({"e": "e1", "s": "s-live"}) + "\n"
-        + json.dumps({"e": "e2", "s": "s-gone"}) + "\n",
-        encoding="utf-8",
-    )
-    tables = rt.RunTables(log)
+    records = rt.RunRecords(tmp_path / "runs")
+    tables = rt.RunTables(records)
     now = time.time()
-    with tables.transaction() as handle:
-        handle.insert("budget_scopes", {
-            "budget_scope_id": "bs-gone", "scope_kind": "session",
-            "session_id": "s-gone", "created_at": now,
-        })
-        handle.insert("budget_scopes", {
-            "budget_scope_id": "bs-live", "scope_kind": "session",
-            "session_id": "s-live", "created_at": now,
-        })
+    records.sessions.create_session("s-gone", "main")
+    records.sessions.delete_session("s-gone")
+    for used in range(3):
+        with tables.transaction() as handle:
+            for name in ("gone", "live"):
+                handle.insert("budget_scopes", {
+                    "budget_scope_id": f"bs-{name}", "scope_kind": "session",
+                    "session_id": f"s-{name}", "created_at": now, "turns_used": used,
+                }, on_conflict="replace")
 
-    stats = tables.compact_storage()
-    assert stats == {"index_pruned": 1, "budget_scopes_pruned": 1}
-    assert tables._index == {"e1": "s-live"}  # noqa: SLF001
-    assert tables.handle.get("budget_scopes", "bs-gone") is None
-    assert tables.handle.get("budget_scopes", "bs-live") is not None
+    assert tables.compact_global() == 5
+    assert len(records.global_path.read_text(encoding="utf-8").splitlines()) == 1
+    for found in (tables, rt.RunTables(records)):
+        assert found.handle.get("budget_scopes", "bs-gone") is None
+        assert found.handle.get("budget_scopes", "bs-live")["turns_used"] == 2
 
 
 def test_jobs_store_prune_terminal_jobs_preserves_live():

@@ -6,6 +6,7 @@ import asyncio
 import json
 
 from openprogram.state.store.session.nodes import Call, ROLE_LLM
+from tests.support.conversations import HeldStore
 
 
 class _WS:
@@ -52,7 +53,7 @@ def test_owner_gone_subscription_returns_durable_ordered_snapshot(monkeypatch):
         },
     )
 
-    class _DB:
+    class _DB(HeldStore):
         def get_session(self, session_id):
             return {"id": session_id}
 

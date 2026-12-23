@@ -306,7 +306,7 @@ writer=controller</pre>
 <tr><th scope="row">5 完整一轮</th><td>对 <code translate="no">trial/fake_model.py</code>：一次工具调用，然后最终回答</td></tr>
 <tr><th scope="row">6 计划点名的测试</th><td>用版本的 venv 在 <code translate="no">work/&lt;task&gt;</code> 运行。不用 <code translate="no">pytest-timeout</code>、<code translate="no">pytest-xdist</code>；控制器执行时限</td></tr>
 <tr><th scope="row">7 桌面主进程冒烟</th><td>shell 的 Electron 无头运行候选 <code translate="no">desktop/main.js</code> 到 main-ready 握手，作为第二个实例，不取单实例锁、不开调试端口。沙盒允许 Electron 的子进程端口服务（<code translate="no">ai.openprogram.desktop.*</code>）；旧版更新器的沙盒不允许时，候选只加载、启动。代码抛错算失败。沙盒下打不开窗口不作判断。输出：<code translate="no">desktop.log</code></td></tr>
-<tr><th scope="row">8 结构守卫</th><td><code translate="no">sqlite_master</code>、<code translate="no">user_version</code>、<code translate="no">min_reader_schema</code> 和行摘要。删表删列、改类型、抬高下限或改写行，没有 <code translate="no">Destructive-Migration: &lt;name&gt;</code> trailer 就失败。会话日志、函数日志、<code translate="no">revisions.jsonl</code>、<code translate="no">run_index.jsonl</code> 只能增长</td></tr>
+<tr><th scope="row">8 结构守卫</th><td><code translate="no">sqlite_master</code>、<code translate="no">user_version</code>、<code translate="no">min_reader_schema</code> 和行摘要。删表删列、改类型、抬高下限或改写行，没有 <code translate="no">Destructive-Migration: &lt;name&gt;</code> trailer 就失败。会话的记录中，消息不得消失或被改写，也不得加入旧版本读不了的特性；分支和其他命名值可以改变。<code translate="no">catalog.sqlite</code> 和 <code translate="no">search.sqlite</code> 由记录生成，不比较。<code translate="no">revisions.jsonl</code> 只能增长</td></tr>
 <tr><th scope="row">9 更新器自测</th><td>候选的控制器在假版本间切换并回退，签名 launcher 读它写的指针，它的巡检处理合成更新，旧代码再读它写的内容</td></tr>
 <tr><th scope="row">10 回退演练</th><td>旧版本在迁移后的数据上启动，读取迁移过的执行和对话。只在有 trailer 时跳过，此时结果必须说明回退需要备份</td></tr>
 <tr><th scope="row">11 独立验收</th><td>实时 worker 中 source 为 <code translate="no">self_update_verify</code> 的 Job，只读工具，冻结计划，签名回执，15 分钟。只拿到 diff 和计划，没有作者的推理</td></tr>
@@ -322,9 +322,9 @@ writer=controller</pre>
 <thead class="sr"><tr><th scope="col">数据</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">SQLite</th><td>在线备份 API。超过 4 GB 时最大的数据库只取结构和样本。迁移时间按全量折算；超过 30 分钟则停止更新，无法抽样的数据库以 “migration untested” 停止。</td></tr>
-<tr><th scope="row">复制</th><td>去掉钩子的 <code translate="no">config.json</code>、agents、项目元数据、最近 3 个会话、<code translate="no">programs/</code>、skills、程序源码；去掉密钥的模型列表和一个回环默认模型；新生成的 <code translate="no">owner.json</code></td></tr>
-<tr><th scope="row">绝不复制</th><td><code translate="no">auth/</code>、<code translate="no">mcp_tokens/</code>、<code translate="no">mcp_servers.json</code>、频道状态、<code translate="no">chrome-profile/</code>、<code translate="no">runtime/</code>、<code translate="no">self-updates/</code>、<code translate="no">worktrees/</code>、日志、录音、应用保存的文件（<code translate="no">programs/.runtime/files/</code>，包括会议）、<code translate="no">*.pid</code>、<code translate="no">*.port</code>、<code translate="no">*.lock</code></td></tr>
-<tr><th scope="row">净化</th><td>运行状态是各日志 <code translate="no">turn.rows</code> 行上的运行表行。用 worker 的运行表折叠复制的日志并追加收尾行：执行变 <code translate="no">interrupted</code>，尝试结束，等待和命令关闭，effect、intent、admission、finalization、reservation 结清，未结清的重启意图删除。排队和运行中的 job 在 <code translate="no">jobs.json</code> 结束；<code translate="no">execution.auto_resume_window_seconds</code> = 0。读回必须没有未结束项；没有会话日志的会话使试运行停止。</td></tr>
+<tr><th scope="row">复制</th><td>去掉钩子的 <code translate="no">config.json</code>、agents、项目元数据、最后写入的 3 个会话（记录经备份 API 复制，连同文件、工作文件夹和撤销数据）、<code translate="no">programs/</code>、skills、程序源码；去掉密钥的模型列表和一个回环默认模型；新生成的 <code translate="no">owner.json</code></td></tr>
+<tr><th scope="row">绝不复制</th><td><code translate="no">auth/</code>、<code translate="no">mcp_tokens/</code>、<code translate="no">mcp_servers.json</code>、<code translate="no">catalog.sqlite</code> 和 <code translate="no">search.sqlite</code>（由试运行生成）、频道状态、<code translate="no">chrome-profile/</code>、<code translate="no">runtime/</code>、<code translate="no">self-updates/</code>、<code translate="no">worktrees/</code>、日志、录音、应用保存的文件（<code translate="no">programs/.runtime/files/</code>，包括会议）、<code translate="no">*.pid</code>、<code translate="no">*.port</code>、<code translate="no">*.lock</code></td></tr>
+<tr><th scope="row">净化</th><td>运行状态是各记录中运行表的行。在复制的记录中，执行变 <code translate="no">interrupted</code>，未完成的消息以已收到的文本结束，尝试结束，等待和命令关闭，effect、intent、admission、finalization、reservation 结清，未结清的重启意图删除。排队和运行中的 job 结束；<code translate="no">execution.auto_resume_window_seconds</code> = 0。读回必须没有未结束项；无法复制或读取的会话，以及运行状态的形式本版本无法结束的会话，使试运行停止。</td></tr>
 <tr><th scope="row">浏览器页面</th><td>活动页面变为不可用（与 worker 下次启动的处理相同），并删除 worker 标记，候选版首次启动不改写任何行。</td></tr>
 </tbody>
 </table>
@@ -349,7 +349,7 @@ writer=controller</pre>
 <tr><th scope="row">13</th><td>提交，每步幂等：指针移位 good 对并清空观察期；<code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> 和 <code translate="no">refs/openprogram/version/&lt;id&gt;</code>；交付。删除属于保留策略。</td></tr>
 </tbody>
 </table>
-<p>有破坏性 trailer 的版本把第 6、7 步放在第 4 步之前：复制数据和改写数据的版本之间不能有任何东西在运行。worker 停止后，把所有 <code translate="no">*.db</code>、<code translate="no">projects/</code>、<code translate="no">sessions/</code>、<code translate="no">functions/</code>、<code translate="no">memory/</code>、<code translate="no">active/</code>、<code translate="no">revisions.jsonl</code>、<code translate="no">run_index.jsonl</code>、<code translate="no">config.json</code> 复制到 <code translate="no">backups/pre-switch-&lt;update&gt;/</code>，然后移动指针、启动候选。</p>
+<p>有破坏性 trailer 的版本把第 6、7 步放在第 4 步之前：复制数据和改写数据的版本之间不能有任何东西在运行。worker 停止后，把所有 <code translate="no">*.db</code>、<code translate="no">conversations/</code>、<code translate="no">projects/</code>、<code translate="no">sessions/</code>、<code translate="no">functions/</code>、<code translate="no">memory/</code>、<code translate="no">active/</code>、<code translate="no">revisions.jsonl</code>、<code translate="no">config.json</code> 复制到 <code translate="no">backups/pre-switch-&lt;update&gt;/</code>，然后移动指针、启动候选。</p>
 <ul>
 <li>探测读 <code translate="no">/api/diagnostics</code>（只报告 worker 持有的状态）和 <code translate="no">/api/doctor</code>（在线程上运行，不占事件循环）。</li>
 <li>Runtime HTTP 的 doctor 行从 <code translate="no">&lt;state&gt;/cache/runtime-http/</code> 读回已安装代码树的清单，按每个源文件的路径、大小和时间作键；只有代码树变了才重新解析。</li>
@@ -461,7 +461,7 @@ writer=controller</pre>
 <tr><th scope="row">工作树和名额</th><td><code translate="no">work/&lt;task&gt;</code> 数量不限。一个更新占名额；其余在 <code translate="no">queue.json</code> 先进先出。每个更新的 <code translate="no">controller.lock</code> 防止两个控制器。</td></tr>
 <tr><th scope="row">准入</th><td>只从激活第 3 步关到第 11 步</td></tr>
 <tr><th scope="row">结构和配置</th><td>改动只增不减；旧代码容忍未知的表、列和键</td></tr>
-<tr><th scope="row">SQLite 读者下限</th><td>存储在 <code translate="no">PRAGMA user_version</code> 旁保存 <code translate="no">min_reader_schema</code>（<code translate="no">state/store/reader_floor.py</code>），只有比代码已知更新时才拒绝。运行状态不需要：旧读者跳过日志行上未知的表和列。</td></tr>
+<tr><th scope="row">SQLite 读者下限</th><td>存储在 <code translate="no">PRAGMA user_version</code> 旁保存 <code translate="no">min_reader_schema</code>（<code translate="no">state/store/reader_floor.py</code>），只有比代码已知更新时才拒绝。运行状态不需要：旧读者跳过未知的表和列。</td></tr>
 <tr><th scope="row">迁移中的存储</th><td>把自己的 pid 和启动时间写进 <code translate="no">boot/&lt;id&gt;.migrating</code> 一次，结束时删掉；读的人检查那个进程是否还在运行（<code translate="no">versions/store.py</code> 的 <code translate="no">migrating_process</code>）</td></tr>
 <tr><th scope="row">破坏性迁移</th><td>需要 trailer，在激活第 6 步备份，并写入结果、回退结果和 <code translate="no">versions list</code></td></tr>
 </tbody>

@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 from openprogram.host import runtime_facts
@@ -288,12 +288,19 @@ def register(app):
         return store, record
 
     @app.get("/api/process/{process_id}")
-    def process_detail(process_id: str, request: Request):
+    def process_detail(process_id: str, request: Request, since: int | None = Query(None, alias="from")):
+        """A program's record and its output: whole, or with ``from`` what a
+        reader that kept the last answer does not have yet (``output.Increment``)."""
         try:
             store, record = selected(process_id, request)
-            output = store.output(process_id)
+            if since is None:
+                shown = {"output": store.output(process_id)}
+            else:
+                part = store.output_since(process_id, since)
+                shown = {"from": part.start, "next": part.next, "end": part.end, "open": part.open,
+                         "segments": [{"at": at, "end": end, "text": text} for at, end, text in part.segments]}
             record = store.get(process_id)
-            return JSONResponse({"process": public_record(record), "output": output},
+            return JSONResponse({"process": public_record(record), **shown},
                                 headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error(exc)

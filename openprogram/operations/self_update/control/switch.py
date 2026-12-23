@@ -76,7 +76,7 @@ _ERROR_LIMIT = 2000
 
 
 # The stores that are not databases and that a version's migration can rewrite.
-SNAPSHOT_FOLDERS = ("projects", "sessions", "functions", "memory", "active")
+SNAPSHOT_FOLDERS = ("conversations", "projects", "sessions", "functions", "memory", "active")
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
@@ -415,21 +415,20 @@ class LiveHost:
     def snapshot_databases(self, update_id: str) -> str:
         """Copy every store a migration can rewrite, before a destructive migration runs.
 
-        Conversations and run state are log files, not databases, so the
-        folders and the run logs beside them are copied too; each database is
-        then replaced by a consistent backup.
+        Nothing writes meanwhile, so the folders, with the record of each
+        conversation, and ``revisions.jsonl`` beside them are copied as files; each
+        other database is then replaced by a consistent backup.
         """
-        from openprogram.runtime.execution.store.run_tables import RunLogFiles
+        from openprogram.runtime.execution.store.run_records import RunRecords
 
         target = self.state_dir / "backups" / f"pre-switch-{update_id}"
         target.mkdir(parents=True, exist_ok=True)
         for name in SNAPSHOT_FOLDERS:
             if (self.state_dir / name).is_dir():
                 _copy_tree(self.state_dir / name, target / name)
-        run_log = RunLogFiles(self.state_dir)
-        for source in (run_log.global_path, run_log.index_path):
-            if source.is_file():
-                shutil.copy2(source, target / source.name)
+        revisions = RunRecords(self.state_dir).global_path
+        if revisions.is_file():
+            shutil.copy2(revisions, target / revisions.name)
         backups = self.state_dir / "backups"
         for source in self.state_dir.rglob("*.db"):
             if backups in source.parents or self.layout.root in source.parents:

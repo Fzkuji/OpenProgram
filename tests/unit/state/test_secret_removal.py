@@ -1,6 +1,8 @@
 """Unit tests for fast literal-guarded secret removal."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from openprogram.state.secrets.removal import (
@@ -10,6 +12,7 @@ from openprogram.state.secrets.removal import (
     _replace_group,
     remove_secrets,
 )
+from openprogram.state.store.session.external_import.shown import everything
 from openprogram.state.store.session.external_import.model import (
     ExternalSession,
     ToolBlock,
@@ -17,7 +20,6 @@ from openprogram.state.store.session.external_import.model import (
 )
 from openprogram.state.store.session.external_import.sanitize import (
     ENVELOPE_TITLE,
-    remove_secrets as redact_session,
 )
 from pathlib import Path
 
@@ -97,17 +99,14 @@ def test_incremental_session_redaction_preserves_earlier_turns_and_unwraps_envel
         turns=turns,
     )
 
-    redact_session(sess, start=1)
+    news = everything(sess)
 
-    # Turn 0 was skipped because start=1.
-    assert "sk-ant-" in sess.turns[0].user_text
-    assert sess.turns[0].source_fingerprint is None
-    # Turn 1 was redacted and given source_fingerprint.
-    assert PLACEHOLDER in sess.turns[1].user_text
-    assert sess.turns[1].blocks[0].arguments["api_key"] == PLACEHOLDER
-    assert PLACEHOLDER in sess.turns[1].blocks[0].arguments["cmd"]
-    assert PLACEHOLDER in sess.turns[1].blocks[0].result
-    assert PLACEHOLDER in sess.turns[1].blocks[1]["text"]
-    assert sess.turns[1].source_fingerprint is not None
+    # What tells a turn from others is that of the text as it was read.
+    assert [turn.fingerprint for turn in news.turns] == [turn.fingerprint() for turn in turns]
+    assert PLACEHOLDER in news.turns[1].text
+    call, text = news.turns[1].blocks
+    given = json.loads(call["input"])
+    assert given["api_key"] == PLACEHOLDER and PLACEHOLDER in given.get("cmd", given.get("command", ""))
+    assert PLACEHOLDER in call["result"] and PLACEHOLDER in text["text"]
     # Envelope title fell back cleanly and redacted turn 0 fallback text.
-    assert "sk-ant-" not in sess.title
+    assert "sk-ant-" not in news.title

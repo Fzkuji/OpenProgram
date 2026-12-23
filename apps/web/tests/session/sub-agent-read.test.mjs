@@ -11,7 +11,7 @@ const { createElement: h } = await import("react");
 const { SubAgentTranscript } = await import("../../components/chat/messages/cards/sub-agent-transcript.tsx");
 const { selectRow, useSessionStore } = await import("../../lib/session-store/index.ts");
 const { closeSubAgentView, forgetSubAgentCursor, loadSubAgentTranscript, subAgentChatKey, subAgentCursor } = await import("../../lib/chat/transcript/sub-agent-transcripts.ts");
-const { setSocket } = await import("../../lib/runtime-bridge/state.ts");
+const { setSocket } = await import("../../lib/net/ws/socket.ts");
 const { transcriptRows } = await import("../_support/transcript-rows.mjs");
 const rows = transcriptRows(useSessionStore, selectRow);
 

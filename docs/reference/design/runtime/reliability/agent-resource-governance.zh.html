@@ -212,12 +212,12 @@
 </tbody>
 </table>
 <ul>
-<li>claim 需要 <code translate="no">owner_instance_id</code> 和 worker 锁，通过探测真实 advisory lock 确认。写入由 <code translate="no">lease_generation</code> 隔离。reconcile 循环在其他线程提交运行表和持久等待到期时运行，两次至少相隔 5 秒，另有 60 秒的兜底同步。</li>
+<li>claim 需要 <code translate="no">owner_instance_id</code> 和 worker 锁，通过探测真实 advisory lock 确认。写入由 <code translate="no">lease_generation</code> 隔离。reconcile 循环在其他线程提交运行表和持久等待到期时运行，两次至少相隔 5 秒，另有 60 秒的兜底同步。每次读取有未结束 Job 的对话，已结束的 Job 每五分钟读取一次。</li>
 <li>lease 证明 worker 所有权，不代表外部副作用已回滚。</li>
 <li>一个 Worker 内同一时刻只运行一轮资源意图对账。写入意图后再对账的调用方（暂停或终止时的释放、单步的 claim）在返回时看到意图已被消费，即使这条意图当时由 dispatcher 或 reconciler 的那一轮持有。</li>
 <li>手动执行首步和普通排队任务使用同一套执行槽、维护状态、预算检查和释放流程。容量不足时保持排队，容量充足时可向调用方返回单步执行后的暂停结果。</li>
-<li>run table 是持有配置档的进程内的内存表。每个事务向会话日志追加一行，并由日志重建。<code translate="no">budget_scopes</code> 使用一份全局日志。唯一键使 admission 和预占幂等。</li>
-<li><code translate="no">jobs.json</code> 每会话一份，存于其日志中，在会话锁和 <code translate="no">flock</code> 下写入。</li>
+<li>run table 的行是<a href="../session/storage.zh.html#run-state">所属对话的值</a>。<code translate="no">budget_scopes</code> 是 <code translate="no">revisions.jsonl</code> 中的行。唯一键使 admission 和预占幂等。</li>
+<li><code translate="no">jobs.json</code> 每会话一份，存于其 record 中，在会话锁和 <code translate="no">flock</code> 下写入。</li>
 <li>没有集群共识或远程调度。多 worker 需要 leader 选举、时钟假设和外部运行时隔离。</li>
 </ul>
 

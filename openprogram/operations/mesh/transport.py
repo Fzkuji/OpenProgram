@@ -42,7 +42,7 @@ class MeshTransport:
         #: Told ``True`` once the connections are open and ``False`` before they close.
         self._synchronise = synchronise
         self._changing = asyncio.Lock()
-        #: The channel whose connections are open, or were being opened when that was cancelled.
+        #: The channel whose connections are open, or were being opened or closed when that was cancelled.
         self._channel: Any = None
         self._failures = 0
         self.running = False
@@ -148,7 +148,7 @@ class MeshTransport:
             if self._channel is None:
                 return
             self.running = False
-            channel, self._channel = self._channel, None
+            channel = self._channel
             try:
                 (await asyncio.to_thread(self._withdraw, channel)).stop()
             except Exception:  # noqa: BLE001 - the connections still close
@@ -160,6 +160,7 @@ class MeshTransport:
                         await part.stop()
                     except Exception:  # noqa: BLE001 - the others still close
                         _log.debug("a mesh connection did not close", exc_info=True)
+            self._channel = None
 
     def _withdraw(self, channel: Any) -> Any:
         """Take the channel from everything that sends over it; the local network's listener."""

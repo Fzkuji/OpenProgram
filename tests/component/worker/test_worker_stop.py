@@ -59,9 +59,8 @@ def test_the_exit_bound_names_what_was_left(capsys):
 
 
 def test_the_exit_bound_never_cuts_an_import_in_half(capsys):
-    """An imported conversation is recorded in the import ledger only when its
-    pass ends; ended before that, the next pass would import it again. The
-    backstop waits for the pass, and names it with what it is doing."""
+    """What is written of a conversation, and what it takes to write it, is lost when the process ends
+    before its transaction does. The backstop waits for the pass, and names it with what it is doing."""
     import threading
 
     from openprogram.operations.worker import runner
@@ -101,15 +100,14 @@ def test_the_exit_bound_never_cuts_an_import_in_half(capsys):
     assert "asyncio_8 importing codex thread t9" in capsys.readouterr().out
 
 
-def test_both_import_passes_mark_their_conversations_until_the_ledger_is_saved():
+def test_an_import_pass_marks_each_conversation_until_it_is_written():
     import inspect
 
-    from openprogram.state.store.session.external_import import app_sync, codex_sync
+    from openprogram.state.store.session.external_import import bring
 
-    for module in (app_sync, codex_sync):
-        source = inspect.getsource(module.sync)
-        assert "with stopping.items(), locked(ledger_root) as ledger:" in source
-        assert source.index("stopping.requested()") < source.index("stopping.working_on(")
+    source = inspect.getsource(bring.sync)
+    assert source.index("with stopping.items():") < source.index("stopping.requested()") \
+        < source.index("stopping.working_on(") < source.index("one.bring(item")
 
 
 class _Untouchable:
@@ -130,7 +128,7 @@ def test_an_app_import_pass_ends_when_the_worker_stops(tmp_path, stopped):
 
     store = SessionStore(tmp_path / "sessions")
     try:
-        assert app_sync.sync(store=store, ledger_root=tmp_path / "ledger", found=[_Untouchable()]) == []
+        assert app_sync.sync(store=store, found=[_Untouchable()]) == []
     finally:
         store.close()
 
@@ -141,7 +139,7 @@ def test_a_codex_import_pass_ends_when_the_worker_stops(tmp_path, stopped):
 
     store = SessionStore(tmp_path / "sessions")
     try:
-        assert codex_sync.sync(home=tmp_path / "codex", store=store, ledger_root=tmp_path / "ledger",
+        assert codex_sync.sync(home=tmp_path / "codex", store=store,
                                found=[_Untouchable()]) == []
     finally:
         store.close()

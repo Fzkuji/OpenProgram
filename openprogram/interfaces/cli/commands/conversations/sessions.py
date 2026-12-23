@@ -646,7 +646,7 @@ def _cmd_session_merge(args) -> int:
     else:
         print(
             f"Merged into {payload.get('session_id') or target} -> "
-            f"{payload.get('target_assistant_id') or '-'} (commit={payload.get('commit_id') or '-'})"
+            f"{payload.get('target_assistant_id') or '-'}"
         )
         if payload.get("final_text"):
             print(payload["final_text"])

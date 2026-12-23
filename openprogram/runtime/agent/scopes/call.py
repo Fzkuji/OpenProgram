@@ -63,9 +63,9 @@ class CallScope:
         writer = _store.get()
         task_id = execution_task_id()
         if isinstance(writer, NodeStore):
-            for node in writer.load().nodes.values():
+            for node in writer.load().called_by(self.parent_id) if self.parent_id else ():
                 metadata = node.metadata or {}
-                if (node.caller == self.parent_id and node.id != self.id
+                if (node.id != self.id
                         and metadata.get('task_id') not in (None, task_id)
                         and metadata.get('status') in ('running', 'pending', 'streaming')):
                     excluded.add(node.id)

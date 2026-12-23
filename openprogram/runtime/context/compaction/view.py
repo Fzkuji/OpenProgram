@@ -1,12 +1,12 @@
 """Frozen DAG input and candidate rendering for context compaction."""
 from __future__ import annotations
 
-import copy
 import json
 from dataclasses import dataclass
 from typing import Any
 
 from openprogram.state.store.session.nodes import Call, Graph
+from openprogram.state.store.session.reading.one_look import one_reading
 from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
@@ -47,8 +47,7 @@ class CompactionView:
 
     def candidate_messages(self, summary_text: str, cut: int, restored_state: str = '') -> list:
         from openprogram.runtime.context.compaction.persistence import covered_chain_ids, summary_content, SUMMARY_NODE_NAME
-        graph = copy.deepcopy(self.graph)
-        graph.add(Call(
+        graph = self.graph.with_node(Call(
             id='compaction_candidate', role='llm', name=SUMMARY_NODE_NAME,
             output=summary_content(summary_text, 'user'),
             predecessor=self.history[0].get('predecessor') or None,
@@ -100,6 +99,7 @@ def _count_each(rendered_rows: list[list]) -> list[int]:
         return list(pool.map(estimate_history_tokens, rendered_rows))
 
 
+@one_reading()
 def load_compaction_view(db, session_id: str, head_id: str | None = None,
                          *, audience: str = 'own_prompt',
                          reasoning_for=None, frozen: bool = True) -> CompactionView:

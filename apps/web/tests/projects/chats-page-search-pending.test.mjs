@@ -22,7 +22,7 @@ installLoader({
     "/lib/tabs/center-tabs-store.ts": "export const useCenterTabs = { getState: () => ({ openSessionTab: () => {} }) };",
     "/lib/nav/shallow-nav.ts": "export const pushPath = () => {};",
     "/lib/chat/history/reveal-message.ts": "export const openSessionAtMessage = () => {};",
-    "/lib/runtime-bridge/session/chat-handlers.ts": "export const requestMoreSessions = () => {};",
+    "/lib/net/ws/session-list-requests.ts": "export const requestMoreSessions = () => {};",
     "/lib/runtime-bridge/session/session-load.ts": "export const sendRuntimeCommand = () => true; export const exclusiveSessionRead = () => false; export const requestSessionLoad = async () => null;",
     "/components/ui/select.tsx": "export const SimpleSelect = () => null;",
   },

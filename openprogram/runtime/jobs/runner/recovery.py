@@ -518,7 +518,7 @@ class RecoveryOperations:
                 background_passes.woke("signal" if changed else "interval")
 
     def _sweep_registry(self) -> None:
-        """Compare the conversation registry with the logs, at most once a minute.
+        """Look at the conversations whose writer ended without a word, at most once a minute.
 
         The first time waits until a client has its conversation list, or for
         a minute when none asks, so it takes no time from that list.
@@ -535,7 +535,7 @@ class RecoveryOperations:
         try:
             default_store().reconcile_index()
         except Exception:
-            shared._log.exception("the conversation registry was not compared with the logs")
+            shared._log.exception("the conversations left open were not looked at")
 
     def _reconcile_pass(self) -> None:
         self._reconcile_resources()
@@ -543,13 +543,6 @@ class RecoveryOperations:
             self._execution_store.tables.forget_finished_sessions(shared._FINISHED_SESSION_MEMORY_SECS)
         except Exception:
             shared._log.exception("finished sessions were not released from memory")
-        try:
-            from openprogram.state.store.session import default_store as sessions
-            from openprogram.state.store.session.files.session_state_file import release_idle_run_rows
-            sessions().release_idle(shared._IDLE_SESSION_MEMORY_SECS)
-            release_idle_run_rows(shared._IDLE_RUN_ROWS_MEMORY_SECS)
-        except Exception:
-            shared._log.exception("idle sessions were not released from memory")
         self._sweep_registry()
         self._reconcile_self_updates()
 

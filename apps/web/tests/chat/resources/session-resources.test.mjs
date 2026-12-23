@@ -749,8 +749,8 @@ test("a pinned Page is not displaced by desktop app steps", async () => {
 test("turning Show actions off ends active desktop control overlays and session hydration recovers native windows", async () => {
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
-  const appShellSource = readFileSync(fileURLToPath(new URL("../../../components/app-shell.tsx", import.meta.url)), "utf8");
-  assert.match(appShellSource, /native-window-store/, "app-shell boots native-window-store eagerly across all routes");
+  const appCoreSource = readFileSync(fileURLToPath(new URL("../../../components/app-core.tsx", import.meta.url)), "utf8");
+  assert.match(appCoreSource, /native-window-store/, "app-core boots native-window-store eagerly across all routes");
 
   resetBrowserResources();
   const { resetBrowserControl, toggleShowActions } = await import("../../../lib/browser/control/browser-control.ts");
@@ -1022,9 +1022,13 @@ test("Worker restart sequence reset, stale-epoch in-flight hydration guard, and 
     nwStore.watchNativeWindowSession("s-none", emptyFetcher);
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(emptyFetches, 1);
-    // Another conversation was watched meanwhile: the answer may be old, so it is read again.
+    // Another conversation was watched meanwhile: the socket tells of every conversation's
+    // window, so the answer still stands. A new connection may have missed one.
     nwStore.watchNativeWindowSession("s-dedup", dedupFetcher);
     nwStore.watchNativeWindowSession("s-none", emptyFetcher);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(emptyFetches, 1);
+    window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(emptyFetches, 2);
   } finally {
@@ -1035,11 +1039,11 @@ test("Worker restart sequence reset, stale-epoch in-flight hydration guard, and 
 test("split-canvas active center session tab switches resolve and trigger watchNativeWindowSession", async () => {
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
-  const appShellSource = readFileSync(fileURLToPath(new URL("../../../components/app-shell.tsx", import.meta.url)), "utf8");
+  const appCoreSource = readFileSync(fileURLToPath(new URL("../../../components/app-core.tsx", import.meta.url)), "utf8");
   assert.match(
-    appShellSource,
+    appCoreSource,
     /resolveWatchedNativeWindowSession\(tabs,\s*activeId,\s*currentSessionId\)/,
-    "AppShell derives watched native window session from active center session tab before falling back to currentSessionId",
+    "the app derives watched native window session from active center session tab before falling back to currentSessionId",
   );
 
   const nwStore = await import("../../../lib/browser/control/native-window-store.ts");

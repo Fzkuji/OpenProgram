@@ -12,7 +12,6 @@ import { BottomBar } from '../components/BottomBar.js';
 import { GoalStatus } from '../components/GoalStatus.js';
 import { Messages } from '../components/Messages.js';
 import { Spinner } from '../components/Spinner.js';
-import { Turn } from '../components/Turn.js';
 import { TranscriptViewport } from '../components/TranscriptViewport.js';
 import { PromptInput } from '../components/PromptInput/PromptInput.js';
 import { handleSlash } from '../commands/handler.js';
@@ -56,6 +55,7 @@ import { stopForeground } from './repl/cancelExecution.js';
 import { useTurnQueue } from './repl/useTurnQueue.js';
 import { TurnLifecycle } from './repl/turnLifecycle.js';
 import { compactionOperation, selectBranch } from './repl/wsHandlers/handleChatResponse.js';
+import { TranscriptRows, type Drawn } from './repl/transcriptRows.js';
 import { buildPickerNode } from './repl/pickerRouter.js';
 import { EMPTY_LIST, type ConversationList } from './repl/conversationList.js';
 import { useWsEvents } from './repl/useWsEvents.js';
@@ -98,15 +98,11 @@ export const REPL: React.FC<REPLProps> = ({
   screenReader = false,
 }) => {
   const app = useApp();
-  const [committed, setCommitted] = useState<Turn[]>([]);
-  const [streaming, setStreamingState] = useState<Turn | null>(null);
-  // Several frames can arrive before the next render: the ref already holds
-  // what the last of them made of the turn.
-  const streamingRef = useRef<Turn | null>(null);
-  const setStreaming = useCallback((next: React.SetStateAction<Turn | null>) => {
-    streamingRef.current = typeof next === 'function' ? next(streamingRef.current) : next;
-    setStreamingState(streamingRef.current);
-  }, []);
+  const isInline = !altScreen || screenReader;
+  // Several frames can arrive before the next render: `transcript` already
+  // holds what the last of them made of the rows.
+  const [{ committed, streaming }, setDrawn] = useState<Drawn>({ committed: [], streaming: null });
+  const [transcript] = useState(() => new TranscriptRows(setDrawn));
   const [agent, setAgent] = useState<string | undefined>(initialAgent);
   const [model, setModel] = useState<string | undefined>(undefined);
   const [conversationId, selectConversation] = useState<string | undefined>(initialConversation);
@@ -272,16 +268,21 @@ export const REPL: React.FC<REPLProps> = ({
   }, [keybindings]);
 
   // Pull the worker's unified command registry (skill / user / project /
-  // plugin / mcp layers) so completion, ctrl+K, and /help include them.
+  // plugin / mcp layers) so completion, ctrl+K, and /help include them. The
+  // project layer is that of the conversation shown, which a new one has once
+  // its first message is accepted.
   useEffect(() => {
-    void loadBackendCommands();
-  }, []);
+    let stored = false;
+    void loadBackendCommands(conversationId);
+    return client.on((event) => {
+      const type: string = event.type;
+      const accepted = type === 'chat_ack' && !stored;
+      stored ||= accepted;
+      if (accepted || type === 'session_moved' || type === 'skills:changed') void loadBackendCommands(conversationId);
+    });
+  }, [client, conversationId]);
 
-  const pushSystem = (text: string) =>
-    setCommitted((m) => [
-      ...m,
-      { id: `s-${Date.now()}-${m.length}`, role: 'system', text },
-    ]);
+  const pushSystem = (text: string) => transcript.notice(text);
 
   const startTurn = (verb: string) =>
     setActivity({ verb, startedAt: Date.now() });
@@ -323,15 +324,14 @@ export const REPL: React.FC<REPLProps> = ({
     leaveSelection();
     selectedId.current = value;
     setActivity(null);
-    setStreaming(null);
+    transcript.leave();
     selectConversation(value);
   };
   const newConversation = () => {
     const unanswered = turn.unanswered && selectedId.current === unstoredRef.current;
     setConversationId(undefined);
     setConversationTitle(undefined);
-    setStreaming(null);
-    setCommitted([]);
+    transcript.reset();
     if (unanswered) pushSystem(LEFT_UNANSWERED);
   };
   const controls: SessionPickerContext = {
@@ -363,7 +363,7 @@ export const REPL: React.FC<REPLProps> = ({
       turn.reject('unconfirmed');
       turn.detach();
       setHold(null);
-      setStreaming(null);
+      transcript.leave();
       setActivity(null);
       reads.reload();
     },
@@ -394,7 +394,7 @@ export const REPL: React.FC<REPLProps> = ({
       selectQueueBranch(sid, branch, 'admission');
     },
     bellEnabled, conversationId, chosenChannel, chosenAccount,
-    setConversationId, setStreaming, setActivity, setCommitted,
+    setConversationId, setActivity,
     setTokensByConv, setWindowByConv, setTokenStatsByConv,
     setStats, setModel, setAgent, setAgentsList, setModelsList,
     setSettingsRows, setJobsList, setSelectedJob,
@@ -410,7 +410,7 @@ export const REPL: React.FC<REPLProps> = ({
     setSearchResults, setContextSearchQuery, setSessionLiveByConv,
     setChannelActivityByConv,
     agentSetRef, sessionAliasesPrintRef, sessionAliasesRef,
-    turn, streamingRef, holdRef, setHold,
+    turn, transcript, isInline, holdRef, setHold,
     isDraft: id => id === unstoredRef.current,
     stored: id => { if (id === unstoredRef.current) unstoredRef.current = undefined; },
     isElsewhere: (id) => {
@@ -443,7 +443,7 @@ export const REPL: React.FC<REPLProps> = ({
     turn.stopAdmission();
     return stopForeground({
       client,
-      running: Boolean(streamingRef.current) || turn.busy,
+      running: Boolean(transcript.streaming) || turn.busy,
       executionId: turn.executionId,
       expectedVersion: turn.version,
       pendingSend: turn.pending,
@@ -569,7 +569,6 @@ export const REPL: React.FC<REPLProps> = ({
       }
       const outgoing = buildOutgoing(shown, files);
       const rowId = `u-${randomLocalId()}`;
-      setCommitted((m) => [...m, { id: rowId, role: 'user', text: shown }]);
       if (!conversationTitle && committed.length === 0) {
         // Mirror server-side behaviour: first user message becomes the title.
         setConversationTitle(chatText.slice(0, 50) + (chatText.length > 50 ? '…' : ''));
@@ -598,6 +597,7 @@ export const REPL: React.FC<REPLProps> = ({
         thinking_effort: thinkingEffort,
         permission_mode: permissionForSubmit(sessionId),
       };
+      transcript.sent(rowId, requestId, shown);
       const message: SentMessage = {
         frame, text: typed ?? shown, attachments: files, rowId, attempts: 1, resent: !!retry,
         lost: false, waitingSince: Date.now(),
@@ -605,8 +605,8 @@ export const REPL: React.FC<REPLProps> = ({
       const recover = queue.recover(frame, message.text, files);
       reads.cancelRefresh();
       if (holdRef.current?.sessionId === sessionId) setHold(null);
-      turn.submit({ sessionId, requestId }, request_id => client.sendNow({ ...frame, request_id }), (issue, reason) => {
-        setCommitted(rows => rows.filter(row => row.id !== rowId));
+      turn.submit({ sessionId, requestId }, request_id => client.sendNow({ ...frame, request_id, history_version: 3 }), (issue, reason) => {
+        transcript.withdraw(rowId);
         if (reason && selectedId.current === sessionId && queue.expectedBranch(sessionId) === expectedBranch) {
           queue.giveBack([{
             id: requestId, text: message.text, attachments: files,
@@ -615,7 +615,7 @@ export const REPL: React.FC<REPLProps> = ({
           pushSystem(reason);
         } else recover(issue);
         setActivity(null);
-        setStreaming(null);
+        transcript.close();
       }, message);
     };
     // Expansion, command registration and local files may have changed
@@ -683,9 +683,7 @@ export const REPL: React.FC<REPLProps> = ({
       const handled = handleSlash(text, {
         client,
         pushSystem,
-        clearCommitted: () => {
-          setCommitted([]);
-        },
+        clearCommitted: () => transcript.clear(),
         newSession: newConversation,
         exit: leave,
         openPicker: (kind) => setPickerKind(kind),
@@ -740,16 +738,20 @@ export const REPL: React.FC<REPLProps> = ({
           return null;
         },
         copyToClipboard: copyToClipboard,
-        exportTranscript: (filename) => {
+        exportTranscript: async (filename) => {
           const fname = filename ?? `openprogram-${Date.now()}.md`;
           const path = exportTarget(fname);
+          // Turns that were not scrolled to are read first.
+          while (transcript.before) {
+            if (!await reads.older() || selectedId.current !== conversationId) throw new Error('the older messages could not be read');
+          }
           const lines: string[] = [
             `# OpenProgram session ${conversationId ?? '(unsaved)'}`,
             `agent: ${agent ?? '—'}`,
             `model: ${model ?? '—'}`,
             '',
           ];
-          for (const t of committed) {
+          for (const t of transcript.drawn.committed) {
             lines.push(`## ${t.role}`);
             lines.push('');
             lines.push(t.text);
@@ -863,7 +865,7 @@ export const REPL: React.FC<REPLProps> = ({
     accountsProviderId, accountsState, accountSelected, accountPendingAdd, accountLogin,
     setPickerKind, setPendingAttach, setPendingDecisions,
     setChosenChannel, setChosenAccount, setConversationId, setAgent,
-    setQrAscii, setQrStatus, setCommitted, setStreaming, setRegisterForm,
+    setQrAscii, setQrStatus, clearTranscript: () => transcript.reset(), setRegisterForm,
     setContextSearchQuery, setSearchResults, setPromptDraft,
     setThinkingEffort, setPermissionMode, setSelectedJob,
     setAccountsProviderId, setAccountsState, setAccountSelected,
@@ -879,7 +881,12 @@ export const REPL: React.FC<REPLProps> = ({
     <KeybindingsProvider bindings={keybindings}>
     <ToolExpansionContext.Provider value={toolsExpanded}>
     <Shell mouseTracking={altScreen && !screenReader} mode={altScreen && !screenReader ? 'alt' : 'inline'}>
-      <TranscriptViewport stickyBottom scrollRef={transcriptScrollRef}>
+      <TranscriptViewport
+        stickyBottom
+        scrollRef={transcriptScrollRef}
+        readOlder={!isInline && transcript.before ? () => void reads.older() : undefined}
+        olderPages={transcript.olderPages}
+      >
         <Messages
           committed={committed}
           streaming={streaming}

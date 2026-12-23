@@ -14,7 +14,7 @@
 <tr><th scope="row">网页图片：粘贴、拖入、选择</th><td>会话工作目录 <code translate="no">attachments/</code>，会话内 SHA-256 去重，单文件 32 MB，单轮 64 MB</td><td>图片内容和路径</td><td>缩略图 chip，点击看原图</td></tr>
 <tr><th scope="row">网页文档：PDF、代码、二进制</th><td>同一存储；本地文件可留在原路径</td><td>路径；工具按需读取</td><td>可点击 chip，覆盖层查看</td></tr>
 <tr><th scope="row"><code translate="no">@</code> 提及、输入路径</th><td>位置不变，零复制</td><td>路径</td><td>可点击 chip</td></tr>
-<tr><th scope="row">Telegram、Discord、Slack、微信</th><td><code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>，20 MB，不去重</td><td>4 MB 以内的图片作为图片内容，其余为路径</td><td>缩略图 chip，隐藏标记</td></tr>
+<tr><th scope="row">Telegram、Discord、Slack、微信</th><td><code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>，20 MB，不去重</td><td>图片作为图片内容，其余为路径</td><td>缩略图 chip，隐藏标记</td></tr>
 </tbody>
 </table>
 <p class="note">频道文字前加 <code translate="no">[display name (id)]</code>，标记放在后面。<code translate="no">_one_line</code> 去掉名称中的方括号，防止伪造前缀。没有文件名的粘贴图片按媒体类型补扩展名。</p>
@@ -127,7 +127,7 @@
 <tr><th scope="row">工具在哪些地方可用</th><td><code translate="no">cli</code>、<code translate="no">tui</code>、<code translate="no">plan</code> 中没有（<code translate="no">unsafe_in</code>），模型不会试了才失败。其他地方它是常驻工具，每次请求里都是一个函数，不需要搜索；对它做 <code translate="no">tool_search</code> 会回答它已经可以调用（<a href="../../function/deferred-tools.zh.html#codex">延迟工具</a>）</td></tr>
 <tr><th scope="row">提示里怎么说</th><td>工具列表里有 <code translate="no">send_file</code> 时，对每个交付物调用它，不需要先搜索。只有 <code translate="no">send_file</code> 调用拒绝了文件，才说文件没有发出，并给出它返回的原因；绝不从工具搜索的结果推断出这个结论。不是“绝不说”：工具确实会拒绝（平台对话里的主目录文件、超过上限的文件），隐瞒它会让用户空等一个文件</td></tr>
 <tr><th scope="row">暂停</th><td>以记录为准，恢复后的轮次保留其文件</td></tr>
-<tr><th scope="row">路径被拒</th><td>向模型返回错误，说明路径在范围外，并写出本对话自己的文件夹：工作文件夹、项目文件夹和对话文件夹。其他项目的 <code translate="no">chats/</code> 文件夹也是根目录，但只给数量（"40 other folders"），所以项目再多，消息也不变长</td></tr>
+<tr><th scope="row">路径被拒</th><td>向模型返回错误，说明路径在范围外，并写出本对话自己的文件夹：工作文件夹、项目文件夹和它自己的文件夹。其他根目录只给数量（"3 other folders"），所以消息不会变长</td></tr>
 <tr><th scope="row">边界</th><td>进程内 Python，不受管理 shell 命令的 <code translate="no">openprogram/host/sandbox/</code> 约束。路径检查就是全部边界</td></tr>
 <tr><th scope="row">为什么用工具</th><td><code translate="no">MEDIA:</code> 行在提取失败时会泄露给用户。工具能报告文件不存在。提到本轮没有修改过的路径不会发送</td></tr>
 <tr><th scope="row">本轮没有附上的标记</th><td>不上传任何文件。标记是模型也能写的文本，所以频道用本轮附上的文件（<code translate="no">send_file</code> 调用和本轮产出的文件）核对标记路径。本轮最终文本里这样的标记已经是文件名；在那之前流式发出的文本里的，改写成不带路径的中文说明</td></tr>
@@ -141,7 +141,7 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">候选</th><td>回复里提到的路径：markdown 链接目标（包括 <code translate="no">&lt;…&gt;</code> 和 <code translate="no">%20</code>）、代码片段和裸写的词；绝对路径、<code translate="no">~</code> 路径，或相对于项目、再相对于会话 workdir 的路径；去掉 <code translate="no">:12</code>、<code translate="no">#L12</code> 后缀。另加 <code translate="no">write</code> 写出和 <code translate="no">image_generate</code> 保存的文件</td></tr>
-<tr><th scope="row">保留条件</th><td><code translate="no">sendable_roots</code> 内的普通文件，不超过 32 MB，修改时间不早于本轮开始（留一秒余量）；恢复的轮次用它的用户消息时间。用户自己发进来的文件（<code translate="no">workdir/attachments/</code>、<code translate="no">steer-images/</code>）不算，它们的修改时间也落在本轮里</td></tr>
+<tr><th scope="row">保留条件</th><td><code translate="no">sendable_roots</code> 内的普通文件，不超过 32 MB，修改时间不早于本轮开始（留一秒余量）；恢复的轮次用它的用户消息时间。用户自己发进来的文件（对话的 <code translate="no">files/</code>）不算，它们的修改时间也落在本轮里</td></tr>
 <tr><th scope="row">格式</th><td>Office 和其他文档、PDF、图片、音频、视频、压缩包；HTML、Markdown、CSV、TSV、SVG 和 notebook 只在编辑工具没改过时才附上，因为编辑卡片已经带 diff 显示了它们。无论是回复里提到的，还是 <code translate="no">write</code> 或 <code translate="no">image_generate</code> 保存的，每个候选都按同一条规则判断，所以生成 deck 的脚本不会附上。源代码和日志一律不附，<code translate="no">.key</code> 也不附，因为它同时是私钥的扩展名</td></tr>
 <tr><th scope="row">限制</th><td>最多看 64 个候选，只用 <code translate="no">stat</code>；最多附 8 个，每个一次，排在 <code translate="no">send_file</code> 的文件之后。任何失败都只是什么也不附，不会影响本轮</td></tr>
 <tr><th scope="row">范围</th><td>只在有 <code translate="no">send_file</code> 的地方（不含 <code translate="no">cli</code>、<code translate="no">tui</code>），且发言人有 <code translate="no">fs.read</code></td></tr>
@@ -224,7 +224,7 @@
 <tr><th scope="row">输出为实时页面</th><td>看着文档逐步形成</td><td><code translate="no">canvas</code> 写入带 id 的 Markdown 块，没有面板渲染</td><td>线路格式已定。是最有价值的下一项；三个同类项目已实现</td></tr>
 </tbody>
 </table>
-<p class="note">明确排除：全局内容寻址的 blob 存储。每个会话工作目录每轮都提交且可重放，大二进制留在 git 历史是接受的代价。</p>
+<p class="note">明确排除：多个对话共用的 blob 存储。每个对话把文件在自己的 <a href="../../runtime/session/conversation-record.zh.html#files"><code translate="no">files/</code></a> 中只存一份，随最后一条引用它的消息删除。</p>
 
 <h3 id="canvas-content">Canvas 文件内容</h3>
 <table class="stack fixed">

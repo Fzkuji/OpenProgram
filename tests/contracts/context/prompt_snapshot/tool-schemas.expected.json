@@ -609,7 +609,7 @@
   },
   {
     "name": "read",
-    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- PNG/JPEG/GIF/WebP images up to 3.75 MiB (5 MiB base64) are returned directly as multimodal image blocks for visual inspection.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
+    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF) are shown to you. A large one is scaled down, and the result says its original size; `region` then shows one part in full size.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -630,6 +630,16 @@
             "null"
           ],
           "description": "Maximum number of lines to return. Null uses default 2000. For PDF files this is the number of PAGES (default 20)."
+        },
+        "region": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer"
+          },
+          "description": "For an image: [left, top, right, bottom] in pixels of the original, to see that part in full size. Null shows it all."
         }
       },
       "required": [

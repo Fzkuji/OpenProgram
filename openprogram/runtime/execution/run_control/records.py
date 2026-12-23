@@ -40,20 +40,12 @@ def _execution_dto(session_id: str, node: Any) -> dict[str, Any]:
     }
 
 
-def _node_among(nodes: Any, execution_id: str) -> Any | None:
-    return next((node for node in nodes if node.id == execution_id), None)
-
-
 def _get_node(store: Any, session_id: str, execution_id: str) -> Any | None:
-    return _node_among(store.get_nodes(session_id), execution_id)
+    return store.get_node(session_id, execution_id)
 
 
 def _recorded_session(execution_id: str) -> str | None:
-    """The session ``run_index.jsonl`` names for an execution, or None.
-
-    The execution store holds that index in memory and reads only what was
-    appended to the file since; it opens no conversation.
-    """
+    """The session of an execution as the catalog has it, or None."""
     try:
         from openprogram.runtime.execution import default_store
         record = default_store().get_execution(execution_id)
@@ -193,10 +185,11 @@ def _find_dag_execution(
             return None
     recorded = _recorded_session(execution_id)
     if recorded is not None:
-        nodes = store.get_nodes(recorded)
-        if nodes or store.get_session_meta(recorded) is not None:
-            node = _node_among(nodes, execution_id)
-            return None if node is None else (recorded, node)
+        node = _get_node(store, recorded, execution_id)
+        if node is not None:
+            return recorded, node
+        if store.get_session_meta(recorded) is not None:
+            return None
         # ``store`` does not hold that session: it was deleted, or the run
         # index belongs to another store.
     try:
@@ -205,16 +198,11 @@ def _find_dag_execution(
         return None
     if not sessions:
         return None
-    # Those in memory first. A running call's conversation is there, and this
-    # pass keeps nothing it reads: each lookup would read the newer ones again.
-    held = store.in_memory()
-    sessions = sorted(sessions, key=lambda session: session["id"] not in held)
-    for session in sessions:
-        sid = session["id"]
-        with store.passing_through(sid):
-            node = _get_node(store, sid, execution_id)
+    # Those a turn runs in first: a finished call looks up its caller's reply this way.
+    for session in sorted(sessions, key=lambda session: session.get("status") != "running"):
+        node = _get_node(store, session["id"], execution_id)
         if node is not None:
-            return sid, node
+            return session["id"], node
     return None
 
 
@@ -239,21 +227,15 @@ def _find_execution(
 
 
 def _caller_descendants(store: Any, session_id: str, execution_id: str) -> list[Any]:
-    nodes = store.get_nodes(session_id)
-    child_ids = {execution_id}
-    descendants: list[Any] = []
-    pending = list(nodes)
-    while pending:
-        added = False
-        for node in pending[:]:
-            if node.caller in child_ids:
-                child_ids.add(node.id)
-                descendants.append(node)
-                pending.remove(node)
-                added = True
-        if not added:
-            break
-    return descendants
+    graph = store.graph(session_id)
+    found: dict[str, Any] = {}
+    todo = [execution_id]
+    for node_id in todo:
+        for node in graph.called_by(node_id):
+            if node.id not in found and node.id != execution_id:
+                found[node.id] = node
+                todo.append(node.id)
+    return list(found.values())
 
 
 def _node_status(node: Any) -> str | None:

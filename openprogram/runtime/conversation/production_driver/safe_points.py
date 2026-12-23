@@ -1,17 +1,17 @@
 """What each boundary of a running Agent turn writes and checks.
 
-A step adds lines to the turn's journal and reads the open commands; it writes
-nothing else. A checkpoint is published only where the turn stops: at a pause,
+A step writes what it did into the turn's reply and reads the open commands; it
+writes nothing else. A checkpoint is published only where the turn stops: at a pause,
 a step, a wait, or a suspended function.
 """
 from __future__ import annotations
 from openprogram.runtime.conversation.checkpoint import AgentContinuation
 import time
 from openprogram.runtime.conversation.production_driver import shared
-from openprogram.runtime.execution.agent_journal import AgentJournal, manifest_fields
 from openprogram.runtime.execution.attempts import AttemptRecord
 from openprogram.runtime.execution.model import CommandKind, CommandStatus
 from openprogram.runtime.execution.model import ExecutionStatus
+from openprogram.runtime.execution.turn_record import TurnRecord, TurnState, manifest_fields
 
 
 def _digest(*parts: str) -> str:
@@ -30,7 +30,7 @@ def _interrupt_cancelled(cancel_event: shared.threading.Event | None = None) -> 
 
 
 class _AgentSafePointHook:
-    """One attempt's journal plus the callable the Agent loop invokes."""
+    """The record of one attempt's turn plus the callable the Agent loop invokes."""
 
     def __init__(
         self,
@@ -49,40 +49,65 @@ class _AgentSafePointHook:
         self.continuation = continuation
         self.steer_queue = steer_queue
         self.steer_consumed_ids = steer_consumed_ids
-        self.journal = self._open_journal(continuation)
+        self.record = self._open_record(continuation)
         self.tool_arguments: dict[str, shared.Mapping[str, shared.Any]] = {}
 
-    def _open_journal(self, continuation: AgentContinuation | None) -> AgentJournal:
+    def _open_record(self, continuation: AgentContinuation | None) -> TurnRecord:
         session_id = self.request.session_id
         execution_id = self.attempt.execution_id
         if continuation is None:
-            return AgentJournal(session_id, execution_id)
-        pointer = continuation.pointer
-        if pointer.get("execution_id") == execution_id:
-            journal = AgentJournal(
-                session_id, execution_id, state=continuation.journal,
-                position=int(pointer.get("position") or 0), source=pointer.get("source"),
-            )
-        else:
-            journal = AgentJournal(session_id, execution_id, state=continuation.journal, source=pointer)
+            return TurnRecord(session_id, execution_id)
+        record = TurnRecord(session_id, execution_id, state=continuation.state)
+        record.begin_attempt()
         interrupted = continuation.interrupted_result
         if interrupted is not None:
-            journal.record_tool_result(
-                interrupted.tool_call_id, interrupted.model_dump(mode="json"), is_error=True,
+            result = interrupted.model_dump(mode="json")
+            record.record_tool_result(
+                interrupted.tool_call_id, result, is_error=True,
                 outcome="interrupted", repeat_failures=continuation.repeat_failures,
                 loaded_deferred_tools=continuation.loaded_deferred_tools,
                 failure_results=continuation.failure_results,
+                write_call=self._call_writer(record, result, outcome="interrupted", status="interrupted"),
             )
-        return journal
+        return record
+
+    def _call_writer(self, record: TurnRecord, result: shared.Mapping[str, shared.Any], *, outcome: str,
+                     status: str | None = None, ended: shared.Mapping[str, shared.Any] | None = None):
+        """What writes the node of a call that ended (``record_call``).
+
+        ``ended`` is what the reply's writer took from the event of the end;
+        without it the call is as the model made it and its result says.
+        """
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.conversation.turn_runtime.call_records import record_call
+        from openprogram.runtime.execution.turn_record import text_of_result
+
+        tool_call_id = str(result.get("tool_call_id") or "")
+        call = next(item for item in record.state.last.tool_calls if item["id"] == tool_call_id)
+        sent = shared.json.dumps(call.get("arguments") or {}, default=str)
+        about = dict(ended) if ended is not None else {
+            "name": str(result.get("tool_name") or ""), "sent": sent, "result": text_of_result(result),
+            "is_error": bool(result.get("is_error")), "programs": self._as_programs(str(result.get("tool_name") or "")),
+        }
+        node_id = record.call_id(tool_call_id)
+        return lambda: record_call(
+            default_db(), self.request, record.reply_id, tool_call_id, node_id=node_id, outcome=outcome, status=status,
+            made=sent, **about)
+
+    @staticmethod
+    def _as_programs(name: str) -> dict[str, str]:
+        """The tool as a Program that may have written its call itself, where nobody resolved the turn's tools."""
+        from openprogram.runtime import program_host
+        return {name: getattr(program_host.host().get(name), "_dag_expose", None) or "io"}
 
     @property
     def provider_action_id(self) -> str:
-        decision = self.journal.state.last
+        decision = self.record.state.last
         return decision.action_id if decision is not None else ""
 
     def record_steer(self, command_id: str, message_id: str, message: shared.Mapping[str, shared.Any]) -> None:
         """Note delivered steering so a resumed turn shows it to the model."""
-        self.journal.record_steer(command_id, message_id, message)
+        self.record.record_steer(command_id, message_id, message, turn=self._turn({}))
 
     @staticmethod
     def _current_command(service, execution_id: str):
@@ -103,24 +128,13 @@ class _AgentSafePointHook:
 
     def reset_turn(self) -> None:
         """Clear cached per-turn state before a stop-hook continuation runs."""
-        state = self.journal.state
-        state.turn = {}
-        if isinstance(getattr(state, "decisions", None), list):
-            state.decisions.clear()
-        if isinstance(getattr(state, "steers_before", None), list):
-            state.steers_before.clear()
-        if isinstance(getattr(state, "repeat_failures", None), dict):
-            state.repeat_failures.clear()
-        if isinstance(getattr(state, "failure_results", None), dict):
-            state.failure_results.clear()
-        if isinstance(getattr(state, "loaded_deferred_tools", None), list):
-            state.loaded_deferred_tools.clear()
+        self.record.state = TurnState(execution_id=self.record.execution_id, snapshot=self.record.state.snapshot)
         self.tool_arguments.clear()
 
     def _turn(self, payload: shared.Mapping[str, shared.Any]) -> dict[str, str]:
         """The turn's message identities."""
-        if self.journal.state.turn:
-            return dict(self.journal.state.turn)
+        if self.record.state.turn:
+            return dict(self.record.state.turn)
         execution = self.driver._control_service().executions.get_execution(self.attempt.execution_id)
         if execution is None:
             raise shared.AgentDriverError("execution_not_found", "execution disappeared at safe point")
@@ -153,12 +167,12 @@ class _AgentSafePointHook:
         return turn_info
 
     def _fragment(self, service, *, waiting_on: str | None = None, managed_action=None):
-        """The small checkpoint manifest naming this journal position."""
+        """The small checkpoint manifest naming this place in the turn."""
         from openprogram.runtime.execution.recovery.checkpoints import CheckpointFragment
         from openprogram.runtime.execution.recovery.restart import window_seconds
 
         kind, frontier, refs = manifest_fields(
-            self.journal.state, self.journal.pointer(), waiting_on=waiting_on,
+            self.record.state, self.record.place(), waiting_on=waiting_on,
             restart_window_seconds=window_seconds(),
         )
         pending = tuple(
@@ -192,7 +206,7 @@ class _AgentSafePointHook:
                 command.command_id, expected_status=CommandStatus.ACCEPTED,
                 target=CommandStatus.APPLYING,
             )
-        if not self.journal.state.has_decision:
+        if not self.record.state.has_decision:
             service.pause_before_first_effect(
                 attempt_id=attempt.attempt_id, generation=attempt.generation,
                 command_id=command.command_id,
@@ -364,13 +378,13 @@ class _AgentSafePointHook:
         except Exception:
             shared._log.exception("failed to publish durable approval wait")
 
-    # -- Running: what each step adds to the journal ----------------------
+    # -- Running: what each step writes -------------------------------------
 
     def _before_provider(self, payload) -> bool:
         snapshot = payload.get("resolved_snapshot")
         if not isinstance(snapshot, shared.Mapping):
             raise shared.AgentDriverError("checkpoint_schema_invalid", "provider action has no resolved snapshot")
-        self.journal.record_snapshot(snapshot)
+        self.record.record_snapshot(snapshot)
         # A request cut off mid-way is simply sent again; nothing downstream
         # needs the provider to recognize it.
         payload["supports_idempotency_key"] = False
@@ -387,7 +401,7 @@ class _AgentSafePointHook:
     def _tool_started(self, payload) -> bool:
         tool_call_id = str(payload.get("tool_call_id") or "")
         call = next(
-            (item for item in self.journal.state.last.tool_calls if str(item.get("id")) == tool_call_id), {},
+            (item for item in self.record.state.last.tool_calls if str(item.get("id")) == tool_call_id), {},
         )
         from openprogram.runtime import program_host
         from openprogram.runtime.permissions import tool_profiles
@@ -395,7 +409,7 @@ class _AgentSafePointHook:
         name, arguments = str(call.get("name") or ""), self.tool_arguments.get(tool_call_id, {})
         other = tool_profiles.named_call(name, arguments)
         tool = program_host.host().get(name) if other is None else other.tool
-        self.journal.record_tool_started(
+        self.record.record_tool_started(
             tool_call_id, name, arguments, resumes=bool(getattr(tool, "_resumable", False)),
         )
         return False
@@ -404,11 +418,12 @@ class _AgentSafePointHook:
         message = payload.get("message")
         if not isinstance(message, shared.Mapping):
             raise shared.AgentDriverError("checkpoint_schema_invalid", "provider receipt lacks AssistantMessage")
-        self.journal.record_decision(
+        self.record.record_decision(
             message,
-            action_id=_digest(self.attempt.execution_id, str(self.journal.position + 1)),
+            action_id=_digest(self.attempt.execution_id, self.record.position),
             turn=self._turn(payload),
             loaded_deferred_tools=payload.get("loaded_deferred_tools") or (),
+            shown=payload.get("shown"),
         )
 
     def _record_tool_result(self, payload) -> None:
@@ -420,11 +435,12 @@ class _AgentSafePointHook:
             "not_started" if payload.get("execution_started") is False
             else "failed" if is_error else "completed"
         )
-        self.journal.record_tool_result(
+        self.record.record_tool_result(
             str(payload.get("tool_call_id") or ""), result, is_error=is_error, outcome=outcome,
             repeat_failures=payload.get("repeat_failures") or {},
             failure_results=payload.get("failure_results"),
             loaded_deferred_tools=payload.get("loaded_deferred_tools") or (),
+            write_call=self._call_writer(self.record, result, outcome=outcome, ended=payload.get("ended")),
         )
 
     # -- Commands that land between steps --------------------------------
@@ -462,7 +478,7 @@ class _AgentSafePointHook:
             raise shared.AgentDriverError("stale_owner", "this attempt no longer owns the execution")
         managed = None
         if command.kind is CommandKind.STEP:
-            managed = {"action_id": _digest(self.provider_action_id, str(self.journal.position))}
+            managed = {"action_id": _digest(self.provider_action_id, self.record.position)}
         service.arrive_safe_point(
             attempt_id=self.attempt.attempt_id, generation=self.attempt.generation,
             command_id=command.command_id, expected_execution_version=execution.status_version,
@@ -481,7 +497,7 @@ class _AgentSafePointHook:
             if payload.get("defer_stop"):
                 return False
         elif kind == "tool.suspended":
-            self.journal.record_tool_suspended(str(payload.get("tool_call_id") or ""))
+            self.record.record_tool_suspended(str(payload.get("tool_call_id") or ""))
         else:
             raise shared.AgentDriverError("invalid_safe_point", "unsupported Agent safe point")
         command = self._current_command(service, self.attempt.execution_id)

@@ -51,84 +51,6 @@ def _running(tmp_path, *, kind: str = "chat", pause: bool = True, activate: bool
     return store, attempts, running, active
 
 
-def test_legacy_migration_waits_for_running_execution_with_string_state_hook(
-    tmp_path, monkeypatch,
-):
-    """The execution DB remains authoritative when a test/embedder returns a string path."""
-    from openprogram.state.store.session.files import migration
-
-    store, _attempts, running, _active = _running(tmp_path)
-    state = tmp_path / "state"
-    (state / "projects").mkdir(parents=True)
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: str(state))
-    monkeypatch.setattr("openprogram.runtime.execution.store.default_store", lambda: store)
-
-    assert migration._live_jobs("session") is True
-    assert migration.quiesce_session(state / "projects", "session", timeout=0.05) is False
-    assert migration.hold_path(state / "projects", "session").is_file()
-
-
-def test_execution_admission_is_rejected_while_migration_hold_is_active(
-    tmp_path, monkeypatch,
-):
-    from openprogram.runtime.execution.store import ExecutionConflict
-    from openprogram.state.store.session.files import migration
-
-    store = ExecutionStore(tmp_path / "execution.sqlite3")
-    revision = store.create_revision(manifest={"entrypoint": "chat"})
-    state = tmp_path / "state"
-    (state / "projects").mkdir(parents=True)
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
-    migration._set_hold(state / "projects", "session")
-
-    try:
-        with pytest.raises(ExecutionConflict, match="session migration"):
-            store.admit_execution(
-                session_id="session", revision_id=revision.revision_id,
-                input_ref="agent-turn:test", input_hash="test",
-                entrypoint="openprogram.runtime.conversation.production_driver:AgentProductionDriver",
-                trusted_actor={"subject": "test"}, config_snapshot_ref="config:test",
-            )
-    finally:
-        migration._clear_hold(state / "projects", "session")
-
-
-def test_attempt_lease_and_activation_honor_migration_hold(tmp_path, monkeypatch):
-    from openprogram.state.store.session.files import migration
-
-    store = ExecutionStore(tmp_path / "execution.sqlite3")
-    revision = store.create_revision(manifest={"entrypoint": "chat"})
-    execution = store.admit_execution(
-        session_id="session", revision_id=revision.revision_id,
-        input_ref="agent-turn:test", input_hash="test",
-        entrypoint="openprogram.runtime.conversation.production_driver:AgentProductionDriver",
-        trusted_actor={"subject": "test"}, config_snapshot_ref="config:test",
-    )
-    attempts = AttemptStore(store)
-    state = tmp_path / "state"
-    (state / "projects").mkdir(parents=True)
-    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
-    leased, reserved = attempts.lease(
-        execution.execution_id, expected_version=execution.status_version,
-        owner_id="worker",
-    )
-    migration._set_hold(state / "projects", "session")
-
-    with pytest.raises(AttemptConflict, match="session migration"):
-        attempts.activate(
-            leased.attempt_id, generation=leased.generation,
-            expected_execution_version=reserved.status_version,
-        )
-
-    migration._clear_hold(state / "projects", "session")
-    active, running = attempts.activate(
-        leased.attempt_id, generation=leased.generation,
-        expected_execution_version=reserved.status_version,
-    )
-    assert active.status.value == "active"
-    assert running.status is ExecutionStatus.RUNNING
-
-
 def test_owner_loss_before_any_model_answer_marks_chat_restart_pending(tmp_path, monkeypatch):
     store, attempts, running, active = _running(tmp_path)
     monkeypatch.setattr("openprogram.runtime.execution.process_owner.process_owner_may_be_alive", lambda *args, **kwargs: False)
@@ -415,7 +337,7 @@ def test_recovery_of_a_pausing_run_whose_attempt_ended_with_no_recorded_ending_i
         lambda *args, **kwargs: False,
     )
     monkeypatch.setattr(
-        "openprogram.runtime.execution.control.recovery.journal_head",
+        "openprogram.runtime.execution.control.recovery.turn_head",
         lambda *args, **kwargs: (SimpleNamespace(has_decision=True), ()),
     )
 

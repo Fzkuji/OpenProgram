@@ -1,7 +1,7 @@
-"""Retention for the session file-recovery tree.
+"""Retention for the ``file-undo/`` tree of a conversation.
 
-Per-turn directories and prompt checkpoints are capped separately. Directories
-that hold intents, their locks, checkpoints and blobs are not turn directories
+Per-turn directories and prompt checkpoints are capped separately. The
+directories of checkpoints and blobs are not turn directories
 and never count against or fall under the turn cap. Turn ids removed here are
 listed in ``evicted-turns.json`` so a plan can say the backup is gone.
 """
@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 from . import manifest
+from .operations import FileOperations
 from .paths import session_backup_root
 from .prompt_checkpoints import BLOB_DIRECTORY, CHECKPOINT_DIRECTORY, PromptCheckpoints
 
@@ -21,8 +22,7 @@ MAX_CHECKPOINTS = 100
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_EVICTED_HISTORY = 2000
 EVICTED_FILE = "evicted-turns.json"
-_NOT_TURN_DIRECTORIES = {"intents", "intent-locks", CHECKPOINT_DIRECTORY, BLOB_DIRECTORY}
-_TERMINAL_INTENTS = {"committed", "rolled_back", "recovery_required", "aborted"}
+_NOT_TURN_DIRECTORIES = {CHECKPOINT_DIRECTORY, BLOB_DIRECTORY}
 
 
 def _dir_bytes(path: Path) -> int:
@@ -39,40 +39,12 @@ def _dir_bytes(path: Path) -> int:
     return total
 
 
-def _collect_open_intent_turns(path: Path, turns: set[str]) -> None:
-    try:
-        intent = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if not isinstance(intent, dict) or intent.get("status") in _TERMINAL_INTENTS:
-        return
-    tid = intent.get("turn_id")
-    if tid:
-        turns.add(str(tid))
-    for item in intent.get("turn_ids") or ():
-        if item:
-            turns.add(str(item))
-    for action in intent.get("actions") or ():
-        if not isinstance(action, dict):
-            continue
-        atid = action.get("turn_id")
-        if atid:
-            turns.add(str(atid))
-        for item in action.get("turn_ids") or ():
-            if item:
-                turns.add(str(item))
-
-
-def _open_intent_turns(root: Path) -> set[str]:
+def _turns_to_restore(session_dir: Path) -> set[str]:
+    """The turns an operation that has not ended restores files of."""
     turns: set[str] = set()
-    if not root.exists():
-        return turns
-    intents_dir = root / "intents"
-    if intents_dir.is_dir():
-        for path in intents_dir.glob("*.json"):
-            _collect_open_intent_turns(path, turns)
-    for path in root.glob("*/intents/*.json"):
-        _collect_open_intent_turns(path, turns)
+    for operation in FileOperations(session_dir).undecided():
+        for named in (operation, *(operation.get("actions") or ())):
+            turns.update(str(turn) for turn in (named.get("turn_id"), *(named.get("turn_ids") or ())) if turn)
     return turns
 
 
@@ -122,7 +94,7 @@ def _evict_turns(
         directories = turn_directories(root)
         if not directories:
             return 0
-        open_turns = _open_intent_turns(root)
+        open_turns = _turns_to_restore(Path(session_dir))
         dated: list[tuple[float, int, Path]] = []
         total_bytes = 0
         for path in directories:
@@ -192,7 +164,7 @@ def _sweep_blobs(checkpoints: PromptCheckpoints, kept: list[dict]) -> None:
         for entry in (row.get("files") or {}).values()
         if entry.get("kind") == "regular"
     }
-    referenced |= _blobs_in_open_intents(checkpoints.root / "intents")
+    referenced |= _blobs_to_restore(checkpoints.session_dir)
     if not checkpoints.blobs.exists():
         return
     for blob in checkpoints.blobs.iterdir():
@@ -200,20 +172,7 @@ def _sweep_blobs(checkpoints: PromptCheckpoints, kept: list[dict]) -> None:
             blob.unlink(missing_ok=True)
 
 
-def _blobs_in_open_intents(directory: Path) -> set[str]:
-    names: set[str] = set()
-    if not directory.exists():
-        return names
-    for path in directory.glob("*.json"):
-        try:
-            intent = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if intent.get("status") in _TERMINAL_INTENTS:
-            continue
-        for action in intent.get("actions") or []:
-            for side in ("target", "rollback", "expected_current"):
-                blob = (action.get(side) or {}).get("blob_path")
-                if blob:
-                    names.add(Path(str(blob)).name)
-    return names
+def _blobs_to_restore(session_dir: Path) -> set[str]:
+    return {Path(str(blob)).name for operation in FileOperations(session_dir).undecided()
+            for action in operation.get("actions") or () for side in ("target", "rollback", "expected_current")
+            if (blob := (action.get(side) or {}).get("blob_path"))}

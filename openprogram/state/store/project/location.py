@@ -2,23 +2,17 @@
 from __future__ import annotations
 
 import logging
-import threading
 from pathlib import Path
 
 from . import identity
 from . import project_store as projects
 
 _log = logging.getLogger(__name__)
-_migration_attempted: set[str] = set()
-_migration_deferred: set[str] = set()
-_migration_lock = threading.Lock()
 
 AVAILABLE = "available"
 MISSING = "missing"
 REPLACED = "replaced"
-MIGRATING = "migrating"
 PENDING = "pending"
-ERROR = "error"
 
 
 def evaluate_project_location(project) -> str:
@@ -28,14 +22,8 @@ def evaluate_project_location(project) -> str:
     and a turn that finds it gone says so from that machine."""
     if project is None or getattr(project, "is_default", False) or not projects.folder_is_here(project):
         return AVAILABLE
-    state = getattr(project, "location_state", "") or ""
-    if state in {MIGRATING, PENDING, ERROR}:
-        if state == MIGRATING:
-            return MIGRATING
-        if state == PENDING:
-            return PENDING
-        if state == ERROR:
-            return ERROR
+    if (getattr(project, "location_state", "") or "") == PENDING:
+        return PENDING
     path = Path(project.path).expanduser() if project.path else None
     if path is not None and path.is_dir():
         if not getattr(project, "directory_identity", "") and not (
@@ -58,45 +46,11 @@ def refresh_project_location(project_id: str, *, roots=None, max_directories: in
     if project is None or getattr(project, "is_default", False) or not projects.folder_is_here(project):
         return AVAILABLE
     recorded = getattr(project, "location_state", "") or ""
-    if recorded in {MIGRATING, PENDING, ERROR}:
-        # Legacy records cannot be migrated safely until explicit Locate has
-        # captured the directory identity.
+    if recorded == PENDING:
+        # Without the identity of its directory only an explicit Locate can say that this is the folder.
         if not getattr(project, "directory_identity", "") and not (
                 getattr(project, "native_bookmark", "") or ""):
-            _set_state(project, PENDING, "directory identity unavailable")
-            return recorded
-        with _migration_lock:
-            if project_id in _migration_attempted:
-                if project_id not in _migration_deferred:
-                    return recorded
-                if _project_has_live_writers(project):
-                    return recorded
-                _migration_attempted.discard(project_id)
-                _migration_deferred.discard(project_id)
-            _migration_attempted.add(project_id)
-        settled = False
-        try:
-            from openprogram.state.store.session.files.migration import run_project_migration
-            from openprogram.state.store.session.session_store import default_store
-            result = run_project_migration(project_id, default_store(), timeout=2.0)
-            if isinstance(result, dict) and any(
-                    value == "deferred" for value in result.values()):
-                with _migration_lock:
-                    _migration_deferred.add(project_id)
-            # Nothing is left to migrate: the folder check below decides,
-            # or a project whose sessions all moved stays pending forever.
-            settled = isinstance(result, dict) and all(
-                value in {"done", "deleted"} for value in result.values())
-            refreshed = projects.get_project(project_id)
-            if refreshed is not None:
-                project = refreshed
-                recorded = getattr(project, "location_state", "") or ""
-                if recorded == AVAILABLE:
-                    return AVAILABLE
-        except Exception:
-            _log.debug("location migration retry failed for %s", project_id,
-                       exc_info=True)
-        if not settled:
+            _set_state(project, PENDING)
             return recorded
     path = Path(project.path).expanduser() if project.path else None
     if path is not None and path.is_dir() and identity.captured_identity_matches(project, path):
@@ -104,7 +58,7 @@ def refresh_project_location(project_id: str, *, roots=None, max_directories: in
             try:
                 projects.upgrade_project_identity(project.id, expected_path=project.path)
             except projects.ProjectStoreError as exc:
-                _set_state(project, PENDING, str(exc))
+                _set_state(project, PENDING)
                 return PENDING
         if recorded != AVAILABLE:
             _set_state(project, AVAILABLE)
@@ -119,24 +73,11 @@ def refresh_project_location(project_id: str, *, roots=None, max_directories: in
                 return AVAILABLE
             except projects.ProjectStoreError as exc:
                 _log.info("portable relocate refused for %s: %s", project.id, exc)
-                current = projects.get_project(project.id)
-                if current and current.location_state in {MIGRATING, PENDING, ERROR}:
-                    return current.location_state
     state = REPLACED if path is not None and path.is_dir() else MISSING
     if not getattr(project, "directory_identity", "") and state == REPLACED:
         state = PENDING
     _set_state(project, state)
     return state
-
-
-def _project_has_live_writers(project) -> bool:
-    """Avoid repeating a bounded migration wait while its writers are live."""
-    try:
-        from openprogram.state.store.session.files.migration import _live_jobs
-        return any(_live_jobs(session_id) for session_id in
-                   (getattr(project, "session_ids", []) or []))
-    except Exception:
-        return True
 
 
 def reconcile_registered_projects(*, roots=None, max_directories: int | None = None) -> list[str]:
@@ -177,10 +118,10 @@ def bound_execution_state(project) -> str | None:
     return state
 
 
-def _set_state(project, state: str, error: str = "") -> None:
+def _set_state(project, state: str) -> None:
     if getattr(project, "location_state", "") == state:
         return
     try:
-        projects.set_location_state(project.id, state, error=error)
+        projects.set_location_state(project.id, state)
     except Exception:
         _log.debug("location state not persisted for %s", project.id, exc_info=True)

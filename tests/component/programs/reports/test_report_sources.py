@@ -238,7 +238,7 @@ def test_real_sandbox_blocks_cached_conversation_and_public_tool(tmp_path, monke
     monkeypatch.setattr(session_database, 'default_db', lambda: db)
     monkeypatch.setattr(sources, 'memory_candidates', lambda *a: [])
     session_dir = db._session_dir('private')
-    file_path = session_dir/'main.jsonl'
+    file_path = session_dir/'record.sqlite'
     assert file_path.is_file()
     for denied in (str(session_dir) + '/**', str(file_path)):
         monkeypatch.setattr('openprogram.host.sandbox.resolve_policy', lambda: SandboxPolicy(deny_read=(denied,)))

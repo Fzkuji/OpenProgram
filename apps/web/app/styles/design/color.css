@@ -75,19 +75,16 @@
   --recording-red: #ef4444;
   --recording-red-pressed: #d23c3c;
 
-  /* Context commit timeline (right-sidebar/context-commit-timeline):
-     state badge tint and ink, the error line, the anchor label and the
-     refresh-done flash. */
+  /* Requests timeline (right-sidebar/context-commit-timeline):
+     state badge tint and ink, the error line and the refresh-done flash. */
   --commit-state-full-bg: rgba(255, 255, 255, 0.06);
   --commit-state-aged-bg: rgba(227, 179, 65, 0.14);
   --commit-state-aged: #e3b341;
   --commit-state-cleared-bg: rgba(248, 81, 73, 0.14);
   --commit-state-cleared: #f85149;
-  --commit-state-summarized-bg: rgba(110, 118, 129, 0.20);
   --commit-state-summary-bg: rgba(86, 211, 100, 0.14);
   --commit-state-summary: #56d364;
   --commit-error: #f85149;
-  --commit-anchor: #e3b341;
   --commit-refresh-done: #56d364;
 
   /* ANSI colours in a program's progress log

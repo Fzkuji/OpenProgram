@@ -20,7 +20,6 @@ installLoader({
       "export const wsListen = () => () => {};",
       "export const wsFire = () => true;",
     ].join("\n"),
-    "/lib/runtime-bridge/ui.ts": "export const closeAllPopovers = () => {};",
     "/components/ui/popover.tsx": "export const Popover = ({ children }) => children; export const PopoverTrigger = Popover; export const PopoverContent = Popover;",
     "/components/ui/tooltip.tsx": "export const HoverTip = ({ children }) => children; export const TipBody = () => null;",
     "/components/ui/folder-picker.tsx": "export const useFolderPicker = () => ({ pickFolder: async () => null, folderPickerDialog: null, manualOpen: false });",

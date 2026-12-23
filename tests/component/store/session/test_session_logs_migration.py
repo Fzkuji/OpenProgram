@@ -43,13 +43,18 @@ def test_a_session_with_unfinished_work_stays_in_memory(tmp_path):
 
 def test_a_fresh_view_sees_what_the_cached_tables_cannot(tmp_path):
     from openprogram.runtime.execution.store import ExecutionStore
+    from tests.support.run_rows import read_run_rows, write_run_rows
 
     store = ExecutionStore(tmp_path / "tables.sqlite3")
     revision = store.create_revision(manifest={"entrypoint": "chat"})
     created = store.create_execution(session_id="busy", revision_id=revision.revision_id)
+    [row] = read_run_rows(store.tables.records.sessions, "busy", "executions")
+    # Another process begins a run in a conversation this one has not read.
+    write_run_rows(store.tables.records.sessions, "other", [
+        ("executions", {**row, "session_id": "other", "execution_id": "elsewhere", "run_id": "run-elsewhere"})])
+    assert [item.execution_id for item in store.list_nonterminal()] == [created.execution_id]
     view = store.fresh_view()
-    assert [item.execution_id for item in view.list_nonterminal()] == [created.execution_id]
-    assert view.tables is not store.tables
+    assert {item.execution_id for item in view.list_nonterminal()} == {created.execution_id, "elsewhere"}
 
 
 def test_a_run_closed_by_the_move_needs_no_admission_to_finish_its_job(tmp_path):

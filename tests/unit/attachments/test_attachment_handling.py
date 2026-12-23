@@ -22,25 +22,6 @@ def test_cap_constants():
     assert chat.PREVIEW_CAP == 4096
 
 
-# filename safety (path traversal, weird chars, length)
-
-@pytest.mark.parametrize("raw,expected", [
-    ("../../etc/passwd", "passwd"),     # basename strips traversal
-    ("a/b/c.txt", "c.txt"),
-    ("", "file"),
-    ("   ", "file"),
-    ("ok_name-1.txt", "ok_name-1.txt"),
-])
-def test_safe_attach_name(raw, expected):
-    assert chat._safe_attach_name(raw) == expected
-
-
-def test_safe_attach_name_sanitizes_and_truncates():
-    out = chat._safe_attach_name("we!rd@name#.txt")
-    assert "!" not in out and "@" not in out and "#" not in out
-    assert chat._safe_attach_name("x" * 300) == "x" * 120
-
-
 # kind classification
 
 @pytest.mark.parametrize("raw,name,kind", [

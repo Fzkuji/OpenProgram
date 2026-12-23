@@ -2,7 +2,7 @@
 // one turn_upsert through apply-transcript-update.ts, each browser-only row one
 // typed local change, and every read goes through selectRow(viewKey, id). The
 // store has no other writer, in tests as in the product.
-import { applyTranscriptChanges } from "../../lib/chat/transcript/apply-transcript-update.ts";
+import { applyTranscriptChanges } from "../../lib/chat/transcript/model/apply-transcript-update.ts";
 
 /** Row helpers bound to one session store (the module a test imported). */
 export function transcriptRows(useSessionStore, selectRow) {

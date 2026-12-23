@@ -3,7 +3,7 @@
 <meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py openprogram/operations/utility_host/ openprogram/runtime/conversation/prepared_process.py openprogram/runtime/conversation/process_runner.py apps/desktop/main/worker/startup-probe.js apps/desktop/main/worker/worker-recovery-state.js apps/web/lib/net/ws/ws-request.ts">
 <h1>Worker processes</h1>
 
-<p>OpenProgram follows the shape that Codex, OpenCode, Cline, VS Code and Telegram share: a light process that answers windows, a separate process that runs agents, low-priority processes for heavy work, an append-only log with an index built from it, and paged reads everywhere.</p>
+<p>OpenProgram follows the shape that Codex, OpenCode, Cline, VS Code and Telegram share: a light process that answers windows, a separate process that runs agents, low-priority processes for heavy work, one stored form of a conversation with a list and a search index built from it, and paged reads everywhere.</p>
 <p>None of the pieces is new; what was missing is that the Worker did all of them in one Python process.</p>
 
 <h2 id="why">What this replaces</h2>
@@ -23,7 +23,7 @@
 <tbody>
 <tr><th scope="row"><a href="https://docs.cline.bot/sdk/architecture/hub-spoke.md">Cline hub and spokes</a></th><td>A per-machine hub keeps the session index, routes events and approvals and runs schedules; the agent loop runs in spoke processes, so a runaway call cannot slow the hub</td><td>The front process and the agent host</td></tr>
 <tr><th scope="row"><a href="https://code.visualstudio.com/blogs/2026/08/26/agent-host-architecture">VS Code Agent Host</a></th><td>Agent sessions live in their own process, outside any window; clients subscribe to a snapshot and an ordered stream of actions, and get what they missed on reconnect</td><td>The agent host and the subscription protocol</td></tr>
-<tr><th scope="row"><a href="https://raw.githubusercontent.com/openai/codex/main/codex-rs/state/src/lib.rs">Codex state database</a></th><td>Rollout JSONL files are the truth; a rebuildable SQLite database mirrors their metadata, with a backfill watermark; lists, turns and items are paged by cursors</td><td>The log and its index</td></tr>
+<tr><th scope="row"><a href="https://raw.githubusercontent.com/openai/codex/main/codex-rs/state/src/lib.rs">Codex state database</a></th><td>Rollout JSONL files are the truth; a rebuildable SQLite database mirrors their metadata, with a backfill watermark; lists, turns and items are paged by cursors</td><td>The record, and the list and index made from it</td></tr>
 <tr><th scope="row"><a href="https://raw.githubusercontent.com/tdlib/td/master/td/telegram/MessageDb.cpp">Telegram TDLib</a></th><td>One owner per kind of state; history is one indexed range query by message id; writes are batched; every update carries a per-box sequence number and a gap is filled or answered with a fresh state</td><td>Keyset pages, batched writes, sequence numbers</td></tr>
 <tr><th scope="row"><a href="https://jupyter-client.readthedocs.io/en/latest/messaging.html">Jupyter</a>, <a href="https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine">Dropbox</a></th><td>CPU work in a long-lived process beside the server; a control channel that never queues behind work; the data model fixed before the language</td><td>The utility host and its control channel</td></tr>
 <tr><th scope="row"><a href="https://chromium.googlesource.com/chromium/src/+/main/docs/threading_and_tasks.md">Chromium</a>, <a href="https://github.com/microsoft/vscode/blob/main/eslint.config.js">VS Code lints</a>, <a href="https://contributors.home-assistant.io/core/internals/blocking-operations/">Home Assistant</a></th><td>Blocking calls on the serving thread fail an assertion; layering is a lint; exceptions sit in a frozen list; best-effort work waits until start-up completes</td><td>How the rules are enforced</td></tr>
@@ -37,7 +37,7 @@
 <tbody>
 <tr><th scope="row">Front</th><td>Binds the port, signs in, serves the page, answers lists and pages from the index through a read-only connection, keeps each window's subscriptions and relays the agent host's events to them, forwards commands</td><td>Runs a turn, writes a conversation, imports a feature package</td></tr>
 <tr><th scope="row">Agent host</th><td>The only writer of conversations, projects, settings and runs; runs turns, tools and MCP clients; publishes every change as a sequenced event</td><td>Answers a window directly, runs a background job</td></tr>
-<tr><th scope="row">Utility host</th><td>Low-priority processes with a fixed table of jobs. <code translate="no">follow</code> keeps up with other apps' conversations; <code translate="no">bulk</code> does what reads many files at once: the search index and the facts of conversations, usage scans, import lists, searches for moved projects, backfills, pack checks; <code translate="no">docs</code> lives for one documentation build of a source checkout. Each returns what it read; the search index and the facts, which can be made again from the logs, it writes itself</td><td>Writes a conversation, a project or the import ledger; holds state the other two need in memory; runs a memory pass</td></tr>
+<tr><th scope="row">Utility host</th><td>Low-priority processes with a fixed table of jobs. <code translate="no">follow</code> keeps up with other apps' conversations; <code translate="no">bulk</code> does what reads many files at once: the search index and the facts of conversations, usage scans, import lists, searches for moved projects, backfills, pack checks; <code translate="no">docs</code> lives for one documentation build of a source checkout. Each returns what it read; the search index and the facts, which can be made again from the records, it writes itself</td><td>Writes a conversation, or a project, except in the jobs for <a href="#conversations">the records of the conversations</a>; holds state the other two need in memory; runs a memory pass</td></tr>
 <tr><th scope="row">Children that exist</th><td>Program tools, applications, scheduled runs, MCP servers, other apps' command lines, library readiness</td><td>Outlive their owner: on Windows they sit in a Job Object</td></tr>
 </tbody>
 </table>
@@ -49,7 +49,7 @@
 <table>
 <thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Jobs</th><td><code translate="no">harness.report</code> and <code translate="no">harness.scan</code> (the <a href="../../integrations/third-party-harnesses.html">usage page</a>), <code translate="no">import.summaries</code> (the <a href="../session/external-import.html">import list</a>), <code translate="no">project.markers</code> (the <a href="../../ui/workspace/project-location.html">search for a moved project</a>), <code translate="no">index.refresh</code> (<a href="#index-refresh">the search index and conversation facts</a>), <code translate="no">import.transcript</code> (one conversation imported by hand), <code translate="no">docs.build</code> (a source checkout's <a href="../../docs-site/overview.html">documentation site</a>, in a process of its own: the build takes about 15 s, and a search or an import list waited behind it). <code translate="no">follow.next</code> is the one job of the <code translate="no">follow</code> process: the next batch of <a href="../session/external-import.html#live">what other apps wrote</a>. <code translate="no">jobs.py</code> names each one's function and time limit</td></tr>
+<tr><th scope="row">Jobs</th><td><code translate="no">harness.report</code> and <code translate="no">harness.scan</code> (the <a href="../../integrations/third-party-harnesses.html">usage page</a>), <code translate="no">import.summaries</code> (the <a href="../session/external-import.html">import list</a>), <code translate="no">project.markers</code> (the <a href="../../ui/workspace/project-location.html">search for a moved project</a>), <code translate="no">index.refresh</code> (<a href="#index-refresh">the search index and conversation facts</a>), <code translate="no">import.transcript</code> (one imported by hand), <code translate="no">docs.build</code> (a source checkout's <a href="../../docs-site/overview.html">documentation site</a>, in a process of its own, because it takes about 15 s), <code translate="no">conversations.convert</code> and <code translate="no">conversations.keep</code> (<a href="#conversations">the records of the conversations</a>). <code translate="no">follow.next</code> is the one job of the <code translate="no">follow</code> process: the next batch of <a href="../session/external-import.html#live">what other apps wrote</a>. <code translate="no">jobs.py</code> names each one's function and time limit</td></tr>
 <tr><th scope="row">Messages</th><td>One JSON object per line over the child's standard input and output. The child's first line names the protocol and a hash of the code; a long answer comes in parts of 1 MiB. What a job prints goes to the Worker log</td></tr>
 <tr><th scope="row">Order</th><td>One job at a time in each process. What somebody waits for goes first; scheduled jobs begin after the first page, run in steps of about 2 s and rest between steps for as long as the last one took. Equal requests share one run, but a request made after an import does not join a listing that began before it</td></tr>
 <tr><th scope="row">Life</th><td>Started for the first job, at nice 10 (below normal on Windows). Ends after 60 s without a job, after a job that leaves it larger than 300 MB, and at once above 2 GB. <code translate="no">follow</code> lives for as long as conversation sync is on; after its first minute it is started anew between two answers once it is larger than 300 MB, and it ends itself above 800 MB</td></tr>
@@ -62,17 +62,17 @@
 <p>On a Mac under load the child answered 0.08 s after its start with 24 MB, and held 40 MB with a job's modules loaded. Listing 350 imported transcripts (141 MB) added 23 MB to the Worker and opened no conversation.</p>
 
 <h2 id="index-refresh">The search index and conversation facts</h2>
-<p>The Worker knows which conversations changed and sends their ids; the <code translate="no">bulk</code> process reads each one once and writes both its rows in <code translate="no">search_index.sqlite</code> and its <code translate="no">checkpoint/facts.json</code>. The <a href="../session/storage.html#node-index">node index</a> a page opens the conversation from is written first when it is missing or far behind. What still holds costs a look at the files.</p>
+<p>The Worker knows which conversations changed and sends their ids; the <code translate="no">bulk</code> process reads each one once and writes both its rows in <code translate="no">search.sqlite</code> and its <code translate="no">facts.json</code>. What still holds costs a look at the catalog.</p>
 <table>
 <thead><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">When</th><td>Every change is sent at once, also one another process made, which the next conversation list notices in the registry. The same conversation is sent again only after five times what reading it took, unless a search asks. A conversation being answered is sent at most every 10 s, and once more when its turn ends. After the first page, and every 10 minutes from then on, all listed conversations are looked at, newest first, and what is out of date is brought up to date</td></tr>
+<tr><th scope="row">When</th><td>Every change is sent at once, also one another process made, which the next conversation list notices in the catalog. The same conversation is sent again only after five times what reading it took, unless a search asks. A conversation being answered is sent at most every 10 s, and once more when its turn ends. After the first page, and every 10 minutes from then on, all listed conversations are looked at, newest first</td></tr>
 <tr><th scope="row">One call</th><td>At most 200 ids and about 2 s; it answers which ids it did not come to, and they are sent again. What nobody waits for rests between calls for as long as the last one took</td></tr>
-<tr><th scope="row">A search</th><td>Asks for what changed, waits at most 300 ms and reads through its own read-only connection. The registry decides which conversations it may return, so a deleted one is never found. <code translate="no">index_pending</code> in the answer counts the conversations the index does not have yet, and the page says so</td></tr>
+<tr><th scope="row">A search</th><td>Asks for what changed, waits at most 300 ms and reads through its own read-only connection. The catalog decides which conversations it may return, so a deleted one is never found. <code translate="no">index_pending</code> in the answer counts the conversations the index does not have yet, and the page says so</td></tr>
 <tr><th scope="row">Facts</th><td>A reader that needs missing facts asks for them, waits at most 1 s and treats the rest as unknown</td></tr>
 <tr><th scope="row">No conversation is written</th><td>The process opens a store that only reads, and every write to a conversation raises. A rewind that was interrupted is finished by the Worker when it next opens the conversation; until then the job reports the conversation, the Worker log names it, and a later request tries it again, at most once a minute</td></tr>
-<tr><th scope="row">A lost or damaged index</th><td>A new file is begun and filled from the logs; searches answer meanwhile from what is there. An index of the previous version is extended in place</td></tr>
-<tr><th scope="row">Without the process</th><td>With PostgreSQL configured or <code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> the Worker runs the same function itself. <code translate="no">openprogram sessions search</code> does so only when no Worker runs</td></tr>
+<tr><th scope="row">A lost or damaged index</th><td>A new file is begun and filled from the records; searches answer meanwhile from what is there</td></tr>
+<tr><th scope="row">Without the process</th><td>With <code translate="no">OPENPROGRAM_UTILITY_HOST=off</code> the Worker runs the same function itself. <code translate="no">openprogram sessions search</code> does so only when no Worker runs</td></tr>
 </tbody>
 </table>
 <p>With 500 conversations and one of 56 MB being answered, on a Mac at load 17, 95 of 100 searches took at most 49 ms. A finished message was found after 0.2 s and a running reply after 8.5 s. The first fill of rows and facts took 14 s and added 5 MB to the Worker.</p>
@@ -93,16 +93,28 @@
 <p>From the call to the first line of the Program, median of five on a Mac under load: 1.99 s in a new process, 0.02 s in a prepared one, with no product module imported in between.</p>
 <p>A call that comes while the next one is still loading waits for it, which takes no longer than a new process unless a file changed meanwhile. A call cancelled in that time starts nothing.</p>
 
-<h2 id="data">The log and its index</h2>
+<h2 id="conversations">The records of the conversations</h2>
+<p>Two jobs run in steps of about 2 s when nobody waits for anything. They are the two of the utility host that change <a href="../session/conversation-record.html">records</a>.</p>
+<table>
+<thead><tr><th scope="col">Job</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">conversations.convert</code></th><td>The next conversations of the <a href="../session/conversation-record.html#conversion">old form</a>. It never runs in the Worker. A conversation that ended the process twice is left out until it changes</td></tr>
+<tr><th scope="row"><code translate="no">conversations.keep</code>, each hour</th><td>Ends purges and deletions that had to wait for another process, purges messages 24 hours after their deletion, and brings the catalog up to date for what a process wrote that ended before it said so</td></tr>
+<tr><th scope="row">Every 7 days</th><td>Compares the catalog with all records</td></tr>
+<tr><th scope="row">Every 30 days, and after a writer died</th><td>Lets SQLite read the whole record, repairs a damaged one and keeps the damaged file, and removes files no message names</td></tr>
+</tbody>
+</table>
+
+<h2 id="data">The record and what is made from it</h2>
 <table>
 <thead><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
 <tbody>
-<tr><th scope="row">Truth</th><td>Each conversation's append-only log, as now</td></tr>
-<tr><th scope="row">Index</th><td>One SQLite database in WAL mode, derived from the logs and rebuildable from them: conversations with their sort keys, titles and token totals; one row per record with its sequence number, byte offset, kind, token count and preview; the full-text table</td></tr>
-<tr><th scope="row">Counts of a conversation</th><td>Not in this database: what needs every message (preview, branch sizes, turns waiting for memory) is in a file beside each log, <a href="../session/storage-consistency.html#conversation-facts"><code translate="no">checkpoint/facts.json</code></a></td></tr>
-<tr><th scope="row">Writing</th><td>The agent host appends to the log and writes the index rows in one batch, committed after a number of writes or a few milliseconds, as TDLib does</td></tr>
-<tr><th scope="row">Reading</th><td>A list is a keyset query on <code translate="no">(sort key, id)</code>; a conversation opens on its last page by sequence number and pages backwards; nothing reads a whole log to show part of it</td></tr>
-<tr><th scope="row">Recovery</th><td>Each log's indexed size, modification time and file id are kept with a watermark; at start the utility host indexes only the logs that changed, from their watermark; a damaged index is set aside and rebuilt while the front serves what is indexed</td></tr>
+<tr><th scope="row">Truth</th><td>One SQLite file for each conversation, its <a href="../session/conversation-record.html">record</a></td></tr>
+<tr><th scope="row">List and search</th><td><code translate="no">catalog.sqlite</code> and <code translate="no">search.sqlite</code>, made from the records: <a href="../session/conversation-catalog.html">conversation catalog</a></td></tr>
+<tr><th scope="row">Counts of a conversation</th><td>What needs every message (preview, branch sizes, turns waiting for memory) is in a file beside the record, <a href="../session/storage-consistency.html#conversation-facts"><code translate="no">facts.json</code></a></td></tr>
+<tr><th scope="row">Writing</th><td>A write of a conversation is one transaction of its record. Its row in the list follows at once, its search rows and facts by <a href="#index-refresh">the refresh</a></td></tr>
+<tr><th scope="row">Reading</th><td>A list is a query on an index of the catalog; a conversation is read by query on its record, and nothing reads a whole one to show part of it</td></tr>
+<tr><th scope="row">Recovery</th><td>The catalog names the conversations whose writer ended without a word, and only those are looked at. A damaged list or index is replaced by an empty file and filled from the records</td></tr>
 </tbody>
 </table>
 
@@ -153,7 +165,7 @@
 <tr><th scope="row">Slow is not taken for broken</th><td>Done: while the Worker's process is alive, the App waits up to ten minutes for an answer and only then restarts it, once; after 20 s without one the wait page offers a restart button. A Worker that the App started itself and that has never answered is not restarted: after the same ten minutes the recovery page opens. With no live process, the restart comes after 12 s. A request waits while the socket is open</td></tr>
 <tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service, mesh and cryptography load on first use; on a Mac the Worker binds at 2.4 s instead of 4.7 s</td></tr>
 <tr><th scope="row">Stored token counts and the open-runs registry</th><td>In progress</td></tr>
-<tr><th scope="row">The index and paged reads</th><td>Next</td></tr>
+<tr><th scope="row">The list, the search index and reads by query</th><td>Done: <a href="#data">what is made from a record</a></td></tr>
 <tr><th scope="row">Utility host and its jobs</th><td>In progress: <a href="#utility-host">both processes</a>. The other loops still run in the Worker</td></tr>
 <tr><th scope="row">Front process and the subscription protocol</th><td>After the utility host</td></tr>
 <tr><th scope="row">Library archive</th><td>With the front process</td></tr>

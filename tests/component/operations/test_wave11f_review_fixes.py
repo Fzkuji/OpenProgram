@@ -25,7 +25,6 @@ from openprogram.interfaces.server.oidc import (
 )
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.rbac import get_api_key_store, reset_api_key_store
-from openprogram.interfaces.server.replay_buffer import BroadcastTopicIndex
 from openprogram.interfaces.server.routes.execution import approvals as approvals_routes
 from openprogram.interfaces.server.routes.execution import events_stream as sse_routes
 from openprogram.interfaces.server.routes.identity import api_keys as api_keys_routes
@@ -278,7 +277,7 @@ def test_p0_docker_warm_pool_key_and_ssrf_guards(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# P1: JWKS fetch, Escalation audit, Compliance org count/alg/NaN, SDK integration, BroadcastTopicIndex, ToolCache, Webhooks
+# P1: JWKS fetch, Escalation audit, Compliance org count/alg/NaN, SDK integration, ToolCache, Webhooks
 # ---------------------------------------------------------------------------
 
 
@@ -370,20 +369,7 @@ def test_p1_sdk_integration_against_real_routes():
         asyncio.run(_run())
 
 
-def test_p1_p2_topic_index_tool_cache_webhook_failover_and_scim(monkeypatch, tmp_path):
-    # BroadcastTopicIndex fixes: global broadcast, empty subscription not wildcard, stale filtering
-    idx = BroadcastTopicIndex()
-    ws1 = SimpleNamespace(id=1)
-    ws_empty = SimpleNamespace(id=2)
-    ws_stale = SimpleNamespace(id=3)
-    idx.register(ws1, {"s1"})
-    idx.register(ws_empty, frozenset())
-    idx.register(ws_stale, {"s1"})
-    live = [ws1, ws_empty]
-    assert idx.candidates(live, None) == live
-    assert idx.candidates(live, "s1") == [ws1]
-    assert idx.candidates(live, "s_other") == []
-
+def test_p1_p2_tool_cache_webhook_failover_and_scim(monkeypatch, tmp_path):
     # Tool cache invalidates for custom non-parallel-safe tool
     c = SessionToolResultCache()
     c.put("s1", "read", {"path": str(tmp_path / "a.txt")}, "cached")

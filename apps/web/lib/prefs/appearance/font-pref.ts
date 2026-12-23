@@ -21,6 +21,7 @@ import {
   coerceFontKey,
   type FontKey,
 } from "./font-stacks";
+import { readLocal, writeLocal } from "@/lib/storage/local-storage";
 
 export type { FontKey };
 export { fontStack } from "./font-stacks";
@@ -36,22 +37,6 @@ export const FONT_LABELS: Record<FontKey, string> = {
 };
 
 const subscribers = new Set<(f: FontKey) => void>();
-
-function storageGet(key: string): string | null {
-  try {
-    return typeof window !== "undefined" ? window.localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-function storageSet(key: string, value: string): void {
-  try {
-    if (typeof window !== "undefined") window.localStorage.setItem(key, value);
-  } catch {
-    // Preference still applies to the active document when localStorage is unavailable.
-  }
-}
 
 function writePrefCookie(name: string, value: string): void {
   if (typeof document === "undefined") return;
@@ -73,7 +58,7 @@ function readStored(): FontKey {
   if (typeof window === "undefined") return DEFAULT_FONT;
   const fromCookie = readRawCookie(FONT_COOKIE);
   if (fromCookie) return coerceFontKey(fromCookie);
-  const fromStorage = storageGet(FONT_COOKIE);
+  const fromStorage = readLocal(FONT_COOKIE);
   if (fromStorage) {
     const coerced = coerceFontKey(fromStorage);
     writePrefCookie(FONT_COOKIE, coerced);
@@ -95,7 +80,7 @@ export function setFont(next: FontKey): void {
   current = next;
   if (typeof window !== "undefined") {
     writePrefCookie(FONT_COOKIE, next);
-    storageSet(FONT_COOKIE, next);
+    writeLocal(FONT_COOKIE, next);
     applyFont(next);
   }
   subscribers.forEach((s) => s(next));
@@ -115,7 +100,7 @@ export function useFontPref() {
     subscribers.add(sub);
     const onStorage = (event: StorageEvent) => {
       if (event.key === FONT_COOKIE || event.key === null) {
-        const next = coerceFontKey(storageGet(FONT_COOKIE));
+        const next = coerceFontKey(readLocal(FONT_COOKIE));
         current = next;
         writePrefCookie(FONT_COOKIE, next);
         applyFont(next);
@@ -139,7 +124,7 @@ function readTabularNums(): boolean {
   if (typeof document === "undefined") return false;
   const fromCookie = readRawCookie(TABULAR_NUMS_COOKIE);
   if (fromCookie !== null) return fromCookie === "on";
-  const fromStorage = storageGet(TABULAR_NUMS_COOKIE);
+  const fromStorage = readLocal(TABULAR_NUMS_COOKIE);
   if (fromStorage !== null) {
     const value = fromStorage === "on" ? "on" : "off";
     writePrefCookie(TABULAR_NUMS_COOKIE, value);
@@ -158,7 +143,7 @@ export function setTabularNums(on: boolean): void {
   const encoded = on ? "on" : "off";
   if (typeof document !== "undefined") {
     writePrefCookie(TABULAR_NUMS_COOKIE, encoded);
-    storageSet(TABULAR_NUMS_COOKIE, encoded);
+    writeLocal(TABULAR_NUMS_COOKIE, encoded);
     applyTabularNums(on);
   }
   tabularSubscribers.forEach((s) => s(on));
@@ -174,7 +159,7 @@ export function useTabularNumsPref() {
     tabularSubscribers.add(setOn);
     const onStorage = (event: StorageEvent) => {
       if (event.key === TABULAR_NUMS_COOKIE || event.key === null) {
-        const next = storageGet(TABULAR_NUMS_COOKIE) === "on";
+        const next = readLocal(TABULAR_NUMS_COOKIE) === "on";
         writePrefCookie(TABULAR_NUMS_COOKIE, next ? "on" : "off");
         applyTabularNums(next);
         tabularSubscribers.forEach((s) => s(next));
@@ -199,7 +184,7 @@ function readChatWidth(): ChatWidth {
   if (typeof document === "undefined") return "narrow";
   const fromCookie = readRawCookie(CHAT_WIDTH_COOKIE);
   if (fromCookie !== null) return fromCookie === "full" ? "full" : "narrow";
-  const fromStorage = storageGet(CHAT_WIDTH_COOKIE);
+  const fromStorage = readLocal(CHAT_WIDTH_COOKIE);
   if (fromStorage !== null) {
     const width: ChatWidth = fromStorage === "full" ? "full" : "narrow";
     writePrefCookie(CHAT_WIDTH_COOKIE, width);
@@ -217,7 +202,7 @@ function applyChatWidth(width: ChatWidth): void {
 export function setChatWidth(width: ChatWidth): void {
   if (typeof document !== "undefined") {
     writePrefCookie(CHAT_WIDTH_COOKIE, width);
-    storageSet(CHAT_WIDTH_COOKIE, width);
+    writeLocal(CHAT_WIDTH_COOKIE, width);
     applyChatWidth(width);
   }
   chatWidthSubscribers.forEach((s) => s(width));
@@ -234,7 +219,7 @@ export function useChatWidthPref() {
     chatWidthSubscribers.add(setWidth);
     const onStorage = (event: StorageEvent) => {
       if (event.key === CHAT_WIDTH_COOKIE || event.key === null) {
-        const next: ChatWidth = storageGet(CHAT_WIDTH_COOKIE) === "full" ? "full" : "narrow";
+        const next: ChatWidth = readLocal(CHAT_WIDTH_COOKIE) === "full" ? "full" : "narrow";
         writePrefCookie(CHAT_WIDTH_COOKIE, next);
         applyChatWidth(next);
         chatWidthSubscribers.forEach((s) => s(next));
