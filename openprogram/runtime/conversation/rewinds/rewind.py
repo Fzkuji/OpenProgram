@@ -18,7 +18,12 @@ from openprogram.state.store.snapshot.checkpoint.garbage_collection import (
     evicted_turns,
     turn_directories,
 )
-from openprogram.state.store.snapshot.checkpoint.paths import session_backup_root
+from openprogram.state.store.snapshot.checkpoint.paths import (
+    first_spelling,
+    names_one_file,
+    one_row_per_file,
+    session_backup_root,
+)
 from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import PromptCheckpoints
 from openprogram.state.store.snapshot.checkpoint.restore_plan import (
     build_restore_plan,
@@ -372,9 +377,15 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         if branched and states and "turn_mutations" not in provenance:
             return None, {}, "journal_gap", "prompt"
         origin = provenance.get("turn_mutations") or {}
-        records = [(turn, with_provenance(row)) for turn in reversed(turn_ids)
-                   for row in (journal.list_file_history(turn) or origin.get(turn, []))]
+        records = [(turn, row) for turn in reversed(turn_ids)
+                   for row in one_row_per_file(
+                       [with_provenance(row) for row in journal.list_file_history(turn) or origin.get(turn, [])])]
         records.sort(key=lambda item: item[1].get("mutation_sequence") or 0)
+        # A file whose name changed only in case between turns has one path here.
+        spelled = first_spelling(row["path"] for _, row in records if row.get("path"))
+        records = [(turn, {**row, "path": spelled(row["path"])} if row.get("path") else row)
+                   for turn, row in records]
+        states = {spelled(path): state for path, state in states.items()}
         latest, by_path, changed, observed = {}, {}, set(), set()
         first_before: dict[str, tuple[str, dict]] = {}
         for turn, row in records:
@@ -397,10 +408,13 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         # Another branch's turns, or a scheduled run's, may have written the
         # same files: go back only as far as their work, and leave a file
         # alone when their write sits on top of this range's own edits.
-        others = writes_by_other_prompts(
+        others: dict[str, int] = {}
+        for path, sequence in writes_by_other_prompts(
             journal, user_ids, turn_ids, set(index.meta.get("rewind_hidden_nodes") or []),
-        )
-        others = {path: sequence for path, sequence in others.items() if path in latest}
+        ).items():
+            path = spelled(path)
+            if path in latest:
+                others[path] = max(others.get(path, 0), sequence)
         if others:
             beside, overwritten = PromptCheckpoints(session_dir).beside_other_prompts(
                 user_ids, first_writes([row for _, row in records]), others,
@@ -461,7 +475,7 @@ def _before_first_write(journal, action: dict) -> int:
         mutation["mutation_sequence"]
         for turn_id in action.get("turn_ids", [])
         for mutation in journal.list_mutations(turn_id)
-        if mutation.get("path") == action["path"]
+        if names_one_file(str(mutation.get("path") or ""), action["path"])
         and isinstance(mutation.get("mutation_sequence"), int)
     ]
     return min(sequences, default=1) - 1

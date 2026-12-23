@@ -207,7 +207,8 @@ def pdf_text(path: Path) -> str:
     if not shutil.which("pdftotext"):
         raise ValueError("pdftotext is not installed (poppler)")
     try:
-        done = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], capture_output=True, text=True,
+        done = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"],
+                              capture_output=True, encoding="utf-8", errors="replace",
                               timeout=PDF_TIMEOUT)
     except subprocess.TimeoutExpired as e:
         raise ValueError("pdftotext timed out") from e

@@ -29,7 +29,11 @@ from pathlib import Path
 
 import openprogram
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+
 _TEST_TIMEOUT = 600
+# UTF-8 files and output, as in the worker that later runs the Program.
+_PYTHON = (sys.executable, "-I", "-B", "-X", "utf8")
 _SOURCE_ROOT = str(Path(openprogram.__file__).resolve().parent.parent)
 
 _PROBE = r'''
@@ -88,10 +92,10 @@ def _probe(directory: Path, packages: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory(prefix="openprogram-program-probe-") as raw:
         script = Path(raw) / "probe.py"
         script.write_text(_PROBE, encoding="utf-8")
-        completed = subprocess.run(
-            [sys.executable, "-I", "-B", str(script), str(directory.parent), _SOURCE_ROOT, directory.name,
+        completed = run_with_deadline(
+            [*_PYTHON, str(script), str(directory.parent), _SOURCE_ROOT, directory.name,
              str(packages or "")],
-            capture_output=True, text=True, timeout=300, cwd=raw,
+            encoding="utf-8", errors="replace", timeout=300, cwd=raw,
         )
     marker = completed.stdout.rfind("@@CHECK@@")
     if marker < 0:
@@ -110,16 +114,18 @@ def _run_tests(directory: Path, packages: Path | None = None) -> dict:
     from openprogram.host import sandbox
     from openprogram.state.sandbox import settings as sandbox_settings
 
-    with tempfile.TemporaryDirectory(prefix="openprogram-program-check-") as raw:
+    # A process a test left running can hold a file in the folder on Windows.
+    with tempfile.TemporaryDirectory(prefix="openprogram-program-check-", ignore_cleanup_errors=True) as raw:
         instance = Path(raw)
         runner = instance / "run_tests.py"
         runner.write_text(_RUNNER, encoding="utf-8")
         (instance / "home").mkdir()
         (instance / "tmp").mkdir()
-        command = shlex.join([
-            sys.executable, "-I", "-B", str(runner),
+        argv = [
+            *_PYTHON, str(runner),
             str(directory.parent), _SOURCE_ROOT, str(directory), str(directory / "tests"), str(packages or ""),
-        ])
+        ]
+        shell = False
         env = dict(os.environ)
         sandboxed = sys.platform in {"darwin", "linux"} and not sandbox.unavailable_reason()
         if sandboxed:
@@ -128,18 +134,22 @@ def _run_tests(directory: Path, packages: Path | None = None) -> dict:
                 network=False,
             )
             argv, shell = sandbox.wrap_command(
-                command, str(instance), policy, private_tmp=True, allow_subprocesses=True,
+                shlex.join(argv), str(instance), policy, private_tmp=True, allow_subprocesses=True,
                 read_only_roots=(_SOURCE_ROOT, str(directory.parent), sys.prefix, sys.base_prefix,
                                  *([str(packages)] if packages else [])),
             )
             env = sandbox.child_env(policy)
-        else:
-            argv, shell = command, True
         env.update({"HOME": str(instance / "home"), "TMPDIR": str(instance / "tmp"),
                     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+        if os.name == "nt":
+            # The names under which Windows programs look up the same folders.
+            env.update({"USERPROFILE": str(instance / "home"),
+                        "APPDATA": str(instance / "home" / "AppData" / "Roaming"),
+                        "LOCALAPPDATA": str(instance / "home" / "AppData" / "Local"),
+                        "TEMP": str(instance / "tmp"), "TMP": str(instance / "tmp")})
         try:
-            completed = subprocess.run(argv, shell=shell, cwd=instance, env=env, capture_output=True,
-                                       text=True, timeout=_TEST_TIMEOUT)
+            completed = run_with_deadline(argv, shell=shell, cwd=instance, env=env,
+                                          encoding="utf-8", errors="replace", timeout=_TEST_TIMEOUT)
         except subprocess.TimeoutExpired:
             return {"ran": True, "passed": False, "sandboxed": sandboxed,
                     "output": f"Tests exceeded {_TEST_TIMEOUT} seconds."}
@@ -148,7 +158,8 @@ def _run_tests(directory: Path, packages: Path | None = None) -> dict:
 
 
 def _git(directory: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(directory), *args], capture_output=True, text=True, timeout=60)
+    return run_with_deadline(["git", "-C", str(directory), *args],
+                             encoding="utf-8", errors="replace", text=True, timeout=60)
 
 
 def _commit(directory: Path, message: str) -> tuple[str, bool]:
@@ -165,9 +176,9 @@ def _commit(directory: Path, message: str) -> tuple[str, bool]:
         identity = []
         if not _git(directory, "config", "user.email").stdout.strip():
             identity = ["-c", "user.name=OpenProgram", "-c", "user.email=programs@openprogram.local"]
-        result = subprocess.run(["git", "-C", str(directory), *identity, "commit", "-q",
-                                 "--allow-empty", "-m", message],
-                                capture_output=True, text=True, timeout=60)
+        result = run_with_deadline(["git", "-C", str(directory), *identity, "commit", "-q",
+                                    "--allow-empty", "-m", message],
+                                   encoding="utf-8", errors="replace", text=True, timeout=60)
         if result.returncode != 0:
             raise RuntimeError("git commit failed: " + (result.stderr or result.stdout).strip())
         committed = True

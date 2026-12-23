@@ -20,9 +20,8 @@ import tempfile
 import time
 import unicodedata
 import uuid
-from zoneinfo import ZoneInfo
 
-from openprogram.programs._authoring.reports.io import encode, preflight, write_file
+from openprogram.programs._authoring.reports.io import REPORT_TIMEZONE, encode, preflight, write_file
 from openprogram.programs._authoring.reports.wechat import (
     AccessibilityUnavailable,
     select_application,
@@ -119,7 +118,7 @@ def group_header(frame, group):
 def _date_label(label, captured):
     label = _normal(label)
     today = (
-        datetime.fromisoformat(captured).astimezone(ZoneInfo("Asia/Shanghai")).date()
+        datetime.fromisoformat(captured).astimezone(REPORT_TIMEZONE).date()
     )
     match = re.fullmatch(
         r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日(?:\d{1,2}:\d{2})?", label
@@ -411,7 +410,7 @@ class WeChatWindow:
             "width": width,
             "height": height,
             "image": str(path),
-            "captured_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(),
+            "captured_at": datetime.now(REPORT_TIMEZONE).isoformat(),
             "window_id": self.window_id,
             "pid": self.pid,
             "bounds": self.bounds,

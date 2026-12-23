@@ -1,8 +1,9 @@
 """Git in the paper's repository, as the app's pages read it."""
 
-import os
 import subprocess
 from pathlib import Path
+
+from openprogram.programs.host_api import run_with_deadline
 
 #: Seconds a reading may take. Git waits without end on a file that a cloud drive does not deliver.
 TIMEOUT = 30
@@ -14,11 +15,11 @@ _WRITES = {"add", "checkout", "commit", "rm"}
 def git(paper: Path, *args: str) -> subprocess.CompletedProcess:
     """`git <args>` in the project, its output in bytes. A reading that does not answer is
     an error, and takes no lock on the index, which ending it would leave behind."""
-    writes = args[0] in _WRITES
+    command = ["git", "-C", str(paper), *args]
+    if args[0] in _WRITES:
+        return subprocess.run(command, capture_output=True)
     try:
-        return subprocess.run(["git", "-C", str(paper), *args], capture_output=True,
-                              timeout=None if writes else TIMEOUT,
-                              env=None if writes else {**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        return run_with_deadline(command, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         raise ValueError(f"Git did not answer in {TIMEOUT}s for {paper}; if the folder is in a cloud "
                          "drive, make it available offline") from None

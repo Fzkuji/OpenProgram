@@ -12,8 +12,13 @@ from collections.abc import Callable, Iterable, Iterator
 from itertools import islice
 from typing import BinaryIO
 
+from openprogram.host._platform.filesystem import (
+    deep_directory, exceeds_max_path, filesystem_path, is_directory_link, past_max_path, plain_path,
+    resolved_path,
+)
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
+from openprogram.state.files.text_encoding import wide_encoding
 
 
 _DESCRIPTION = (
@@ -144,7 +149,7 @@ def _rg_lines(
         if raw != last:
             last = raw
             path = os.path.normpath(os.path.join(base_dir, raw.decode("utf-8", "surrogateescape"))) if raw else ""
-            hidden = bool(raw and denied is not None and denied(path))
+            hidden = bool(raw and denied is not None and denied(past_max_path(path)))
             shown = path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
         if hidden:
             continue
@@ -235,7 +240,7 @@ def _run_rg(
         norm_glob = _normalize_rg_glob(glob)
         if norm_glob and norm_glob != "!":
             cmd.extend(["--glob", norm_glob])
-    is_dir = os.path.isdir(path)
+    is_dir = os.path.isdir(filesystem_path(path))
     cmd.append("--null")
     if offset > 0:
         cmd.extend(["--sort", "path"])  # Pages of a search must follow one order.
@@ -283,7 +288,12 @@ def _run_rg(
                     "narrow `path` or add `glob`/`file_type`.")
         if proc.returncode not in (0, 1):
             errors.seek(0)
-            return f"Error: rg exited {proc.returncode}: {errors.read().decode('utf-8', 'replace').strip()}"
+            said = errors.read().decode("utf-8", "replace").strip()
+            if proc.returncode == 2 and out != "No matches":
+                # rg also ends with 2 when it read every file but one, which another
+                # program has locked or the account may not open.
+                return f"{out}\n[Some files could not be searched, the first: {said.partition(chr(10))[0].strip()}]"
+            return f"Error: rg exited {proc.returncode}: {said}"
         return out
 
 
@@ -332,7 +342,7 @@ def _run_python_fallback(
     from ._read_denier import read_denier
     denied = read_denier()
 
-    if os.path.isfile(path):
+    if os.path.isfile(filesystem_path(path)):
         bname = os.path.basename(path)
         keep = _matches_file_type(bname, file_type) and (
             glob_matcher is None or glob_matcher(bname, bname)
@@ -340,13 +350,15 @@ def _run_python_fallback(
         candidates = [path] if keep else []
     else:
         candidates = []
-        root_real = os.path.realpath(path)
-        for root, dirs, files in os.walk(path):
+        root_real = resolved_path(path)
+        # The prefix a deep walk needs on Windows is not part of the answer.
+        walked = str(deep_directory(path)) if os.name == "nt" else path
+        for root, dirs, files in os.walk(walked):
             dirs[:] = [
                 d for d in dirs
-                if d not in _SKIP_DIRS and not os.path.islink(os.path.join(root, d))
+                if d not in _SKIP_DIRS and not is_directory_link(os.path.join(root, d))
             ]
-            rel_dir = os.path.relpath(root, path)
+            rel_dir = os.path.relpath(root, walked)
             for f in files:
                 fp = os.path.join(root, f)
                 rel_posix = f if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/{f}"
@@ -356,13 +368,13 @@ def _run_python_fallback(
                     continue
                 if os.path.islink(fp):
                     try:
-                        if os.path.commonpath([root_real, os.path.realpath(fp)]) != root_real:
+                        if os.path.commonpath([root_real, resolved_path(fp)]) != root_real:
                             continue
                     except ValueError:
                         continue
-                candidates.append(fp)
+                candidates.append(plain_path(fp))
     if denied is not None:
-        candidates = [fp for fp in candidates if not denied(fp)]
+        candidates = [fp for fp in candidates if not denied(past_max_path(fp))]
 
     b_ctx = max(0, int(before_context if before_context is not None else (context_lines or 0)))
     a_ctx = max(0, int(after_context if after_context is not None else (context_lines or 0)))
@@ -372,14 +384,18 @@ def _run_python_fallback(
         if len(content_lines if output_mode == "content" else files_with_matches) > wanted:
             break  # Enough for the page, and to say that more follow.
         try:
-            if os.path.getsize(fp) > _MAX_FALLBACK_FILE_BYTES:
+            native = filesystem_path(fp)
+            if os.path.getsize(native) > _MAX_FALLBACK_FILE_BYTES:
                 continue
-            with open(fp, "rb") as bf:
+            with open(native, "rb") as bf:
                 head = bf.read(4096)
-                if b"\0" in head:
+                wide = wide_encoding(head)
+                if b"\0" in head and wide is None:
                     continue
                 raw = head + bf.read()
-            text = raw.decode("utf-8", errors="replace")
+            # rg reads UTF-16 by its byte order mark too.
+            encoding, mark = wide or ("utf-8", b"")
+            text = raw[len(mark):].decode(encoding, errors="replace")
         except OSError:
             continue
 
@@ -504,14 +520,15 @@ def grep(
         )
     from openprogram.state.worktree.path_resolve import resolve_root
     root, outside_warning = resolve_root(path)
-    if not os.path.exists(root):
+    if not os.path.exists(filesystem_path(root)):
         return f"Error: path not found: {root}"
     from openprogram.host.sandbox import validate_read_path
-    violation = validate_read_path(root)
+    violation = validate_read_path(past_max_path(root))
     if violation:
         from openprogram.runtime.permissions import refusal
         raise refusal.sandbox("grep", violation)
-    if shutil.which("rg"):
+    # Windows starts no program in a folder whose path needs the prefix.
+    if shutil.which("rg") and not (exceeds_max_path(root) and os.path.isdir(filesystem_path(root))):
         out = _run_rg(
             pattern,
             root,

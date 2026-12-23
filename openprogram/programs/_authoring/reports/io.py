@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,12 @@ import uuid
 
 from openprogram.programs._authoring.reports import tool_port
 from openprogram.state.worktree.path_resolve import resolve_path
+
+
+#: Reports count their days and weeks in Beijing time, eight hours ahead of UTC
+#: all year. A fixed offset: Windows has no time zone database, and Python
+#: brings none, so ``ZoneInfo("Asia/Shanghai")`` fails there.
+REPORT_TIMEZONE = timezone(timedelta(hours=8))
 
 
 def write_file(path: str, content: str):

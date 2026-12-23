@@ -47,6 +47,15 @@ _MAX_FRAME = int(os.environ.pop("OPENPROGRAM_PTC_MAX_FRAME", str(2 * 1024 * 1024
 _MAX_OUT = int(os.environ.pop("OPENPROGRAM_PTC_MAX_OUTPUT", str(65536)))
 _STDIO_PREFIX = "__OP_PTC_FRAME__:"
 _REAL_OUT = sys.__stdout__
+_REAL_IN = sys.stdin
+if _STDIO and sys.platform == "win32":
+    # A program the code starts inherits fd 0. Windows holds it up at its first
+    # look at that pipe for as long as this process waits for a line there, so
+    # it gets the null device and the pipe moves to a descriptor of its own.
+    _REAL_IN = os.fdopen(os.dup(0), encoding="utf-8")
+    _null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(_null, 0)
+    os.close(_null)
 _STDIO_WRITE_LOCK = threading.Lock()
 
 try:
@@ -83,12 +92,12 @@ def _read_frame(fd: int):
 
 def _read_msg(fd: int):
     if _STDIO:
-        line = sys.stdin.readline()
+        line = _REAL_IN.readline()
         if not line:
             return None
         raw = line.strip()
         while not raw:
-            line = sys.stdin.readline()
+            line = _REAL_IN.readline()
             if not line:
                 return None
             raw = line.strip()
@@ -327,6 +336,10 @@ class _WarmWorker:
     pump_task: asyncio.Task[Any] | None = None
     pump_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     active_run_id: str | None = None
+    #: Ends the interpreter with everything its code started, on Windows.
+    tree: Any = None
+    #: Code was sent and has not reported its end.
+    code_running: bool = False
     active_done_fut: asyncio.Future[dict[str, Any]] | None = None
     active_dispatcher: RpcDispatcher | None = None
     in_use: bool = False
@@ -447,6 +460,12 @@ class WarmSandboxPool:
             if worker.stdio_mode and worker.proc.stdin is not None:
                 with contextlib.suppress(Exception):
                     worker.proc.stdin.close()
+            if worker.tree is not None:
+                # Programs left running by code that ended by itself go on.
+                if worker.code_running:
+                    worker.tree.terminate()
+                else:
+                    worker.tree.release()
             if worker.proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError, Exception):
                     worker.proc.kill()
@@ -482,7 +501,7 @@ class WarmSandboxPool:
         require_isolation: bool,
         memory_limit_mb: int,
     ) -> _WarmWorker:
-        from openprogram.runtime.ptc.runner import _build_ptc_command, _child_env
+        from openprogram.runtime.ptc.runner import _build_ptc_command, _child_env, start_unsandboxed_windows
 
         env_extra = {
             "OPENPROGRAM_PTC_STDIO": "1",
@@ -507,15 +526,20 @@ class WarmSandboxPool:
                 spawn_env = _child_env(-1, -1, memory_limit_mb=memory_limit_mb, timeout_s=self.idle_ttl_s)
                 spawn_env.update(env_extra)
                 spawn_env.pop("OPENPROGRAM_PTC_CPU_S", None)
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                cwd=cwd or None,
-                env=spawn_env,
-                limit=MAX_FRAME_BYTES + 4096,
-            )
+            spawn_options: dict[str, Any] = {
+                "stdin": asyncio.subprocess.PIPE,
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.DEVNULL,
+                "cwd": cwd or None,
+                "env": spawn_env,
+                "limit": MAX_FRAME_BYTES + 4096,
+            }
+            tree = None
+            if is_container:
+                proc = await asyncio.create_subprocess_exec(*cmd, **spawn_options)
+            else:
+                proc, tree = await start_unsandboxed_windows(
+                    cmd, memory_limit_mb=memory_limit_mb, **spawn_options)
             now = self._clock()
             worker = _WarmWorker(
                 key=key,
@@ -529,6 +553,7 @@ class WarmSandboxPool:
                 last_used_at=now,
                 stdio_mode=True,
                 container_name=cname,
+                tree=tree,
             )
             worker.pump_task = asyncio.create_task(self._pump_worker(worker), name="ptc-warm-pump")
             return worker
@@ -699,9 +724,11 @@ class WarmSandboxPool:
                 result_frame: dict[str, Any] = {}
                 ipc_error: str | None = None
                 try:
+                    worker.code_running = True
                     await self._send(worker, {"op": "run", "run_id": run_id, "code": code})
                     dispatched = True
                     result_frame = await asyncio.wait_for(done_fut, timeout=max(0.1, float(timeout_s)))
+                    worker.code_running = False
                     worker.runs_count += 1
                     worker.last_used_at = self._clock()
                     reusable = await self._may_run_again(worker, memory_limit_mb)

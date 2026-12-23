@@ -7,8 +7,10 @@ import logging
 import math
 from pathlib import Path
 import re
+import subprocess
 from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.runtime.execution.speculative_search import BranchExecutionResult
 from openprogram.runtime.execution.trajectory import redact_secrets
 from openprogram.state.secrets.removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
@@ -30,6 +32,10 @@ _PYTEST_SUMMARY_RE = re.compile(r"(\d+)\s+passed|(\d+)\s+failed|(\d+)\s+errors?"
 
 ModelCallerFn = Callable[[str, str, float, dict[str, Any]], Awaitable[Mapping[str, Any] | str] | Mapping[str, Any] | str]
 SandboxExecFn = Callable[[str, str, str], Awaitable[Mapping[str, Any]] | Mapping[str, Any]]
+#: ``(sandbox_id, patch, check, workspace_id)``; ``None`` leaves the patch to a sandbox command.
+SandboxPatchFn = Callable[
+    [str, str, bool, str], Awaitable[Mapping[str, Any] | None] | Mapping[str, Any] | None
+]
 SandboxDiffFn = Callable[[str, str], Awaitable[Mapping[str, Any]] | Mapping[str, Any]]
 SandboxPromoteFn = Callable[[str, Mapping[str, Any]], Awaitable[Any] | Any]
 TaintCheckerFn = Callable[[str, dict[str, Any]], int]
@@ -37,6 +43,67 @@ TaintCheckerFn = Callable[[str, dict[str, Any]], int]
 
 async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def git_apply(directory: str | Path, patch: str, check: bool, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Apply ``patch`` in ``directory``, or with ``check`` only test it, without a shell."""
+    return run_git_apply(directory, patch, ["--check" if check else "--whitespace=nowarn"], env=env)
+
+
+def run_git_apply(
+    directory: str | Path, patch: str, options: Sequence[str], *, env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run ``git apply`` with ``options`` in ``directory``, the patch on its standard input.
+
+    Bytes that are no UTF-8 stand in ``patch`` as ``surrogateescape`` decodes them.
+    A patch with LF lines that git refuses is tried with the CRLF of its files.
+    """
+    from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
+    from openprogram.state.files.patch_line_endings import with_crlf_of_files
+
+    def run(text: str) -> subprocess.CompletedProcess:
+        return run_with_deadline(
+            ["git", *LONG_PATH_OPTIONS, "apply", *options, "-"],
+            input=text.encode("utf-8", "surrogateescape"), cwd=str(directory), env=env,
+            timeout=30,
+        )
+
+    done = run(patch)
+    if done.returncode != 0 and (adapted := with_crlf_of_files(patch, directory)) is not None:
+        again = run(adapted)
+        done = again if again.returncode == 0 else done
+    return {"exit_code": done.returncode, "stdout": done.stdout.decode("utf-8", "replace"),
+            "stderr": done.stderr.decode("utf-8", "replace")}
+
+
+async def _patch_sandbox(
+    sandbox_id: str,
+    patch: str,
+    workspace_id: str,
+    *,
+    check: bool = False,
+    exec_fn: SandboxExecFn,
+    patch_fn: SandboxPatchFn | None,
+    max_b64_chars: int | None = None,
+) -> Mapping[str, Any]:
+    """Apply a patch through ``patch_fn``, or with a command the sandbox's shell runs.
+
+    ``max_b64_chars`` refuses a longer patch in that command; ``patch_fn`` has no such limit.
+    """
+    if patch_fn is not None:
+        result = await _maybe_await(patch_fn(sandbox_id, patch, check, workspace_id))
+        if result is not None:
+            return result
+    b64 = base64.b64encode(patch.encode("utf-8", "surrogateescape")).decode("ascii")
+    if max_b64_chars is not None and len(b64) > max_b64_chars:
+        return {"exit_code": 1, "stdout": "", "stderr": "patch is too long for a command line"}
+    command = (
+        "python3 -c 'import base64,subprocess,sys;"
+        f'data=base64.b64decode("{b64}");'
+        f'p=subprocess.run(["git","apply","{"--check" if check else "--whitespace=nowarn"}","-"],input=data);'
+        "sys.exit(p.returncode)'"
+    )
+    return await _maybe_await(exec_fn(sandbox_id, command, workspace_id))
 
 
 def _extract_patch(text: str, explicit_patch: Any) -> str:
@@ -191,6 +258,7 @@ class SpeculativeAgentExecutor:
         *,
         model_caller: ModelCallerFn | None = None,
         sandbox_exec_fn: SandboxExecFn | None = None,
+        sandbox_patch_fn: SandboxPatchFn | None = None,
         sandbox_diff_fn: SandboxDiffFn | None = None,
         test_command: str | None = None,
         verify_paths: Sequence[str] = (),
@@ -202,6 +270,7 @@ class SpeculativeAgentExecutor:
     ) -> None:
         self.model_caller = model_caller
         self.sandbox_exec_fn = sandbox_exec_fn
+        self.sandbox_patch_fn = sandbox_patch_fn
         self.sandbox_diff_fn = sandbox_diff_fn
         self.test_command = test_command
         self.verify_paths = tuple(str(p) for p in verify_paths if str(p).strip())
@@ -288,25 +357,17 @@ class SpeculativeAgentExecutor:
         # Apply patch safely inside forked branch sandbox and run tests/diff inspection
         if sandbox_id and self.sandbox_exec_fn is not None:
             if patch_text and self.allow_patch_apply:
-                b64 = base64.b64encode(patch_text.encode("utf-8")).decode("ascii")
-                if len(b64) > _MAX_B64_PATCH_ARG_CHARS:
+                apply_res = await _patch_sandbox(
+                    sandbox_id, patch_text, workspace_id,
+                    exec_fn=self.sandbox_exec_fn, patch_fn=self.sandbox_patch_fn,
+                    max_b64_chars=_MAX_B64_PATCH_ARG_CHARS,
+                )
+                if int(apply_res.get("exit_code") or 0) != 0:
                     verifier_passed = False
                     test_results["patch::git_apply"] = False
                     verifier_scores.append(0.1)
                 else:
-                    apply_cmd = (
-                        "python3 -c 'import base64,subprocess,sys;"
-                        f'data=base64.b64decode("{b64}");'
-                        'p=subprocess.run(["git","apply","--whitespace=nowarn","-"],input=data);'
-                        "sys.exit(p.returncode)'"
-                    )
-                    apply_res = await _maybe_await(self.sandbox_exec_fn(sandbox_id, apply_cmd, workspace_id))
-                    if int(apply_res.get("exit_code") or 0) != 0:
-                        verifier_passed = False
-                        test_results["patch::git_apply"] = False
-                        verifier_scores.append(0.1)
-                    else:
-                        test_results["patch::git_apply"] = True
+                    test_results["patch::git_apply"] = True
 
             if self.test_command:
                 t_res = await _maybe_await(self.sandbox_exec_fn(sandbox_id, self.test_command, workspace_id))
@@ -341,13 +402,12 @@ class SpeculativeAgentExecutor:
         if all_verify_paths:
             from openprogram.runtime.verification.gates import PostEditVerifierRegistry
 
-            rep = await PostEditVerifierRegistry(register_builtin=True).verify_paths(all_verify_paths)
-            test_results["verifier::mechanical"] = rep.passed
-            if not rep.passed:
-                verifier_passed = False
-                verifier_scores.append(0.15)
-            else:
-                verifier_scores.append(0.92)
+            reports = await PostEditVerifierRegistry(register_builtin=True).verify_paths(all_verify_paths)
+            if reports:  # None when no verifier covers these files.
+                passed = all(report.passed for report in reports)
+                test_results["verifier::mechanical"] = passed
+                verifier_passed = verifier_passed and passed
+                verifier_scores.append(0.92 if passed else 0.15)
 
         taint_count = _count_secret_taints(
             f"{output_text}\n{patch_text}\n{exec_stdout}",
@@ -389,6 +449,7 @@ class SpeculativeAgentExecutor:
 def build_sandbox_winner_promoter(
     *,
     sandbox_exec_fn: SandboxExecFn | None = None,
+    sandbox_patch_fn: SandboxPatchFn | None = None,
     sandbox_promote_fn: SandboxPromoteFn | None = None,
 ) -> Callable[[dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]:
     """Promote the winning untainted speculative branch patch or snapshot back to base sandbox."""
@@ -406,23 +467,11 @@ def build_sandbox_winner_promoter(
         meta = vrep.get("metadata") if isinstance(vrep, Mapping) else {}
         diff_text = str(meta.get("diff_text") or "") if isinstance(meta, Mapping) else ""
         if base_sbx and diff_text and sandbox_exec_fn is not None:
-            b64 = base64.b64encode(diff_text.encode("utf-8")).decode("ascii")
-            check_cmd = (
-                "python3 -c 'import base64,subprocess,sys;"
-                f'data=base64.b64decode("{b64}");'
-                'p=subprocess.run(["git","apply","--check","-"],input=data);'
-                "sys.exit(p.returncode)'"
-            )
-            chk = await _maybe_await(sandbox_exec_fn(base_sbx, check_cmd, ws))
+            fns = {"exec_fn": sandbox_exec_fn, "patch_fn": sandbox_patch_fn}
+            chk = await _patch_sandbox(base_sbx, diff_text, ws, check=True, **fns)
             if int(chk.get("exit_code") or 0) != 0:
                 raise ValueError(f"winning diff conflict against base sandbox {base_sbx!r}")
-            apply_cmd = (
-                "python3 -c 'import base64,subprocess,sys;"
-                f'data=base64.b64decode("{b64}");'
-                'p=subprocess.run(["git","apply","--whitespace=nowarn","-"],input=data);'
-                "sys.exit(p.returncode)'"
-            )
-            app = await _maybe_await(sandbox_exec_fn(base_sbx, apply_cmd, ws))
+            app = await _patch_sandbox(base_sbx, diff_text, ws, **fns)
             if int(app.get("exit_code") or 0) != 0:
                 raise ValueError(f"winning diff apply failed on base sandbox {base_sbx!r}")
             return {"promoted": True, "mode": "git_apply", "base_sandbox_id": base_sbx}
@@ -434,4 +483,6 @@ def build_sandbox_winner_promoter(
 __all__ = [
     "SpeculativeAgentExecutor",
     "build_sandbox_winner_promoter",
+    "git_apply",
+    "run_git_apply",
 ]

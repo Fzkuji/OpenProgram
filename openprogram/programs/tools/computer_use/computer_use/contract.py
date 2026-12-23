@@ -33,9 +33,12 @@ class Approval:
     rule is asked each time. A rule without a question (``shown`` is None)
     asks nothing, and the owner's own rules can still match it: a machine
     that was set up is operated without asking, and a deny rule can name it.
+    ``also`` holds the further keys of what the call operates (``window
+    mspaint`` for ``window paint``): deny and ask rules hold for each of them.
     """
     shown: str | None = None
     rule: str | None = None
+    also: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

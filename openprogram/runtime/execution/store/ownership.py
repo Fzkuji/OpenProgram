@@ -18,6 +18,8 @@ import subprocess
 from pathlib import Path
 import logging
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+
 _log = logging.getLogger(__name__)
 
 
@@ -56,9 +58,9 @@ def _source_revision() -> str:
             if re.fullmatch(r"[0-9a-f]{40}(?:-dirty)?", text):
                 return text
         elif (package.parent / ".git").exists():
-            result = subprocess.run(
+            result = run_with_deadline(
                 ["git", "rev-parse", "HEAD"], cwd=str(package.parent),
-                capture_output=True, text=True, timeout=5,
+                encoding="utf-8", errors="replace", text=True, timeout=5,
             )
             if result.returncode == 0:
                 return result.stdout.strip()

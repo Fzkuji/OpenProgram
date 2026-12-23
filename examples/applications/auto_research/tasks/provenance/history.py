@@ -25,7 +25,7 @@ FILE_LOG_LIMIT = 300
 
 
 def git(paper: Path, *args: str) -> str | None:
-    done = subprocess.run(["git", "-C", str(paper), *args], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", str(paper), *args], capture_output=True, encoding="utf-8", errors="replace")
     return done.stdout if done.returncode == 0 else None
 
 

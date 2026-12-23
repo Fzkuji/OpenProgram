@@ -256,9 +256,10 @@ class DefaultContextEngine(ContextEngine):
                 edited_paths.append(p.strip())
         if edited_paths:
             try:
+                from openprogram.host._platform.filesystem import drive_path
                 from openprogram.state.code_index import notify_repo_files_changed
 
-                notify_repo_files_changed(edited_paths)
+                notify_repo_files_changed([drive_path(path) for path in edited_paths])
             except Exception as exc:
                 import logging
 

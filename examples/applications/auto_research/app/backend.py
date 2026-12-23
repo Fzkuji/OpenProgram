@@ -589,8 +589,12 @@ def reveal(value, context):
         raise ValueError(f"{value['path']} does not exist")
     if sys.platform == "darwin":
         command = ["open", "-R", str(path)] if value.get("show") else ["open", str(path)]
-    elif sys.platform.startswith("win"):
-        command = ["explorer", "/select,", str(path)] if value.get("show") else ["cmd", "/c", "start", "", str(path)]
+    elif sys.platform == "win32":
+        if not value.get("show"):
+            os.startfile(path)
+            return {"opened": value["path"]}
+        # Explorer reads this line itself: only the path is quoted.
+        command = f'explorer /select,"{path}"'
     else:
         command = ["xdg-open", str(path.parent if value.get("show") else path)]
     subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

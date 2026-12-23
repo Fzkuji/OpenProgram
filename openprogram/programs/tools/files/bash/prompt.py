@@ -24,7 +24,7 @@ DESCRIPTION = (
     "code, or with \"\\u0003\" to interrupt it. Use this for servers, watchers "
     "and long builds. When a background command ends and you have not seen "
     "its exit, you are told in a later message. Set tty=true for programs "
-    "you will type into (REPLs, prompts; macOS and Linux only); without it "
+    "you will type into (REPLs, prompts; local backend only); without it "
     "stdin is closed. At most "
     "64 commands run at once per conversation; starting another stops the "
     "least recently used one.\n"

@@ -10,7 +10,9 @@ from typing import Any
 from urllib.parse import quote
 
 from openprogram.host.security.url_policy import URLPolicyError
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import ToolReturn, function
+from openprogram.state.files.text_encoding import decoded
 
 _log = logging.getLogger(__name__)
 
@@ -77,7 +79,7 @@ def discover_local_dependencies(root: Path) -> list[dict[str, str]]:
     pyproject = root / "pyproject.toml"
     if pyproject.is_file():
         try:
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            data = tomllib.loads(decoded(pyproject.read_bytes()))
             proj = data.get("project") if isinstance(data, dict) else None
             if isinstance(proj, dict):
                 raw_deps = list(proj.get("dependencies") or ())
@@ -101,7 +103,7 @@ def discover_local_dependencies(root: Path) -> list[dict[str, str]]:
     req_txt = root / "requirements.txt"
     if req_txt.is_file():
         try:
-            for raw in req_txt.read_text(encoding="utf-8", errors="replace").splitlines():
+            for raw in decoded(req_txt.read_bytes()).splitlines():
                 parsed = _parse_req_line(raw)
                 if parsed:
                     found.append({
@@ -116,7 +118,7 @@ def discover_local_dependencies(root: Path) -> list[dict[str, str]]:
     pkg_json = root / "package.json"
     if pkg_json.is_file():
         try:
-            pdata = json.loads(pkg_json.read_text(encoding="utf-8"))
+            pdata = json.loads(decoded(pkg_json.read_bytes()))
             if isinstance(pdata, dict):
                 for section in ("dependencies", "devDependencies", "peerDependencies"):
                     deps = pdata.get(section)
@@ -134,7 +136,7 @@ def discover_local_dependencies(root: Path) -> list[dict[str, str]]:
     cargo = root / "Cargo.toml"
     if cargo.is_file():
         try:
-            cdata = tomllib.loads(cargo.read_text(encoding="utf-8"))
+            cdata = tomllib.loads(decoded(cargo.read_bytes()))
             if isinstance(cdata, dict):
                 for section in ("dependencies", "dev-dependencies"):
                     deps = cdata.get(section)
@@ -157,7 +159,7 @@ def discover_local_dependencies(root: Path) -> list[dict[str, str]]:
     gomod = root / "go.mod"
     if gomod.is_file():
         try:
-            for line in gomod.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in decoded(gomod.read_bytes()).splitlines():
                 if line.strip().startswith(("//", "module ", "go ", "require (", ")")):
                     continue
                 m = _GO_REQ_RE.match(line)
@@ -266,7 +268,7 @@ def _dependency_docs_impl(
     fetch_remote: bool = False,
     timeout_s: float = 15.0,
 ) -> ToolReturn:
-    root = Path(cwd or ".").resolve()
+    root = Path(drive_path(cwd or ".")).resolve()
     local_deps = discover_local_dependencies(root)
     pkg_query = str(package or "").strip()
 

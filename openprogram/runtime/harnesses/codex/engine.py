@@ -1440,7 +1440,7 @@ def _profile_model(req: Any) -> Optional[str]:
     try:
         import tomllib
         from openprogram.state.store.session.external_import import codex
-        config = tomllib.loads((codex.default_home() / "config.toml").read_text(encoding="utf-8"))
+        config = tomllib.loads((codex.default_home() / "config.toml").read_text(encoding="utf-8-sig"))
         value = ((config.get("profiles") or {}).get(choice.partition(":")[2]) or {}).get("model")
     except Exception:  # noqa: BLE001
         value = None
@@ -1452,7 +1452,7 @@ def _profile_personality(profile: str) -> Optional[str]:
     try:
         import tomllib
         from openprogram.state.store.session.external_import import codex
-        config = tomllib.loads((codex.default_home() / "config.toml").read_text(encoding="utf-8"))
+        config = tomllib.loads((codex.default_home() / "config.toml").read_text(encoding="utf-8-sig"))
         value = ((config.get("profiles") or {}).get(profile) or {}).get("personality")
     except Exception:  # noqa: BLE001
         value = None
@@ -1464,7 +1464,7 @@ def _configured_personality() -> str:
     try:
         import tomllib
         from openprogram.state.store.session.external_import import codex
-        value = tomllib.loads((codex.default_home() / "config.toml").read_text(encoding="utf-8")).get("personality")
+        value = tomllib.loads((codex.default_home() / "config.toml").read_text(encoding="utf-8-sig")).get("personality")
     except Exception:  # noqa: BLE001
         value = None
     return value if isinstance(value, str) and value else "pragmatic"
@@ -1474,7 +1474,7 @@ def _configured_provider(home) -> str:
     """The provider Codex's config.toml names, else ``openai``."""
     try:
         import tomllib
-        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("model_provider")
+        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig")).get("model_provider")
     except Exception:  # noqa: BLE001
         value = None
     from openprogram.models.gateway.agents.codex import PROVIDER_ID

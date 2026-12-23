@@ -154,17 +154,30 @@ def test_a_project_whose_git_files_are_online_only_is_refused_instead_of_waited_
 def test_a_git_reading_that_does_not_answer_is_an_error_and_a_commit_is_waited_for(paper, monkeypatch):
     from auto_research import progress, repository, results
 
-    def stuck(command, **options):
-        if options["timeout"] is None:
-            return subprocess.CompletedProcess(command, 0, b"", b"")
-        assert options["env"]["GIT_OPTIONAL_LOCKS"] == "0", "ended midway, it leaves no lock on the index"
-        raise subprocess.TimeoutExpired(command, options["timeout"])
+    def stuck(command, *, timeout):
+        raise subprocess.TimeoutExpired(command, timeout)
 
-    monkeypatch.setattr(repository.subprocess, "run", stuck)
+    monkeypatch.setattr(repository, "run_with_deadline", stuck)
+    monkeypatch.setattr(repository.subprocess, "run", lambda command, *, capture_output, timeout=None:
+                        subprocess.CompletedProcess(command, 0 if timeout is None else 1, b"", b""))
     for read in (lambda: progress.changed_since(paper, {}), lambda: results.changes(paper)):
         with pytest.raises(ValueError, match="Git did not answer in 30s"):
             read()
     assert repository.git(paper, "commit", "-q", "-m", "x").returncode == 0
+
+
+def test_the_limit_ends_what_git_started_as_well(paper, monkeypatch):
+    """The program that keeps Git's output open is not the one that was started: a child of git,
+    or on Windows the git.exe behind the launcher of that name."""
+    import time
+
+    from auto_research import repository
+
+    monkeypatch.setattr(repository, "TIMEOUT", 2)
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="Git did not answer in 2s"):
+        repository.git(paper, "-c", "alias.wait=!sleep 20", "wait")
+    assert time.monotonic() - started < 12
 
 
 def test_the_page_tells_a_git_timeout_from_an_online_only_repository(paper, monkeypatch):
@@ -180,10 +193,10 @@ def test_the_page_tells_a_git_timeout_from_an_online_only_repository(paper, monk
             read()
         return next(pattern for pattern in patterns if re.search(pattern, str(error.value)))
 
-    def stuck(command, **options):
-        raise subprocess.TimeoutExpired(command, options["timeout"])
+    def stuck(command, *, timeout):
+        raise subprocess.TimeoutExpired(command, timeout)
 
-    monkeypatch.setattr(repository.subprocess, "run", stuck)
+    monkeypatch.setattr(repository, "run_with_deadline", stuck)
     assert "Git did not answer" in shown(lambda: repository.output(paper, "status"))
     monkeypatch.setattr(backend, "cloud_only", lambda git_dir: "index")
     assert shown(lambda: backend.project(Context(paper))).endswith("is in a cloud drive")

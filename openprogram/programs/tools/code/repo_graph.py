@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import ToolReturn, function
 from openprogram.programs.tools.code.semble.shared import get_repo_code_index
 
@@ -180,7 +181,7 @@ def _repo_code_graph_impl(
         )
     boundary = allowed_root if allowed_root is not None else _resolve_allowed_root()
     base = Path(boundary).resolve() if boundary is not None else None
-    target = Path(root).resolve() if root else (base if base is not None else Path(os.getcwd()).resolve())
+    target = Path(drive_path(root)).resolve() if root else (base if base is not None else Path(os.getcwd()).resolve())
     if base is not None and not target.is_relative_to(base):
         raise ValueError(f"root {str(target)!r} escapes allowed workspace {str(base)!r}")
     if not target.is_dir():

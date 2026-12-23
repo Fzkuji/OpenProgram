@@ -5,6 +5,7 @@ import ctypes
 import time
 
 from ..cross_platform.base import ComputerUseError, Report, menu_key, menu_path
+from .delivery import post
 from .win32 import EXPAND_COLLAPSE, INVOKE, WM_COMMAND
 from . import win32
 
@@ -65,7 +66,7 @@ class Menus:
                 return Report(" > ".join(walked) + ":\n" + "\n".join(lines))
             if item[3] & 0x3:
                 raise ComputerUseError(" > ".join(walked) + " is disabled right now")
-            user32.PostMessageW(state.window_id, WM_COMMAND, item[1] & 0xFFFF, 0)
+            post(state.window_id, WM_COMMAND, item[1] & 0xFFFF, 0)
             return "chose " + " > ".join(walked)
         # Ribbon and modern apps expose their menus through UI Automation only.
         automation, _ = win32._uia()

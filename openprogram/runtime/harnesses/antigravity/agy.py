@@ -47,6 +47,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.runtime.harnesses import launch
+
 #: How long a run may go before agy itself ends it (``--print-timeout``).
 PRINT_TIMEOUT = "360m"
 #: agy's exit code for a run that reached ``--print-timeout``.
@@ -84,13 +86,6 @@ def _login_path() -> Optional[str]:
 
 
 _found: tuple[Optional[str], float] = (None, 0.0)
-
-
-def command(binary: str) -> list[str]:
-    """How to start ``binary``: Windows batch wrappers go through ``cmd.exe``."""
-    if binary.lower().endswith((".cmd", ".bat")):
-        return [os.environ.get("COMSPEC") or "cmd.exe", "/c", binary]
-    return [binary]
 
 
 def _which_agy(search_path: Optional[str] = None) -> Optional[str]:
@@ -148,9 +143,10 @@ def installed(*, quick: bool = False) -> bool:
 
 def binary_version(binary: str) -> str:
     """``agy --version`` (``1.5.20``), which needs no sign-in."""
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([*command(binary), "--version"], capture_output=True, text=True, timeout=20,
-                             stdin=subprocess.DEVNULL, env=child_env(binary))
+        out = run_with_deadline([*launch.command(binary), "--version"], text=True, errors="replace", timeout=20,
+                                stdin=subprocess.DEVNULL, env=child_env(binary))
     except (OSError, subprocess.SubprocessError):
         return ""
     match = re.search(r"\d+\.\d+\.\d+", f"{out.stdout or ''} {out.stderr or ''}")
@@ -208,9 +204,10 @@ def models(binary: Optional[str] = None) -> list[dict]:
         kept = _models.get(binary)
     if kept and (kept[1] or time.monotonic() - kept[0] < _MODELS_RETRY_SECONDS):
         return [dict(m) for m in kept[1]]
+    from openprogram.host._platform.process_ownership import run_with_deadline
     try:
-        out = subprocess.run([*command(binary), "models"], capture_output=True, text=True, timeout=30,
-                             stdin=subprocess.DEVNULL, env=child_env(binary))
+        out = run_with_deadline([*launch.command(binary), "models"], text=True, errors="replace", timeout=30,
+                                stdin=subprocess.DEVNULL, env=child_env(binary))
         listed = _parse_models(out.stdout) if out.returncode == 0 else []
     except (OSError, subprocess.SubprocessError):
         listed = []
@@ -242,7 +239,7 @@ def model_arg(model_id: Optional[str], listed: list[dict]) -> Optional[str]:
 
 def turn_args(binary: str, prompt: str, *, conversation_id: Optional[str] = None, model: Optional[str] = None,
               plan: bool = False, timeout: str = PRINT_TIMEOUT) -> list[str]:
-    argv = command(binary)
+    argv = launch.command(binary)
     # A prompt that starts with a dash is not an option.
     argv += [f"--prompt={prompt}"] if prompt.startswith("-") else ["-p", prompt]
     argv += ["--output-format", "json", "--print-timeout", timeout]
@@ -292,16 +289,16 @@ def denied_lines(denied: Any) -> list[str]:
 
 
 class Run:
-    """One ``agy -p``: its output kept until it ends; Stop ends it."""
+    """One ``agy -p`` of ``binary``: its output kept until it ends; Stop ends it."""
 
-    def __init__(self, argv: list[str], *, cwd: str) -> None:
+    def __init__(self, argv: list[str], *, binary: str, cwd: str) -> None:
         from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
-        entry = argv[2] if len(argv) >= 3 and argv[1] == "/c" and argv[0].lower().endswith("cmd.exe") else argv[0]
+        env = child_env(binary)  # argv may start with the node.exe behind a batch file
         try:
             self.proc = subprocess.Popen(
-                argv, cwd=cwd, env=child_env(entry), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                launch.start_argv(argv, env), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, **process_tree_popen_kwargs())
-        except OSError as exc:
+        except (OSError, launch.CommandLineError) as exc:
             raise AgyError(f"agy did not start: {exc}") from exc
         self.out: list[bytes] = []
         self.said: deque[str] = deque(maxlen=40)

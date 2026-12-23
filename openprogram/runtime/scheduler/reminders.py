@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 _log = logging.getLogger(__name__)
@@ -241,7 +241,7 @@ def _send_to_channel(session: dict[str, Any] | None, text: str) -> None:
 
 def wake_text(payload: dict[str, Any]) -> str:
     """The user message a waking reminder starts its turn with."""
-    fired = datetime.fromtimestamp(payload["fired_at"]).astimezone()
+    fired = datetime.fromtimestamp(payload["fired_at"], timezone.utc).astimezone()
     event = payload.get("event")
     if event:
         from openprogram.runtime.scheduler.worker import event_note

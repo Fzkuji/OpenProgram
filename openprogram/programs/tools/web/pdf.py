@@ -16,6 +16,7 @@ import os
 from typing import Any
 
 from openprogram.programs._authoring.helpers import read_int_param, read_string_param
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import function
 
 
@@ -83,6 +84,7 @@ def execute(
 
     if not file_path:
         return "Error: `file_path` is required."
+    file_path = drive_path(file_path)
     if not os.path.isabs(file_path):
         return f"Error: file_path must be absolute, got {file_path!r}"
     from openprogram.host.sandbox import validate_read_path

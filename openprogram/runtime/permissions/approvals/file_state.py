@@ -10,16 +10,18 @@ import stat
 import tempfile
 
 from openprogram.host._platform.locking import flock, LOCK_EX
-from openprogram.host._platform.filesystem import is_link_metadata
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import (
+    deep_directory, filesystem_path, is_link_metadata, publish_new_file, replace_file,
+    resolved_path,
+)
 
 _active_files: ContextVar[dict | None] = ContextVar("approval_files", default=None)
 
 
 def fingerprint(path: str) -> dict:
-    resolved = os.path.realpath(path)
+    resolved = resolved_path(path)
     try:
-        with open(path, 'rb') as stream:
+        with open(filesystem_path(path), 'rb') as stream:
             before = os.fstat(stream.fileno())
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
             after = os.fstat(stream.fileno())
@@ -91,19 +93,22 @@ def check_current(path: str | None = None) -> None:
 
 def write_checked(path: str, content: str) -> None:
     """Do not truncate a changed file or recreate a deleted approved target."""
+    from openprogram.state.files.text_encoding import for_powershell
+    content = for_powershell(path, content)
     files = current_files()
     expected = files.get(os.path.abspath(path))
     if expected is None:
-        Path(path).write_text(content, encoding='utf-8', newline='')
+        Path(filesystem_path(path)).write_text(content, encoding='utf-8', newline='')
         return
     validate({path: expected})
+    native = filesystem_path(path)
     if not expected.get('missing'):
-        info = os.lstat(path)
+        info = os.lstat(native)
         if not stat.S_ISREG(info.st_mode) or is_link_metadata(info):
             raise ValueError('Approved target must be a regular file')
     flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     flags |= os.O_CREAT | os.O_EXCL if expected.get('missing') else 0
-    fd = os.open(path, flags, 0o666)
+    fd = os.open(native, flags, 0o666)
     with os.fdopen(fd, 'r+b') as stream:
         # Serialize approved writers before checking the opened file again.
         flock(stream.fileno(), LOCK_EX)
@@ -116,11 +121,11 @@ def write_checked(path: str, content: str) -> None:
                 raise ValueError('File changed before writing; operation was not applied')
         elif st.st_size:
             raise ValueError('File changed before writing; operation was not applied')
-        current = os.lstat(path)
+        current = os.lstat(native)
         if (not stat.S_ISREG(st.st_mode) or is_link_metadata(current)
                 or (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino)):
             raise ValueError('Approved target must remain a regular file')
-        if os.path.realpath(path) != expected['resolved']:
+        if resolved_path(path) != expected['resolved']:
             raise ValueError('File path changed before writing; operation was not applied')
         stream.seek(0)
         stream.write(content.encode('utf-8'))
@@ -137,13 +142,14 @@ def write_checked_atomic(path: str, content: bytes, *, expected_state: dict,
     validate(files)
     checks[os.path.abspath(path)] = expected_state
     validate(checks)
+    native = filesystem_path(path)
     mode = None
     if not expected_state.get('missing'):
-        info = os.lstat(path)
+        info = os.lstat(native)
         if not stat.S_ISREG(info.st_mode) or is_link_metadata(info) or info.st_nlink != 1:
             raise ValueError('Target must be an ordinary non-linked file')
         mode = stat.S_IMODE(info.st_mode)
-    fd, temporary = tempfile.mkstemp(prefix='.openprogram-write-', dir=os.path.dirname(path))
+    fd, temporary = tempfile.mkstemp(prefix='.openprogram-write-', dir=deep_directory(os.path.dirname(path)))
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(content)
@@ -154,17 +160,17 @@ def write_checked_atomic(path: str, content: bytes, *, expected_state: dict,
         with ExitStack() as locks:
             if not expected_state.get('missing'):
                 flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
-                descriptor = os.open(path, flags)
+                descriptor = os.open(native, flags)
                 target = locks.enter_context(os.fdopen(descriptor, 'r+b'))
                 flock(target.fileno(), LOCK_EX)
                 info = os.fstat(target.fileno())
                 digest = hashlib.file_digest(target, 'sha256').hexdigest()
-                current = os.lstat(path)
+                current = os.lstat(native)
                 if (digest, info.st_dev, info.st_ino) != (
                     expected_state['sha256'], expected_state['device'], expected_state['inode'],
                 ) or (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino) \
                         or is_link_metadata(current) or info.st_nlink != 1 \
-                        or os.path.realpath(path) != expected_state['resolved']:
+                        or resolved_path(path) != expected_state['resolved']:
                     raise ValueError('File state changed before publication')
                 # Avoid reopening a file whose advisory lock denies another
                 # handle on Windows. The descriptor above verifies the target.
@@ -179,9 +185,8 @@ def write_checked_atomic(path: str, content: bytes, *, expected_state: dict,
             else:
                 validate(files)
                 validate(checks)
-                # Unlike replace, link cannot overwrite a concurrently created file.
-                os.link(temporary, path)
-                os.unlink(temporary)
+                # Unlike replace_file, this cannot overwrite a concurrently created file.
+                publish_new_file(temporary, native)
             temporary = ''
     finally:
         if temporary:

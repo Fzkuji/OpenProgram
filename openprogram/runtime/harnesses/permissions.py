@@ -7,6 +7,7 @@ and all five permission modes (``plan``, ``ask``, ``acceptEdits``, ``auto``,
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from openprogram.runtime.permissions import identity
@@ -27,6 +28,9 @@ _TOOL_NAME_MAP: dict[str, str] = {
     "run_command": "bash",
     "execute": "bash",
     "exec": "bash",
+    "powershell": "bash",
+    "pwsh": "bash",
+    "cmd": "bash",
     "edit": "edit",
     "edit_file": "edit",
     "replace_file_content": "edit",
@@ -70,6 +74,24 @@ def normalize_acp_tool_name(tool: str, kind: str = "") -> str:
     if kind_low == "delete":
         return "delete"
     return raw or kind_low or "tool"
+
+
+def command_shell_of(tool: str, kind: str = "") -> str | None:
+    """The Windows shell an outside agent's command runs in, or None for the host shell.
+
+    Its PowerShell or cmd tool does not run where OpenProgram's own commands
+    do, which may be Git Bash. A tool that names no shell (``run_command``, a
+    call of ACP kind ``execute``) is read as PowerShell on Windows, the
+    stricter reading: Gemini CLI, for one, runs its commands there.
+    """
+    raw = str(tool or "").strip().lower()
+    if raw in ("powershell", "pwsh"):
+        return "powershell"
+    if raw == "cmd":
+        return "cmd"
+    if os.name != "nt" or raw in ("bash", "sh", "zsh") or normalize_acp_tool_name(tool, kind) != "bash":
+        return None
+    return "powershell"
 
 
 def is_read_only_acp_call(tool: str, kind: str = "") -> bool:
@@ -117,6 +139,7 @@ def _match_rules_across_names(
     rules: Any,
     candidates: tuple[str, ...],
     args: dict[str, Any],
+    shell: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Evaluate permission rules over raw and normalized tool names (deny > ask > allow)."""
     if rules is None:
@@ -128,7 +151,7 @@ def _match_rules_across_names(
     best_ask: tuple[str, str | None] | None = None
     best_allow: tuple[str, str | None] | None = None
     for name in seen:
-        verdict, rule = match_rule(rules, name, args)
+        verdict, rule = match_rule(rules, name, args, shell=shell)
         if verdict == "deny":
             return "deny", rule
         if verdict == "ask" and best_ask is None:
@@ -162,7 +185,7 @@ def evaluate_harness_permission(
     args = arguments if isinstance(arguments, dict) else {}
     norm = normalize_acp_tool_name(tool, kind)
 
-    verdict, _rule = _match_rules_across_names(rules, (str(tool or ""), norm), args)
+    verdict, _rule = _match_rules_across_names(rules, (str(tool or ""), norm), args, command_shell_of(tool, kind))
     if verdict == "deny":
         return "deny", "RULE_DENY"
     if mode == "plan" and not is_read_only_acp_call(tool, kind):
@@ -306,6 +329,7 @@ def plan_mode_prefix(req: Any) -> str:
 
 __all__ = [
     "allowed_now",
+    "command_shell_of",
     "current_request",
     "evaluate_harness_permission",
     "live_verdict",

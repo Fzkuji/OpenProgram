@@ -323,6 +323,12 @@ def rule_key(call: Any) -> str | None:
     return asked.rule if asked is not None else None
 
 
+def rule_aliases(call: Any) -> tuple[str, ...]:
+    """The other keys of what this call operates; the owner's deny and ask rules hold for them too."""
+    asked = approval(call)
+    return asked.also if asked is not None else ()
+
+
 def requires_approval(**call: Any) -> bool | str:
     asked = approval(call)
     return asked.shown if asked is not None and asked.shown else False
@@ -660,9 +666,10 @@ tool_profiles.register(NAME, tool_profiles.ToolProfile(
     page_script=lambda call: evaluates(call),
     approval=lambda call: approval(call),
     rule_key=lambda call: rule_key(call),
+    rule_aliases=lambda call: rule_aliases(call),
     page_surface=lambda call: page_surface(call),
     resolves=lambda call: facts(call) is not None,
 ))
 
 
-__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_key", "run", "run_ended", "system_access"]
+__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_aliases", "rule_key", "run", "run_ended", "system_access"]

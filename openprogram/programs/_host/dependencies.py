@@ -34,7 +34,9 @@ import tomllib
 from pathlib import Path
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host.security import http_proxy
+from openprogram.state.files.text_encoding import decoded
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,8 @@ INSTALL_TIMEOUT = 600
 RECEIPT_FILE = ".openprogram-layer.json"
 CURRENT_FILE = "current"
 _KEEP = 3
+#: Where a generation goes that is deleted, while a process has a library of it loaded.
+_REMOVED = ".removed"
 _COMMIT = re.compile(r"[0-9a-f]{40,64}")
 
 _lock = threading.RLock()
@@ -126,11 +130,11 @@ def declared(directory: Path, commit: str = "") -> list[str]:
     """What the Program in ``directory`` declares: its working copy, or ``commit``."""
     def read(name: str) -> str | None:
         if commit:
-            shown = subprocess.run(["git", "-C", str(directory), "show", f"{commit}:{name}"],
-                                   capture_output=True, text=True, encoding="utf-8", timeout=30)
-            return shown.stdout if shown.returncode == 0 else None
+            shown = run_with_deadline(["git", "-C", str(directory), "show", f"{commit}:{name}"],
+                                      timeout=30)
+            return decoded(shown.stdout) if shown.returncode == 0 else None
         try:
-            return (directory / name).read_text(encoding="utf-8")
+            return decoded((directory / name).read_bytes())
         except OSError:
             return None
     pyproject = read("pyproject.toml")
@@ -299,6 +303,7 @@ def build(by_owner: dict[str, list[str]]) -> Path | None:
         if _receipt(generation) is not None:
             return generation
         from openprogram.host._platform import locking
+        from openprogram.host._platform.filesystem import discard_folder, inherit_access, move_folder
         from openprogram.state.extra_packages import _folder_versions
 
         root.mkdir(parents=True, exist_ok=True)
@@ -336,7 +341,11 @@ def build(by_owner: dict[str, list[str]]) -> Path | None:
                                "installed": _folder_versions(staging), "top_levels": _top_levels(staging)}
                     (staging / RECEIPT_FILE).write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n",
                                                         encoding="utf-8")
-                    staging.rename(generation)
+                    inherit_access(staging)
+                    # What is there without a receipt is a generation deleted in part.
+                    if generation.exists():
+                        discard_folder(generation, root / _REMOVED)
+                    move_folder(staging, generation)
                 finally:
                     shutil.rmtree(staging, ignore_errors=True)
                     constraints.unlink(missing_ok=True)
@@ -377,7 +386,14 @@ def publish(generation: Path | None) -> None:
 
 
 def _prune(root: Path, keep: set) -> None:
-    """Keep the newest generations; a worker still importing from an older one restarts onto the current."""
+    """Keep the newest generations; a worker still importing from an older one restarts onto the current.
+
+    Such a worker keeps the libraries it loaded in use on Windows: they are
+    deleted by a later call, once it has ended.
+    """
+    from openprogram.host._platform.filesystem import delete_discarded, discard_folder
+
+    delete_discarded(root / _REMOVED)
     try:
         generations = [path for path in root.iterdir() if path.is_dir() and not path.name.startswith(".")]
     except OSError:
@@ -385,7 +401,10 @@ def _prune(root: Path, keep: set) -> None:
     generations.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
     for path in generations[_KEEP:]:
         if path not in keep:
-            shutil.rmtree(path, ignore_errors=True)
+            try:
+                discard_folder(path, root / _REMOVED)
+            except OSError:  # a file in it is open; the next publish tries again
+                logger.info("generation %s is in use and was kept", path.name, exc_info=True)
 
 
 # ---------------------------------------------------------------------------

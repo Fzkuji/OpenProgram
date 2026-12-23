@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Optional
 
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, ProcessPool
+from openprogram.state.files.text_encoding import read_text
 
 #: The ACP protocol version spoken.
 PROTOCOL_VERSION = 1
@@ -33,11 +35,15 @@ _APP_LAUNCHER = Path("/Applications/DeepSeek Harness.app/Contents/Resources/runt
 
 
 def binary_path() -> Optional[str]:
-    """The ``dsh`` launcher: ``DSH_BINARY``, ``dsh`` on PATH, or the app's own."""
+    """The ``dsh`` launcher: ``DSH_BINARY``, ``dsh`` on PATH (on Windows also the PATH a new
+    terminal gets), or the app's own."""
     configured = os.environ.get("DSH_BINARY")
     if configured and Path(configured).is_file():
         return configured
     found = shutil.which("dsh")
+    if not found and sys.platform == "win32":
+        from openprogram.runtime.harnesses.claude_code.client import which_in_login_shell
+        found = which_in_login_shell("dsh")
     if found:
         return found
     return str(_APP_LAUNCHER) if _APP_LAUNCHER.is_file() else None
@@ -58,7 +64,7 @@ def signed_in() -> bool:
     be read counts as one."""
     import yaml
     try:
-        doc = yaml.safe_load((dsh_home() / ".credentials.yaml").read_text(encoding="utf-8"))
+        doc = yaml.safe_load(read_text(dsh_home() / ".credentials.yaml"))
     except FileNotFoundError:
         return False
     except (OSError, ValueError, yaml.YAMLError):
@@ -95,10 +101,11 @@ def shipped_rows() -> dict[str, dict]:
         return {}
     if stamp not in _shipped:
         import subprocess
+        from openprogram.host._platform.process_ownership import run_with_deadline
         rows: dict[str, dict] = {}
         try:
-            done = subprocess.run([binary, "--profile", "acp", "--dump-default-config"], capture_output=True,
-                                  text=True, timeout=60, env={**os.environ, "DSH_HOME": str(dsh_home())})
+            done = run_with_deadline([binary, "--profile", "acp", "--dump-default-config"], text=True,
+                                     errors="replace", timeout=60, env={**os.environ, "DSH_HOME": str(dsh_home())})
             if done.returncode != 0:
                 return {}
             # the tree as dsh prints it, its !!js values and all
@@ -169,7 +176,7 @@ def gateway_overlay() -> Optional[list]:
     start: Optional[dict] = None
     for path in _layers():
         try:
-            _, items = wiring.parse(path.read_text(encoding="utf-8"), str(path))
+            _, items = wiring.parse(read_text(path), str(path))
         except (OSError, wiring.PatchUnreadable):
             continue
         # an entry's config replaces the whole config of the one before it
@@ -205,7 +212,7 @@ def _own_search(paths: list[Path]) -> list[tuple[str, dict]]:
     live: dict[str, wiring.Item] = {}
     for path in paths:
         try:
-            _, items = wiring.parse(path.read_text(encoding="utf-8"), str(path))
+            _, items = wiring.parse(read_text(path), str(path))
         except (OSError, wiring.PatchUnreadable):
             continue
         for row in (wiring.SEARCH_ROW, wiring.WEB_ROW):
@@ -343,7 +350,8 @@ def start_acp_server(extra_args: Optional[list[str]] = None, env: Optional[dict[
     binary = binary_path()
     if binary is None:
         raise AppServerError("DeepSeek Harness is not installed on this computer.")
-    server = AcpServer([binary, "--profile", "acp", *(extra_args or [])], env=env)
+    from openprogram.runtime.harnesses.claude_code.client import node_path_env
+    server = AcpServer([binary, "--profile", "acp", *(extra_args or [])], env={**node_path_env(), **(env or {})})
     try:
         server.start()
     except (AppServerError, OSError) as exc:

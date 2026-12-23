@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from openprogram.state.files.text_encoding import text_or_none
+
 from .frontmatter import ParsedCommand, parse
 
 
@@ -63,9 +65,8 @@ def _safe_iter(root: Path) -> Iterable[Path]:
 def _load_dir(root: Path, source: str, label: str) -> list[LoadedCommand]:
     out: list[LoadedCommand] = []
     for md in _safe_iter(root):
-        try:
-            text = md.read_text(encoding="utf-8")
-        except OSError:
+        text = text_or_none(md)
+        if text is None:
             continue
         spec = parse(text, default_name=md.stem)
         out.append(LoadedCommand(

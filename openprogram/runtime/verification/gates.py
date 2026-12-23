@@ -20,6 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Sequence
 
+from openprogram.host._platform.process_ownership import run_with_deadline
+from openprogram.host._platform.terminal import node_tool_cmd
+
 _log = logging.getLogger(__name__)
 _BUILTIN_MAX_BYTES = 2 * 1024 * 1024
 _EDIT_TOOLS = frozenset({"edit", "write", "apply_patch"})
@@ -169,6 +172,9 @@ def _run_builtin_syntax(paths: list[str]) -> VerificationReport:
 
 
 def _resolve_local_path(raw: str) -> str:
+    from openprogram.host._platform.filesystem import drive_path
+
+    raw = drive_path(raw)
     if os.path.isabs(raw):
         return raw
     try:
@@ -774,6 +780,12 @@ def get_dirty_files() -> SessionDirtyFiles:
     return _DEFAULT_DIRTY_FILES
 
 
+def _run_checker(cmd: list[str], *, capture_output: bool = True, **options: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for a checker, whose time limit ends every process it started."""
+    del capture_output  # Always captured.
+    return run_with_deadline(cmd, **options)
+
+
 def ruff_check_verifier(
     paths: list[str],
     *,
@@ -785,7 +797,7 @@ def ruff_check_verifier(
     py_paths = [p for p in paths if str(p).endswith(".py") and Path(p).is_file()]
     if not py_paths:
         return VerificationReport(passed=True, checker="ruff", elapsed_ms=(time.monotonic() - started) * 1000)
-    run_cmd = runner or subprocess.run
+    run_cmd = runner or _run_checker
     cmd = [sys.executable, "-m", "ruff", "check", "--output-format", "json", "--", *py_paths]
     try:
         proc = run_cmd(
@@ -864,8 +876,9 @@ def targeted_pytest_verifier(
     existing = [p for p in candidates if Path(p).is_file()]
     if not existing:
         return VerificationReport(passed=True, checker="pytest", elapsed_ms=(time.monotonic() - started) * 1000)
-    run_cmd = runner or subprocess.run
-    cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "--", *existing]
+    run_cmd = runner or _run_checker
+    # UTF-8 mode, as the shell tool gives Python: the report is read as UTF-8.
+    cmd = [sys.executable, "-X", "utf8", "-m", "pytest", "-q", "--tb=short", "--", *existing]
     try:
         proc = run_cmd(
             cmd,
@@ -1127,7 +1140,10 @@ def _run_polyglot_cmd(
     timeout_s: float,
     runner: Callable[..., Any] | None,
 ) -> Any | None:
-    run_cmd = runner or subprocess.run
+    if runner is None:
+        # An npm program is a .cmd file on Windows, which does not start by its name alone.
+        cmd = node_tool_cmd(cmd)
+    run_cmd = runner or _run_checker
     try:
         return run_cmd(
             cmd,
@@ -1381,7 +1397,7 @@ def selective_js_test_verifier(
     timeout_s: float = 10.0,
     runner: Callable[..., Any] | None = None,
 ) -> VerificationReport:
-    """Run bounded ``vitest --related`` or ``jest --findRelatedTests`` for edited JS/TS files."""
+    """Run bounded ``vitest related`` or ``jest --findRelatedTests`` for edited JS/TS files."""
     started = time.monotonic()
     js_exts = frozenset({".ts", ".tsx", ".js", ".jsx", ".mts", ".cts"})
     js_paths = [p for p in paths if os.path.splitext(str(p))[1].lower() in js_exts and Path(p).is_file()]
@@ -1423,16 +1439,16 @@ def selective_js_test_verifier(
 
         cmd: list[str] | None = None
         if vitest_local.is_file():
-            cmd = [str(vitest_local), "run", "--related", *rel_targets]
+            cmd = [str(vitest_local), "related", *rel_targets, "--run"]
         elif jest_local.is_file():
             cmd = [str(jest_local), "--findRelatedTests", "--passWithNoTests", *rel_targets]
         elif runner is not None:
             if "vitest" in pkg_deps:
-                cmd = ["vitest", "run", "--related", *rel_targets]
+                cmd = ["vitest", "related", *rel_targets, "--run"]
             elif "jest" in pkg_deps:
                 cmd = ["jest", "--findRelatedTests", "--passWithNoTests", *rel_targets]
         elif "vitest" in pkg_deps and shutil.which("npx"):
-            cmd = ["npx", "--no-install", "vitest", "run", "--related", *rel_targets]
+            cmd = ["npx", "--no-install", "vitest", "related", *rel_targets, "--run"]
         elif "jest" in pkg_deps and shutil.which("npx"):
             cmd = ["npx", "--no-install", "jest", "--findRelatedTests", "--passWithNoTests", *rel_targets]
 
@@ -1661,7 +1677,7 @@ def compose_verifiers(*verifiers: Callable[[list[str]], Any]) -> Callable[[list[
 
 def _collect_git_py_paths(wt_dir: Path, cmd: list[str], seen: set[str], out: list[str]) -> bool:
     try:
-        proc = subprocess.run(cmd, cwd=wt_dir, capture_output=True, text=True, timeout=15)
+        proc = run_with_deadline(cmd, cwd=wt_dir, encoding="utf-8", errors="replace", text=True, timeout=15)
         if proc.returncode != 0:
             return False
         for rel in (proc.stdout or "").splitlines():
@@ -1715,10 +1731,10 @@ def _git_changed_worktree_paths(
         if ref.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in ref):
             return []
         try:
-            chk = subprocess.run(
+            chk = run_with_deadline(
                 ["git", "rev-parse", "--verify", "--quiet", "--", ref],
                 cwd=wt_dir,
-                capture_output=True,
+                encoding="utf-8", errors="replace",
                 text=True,
                 timeout=10,
             )

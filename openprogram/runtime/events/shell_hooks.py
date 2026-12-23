@@ -41,6 +41,7 @@ import weakref
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from openprogram.runtime.events.registry import EVENTS
@@ -50,7 +51,7 @@ _log = logging.getLogger(__name__)
 _HOOK_ENV_ALLOW = frozenset({
     "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TERM", "TMPDIR", "TMP",
     "TEMP", "TZ", "PWD", "OLDPWD", "LANG", "LANGUAGE", "COLUMNS", "LINES",
-    "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "SystemRoot", "COMSPEC",
+    "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT",
 })
 _HOOK_ENV_ALLOW_PREFIXES = ("LC_", "XDG_")
 _DANGEROUS_HOOK_ENV_KEYS = frozenset({
@@ -74,16 +75,28 @@ def _scrub_hook_env(
     *,
     extra_vars: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Build a minimal allowlisted environment stripping loader injection and secret keys."""
+    """Build a minimal allowlisted environment stripping loader injection and secret keys.
+
+    Windows reads variable names without regard to case, so they are compared
+    in upper case there, and what Windows gives every program is kept: without
+    it neither PowerShell nor a socket works.
+    """
+    allow = _HOOK_ENV_ALLOW
+    windows = sys.platform == "win32"
+    if windows:
+        from openprogram.host._platform.environment import WINDOWS_SYSTEM_VARIABLES
+        allow = allow | WINDOWS_SYSTEM_VARIABLES
     clean: dict[str, str] = {}
     for k, v in raw_env.items():
-        if k in _DANGEROUS_HOOK_ENV_KEYS or _SECRET_HOOK_ENV_RE.search(k):
+        name = k.upper() if windows else k
+        if name in _DANGEROUS_HOOK_ENV_KEYS or _SECRET_HOOK_ENV_RE.search(k):
             continue
-        if k in _HOOK_ENV_ALLOW or any(k.startswith(p) for p in _HOOK_ENV_ALLOW_PREFIXES):
+        if name in allow or any(name.startswith(p) for p in _HOOK_ENV_ALLOW_PREFIXES):
             clean[k] = str(v)
     if extra_vars:
         for ek, ev in extra_vars.items():
-            if ek in _DANGEROUS_HOOK_ENV_KEYS or _SECRET_HOOK_ENV_RE.search(ek):
+            name = ek.upper() if windows else ek
+            if name in _DANGEROUS_HOOK_ENV_KEYS or _SECRET_HOOK_ENV_RE.search(ek):
                 continue
             clean[ek] = str(ev)
     return clean
@@ -154,6 +167,8 @@ FALLBACK_NOTICE = (
     "Install Git for Windows, give the hook \"shell\": \"powershell\", or write it as "
     "\"command\" plus \"args\" so it runs without a shell."
 )
+#: A plugin hook's ``command`` and ``args`` for the path its folder has where the hook runs.
+Placed = Callable[[str], tuple[str, list[str] | None]]
 _told: set[str] = set()
 _told_lock = threading.Lock()
 
@@ -162,6 +177,67 @@ def _session_of(ev) -> str:
     metadata = getattr(ev, "metadata", None) or {}
     payload = getattr(ev, "payload", None) or {}
     return str(metadata.get("session") or (payload.get("session_id") if isinstance(payload, dict) else "") or "")
+
+
+def entry_shell(entry: dict, where: str) -> tuple[str, list[str] | None] | None:
+    """The ``shell`` and ``args`` of a hook entry, or ``None`` for args that cannot be run.
+
+    ``where`` names the entry in the log.
+    """
+    shell = entry.get("shell") or "bash"
+    if shell not in SHELLS:
+        _log.warning("%s entry names shell %r; it runs in bash", where, shell)
+        shell = "bash"
+    args = entry.get("args")
+    if args is not None and not (isinstance(args, list) and all(isinstance(a, str) for a in args)):
+        _log.warning("%s entry has args that are not a list of strings; entry skipped", where)
+        return None
+    return shell, args
+
+
+def sandbox_shell_reason(shell: str, args: list[str] | tuple[str, ...] | None = None) -> str:
+    """Why the OS sandbox cannot run a hook written for ``shell`` here, or ``""``.
+
+    On Windows the sandbox runs a command in its own shell: bash inside WSL2,
+    where there is no Windows PowerShell. A hook with ``args`` needs no shell.
+    """
+    if sys.platform != "win32" or shell != "powershell" or args is not None:
+        return ""
+    from openprogram.host._platform import command_shell
+    profile = command_shell.resolve_shell(sandboxed=True)
+    return "" if profile.is_powershell else f"the sandbox runs commands in {profile.name}, not in PowerShell"
+
+
+def _windows_program(argv: list[str], cwd: str | None) -> list[str]:
+    """The argv that starts a hook's ``[command, *args]`` on Windows.
+
+    ``CreateProcess`` starts only an ``.exe`` by its bare name, not a batch
+    file such as ``npx.cmd``, and looks for a relative path in the worker's
+    folder instead of ``cwd``.
+    """
+    from openprogram.host._platform.terminal import executable_cmd
+
+    program = argv[0]
+    if cwd and os.path.dirname(program):
+        program = os.path.join(cwd, program)
+    return executable_cmd([program, *argv[1:]])
+
+
+def _placed_in_wsl(placed: Placed, extra_env: dict[str, str]) -> tuple[str, list[str] | None, str]:
+    """A plugin hook's ``command`` and ``args`` for the bash inside WSL2, and the exports it needs.
+
+    That bash names the plugin's folder ``/mnt/c/...`` and gets none of the
+    Windows process's variables.
+    """
+    from openprogram.host._platform.environment import windows_path_to_wsl
+    from openprogram.host.sandbox import SandboxUnavailable
+
+    try:
+        folders = {name: windows_path_to_wsl(path) for name, path in extra_env.items()}
+    except RuntimeError as exc:
+        raise SandboxUnavailable(str(exc)) from exc
+    exports = " ".join(f"{name}={shlex.quote(path)}" for name, path in folders.items())
+    return (*placed(folders["CLAUDE_PLUGIN_ROOT"]), f"export {exports}\n")
 
 
 def _tell_fallback_once(ev) -> None:
@@ -191,6 +267,8 @@ def _run_hook(
     *,
     shell: str = "bash",
     args: list[str] | None = None,
+    powershell_command: str = "",
+    placed: Placed | None = None,
     ev=None,
     sandbox: str = "off",
     trust_level: str = "verified",
@@ -206,36 +284,45 @@ def _run_hook(
     should_scrub = eff_sandbox != "off" or eff_trust != "verified"
 
     argv: str | list[str] = command
-    use_shell, env = True, (_scrub_hook_env(os.environ, extra_vars=extra_env) if should_scrub else None)
+    base_env = _scrub_hook_env(os.environ, extra_vars=extra_env) if should_scrub else None
+    use_shell, env = True, base_env
+    added: tuple[str, ...] = ()
     flags = 0
     if sys.platform == "win32":
+        from openprogram.host._platform import command_shell
         from openprogram.host._platform.process_ownership import no_window_creation_flags
         flags = no_window_creation_flags()
     if args is not None:
         argv, use_shell = [command, *args], False
     elif sys.platform == "win32":
-        from openprogram.host._platform import command_shell
         from openprogram.host.backend.local import host_shell_invocation
         host = command_shell.host_shell()
+        host_command = command
         if shell == "powershell":
             profile = host if host.is_powershell else command_shell.windows_powershell()
         else:
             profile = host
             if host.is_powershell:
                 _tell_fallback_once(ev)
-        argv, use_shell, host_env = host_shell_invocation(command, profile=profile)
-        env = _scrub_hook_env(host_env, extra_vars=extra_env) if should_scrub else host_env
+                host_command = powershell_command or command
+        # The invocation adds variables of its own; Git Bash reads the command
+        # from one. So the environment is scrubbed before it, never after.
+        argv, use_shell, env = host_shell_invocation(host_command, base_env, profile=profile)
     elif shell == "powershell":
         import shutil
         from openprogram.host._platform.terminal import powershell_invocation
         pwsh = shutil.which("pwsh")
         if pwsh is None:
             raise FileNotFoundError("a PowerShell hook needs pwsh on this computer")
-        argv, ps_env = powershell_invocation(pwsh, command)
-        env = _scrub_hook_env(ps_env, extra_vars=extra_env) if should_scrub else ps_env
+        # The source travels in a variable here too.
+        argv, env = powershell_invocation(pwsh, command, base_env)
         use_shell = False
+        added = tuple(name for name in env if base_env is not None and name not in base_env)
+        # Its source reads the plugin's folder from these, so the sandbox keeps them.
+        added += tuple(extra_env or ())
 
     run_cwd = cwd if cwd and os.path.isdir(cwd) else None
+    find_program = args is not None and sys.platform == "win32"
     if eff_sandbox != "off":
         from openprogram.host.sandbox import SandboxPolicy, SandboxUnavailable, wrap_command
 
@@ -243,38 +330,50 @@ def _run_hook(
         if clean_domains:
             policy = SandboxPolicy(
                 writable_roots=tuple(writable_roots or ()),
+                pass_env=added,
                 network=True,
                 network_domains=tuple(("allow", d) for d in clean_domains),
             )
         else:
             policy = SandboxPolicy(
                 writable_roots=tuple(writable_roots or ()),
+                pass_env=added,
                 network=False,
                 network_domains=None,
             )
-        if isinstance(argv, list):
-            if sys.platform == "win32":
-                wrapped_cmd = subprocess.list2cmdline(argv) if args is not None else command
-            else:
-                wrapped_cmd = shlex.join(argv)
-        else:
-            wrapped_cmd = command
         try:
+            if reason := sandbox_shell_reason(shell, args):
+                raise SandboxUnavailable(reason)
+            if sys.platform == "win32":
+                sandbox_shell = command_shell.resolve_shell(sandboxed=True)
+                exports = ""
+                if sandbox_shell.kind == "wsl-bash" and placed is not None and extra_env:
+                    command, args, exports = _placed_in_wsl(placed, extra_env)
+                wrapped_cmd = exports + (
+                    command if args is None else sandbox_shell.program_line([command, *args]))
+            elif isinstance(argv, list):
+                wrapped_cmd = shlex.join(argv)
+            else:
+                wrapped_cmd = command
             argv, use_shell = wrap_command(wrapped_cmd, run_cwd or os.getcwd(), policy=policy)
-            if env is None:
-                env = _scrub_hook_env(os.environ, extra_vars=extra_env)
+            if sys.platform == "win32":
+                # The sandbox's own shell runs the command, not the host shell.
+                env, find_program = base_env, False
         except SandboxUnavailable as exc:
             if eff_sandbox == "required":
                 raise
             _log.warning("plugin hook OS sandbox unavailable (auto fallback w/ scrubbed env): %s", exc)
+    if find_program:
+        argv = _windows_program(argv, run_cwd)
 
-    return subprocess.run(
+    from openprogram.host._platform.process_ownership import run_with_deadline
+
+    return run_with_deadline(
         argv,
         shell=use_shell,
         env=env,
         cwd=run_cwd,
         input=payload,
-        capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -289,6 +388,8 @@ def make_shell_gate(
     *,
     shell: str = "bash",
     args: list[str] | None = None,
+    powershell_command: str = "",
+    placed: Placed | None = None,
     sandbox: str = "off",
     trust_level: str = "verified",
     writable_roots: tuple[str, ...] = (),
@@ -296,7 +397,13 @@ def make_shell_gate(
     cwd: str | None = None,
     extra_env: dict[str, str] | None = None,
 ):
-    """A gate function backed by a shell command."""
+    """A gate function backed by a shell command.
+
+    ``powershell_command`` is what a bash hook runs in PowerShell where the
+    host has no bash, when its text differs there. ``placed`` gives a plugin
+    hook's command for the sandbox of Windows, which names the plugin's folder
+    differently.
+    """
     def gate(ev):
         try:
             proc = _run_hook(
@@ -305,6 +412,8 @@ def make_shell_gate(
                 timeout_s,
                 shell=shell,
                 args=args,
+                powershell_command=powershell_command,
+                placed=placed,
                 ev=ev,
                 sandbox=sandbox,
                 trust_level=trust_level,
@@ -364,6 +473,8 @@ def make_shell_notifier(
     *,
     shell: str = "bash",
     args: list[str] | None = None,
+    powershell_command: str = "",
+    placed: Placed | None = None,
     sandbox: str = "off",
     trust_level: str = "verified",
     writable_roots: tuple[str, ...] = (),
@@ -386,6 +497,8 @@ def make_shell_notifier(
                     bounded_timeout,
                     shell=shell,
                     args=args,
+                    powershell_command=powershell_command,
+                    placed=placed,
                     ev=ev,
                     sandbox=sandbox,
                     trust_level=trust_level,
@@ -511,16 +624,10 @@ def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
                              "skipped", event_type)
                 continue
             timeout = clamp_hook_timeout(entry.get("timeout"), DEFAULT_SHELL_TIMEOUT_S)
-            shell = entry.get("shell") or "bash"
-            if shell not in SHELLS:
-                _log.warning("hooks config: %s entry names shell %r; it runs in bash",
-                             event_type, shell)
-                shell = "bash"
-            args = entry.get("args")
-            if args is not None and not (isinstance(args, list) and all(isinstance(a, str) for a in args)):
-                _log.warning("hooks config: %s entry has args that are not a list of strings; "
-                             "entry skipped", event_type)
+            runs_in = entry_shell(entry, f"hooks config: {event_type}")
+            if runs_in is None:
                 continue
+            shell, args = runs_in
             if spec.kind == "transform":
                 _log.warning("hooks config: %s rewrites a value; shell hooks "
                              "cannot, entry skipped", event_type)

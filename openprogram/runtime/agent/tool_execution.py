@@ -379,6 +379,9 @@ def _path_for_write_check(raw: str) -> str:
     worktree-relative write is not rejected as outside the roots.
     """
     import os
+
+    from openprogram.host._platform.filesystem import drive_path
+    raw = drive_path(raw)
     if os.path.isabs(raw):
         return raw
     try:

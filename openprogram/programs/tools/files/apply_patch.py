@@ -36,7 +36,7 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import filesystem_path, past_max_path, renamed_by_windows, replace_file
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.state.store.snapshot.checkpoint.helpers import (
@@ -172,9 +172,9 @@ def _emit_file_changed(path: str, op: str, *, content: str | None = None) -> str
 
 
 def _apply_add(path: str, body: list[str]) -> str:
-    if os.path.exists(path):
+    if os.path.exists(filesystem_path(path)):
         return f"Error: Add File target already exists: {path}"
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    os.makedirs(filesystem_path(os.path.dirname(path) or "."), exist_ok=True)
     content = _add_content(body)
     prepared = checkpoint_before_edit(path)
     try:
@@ -199,7 +199,7 @@ def _apply_add(path: str, body: list[str]) -> str:
 
 
 def _apply_delete(path: str) -> str:
-    if not os.path.lexists(path):
+    if not os.path.lexists(filesystem_path(path)):
         return f"Error: Delete File target not found: {path}"
     try:
         from openprogram.state.store.snapshot import read_tracking as _rt
@@ -212,7 +212,7 @@ def _apply_delete(path: str) -> str:
     try:
         from openprogram.runtime.permissions.approvals.file_state import check_current
         check_current(path)
-        os.remove(path)
+        os.remove(filesystem_path(path))
     except Exception as exc:
         if prepared:
             checkpoint_abort_edit(path, str(exc))
@@ -275,6 +275,9 @@ def _apply_hunks_to_text(
     """
     from ._edit_match import format_line_list, format_line_window_diagnostic, line_texts
 
+    # A byte order mark is no part of the first line, for the patch as for the reader.
+    mark = "\ufeff" if text.startswith("\ufeff") else ""
+    text = text[len(mark):]
     hunks: list[list[str]] = []
     current: list[str] = []
     started = False
@@ -315,7 +318,7 @@ def _apply_hunks_to_text(
                 before_lines.append("")
                 after_lines.append("")
                 continue
-            tag, rest = ln[0], ln[1:]
+            tag, rest = ln[0], ln[1:].removeprefix("\ufeff") if mark else ln[1:]
             if tag == " ":
                 context_of.append(len(before_lines))
                 before_lines.append(rest)
@@ -349,11 +352,11 @@ def _apply_hunks_to_text(
             ), applied, used
         used.extend(x for x in notes if x not in used)
         applied += 1
-    return text, None, applied, used
+    return mark + text, None, applied, used
 
 
 def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> str:
-    if not os.path.lexists(path):
+    if not os.path.lexists(filesystem_path(path)):
         return f"Error: Update File target not found: {path}"
 
     # Read-before-edit gate: updating/moving an existing file the agent never
@@ -380,15 +383,15 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
             write_checked_atomic,
         )
 
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        os.makedirs(filesystem_path(os.path.dirname(dest) or "."), exist_ok=True)
         src_mode: int | None = None
         try:
-            st = os.lstat(path)
+            st = os.lstat(filesystem_path(path))
             if _stat.S_ISREG(st.st_mode):
                 src_mode = _stat.S_IMODE(st.st_mode)
         except OSError:
             src_mode = None
-        with open(path, "rb") as bf:
+        with open(filesystem_path(path), "rb") as bf:
             raw_bytes = bf.read()
         prep_src = checkpoint_before_edit(path)
         prep_dst = checkpoint_before_edit(dest)
@@ -396,9 +399,9 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
             check_current(path)
             expected_dst = current_files().get(os.path.abspath(dest))
             same_inode = (
-                os.path.exists(path)
-                and os.path.exists(dest)
-                and os.path.samefile(path, dest)
+                os.path.exists(filesystem_path(path))
+                and os.path.exists(filesystem_path(dest))
+                and os.path.samefile(filesystem_path(path), filesystem_path(dest))
             )
             if same_inode:
                 replace_file(path, dest)
@@ -406,10 +409,10 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
                 if expected_dst is not None:
                     write_checked_atomic(dest, raw_bytes, expected_state=expected_dst, source_state={})
                 else:
-                    Path(dest).write_bytes(raw_bytes)
+                    Path(filesystem_path(dest)).write_bytes(raw_bytes)
                 if src_mode is not None:
-                    os.chmod(dest, src_mode)
-                os.remove(path)
+                    os.chmod(filesystem_path(dest), src_mode)
+                os.remove(filesystem_path(path))
         except Exception as exc:
             if prep_src:
                 checkpoint_abort_edit(path, str(exc))
@@ -429,7 +432,7 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
         return f"{msg}\n{diag_note}" if diag_note else msg
 
     try:
-        with open(path, "r", encoding="utf-8", newline="") as f:
+        with open(filesystem_path(path), "r", encoding="utf-8", newline="") as f:
             text = f.read()
     except UnicodeDecodeError as exc:
         return f"Error: {path} is not valid UTF-8 ({exc}) and cannot be patched as text"
@@ -443,10 +446,10 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
         import stat as _stat
         from openprogram.runtime.permissions.approvals.file_state import check_current, write_checked
 
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        os.makedirs(filesystem_path(os.path.dirname(dest) or "."), exist_ok=True)
         src_mode = None
         try:
-            st = os.lstat(path)
+            st = os.lstat(filesystem_path(path))
             if _stat.S_ISREG(st.st_mode):
                 src_mode = _stat.S_IMODE(st.st_mode)
         except OSError:
@@ -456,9 +459,9 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
         try:
             check_current(path)
             same_inode = (
-                os.path.exists(path)
-                and os.path.exists(dest)
-                and os.path.samefile(path, dest)
+                os.path.exists(filesystem_path(path))
+                and os.path.exists(filesystem_path(dest))
+                and os.path.samefile(filesystem_path(path), filesystem_path(dest))
             )
             if same_inode:
                 write_checked(path, text)
@@ -466,8 +469,8 @@ def _apply_update(path: str, body: list[str], *, move_to: str | None = None) -> 
             else:
                 write_checked(dest, text)
                 if src_mode is not None:
-                    os.chmod(dest, src_mode)
-                os.remove(path)
+                    os.chmod(filesystem_path(dest), src_mode)
+                os.remove(filesystem_path(path))
         except Exception as exc:
             if prep_src:
                 checkpoint_abort_edit(path, str(exc))
@@ -568,7 +571,7 @@ def execute(patch: str, **_: Any) -> str:
     for _op, path, move_to, _body in resolved_ops:
         for candidate in ((path, move_to) if move_to else (path,)):
             if candidate and os.path.isabs(candidate):
-                violation = validate_write_path(candidate)
+                violation = validate_write_path(past_max_path(candidate))
                 if violation:
                     from openprogram.runtime.permissions import refusal
                     raise refusal.sandbox("apply_patch", violation)
@@ -585,7 +588,7 @@ def execute(patch: str, **_: Any) -> str:
 
     def _exists(p: str) -> bool:
         if p not in exists_state:
-            exists_state[p] = os.path.lexists(p)
+            exists_state[p] = os.path.lexists(filesystem_path(p))
         return exists_state[p]
 
     def _check_fresh_once(p: str) -> str | None:
@@ -604,7 +607,7 @@ def execute(patch: str, **_: Any) -> str:
     def _load_draft_text(p: str) -> str:
         if p not in drafts:
             disk_src = moved_sources.get(p, p)
-            with open(disk_src, encoding="utf-8", newline="") as f:
+            with open(filesystem_path(disk_src), encoding="utf-8", newline="") as f:
                 drafts[p] = f.read()
         return drafts[p]
 
@@ -617,7 +620,10 @@ def execute(patch: str, **_: Any) -> str:
             continue
         try:
             if op == "add":
-                if _exists(path):
+                renamed = renamed_by_windows(path)
+                if renamed:
+                    errors.append(f"Error: {renamed}")
+                elif _exists(path):
                     errors.append(f"Error: Add File target already exists: {path}")
                 else:
                     exists_state[path] = True
@@ -625,6 +631,10 @@ def execute(patch: str, **_: Any) -> str:
                     moved_sources.pop(path, None)
                     fresh_ok.add(path)
             elif op == "update":
+                renamed = renamed_by_windows(move_to) if move_to else None
+                if renamed:
+                    errors.append(f"Error: {renamed}")
+                    continue
                 if not _exists(path):
                     errors.append(f"Error: Update File target not found: {path}")
                     continue
@@ -639,9 +649,9 @@ def execute(patch: str, **_: Any) -> str:
                         and dest not in drafts
                         and path not in moved_sources
                         and dest not in moved_sources
-                        and os.path.exists(path)
-                        and os.path.exists(dest)
-                        and os.path.samefile(path, dest)
+                        and os.path.exists(filesystem_path(path))
+                        and os.path.exists(filesystem_path(dest))
+                        and os.path.samefile(filesystem_path(path), filesystem_path(dest))
                     )
                     if not same_inode:
                         errors.append(f"Error: Move to target already exists: {dest}")

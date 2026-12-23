@@ -1,6 +1,7 @@
 """lsp_definition — where the symbol at a position is actually defined."""
 from __future__ import annotations
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.lsp.shared import (
     MAX_LOCATIONS,
@@ -19,6 +20,7 @@ def _definition_impl(file: str, line: int, column: int) -> str:
     mesh_res = mesh_lsp_query("definition", file, line=line, column=column)
     if mesh_res is not None:
         return mesh_res
+    file = drive_path(file)
     server, uri, error = prepare(file)
     if error:
         return error

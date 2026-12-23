@@ -376,8 +376,10 @@ def _watch_session_files(session_id: str) -> Optional[list]:
         _log.debug("session logs of %s not watched", session_id, exc_info=True)
         return None
     # Two runs of one conversation hold the same watch; it ends with the second.
+    # ``movable``: on Windows a watch in the conversation's folder would keep it from
+    # being moved to another project, or deleted, also for a while after the run.
     return [changes.watch(root, RECORDS_TOPIC, names={MAIN_LOG}, key=lambda _p: session_id),
-            changes.watch(root / AGENT_LOG_DIRECTORY, RECORDS_TOPIC, key=lambda _p: session_id)]
+            changes.watch(root / AGENT_LOG_DIRECTORY, RECORDS_TOPIC, key=lambda _p: session_id, movable=True)]
 
 
 def _poll(session_id: str, msg_id: str, func_name: str,

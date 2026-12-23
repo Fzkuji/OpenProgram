@@ -14,6 +14,7 @@ import uuid
 from openprogram.host._platform.changes import signal
 from openprogram.runtime.execution.model import ExecutionStatus as Status, TERMINAL_EXECUTION_STATUSES
 from openprogram.runtime.execution.store import default_store
+from openprogram.state.store.session.files.placement import scoped_session_id
 from . import catalog, state, windows
 
 _log = logging.getLogger(__name__)
@@ -108,7 +109,7 @@ class ApplicationService:
                 # The execution store takes the conversation's lock: never on the event loop.
                 store = default_store()
                 revision = store.create_revision(manifest={"application": app["id"], "digest": app["digest"], "operation": operation})
-                store.create_execution(session_id="app:" + instance_id, revision_id=revision.revision_id, execution_id=run_id)
+                store.create_execution(session_id=scoped_session_id("app", instance_id), revision_id=revision.revision_id, execution_id=run_id)
                 with state.connect() as db:
                     db.execute("INSERT INTO operations(id,instance_id,request_key,fingerprint,definition,operation,input) VALUES(?,?,?,?,?,?,?)",
                                (run_id, instance_id, request_key, fingerprint, json.dumps(app), operation, json.dumps(value)))
@@ -262,7 +263,9 @@ class ApplicationService:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         if warm:
             env["OPENPROGRAM_APPLICATION_WARM"] = json.dumps({"root": app["path"], "entry": app["backend"]["entry"]})
-        return {"args": [str(executable), "-m", "openprogram.programs._host.ui.runner"],
+        # UTF-8 mode: the messages, and the files a backend opens, are not in
+        # the Windows ANSI code page.
+        return {"args": [str(executable), "-X", "utf8", "-m", "openprogram.programs._host.ui.runner"],
                 "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL,
                 "cwd": app["path"], "env": env}
 

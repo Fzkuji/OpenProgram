@@ -48,7 +48,7 @@ class OpenAIImageProvider:
         if not key:
             raise RuntimeError(
                 "No OpenAI API key. Add one in Settings > Model Services or run: "
-                "openprogram providers login openai --api-key"
+                "openprogram providers login openai"
             )
         mdl = model or DEFAULT_MODEL
         # DALL-E 3 only supports n=1; transparent cap avoids a cryptic

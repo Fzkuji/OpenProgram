@@ -100,7 +100,7 @@ class WindowReading:
         with self._lock:
             automation, _ = win32._uia()
             app = self.resolve_app(query, launch=launch)
-            key = (session, app.pid)
+            key = (session, *app.state_key)
             previous = self._states.get(key)
             win = self._pick(app, window, window_id, previous.window_id if previous else 0)
             title, wid = (win.title, win.hwnd) if win else ("", 0)
@@ -128,7 +128,7 @@ class WindowReading:
                                     "window_id": wid}) if wid else None
             if owner is not None:
                 lines.append(claim_line(owner))
-            others = [w for w in self._windows(app.pid) if w.hwnd != wid]
+            others = [w for w in self._windows(app) if w.hwnd != wid]
             if others:
                 lines.append("Other windows: " + "; ".join(f'"{w.title}"' for w in others[:8])
                              + ". list_windows shows their ids; pass window=<title> or window_id to read one.")
@@ -176,7 +176,7 @@ class WindowReading:
 
     def _state_for(self, session: str, query: str) -> tuple[App, WindowState]:
         app = self.resolve_app(query, launch=False)
-        state = self._states.get((session, app.pid))
+        state = self._states.get((session, *app.state_key))
         if state is None:
             raise NotDispatched(f"call get_state for {app.name} first")
         return app, state
@@ -195,7 +195,7 @@ class WindowReading:
             pw, ph = min(pw, full_w - px), min(ph, full_h - py)
             if pw < 4 or ph < 4:
                 raise BadArgument(f"the region must lie inside the {int(full_w)}x{int(full_h)} screenshot")
-            win = next((w for w in self._windows(app.pid) if w.hwnd == state.window_id), None)
+            win = next((w for w in self._windows(app) if w.hwnd == state.window_id), None)
             if win is None:
                 raise ComputerUseError("The window is gone; call get_state again.")
             region = (px / state.scale, py / state.scale, pw / state.scale, ph / state.scale)
@@ -269,7 +269,7 @@ class WindowReading:
 
     def settle(self, session: str, query: str) -> float:
         app = self.resolve_app(query, launch=False)
-        previous = self._states.get((session, app.pid))
+        previous = self._states.get((session, *app.state_key))
         start = time.monotonic()
         time.sleep(SETTLE_MIN)
         win = self._pick(app, prefer_id=previous.window_id if previous else 0)

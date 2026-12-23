@@ -333,7 +333,7 @@ def compile_errors(lean_dir: Path, path: Path) -> list[str]:
     sorry warnings are expected in a draft and are not errors."""
     try:
         done = subprocess.run(["lake", "env", "lean", str(path.relative_to(lean_dir))], cwd=lean_dir,
-                              capture_output=True, text=True, timeout=DRAFT_TIMEOUT)
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=DRAFT_TIMEOUT)
     except subprocess.TimeoutExpired:
         return [f"lake env lean timed out after {DRAFT_TIMEOUT}s"]
     log = (done.stdout or "") + (done.stderr or "")
@@ -345,7 +345,8 @@ def compile_errors(lean_dir: Path, path: Path) -> list[str]:
 
 
 def run_lake(lean_dir: Path) -> tuple[int, str]:
-    done = subprocess.run(["lake", "build"], cwd=lean_dir, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+    done = subprocess.run(["lake", "build"], cwd=lean_dir, capture_output=True,
+                          encoding="utf-8", errors="replace", timeout=BUILD_TIMEOUT)
     return done.returncode, (done.stdout or "") + (done.stderr or "")
 
 

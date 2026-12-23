@@ -7,9 +7,9 @@ registry itself is ``openprogram.state.directory_references``.
 from __future__ import annotations
 
 import argparse
-import shlex
 from typing import Any
 
+from openprogram.runtime.commands.template import split_words
 from openprogram.state import directory_references as references
 
 USAGE = ("Usage: /references [list] | /references add NAME FOLDER|REPOSITORY_URL "
@@ -61,7 +61,7 @@ def _base_folder(session_id: str) -> str | None:
 def run(raw_args: str, *, session_id: str = "") -> str:
     """The reply to ``/references <raw_args>``."""
     try:
-        words = shlex.split(raw_args or "")
+        words = split_words(raw_args or "")
     except ValueError as exc:
         return f"{exc}. {USAGE}"
     verb = words[0] if words else "list"

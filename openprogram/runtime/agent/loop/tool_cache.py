@@ -6,10 +6,12 @@ from collections import OrderedDict
 import contextlib
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import threading
 from typing import Any
 
+from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.models.providers.types import AgentToolResult
 from openprogram.runtime.tool_calls.resources import local_path, remote_path, write_epoch
 from openprogram.runtime.tool_calls.threads import run_in_thread
@@ -83,7 +85,7 @@ def _stat_fingerprint(paths: tuple[Path, ...]) -> _Fingerprint:
     out = []
     for path in paths:
         try:
-            st = path.stat()
+            st = os.stat(filesystem_path(path))
             out.append((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
         except OSError:
             out.append((str(path), -1, -1, -1, -1, -1))

@@ -5,10 +5,13 @@ from dataclasses import dataclass, field
 import ctypes
 from pathlib import PureWindowsPath
 import platform
+import re
+import sys
 import threading
 from typing import Any
 
 from ..cross_platform import ocr
+from ..cross_platform.base import NotDispatched
 from ..cross_platform.tree import Node, Snapshot
 
 
@@ -90,7 +93,7 @@ def support() -> dict[str, Any]:
     try:
         _uia()
     except Exception as exc:  # noqa: BLE001 - any COM or import failure means no backend
-        return {"available": False, "reason": f"UI Automation is not available ({exc}); install comtypes"}
+        return {"available": False, "reason": str(exc)}
     return {"available": True, "reason": ""}
 
 
@@ -102,7 +105,8 @@ _STATE: dict[str, Any] = {}
 # (dll, function, restype, argtypes). "H" is any handle, "P" any pointer.
 _SIGNATURES = [
     ("user32", "GetWindowTextLengthW", "i", "H"), ("user32", "GetWindowTextW", "i", "HPi"),
-    ("user32", "GetClassNameW", "i", "HPi"), ("user32", "PostMessageW", "b", "HUWL"),
+    ("user32", "GetClassNameW", "i", "HPi"), ("user32", "SendMessageTimeoutW", "L", "HUWLuuP"),
+    ("user32", "PostMessageW", "b", "HUWL"),
     ("user32", "SendMessageW", "L", "HUWL"), ("user32", "GetWindowThreadProcessId", "u", "HP"),
     ("user32", "GetForegroundWindow", "H", ""), ("user32", "SetForegroundWindow", "b", "H"),
     ("user32", "BringWindowToTop", "b", "H"), ("user32", "GetWindow", "H", "Hu"), ("user32", "GetParent", "H", "H"),
@@ -116,7 +120,9 @@ _SIGNATURES = [
     ("user32", "GetMenuItemID", "u", "Hi"), ("user32", "GetMenuState", "u", "Huu"),
     ("user32", "GetMenuStringW", "i", "HuPiu"), ("user32", "GetGUIThreadInfo", "b", "uP"),
     ("user32", "AttachThreadInput", "b", "uub"), ("user32", "MapVirtualKeyW", "u", "uu"),
-    ("user32", "VkKeyScanW", "s", "w"), ("user32", "SetCursorPos", "b", "ii"), ("user32", "GetCursorPos", "b", "P"),
+    ("user32", "VkKeyScanW", "s", "w"), ("user32", "VkKeyScanExW", "s", "wH"),
+    ("user32", "MapVirtualKeyExW", "u", "uuH"), ("user32", "GetKeyboardLayout", "H", "u"),
+    ("user32", "GetKeyState", "s", "i"), ("user32", "SetCursorPos", "b", "ii"), ("user32", "GetCursorPos", "b", "P"),
     ("user32", "SendInput", "u", "uPi"), ("user32", "OpenClipboard", "b", "H"), ("user32", "CloseClipboard", "b", ""),
     ("user32", "EmptyClipboard", "b", ""), ("user32", "GetClipboardData", "H", "u"),
     ("user32", "SetClipboardData", "H", "uH"), ("user32", "RegisterClipboardFormatW", "u", "P"),
@@ -127,6 +133,10 @@ _SIGNATURES = [
     ("kernel32", "OpenProcess", "H", "ubu"), ("kernel32", "CloseHandle", "b", "H"),
     ("kernel32", "QueryFullProcessImageNameW", "b", "HuPP"), ("kernel32", "GetCurrentThreadId", "u", ""),
     ("kernel32", "GlobalAlloc", "H", "uZ"), ("kernel32", "GlobalLock", "P", "H"), ("kernel32", "GlobalUnlock", "b", "H"),
+    ("kernel32", "GetProcessTimes", "b", "HPPPP"), ("kernel32", "GetApplicationUserModelId", "l", "HPP"),
+    ("kernel32", "FindPackagesByPackageFamily", "l", "PuPPPPP"), ("kernel32", "GetPackagePathByFullName", "l", "PPP"),
+    ("advapi32", "OpenProcessToken", "b", "HuP"), ("advapi32", "GetTokenInformation", "b", "HiPuP"),
+    ("advapi32", "GetSidSubAuthorityCount", "P", "P"), ("advapi32", "GetSidSubAuthority", "P", "Pu"),
     ("dwmapi", "DwmGetWindowAttribute", "l", "HuPu"),
 ]
 
@@ -139,10 +149,10 @@ def _ctype(code: str):
 
 
 def _user32():
-    """user32, with gdi32, kernel32 and dwmapi kept in ``_STATE``; the process is made per-monitor DPI aware."""
+    """user32, with gdi32, kernel32, advapi32 and dwmapi kept in ``_STATE``; the process is made per-monitor DPI aware."""
     with _LOCK:
         if "user32" not in _STATE:
-            for name in ("user32", "gdi32", "kernel32", "dwmapi"):
+            for name in ("user32", "gdi32", "kernel32", "advapi32", "dwmapi"):
                 try:
                     _STATE[name] = ctypes.WinDLL(name, use_last_error=True)
                 except OSError:
@@ -163,12 +173,49 @@ def _user32():
         return _STATE["user32"]
 
 
+_RPC_E_CHANGED_MODE = -2147417850
+
+
+def com():
+    """The comtypes package, with COM initialised on this thread.
+
+    comtypes initialises COM itself on the thread that imports it first, in
+    the mode ``sys.coinit_flags`` names and as a single-threaded apartment
+    without it. A thread some other code already initialised keeps its mode,
+    and UI Automation works in either.
+    """
+    if "comtypes" not in sys.modules:
+        sys.coinit_flags = 0  # COINIT_MULTITHREADED: elements read on one thread are used on another
+    try:
+        import comtypes
+    except OSError as exc:
+        if exc.winerror != _RPC_E_CHANGED_MODE:
+            raise
+        sys.coinit_flags = 2  # COINIT_APARTMENTTHREADED: this thread is one already, and the import must agree
+        import comtypes
+    if not getattr(_THREAD, "com", False):
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        except OSError as exc:
+            if exc.winerror != _RPC_E_CHANGED_MODE:
+                raise
+        _THREAD.com = True
+    return comtypes
+
+
 def _uia():
     """The UI Automation client, with COM initialised on this thread."""
-    import comtypes
+    try:
+        return _automation()
+    except ImportError as exc:
+        raise NotDispatched(f"UI Automation is not available ({exc}); install comtypes") from exc
+    except Exception as exc:  # noqa: BLE001 - OSError or COMError; the model reads one sentence
+        raise NotDispatched(f"UI Automation is not available ({exc})") from exc
+
+
+def _automation():
+    com()
     import comtypes.client
-    comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED) if not getattr(_THREAD, "com", False) else None
-    _THREAD.com = True
     with _LOCK:
         if "uia_module" not in _STATE:
             module = comtypes.client.GetModule("UIAutomationCore.dll")
@@ -199,6 +246,17 @@ def _class(hwnd) -> str:
     return buffer.value
 
 
+def _is_edit(hwnd) -> bool:
+    """Whether a control is the system's Edit, also under a class name a toolkit gives it (Windows Forms, Delphi)."""
+    if _class(hwnd).lower() == "edit":
+        return True
+    answer = ctypes.c_size_t()
+    # WM_GETOBJECT with OBJID_QUERYCLASSNAMEIDX: a system control answers with the index of its class, 4 for Edit.
+    # SMTO_ABORTIFHUNG for half a second; a sent message passes the characters still waiting.
+    return bool(_user32().SendMessageTimeoutW(hwnd, 0x003D, 0, -12, 0x2, 500, ctypes.byref(answer))
+                and answer.value == 0x10000 + 4)
+
+
 def _pid(hwnd) -> int:
     from ctypes import wintypes
     pid = wintypes.DWORD()
@@ -225,6 +283,86 @@ def _exe(pid: int) -> str:
         return ""
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _app_model_id(pid: int) -> str:
+    """The application id of a process that runs from a package (a Store app, Paint, Terminal); "" for others."""
+    from ctypes import wintypes
+    _user32()
+    kernel32 = _STATE["kernel32"]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        length = wintypes.UINT(256)
+        buffer = ctypes.create_unicode_buffer(length.value)
+        found = kernel32.GetApplicationUserModelId(handle, ctypes.byref(length), buffer) == 0
+        return buffer.value if found else ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _package_program(app_id: str) -> str:
+    """The program a package's application starts, from the package's manifest; "" when it cannot be read."""
+    if sys.platform != "win32":
+        return ""
+    from ctypes import wintypes
+    import xml.etree.ElementTree as ElementTree
+    family, _, application = app_id.partition("!")
+    _user32()
+    kernel32 = _STATE["kernel32"]
+    count, length = wintypes.UINT(), wintypes.UINT()
+    head = 0x10  # PACKAGE_FILTER_HEAD: the package itself, not those it depends on
+    family_name = ctypes.create_unicode_buffer(family)
+    if not application or kernel32.FindPackagesByPackageFamily(
+            family_name, head, ctypes.byref(count), None, ctypes.byref(length), None, None) != 122:
+        return ""  # ERROR_INSUFFICIENT_BUFFER is the answer that gives the sizes
+    names, text = (ctypes.c_wchar_p * count.value)(), ctypes.create_unicode_buffer(length.value)
+    if kernel32.FindPackagesByPackageFamily(family_name, head, ctypes.byref(count), names, ctypes.byref(length),
+                                            text, None) or not count.value:
+        return ""
+    size, folder = wintypes.UINT(1024), ctypes.create_unicode_buffer(1024)
+    if kernel32.GetPackagePathByFullName(ctypes.create_unicode_buffer(names[0]), ctypes.byref(size), folder):
+        return ""
+    try:
+        manifest = ElementTree.parse(PureWindowsPath(folder.value, "AppxManifest.xml")).getroot()
+    except (OSError, ElementTree.ParseError):
+        return ""
+    program = next((node.get("Executable") for node in manifest.iter()
+                    if node.tag.endswith("}Application") and node.get("Id") == application), None)
+    return str(PureWindowsPath(folder.value, program)) if program else ""
+
+
+def _started(pid: int) -> float:
+    """When a process started, in seconds since the epoch; 0 when it cannot be read."""
+    from ctypes import wintypes
+    _user32()
+    kernel32 = _STATE["kernel32"]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return 0.0
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
+            return 0.0
+        return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) / 1e7 - 11_644_473_600
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _dll(command: str) -> str:
+    """The name of the DLL a rundll32 command line shows a window of, or ""."""
+    dll = re.search(r'rundll32(?:\.exe)?"?\s+"?([^",]+)', command, re.IGNORECASE)
+    return PureWindowsPath(dll.group(1).strip()).stem if dll else ""
+
+
+def _program(pid: int, exe: str) -> str:
+    """The program's name: its file name, or for rundll32 that of the DLL whose window it shows (keymgr)."""
+    stem = PureWindowsPath(exe).stem
+    if stem.lower() != "rundll32":
+        return stem
+    from openprogram.host._platform.processes import process_command_line
+    return _dll(process_command_line(pid)) or stem
 
 
 def _rect(hwnd) -> tuple[int, int, int, int]:
@@ -322,6 +460,16 @@ class App:
     name: str
     exe: str
     app_id: str = ""
+    # Further names it is refused by: the DLL whose window rundll32 shows, the program in another program's window.
+    also: tuple[str, ...] = ()
+    # The one window that is this application's, where another program shows it (a command prompt in Windows
+    # Terminal); 0 when every window of the process is.
+    window: int = 0
+
+    @property
+    def state_key(self) -> tuple[int, ...]:
+        """What the state of a window read under this application is kept by, beside the session."""
+        return (self.pid, self.window) if self.window else (self.pid,)
 
     @property
     def ident(self) -> str:

@@ -33,10 +33,12 @@ Design: docs/reference/design/runtime/collaboration/agent-collaboration.html.
 """
 from __future__ import annotations
 
+import sys
 import threading
 from typing import Any
 from collections import OrderedDict
 
+from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.programs._host.runtime import ToolReturn, function
 from openprogram.runtime.permissions import refusal
 from openprogram.runtime.jobs.chain_budgets import (
@@ -224,8 +226,8 @@ def _isolated_worktree(session_id: str, label: str, job_id: str):
     top = None
     if base:
         try:
-            proc = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=base,
-                                  capture_output=True, text=True, timeout=10)
+            proc = run_with_deadline(["git", "rev-parse", "--show-toplevel"], cwd=base,
+                                     encoding="utf-8", errors="replace", text=True, timeout=10)
             top = proc.stdout.strip() if proc.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             top = None
@@ -340,10 +342,13 @@ OUTSIDE_ABOUT = {
     "hermes": ("Hermes CLI on this computer: runs a self-contained task or standalone session "
                "in the target folder"),
 }
+#: Antigravity's install script is for a POSIX shell.
+_ANTIGRAVITY_INSTALL = ("from https://antigravity.google" if sys.platform == "win32"
+                        else "with `curl -fsSL https://antigravity.google/cli/install.sh | bash`")
 OUTSIDE_INSTALL_HINT = {
     "codex": "Install OpenAI Codex CLI (`codex`) and sign in once before delegating to it.",
     "claude-code": "Install Claude Code (`claude`) and sign in once before delegating to it.",
-    "antigravity": ("Install Antigravity (`curl -fsSL https://antigravity.google/cli/install.sh | bash`) "
+    "antigravity": (f"Install Antigravity's `agy` CLI {_ANTIGRAVITY_INSTALL} "
                     "and run `agy` once to sign in."),
     "cursor": "Install Cursor's `cursor-agent` CLI and sign in once before delegating to it.",
     "gemini-cli": "Install Gemini CLI (`gemini`) and sign in once before delegating to it.",

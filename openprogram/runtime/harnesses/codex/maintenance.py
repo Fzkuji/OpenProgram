@@ -16,6 +16,10 @@ mise                                     ``mise upgrade codex``
 Codex's standalone install              ``codex update``
 anything else                            none: updated by hand
 ======================================  ===============================================
+
+npm, bun and pnpm make ``codex`` a link into their package folder. On Windows
+they write a launcher beside it instead (``codex.cmd``, bun's ``codex.exe``),
+so the package is found from what the launcher runs.
 """
 from __future__ import annotations
 
@@ -57,18 +61,40 @@ def version_key(version: str) -> tuple:
     return (numbers, 0 if pre else 1, pre_parts)
 
 
+#: The file of Codex's package an npm or pnpm batch file runs, by the batch file's folder.
+_BATCH_TARGET = re.compile(r'"%(?:~dp0|dp0%)\\?([^"%]*node_modules\\@openai\\codex\\[^"%]+)"', re.IGNORECASE)
+
+
+def _launched_file(launcher: Path) -> Optional[Path]:
+    """The file of Codex's npm package the Windows ``launcher`` runs, or ``None``."""
+    if launcher.suffix.lower() == ".cmd":
+        try:
+            match = _BATCH_TARGET.search(launcher.read_text(encoding="utf-8", errors="replace")[:65536])
+        except OSError:
+            return None
+        target = Path(os.path.normpath(launcher.parent / match.group(1))) if match else None
+    elif launcher.with_suffix(".bunx").is_file():
+        target = launcher.parent.parent / "install" / "global" / "node_modules" / "@openai" / "codex" / "package.json"
+    else:
+        return None
+    return target if target and target.is_file() else None
+
+
 def install_method(binary: str) -> Optional[dict]:
     """How ``binary`` was installed: ``{"kind", "argv", "env"}``, or ``None`` when unknown."""
     link = Path(binary)
     try:
-        real = str(link.resolve()).replace("\\", "/")
+        launched = _launched_file(link) if sys.platform == "win32" else None
+        real = str(launched or link.resolve()).replace("\\", "/")
     except OSError:
         return None
     lower = real.lower()
     env: dict[str, str] = {}
     if f"/node_modules/{NPM_PACKAGE}/" in real:
         spec = f"{NPM_PACKAGE}@latest"
-        if "/.bun/" in lower:
+        if sys.platform == "win32":
+            env["PATH"] = os.pathsep.join([str(link.parent), os.environ.get("PATH", "")])
+        if "/.bun/" in lower or launched and launched.name == "package.json":
             tool = _tool("bun", link.parent)
             return tool and {"kind": "bun", "argv": [tool, "add", "-g", spec], "env": env}
         if "pnpm" in lower:
@@ -77,6 +103,9 @@ def install_method(binary: str) -> Optional[dict]:
         tool = _tool("npm", link.parent)
         # npm is a node script: the bin folder beside it holds the node it needs.
         env["PATH"] = os.pathsep.join([str(link.parent), os.environ.get("PATH", "")])
+        if launched:
+            # npm is in Node's folder, not beside the launcher: the folder it updates is named.
+            env["npm_config_prefix"] = str(link.parent)
         return tool and {"kind": "npm", "argv": [tool, "install", "-g", spec], "env": env}
     if "/cellar/codex/" in lower or "/caskroom/codex/" in lower:
         tool = _tool("brew", Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
@@ -94,10 +123,15 @@ def install_method(binary: str) -> Optional[dict]:
 
 def _tool(name: str, *folders: Path) -> Optional[str]:
     for folder in folders:
-        candidate = folder / (f"{name}.cmd" if sys.platform == "win32" else name)
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return shutil.which(name)
+        for file in (f"{name}.exe", f"{name}.cmd") if sys.platform == "win32" else (name,):
+            candidate = folder / file
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    found = shutil.which(name)
+    if found is None and sys.platform == "win32":
+        from openprogram.runtime.harnesses.claude_code.client import which_in_login_shell
+        found = which_in_login_shell(name)
+    return found
 
 
 def _fetch_json(url: str) -> Optional[dict]:
@@ -181,11 +215,10 @@ def run_update(binary: str) -> dict:
     if not _update_lock.acquire(blocking=False):
         return {"ok": False, "error": "running"}
     try:
-        from openprogram.host._platform.process_ownership import no_window_creation_flags
-        out = subprocess.run(method["argv"], capture_output=True, text=True,
-                             timeout=UPDATE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
-                             env={**os.environ, **method["env"]},
-                             creationflags=no_window_creation_flags())
+        from openprogram.host._platform.process_ownership import run_with_deadline
+        out = run_with_deadline(method["argv"], text=True, errors="replace",
+                                timeout=UPDATE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+                                env={**os.environ, **method["env"]})
         tail = ((out.stdout or "") + (out.stderr or "")).strip()[-2000:]
         if out.returncode != 0:
             _log.warning("Codex update failed (%s): %s", method["kind"], tail)

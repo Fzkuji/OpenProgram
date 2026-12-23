@@ -110,7 +110,7 @@ def anonymous_package(paper_dir: str, include: str = "", out_dir: str = "", fix:
 def select(paper: Path, include: str, out: Path) -> list[str]:
     """The working-tree files to bundle, as repository-relative POSIX paths."""
     done = subprocess.run(["git", "-C", str(paper), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                          capture_output=True, text=True, check=True)
+                          capture_output=True, encoding="utf-8", errors="replace", check=True)
     files = sorted({p for p in done.stdout.split("\0") if p and (paper / p).is_file() and not (paper / p).is_symlink()})
     outside = [p for p in files if out not in (paper / p).resolve().parents and p.split("/")[0] != ".git"]
     globs = [g.strip().strip("/") for g in include.split(",") if g.strip()]
@@ -137,7 +137,7 @@ def identity(paper: Path) -> dict[str, set[str]]:
     names |= {n for n in facts.field_list(paper, "Authors") if len(n) >= 3}
     places |= {a for a in facts.field_list(paper, "Affiliations") if len(a) >= 3}
     done = subprocess.run(["git", "-C", str(paper), "log", "--all", "--format=%an%x09%ae%x09%cn%x09%ce"],
-                          capture_output=True, text=True)
+                          capture_output=True, encoding="utf-8", errors="replace")
     for row in done.stdout.splitlines():
         parts = row.split("\t")
         for name, email in ((parts[0], parts[1]), (parts[2], parts[3])) if len(parts) == 4 else ():
@@ -148,7 +148,8 @@ def identity(paper: Path) -> dict[str, set[str]]:
                 m = re.match(r"(?:\d+\+)?([\w-]+)@users\.noreply\.github\.com$", email)
                 if m:
                     accounts.add(m.group(1))
-    remote = subprocess.run(["git", "-C", str(paper), "remote", "-v"], capture_output=True, text=True).stdout
+    remote = subprocess.run(["git", "-C", str(paper), "remote", "-v"],
+                            capture_output=True, encoding="utf-8", errors="replace").stdout
     accounts |= {m.group(2) for m in CODE_HOST.finditer(remote.replace(":", "/"))}
     emails = {e for e in emails if not e.endswith("users.noreply.github.com")}
     return {"names": names, "emails": emails, "affiliations": places, "accounts": accounts}

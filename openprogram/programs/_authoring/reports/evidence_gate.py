@@ -5,9 +5,8 @@ import asyncio
 from datetime import datetime
 import json
 import re
-from zoneinfo import ZoneInfo
 
-from .io import encode, model_object
+from .io import REPORT_TIMEZONE, encode, model_object
 from .sources import _record, original_owner
 from openprogram import Agent
 
@@ -59,7 +58,7 @@ class EvidenceGate:
         # Multiple audiences with different periods still require semantic resolution.
         weeks = set(re.findall(r'(?<![A-Za-z0-9_-])\d{4}-W\d{2}(?![A-Za-z0-9_-])', task))
         self.explicit_week = next(iter(weeks)) if len(weeks) == 1 else None
-        self.week = self.explicit_week or datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%G-W%V')
+        self.week = self.explicit_week or datetime.now(REPORT_TIMEZONE).strftime('%G-W%V')
         from datetime import date
         date.fromisocalendar(int(self.week[:4]), int(self.week[6:]), 1)
         self.task, self.audience = task, audience
@@ -233,7 +232,7 @@ class EvidenceGate:
                 or node.get('function') == 'context/summary' or not visible.strip()):
             return
         try:
-            day = datetime.fromtimestamp(float(node['timestamp']), ZoneInfo('Asia/Shanghai'))
+            day = datetime.fromtimestamp(float(node['timestamp']), REPORT_TIMEZONE)
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             return
         # Other weeks must not exhaust the context budget before relevant receipts.
@@ -395,7 +394,7 @@ class EvidenceGate:
             'must remain future and cite their factual '
             'basis. Return {supported:boolean,issues:string[],items:[{field:string,index:integer,text:string,supported:boolean}]} '
             'covering every item exactly once.\n' + encode({'request': self.task, 'audience': self.audience, 'week': self.week,
-            'today': datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat(),
+            'today': datetime.now(REPORT_TIMEZONE).date().isoformat(),
             'claims': claims, 'refs': refs, 'sources': [self.rows[i] for i in sorted(selected)]}),
             timeout_s=None, response_format={'type': 'json_schema', 'fallback': 'prompt', 'schema': {
                 'type': 'object', 'required': ['supported', 'issues', 'items'], 'additionalProperties': False,

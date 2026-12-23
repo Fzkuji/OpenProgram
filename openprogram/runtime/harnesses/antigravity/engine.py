@@ -55,9 +55,9 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref, steering
+from openprogram.runtime.harnesses import handoff, launch, split_ref, steering
 from openprogram.runtime.harnesses.antigravity import agy, client
 
 _log = logging.getLogger(__name__)
@@ -98,9 +98,9 @@ class AntigravityEngine:
         ).run()
 
 
-def _failure(message: str):
+def _failure(message: str, reason=None):
     from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    return LLMError(message=f"{LABEL}: {message}", reason=ErrorReason.PROVIDER_INTERNAL, provider=PROVIDER)
+    return LLMError(message=f"{LABEL}: {message}", reason=reason or ErrorReason.PROVIDER_INTERNAL, provider=PROVIDER)
 
 
 @dataclass(eq=False)
@@ -561,17 +561,28 @@ class AntigravityTurn:
             missed = plan.missed
         else:
             missed = list(self.history) if plan.action == "fork" else plan.missed
-        text = self._text(handoff.handoff_text(missed) if missed else None)
+        plan_mode = str(getattr(self.req, "permission_mode", None) or "") == "plan"
+        model = agy.model_arg(self.model_id, agy.models(binary))
+
+        def argv_of(text: str) -> list[str]:
+            return agy.turn_args(binary, text, conversation_id=str(plan.thread_id) if resume else self.cid,
+                                 plan=plan_mode, model=model)
+
+        def fitted(missed: list[dict], text_of: Callable[[Optional[str]], str]) -> str:
+            try:
+                return handoff.argument_text(missed, text_of, argv_of)
+            except launch.CommandLineError as exc:
+                from openprogram.models.providers.failures.errors import ErrorReason
+                raise _failure(str(exc), ErrorReason.INVALID_REQUEST) from exc
+
+        text = fitted(missed, self._text)
         if resume:
             self.cid = str(plan.thread_id)
             self._bind(db, records, self.cid, created=False, plan=plan)
             marked.append((PROVIDER, self.cid))
             handoff.enter_running(marked[-1])
-        plan_mode = str(getattr(self.req, "permission_mode", None) or "") == "plan"
-        model = agy.model_arg(self.model_id, agy.models(binary))
         while True:
-            self._agy_round(agy.turn_args(binary, text, conversation_id=self.cid, plan=plan_mode, model=model),
-                            text, db, records, plan, marked)
+            self._agy_round(argv_of(text), binary, text, db, records, plan, marked)
             if self.cancel_event.is_set():
                 return True
             self.untold = []
@@ -581,10 +592,11 @@ class AntigravityTurn:
             if not steered:
                 return True
             self._close_cards()
-            text = "\n\n".join(_without_pictures(format_for_outside(s.text), len(s.images)) for s in steered)
+            said = "\n\n".join(_without_pictures(format_for_outside(s.text), len(s.images)) for s in steered)
+            text = fitted([], lambda _note, said=said: said)
             self.taken = False
 
-    def _agy_round(self, argv: list[str], text: str, db, records: dict, plan: "handoff.ThreadPlan",
+    def _agy_round(self, argv: list[str], binary: str, text: str, db, records: dict, plan: "handoff.ThreadPlan",
                    marked: list) -> None:
         """One ``agy -p``, shown until it ended or was stopped."""
         brain = agy.home() / "brain"
@@ -593,7 +605,7 @@ class AntigravityTurn:
         there = _folders(brain)
         first_block, base = len(self.blocks), dict(self.usage)
         try:
-            run = self.run_ = agy.Run(argv, cwd=self.cwd)
+            run = self.run_ = agy.Run(argv, binary=binary, cwd=self.cwd)
         except agy.AgyError as exc:
             raise _failure(str(exc)) from exc
         started = time.monotonic()

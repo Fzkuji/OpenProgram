@@ -101,13 +101,18 @@ _SHELL_TOOLS = {"bash", "write_stdin"}
 _EDIT_TOOLS = {"write", "edit", "apply_patch", "notebook_edit"}
 
 
+def _file_name(path: str) -> str:
+    """The base name of a path, without its case on Windows, where another case is the same file."""
+    return os.path.normcase(os.path.basename(path))
+
+
 def _named_files(node) -> set[str]:
     """The base names of the files an edit call names, not of any its text mentions."""
     args = node.input if isinstance(node.input, dict) else {}
     paths = [args.get(key) for key in ("file_path", "path", "notebook_path")]
     for change in tool_profiles.file_changes(node.name, args) or ():
         paths += [change.path, change.moved_to]
-    return {os.path.basename(path.strip()) for path in paths if isinstance(path, str)}
+    return {_file_name(path.strip()) for path in paths if isinstance(path, str)}
 
 
 def unattributed_records(index, journal, turn_ids: list[str]) -> set[tuple[str, str]]:
@@ -145,5 +150,5 @@ def unattributed_records(index, journal, turn_ids: list[str]) -> set[tuple[str, 
             edits.setdefault(owner.id, set()).update(_named_files(node))
     return {
         (turn_id, path) for turn_id, path in unclear
-        if turn_id in shell and os.path.basename(path) not in edits.get(turn_id, ())
+        if turn_id in shell and _file_name(path) not in edits.get(turn_id, ())
     }

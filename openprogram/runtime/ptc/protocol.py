@@ -20,6 +20,8 @@ MAX_REPLY_BYTES = 32 * 1024 * 1024
 MAX_OPS = 100
 MAX_BATCH_CONCURRENCY = 8
 MAX_OUTPUT_BYTES = 256 * 1024
+#: The memory the interpreter, and each program its code starts, may take.
+MEMORY_LIMIT_MB = 512
 
 _HEADER = struct.Struct("!I")
 

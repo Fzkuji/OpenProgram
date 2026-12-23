@@ -46,7 +46,7 @@ class AnthropicVisionProvider:
         if not key:
             raise RuntimeError(
                 "No Anthropic API key. Add one in Settings > Model Services or "
-                "run: openprogram providers login anthropic --api-key"
+                "run: openprogram providers login anthropic"
             )
         mdl = model or DEFAULT_MODEL
 

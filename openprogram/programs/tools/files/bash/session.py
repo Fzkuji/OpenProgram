@@ -92,6 +92,10 @@ class Reply:
             lines.append(f"Process exited with code {record['exit_code']}")
         else:
             lines.append(f"Process {record['status']} (exit code {record['exit_code']})")
+        detached = 0 if self.running else record.get("detached") or 0
+        if detached:
+            lines.append(f"{detached} detached process{'es' if detached > 1 else ''} it started still "
+                         f"run{'' if detached > 1 else 's'} in the background")
         if record.get("cwd"):
             lines.append("cwd=" + json.dumps(record["cwd"], ensure_ascii=False))
         if record.get("backend_id") not in (None, "local"):
@@ -227,7 +231,8 @@ def run(command: str, *, cwd: str | None, run_command: str, tty: bool, yield_ms:
     started = time.monotonic()
     record = start(command, cwd=cwd, store=store, tty=tty, run_command=run_command)
     if record["status"] in {"failed", "unknown"}:
-        raise RuntimeError(f"command launch {record['status']}")
+        reason = record.get("last_line")
+        raise RuntimeError(f"command launch {record['status']}{f' {reason}' if reason else ''}")
     if shown_cwd != record.get("cwd"):
         store.update(record["id"], cwd=shown_cwd)
     if isinstance(title, str) and title.strip():
@@ -238,7 +243,11 @@ def run(command: str, *, cwd: str | None, run_command: str, tty: bool, yield_ms:
     else:
         # Its whole output is in this reply; only background sessions are kept.
         store.remove(record["id"])
-    reply.note = "\n".join(filter(None, (note, reply.note)))
+    unconfined = ""
+    if record.get("backend_id") == "local" and not record.get("sandboxed"):
+        from openprogram.host.sandbox import unconfined_note
+        unconfined = unconfined_note()
+    reply.note = "\n".join(filter(None, (note, unconfined, reply.note)))
     return reply
 
 

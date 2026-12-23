@@ -5,6 +5,7 @@ import ctypes
 import time
 
 from ..cross_platform.base import HOVER_SECONDS, BadArgument, click_args, click_words, scroll_args, seconds_arg
+from .delivery import post
 from .send_input import _Forward, _send_key, _send_mouse
 from .win32 import (EXPAND_COLLAPSE, FOREGROUND_CLASSES, INVOKE, LEGACY, MK_CONTROL, MK_LBUTTON, MK_SHIFT,
     NOTCHES_PER_PAGE, PIXELS_PER_NOTCH, SELECTION_ITEM, TOGGLE, VK_MODIFIERS, WHEEL_DELTA, WM_LBUTTONDBLCLK,
@@ -53,18 +54,17 @@ class Pointer:
         return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
 
     def _post_click(self, state, point, button: str, count: int, mods: list[int], hold: float) -> None:
-        user32 = win32._user32()
         target, cx, cy = self._target_child(state.window_id, *point)
         down, up, flag = _BUTTON_MESSAGES[button]
         extra = (MK_SHIFT if 0x10 in mods else 0) | (MK_CONTROL if 0x11 in mods else 0)
         lparam = self._lparam(cx, cy)
-        user32.PostMessageW(target, WM_MOUSEMOVE, extra, lparam)
+        post(target, WM_MOUSEMOVE, extra, lparam)
         for n in range(count):
             message = WM_LBUTTONDBLCLK if button == "left" and n == 1 else down
-            user32.PostMessageW(target, message, flag | extra, lparam)
+            post(target, message, flag | extra, lparam, release=n > 0)
             if hold:
                 time.sleep(hold)
-            user32.PostMessageW(target, up, extra, lparam)
+            post(target, up, extra, lparam, release=True)
             time.sleep(0.03)
 
     def _send_input_click(self, state, point, button: str, count: int, mods: list[int], hold: float) -> None:
@@ -72,9 +72,9 @@ class Pointer:
             user32 = win32._user32()
             user32.SetCursorPos(int(point[0]), int(point[1]))
             flags = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}[button]
-            for vk in mods:
-                _send_key(vk, False)
             try:
+                for vk in mods:
+                    _send_key(vk, False)
                 for _ in range(count):
                     _send_mouse(flags[0])
                     if hold:
@@ -134,7 +134,7 @@ class Pointer:
         target, cx, cy = self._target_child(state.window_id, *point)
         deadline = time.monotonic() + rest
         while time.monotonic() < deadline:
-            win32._user32().PostMessageW(target, WM_MOUSEMOVE, 0, self._lparam(cx, cy))
+            post(target, WM_MOUSEMOVE, 0, self._lparam(cx, cy))
             time.sleep(0.1)
         return f"rested the pointer over {what} for {rest:g}s"
 
@@ -163,7 +163,7 @@ class Pointer:
         else:
             user32 = win32._user32()
             child, sx, sy = self._target_child(state.window_id, *start)
-            user32.PostMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, self._lparam(sx, sy))
+            post(child, WM_LBUTTONDOWN, MK_LBUTTON, self._lparam(sx, sy))
             for step in range(1, 13):
                 t = step / 12
                 px, py = start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t
@@ -171,9 +171,9 @@ class Pointer:
                 from ctypes import wintypes
                 pt = wintypes.POINT(int(px), int(py))
                 user32.ScreenToClient(child, ctypes.byref(pt))
-                user32.PostMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, self._lparam(pt.x, pt.y))
+                post(child, WM_MOUSEMOVE, MK_LBUTTON, self._lparam(pt.x, pt.y))
                 time.sleep(pause)
-            user32.PostMessageW(child, WM_LBUTTONUP, 0, self._lparam(pt.x, pt.y))
+            post(child, WM_LBUTTONUP, 0, self._lparam(pt.x, pt.y), release=True)
         return f"dragged from {source} to {target}" + (f" over {took:g}s" if took else "")
 
     def _do_scroll(self, app, state, args) -> str:
@@ -204,9 +204,8 @@ class Pointer:
         sign = 1 if direction in ("up", "right") else -1
         message = WM_MOUSEWHEEL if direction in ("up", "down") else WM_MOUSEHWHEEL
         target, _, _ = self._target_child(state.window_id, *point)
-        user32 = win32._user32()
         for _ in range(notches):
             wparam = ((sign * WHEEL_DELTA) & 0xFFFF) << 16
-            user32.PostMessageW(target, message, wparam, self._lparam(int(point[0]), int(point[1])))
+            post(target, message, wparam, self._lparam(int(point[0]), int(point[1])))
             time.sleep(0.02)
         return f"scrolled {direction} {amount} {what}"

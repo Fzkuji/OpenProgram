@@ -17,7 +17,8 @@ def _read_text_for_syntax_check(file_path: str, content: str | None) -> str | No
     if isinstance(content, str):
         if len(content.encode("utf-8", errors="ignore")) > _MAX_SYNTAX_CHECK_BYTES:
             return None
-        return content
+        # A patch hands over the file's byte order mark, which no parser below takes.
+        return content.removeprefix("\ufeff")
     try:
         st = os.stat(file_path)
     except OSError:
@@ -25,7 +26,7 @@ def _read_text_for_syntax_check(file_path: str, content: str | None) -> str | No
     if st.st_size > _MAX_SYNTAX_CHECK_BYTES:
         return None
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as handle:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as handle:
             return handle.read()
     except OSError:
         return None

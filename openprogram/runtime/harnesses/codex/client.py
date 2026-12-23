@@ -80,9 +80,15 @@ def binary_path() -> Optional[str]:
 
 
 def _login_shell_codex() -> Optional[str]:
-    """Locate ``codex`` on the user's cached login shell PATH (macOS and Linux)."""
+    """Locate ``codex`` on the user's cached login shell PATH, or, on Windows, on the PATH a
+    new terminal gets."""
     from openprogram.runtime.harnesses.claude_code.client import which_in_login_shell
     return which_in_login_shell("codex")
+
+
+def _node_path_env() -> dict[str, str]:
+    from openprogram.runtime.harnesses.claude_code.client import node_path_env
+    return node_path_env()
 
 
 _versions: OrderedDict[tuple[str, float, int], str] = OrderedDict()
@@ -104,9 +110,9 @@ def binary_version(binary: str) -> str:
             return cached
     version = ""
     try:
-        from openprogram.host._platform.process_ownership import no_window_creation_flags
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10,
-                             creationflags=no_window_creation_flags())
+        from openprogram.host._platform.process_ownership import run_with_deadline
+        out = run_with_deadline([binary, "--version"], text=True, errors="replace", timeout=10,
+                                env={**os.environ, **_node_path_env()})
         lines = (out.stdout or out.stderr or "").strip().splitlines()
         version = lines[0].split()[-1] if lines else ""
     except (OSError, subprocess.TimeoutExpired):
@@ -408,6 +414,7 @@ def start_app_server(extra_args: Optional[list[str]] = None,
     if binary is None:
         raise AppServerError("Codex is not installed on this computer.")
     argv = [binary, "app-server", *(extra_args or [])]
+    env = {**_node_path_env(), **(env or {})}
     last: Optional[Exception] = None
     with _home_lock(codex_home(env)):
         for attempt in range(_START_ATTEMPTS):

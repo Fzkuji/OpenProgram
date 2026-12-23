@@ -516,6 +516,11 @@ def builtin_configuration(agent_id: str, *, language: str = "en") -> dict[str, A
         "description": entry["description_zh" if zh else "description"],
         "tools": dict(entry["tools"]),
     }
+    if "ptc_execute" in (patch["tools"].get("allowed") or []) and "bash" not in patch["tools"]["allowed"]:
+        # An Agent that is given no command tool may run code only in a sandbox.
+        from openprogram.host.sandbox import code_isolation
+        if code_isolation() == "host":
+            patch["tools"]["allowed"] = [name for name in patch["tools"]["allowed"] if name != "ptc_execute"]
     if "system_prompt" in entry and patch["tools"].get("mode") == "selected":
         allowed = list(patch["tools"].get("allowed") or [])
         patch["tools"]["allowed"] = allowed + [name for name in _ALWAYS_ON_TOOLS if name not in allowed]
@@ -780,6 +785,9 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
     "deep-research": {
         "5e8bcdc06c73814bed479cb92587b3d2ff1965ffe7694523197d2a839a3f6700": "en",
         "e46a01e34085e18d628e38d5c2b1927822ba686d0214e263efcd31fd414aa7ad": "zh",
+        # The same version where no sandbox holds ptc_execute's code.
+        "06efbdf17a3f57329386ad88997912bc8639d1c5616bed64cd3711aeb341d662": "en",
+        "8bfea60971983d78eb183d30b286ce25fec4f9e280f1dc5f3537396aa1fc2c71": "zh",
     },
     "dependency-docs": {
         "c4bc14321d9a7e5dd960058db20c76174b07af0d18572c695a53ba31982c33ef": "en",

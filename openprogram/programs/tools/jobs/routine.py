@@ -165,6 +165,7 @@ def save_routine(
 ) -> str:
     """Write the routine's Skill and, with ``cron``, schedule its runs."""
     from openprogram.state.files.frontmatter import dump_frontmatter, parse_frontmatter
+    from openprogram.state.files.text_encoding import read_text
 
     title = _one_line(name)
     if not slug(title):
@@ -180,7 +181,7 @@ def save_routine(
     path = routine_path(title)
     existing: dict[str, Any] = {}
     if path.is_file():
-        existing, old_body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        existing, old_body = parse_frontmatter(read_text(path))
         if corrections is None:
             corrections = saved_corrections(old_body)
     corrections = _clean(corrections)

@@ -55,6 +55,7 @@ import stat as _stat
 from pathlib import Path
 from urllib.parse import unquote
 
+from openprogram.host._platform.filesystem import drive_path
 from openprogram.programs._host.runtime import ToolReturn, function
 from openprogram.runtime.conversation import turn_hooks as _turn_hooks
 
@@ -227,7 +228,8 @@ _LINK_RE = re.compile(r"\]\(\s*(<[^>\n]+>|[^)\s]+)")
 _CODE_RE = re.compile(r"`([^`\n]+)`")
 _TOKEN_RE = re.compile(r"[^\s`'\"()<>\[\]{}|*]+")
 _PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update) File: (.+?)\s*$", re.M)
-_SAVED_LINE_RE = re.compile(r"^- (/.+?)\s*$", re.M)
+#: An absolute path: POSIX, ``C:\`` or ``C:/``, or a ``\\server`` share.
+_SAVED_LINE_RE = re.compile(r"^- ((?:/|[A-Za-z]:[\\/]|\\\\).+?)\s*$", re.M)
 _LINE_SUFFIX_RE = re.compile(r"(?::\d+(?:-\d+)?(?::\d+)?|#L\d+(?:-L?\d+)?)$")
 _TRAILING = ".,;:!?。，；：！？、"
 
@@ -260,6 +262,8 @@ def _clean(raw: str, *, link: bool = False) -> str | None:
         return None
     if link:
         s = unquote(s)
+        if os.name == "nt" and re.match(r"/[A-Za-z]:", s):
+            s = s[1:]  # file:///C:/report.pdf
     s = s.rstrip(_TRAILING)
     s = _LINE_SUFFIX_RE.sub("", s).rstrip(_TRAILING)
     return s if _kind(s) else None
@@ -360,7 +364,7 @@ def _produced_files(final_text, tool_calls, session_id, since) -> list[dict]:
     bases = _bases(session_id)
 
     def resolved(raw: str) -> list[Path]:
-        p = Path(os.path.expanduser(raw))
+        p = Path(drive_path(os.path.expanduser(raw)))
         options = [p] if p.is_absolute() else [b / p for b in bases]
         out = []
         for option in options:

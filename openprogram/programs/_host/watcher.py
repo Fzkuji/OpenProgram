@@ -16,7 +16,9 @@ so an editor's temporary file or a Git fetch costs one fingerprint and
 no rescan. The set of watched directories follows the sources: after
 each pass it is brought in line with the catalog and the recorded
 sources. Where file events cannot be had, the watcher looks every
-``poll_interval`` seconds as it used to; everywhere it looks again
+``poll_interval`` seconds as it used to; a source outside the state
+folder is watched as ``movable``, so on Windows its folders can be
+renamed while the Worker runs; everywhere it looks again
 every :data:`RESYNC_SECONDS` in case an event was lost. A package
 replace put off for running calls is looked at again
 :data:`RETRY_SECONDS` later.
@@ -39,6 +41,7 @@ import threading
 import time
 
 from openprogram.host._platform import changes
+from openprogram.state.paths import in_state_dir
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +190,8 @@ class _Watcher:
             return
         for target in wanted - self.watched.keys():
             path, recursive, names = target
-            self.watched[target] = changes.watch(path, TOPIC, recursive=recursive, names=names)
+            self.watched[target] = changes.watch(path, TOPIC, recursive=recursive, names=names,
+                                                 movable=not in_state_dir(path))
         for target in self.watched.keys() - wanted:
             self.watched.pop(target).close()
 
